@@ -117,6 +117,11 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
 
+      - name: Check the daemon's imported symbols
+        env:
+          ARAPUCA_BINARY: build/${{ matrix.preset }}/src/arapucad
+        run: ./scripts/check_no_exec.sh
+
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
 

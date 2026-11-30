@@ -35,8 +35,8 @@ those files is fabricated and opens nothing.
 **A fake Telnet server** on port 23, where IoT botnets like Mirai go looking
 for a BusyBox device rather than a server. It answers as one: the factory
 default credentials those bots spray, the `/bin/busybox <applet>` probe they
-fingerprint with, an ARM `uname`, and the same capture path behind `wget` and
-`tftp`. The persona is BusyBox ash, not the Ubuntu bash the SSH side shows.
+fingerprint with, an ARM `uname`, and a BusyBox ash shell. The sensor records
+FTP and TFTP requests. The capture worker downloads samples over HTTP and HTTPS.
 
 **Malware capture.** When an attacker types `wget` or `curl` in the fake
 shell, the URL is fetched on a worker thread with hard timeouts, a size cap,

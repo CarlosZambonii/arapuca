@@ -67,14 +67,17 @@ if failed:
 print(f"OK: no process execution primitives in {checked} source files")
 PYEOF
 
-# The source check above can be fooled by a macro, a wrapper or a library
-# that calls the primitive for us. The binary's imported symbols cannot: if
-# the daemon links against one of these, it can run a process, whatever the
-# sources say. Checked when a built daemon is present.
+# Also inspect direct imports in the compiled daemon. Dependencies have their
+# own imports and are outside this check.
 FORBIDDEN_SYMBOLS='^(system|popen|execl|execlp|execle|execv|execvp|execvpe|execve|posix_spawn|posix_spawnp|fork|vfork|wordexp)$'
+if [ -n "${ARAPUCA_BINARY:-}" ] && [ ! -f "$ARAPUCA_BINARY" ]; then
+    echo "FAIL: daemon binary missing at $ARAPUCA_BINARY" >&2
+    exit 1
+fi
 for binary in "${ARAPUCA_BINARY:-}" build/release/src/arapucad build/dev/src/arapucad; do
     [ -n "$binary" ] && [ -f "$binary" ] || continue
-    imported=$(nm -D --undefined-only "$binary" | awk '{print $NF}' | sed 's/@.*//' | grep -E "$FORBIDDEN_SYMBOLS" || true)
+    symbols=$(nm -D --undefined-only "$binary")
+    imported=$(printf '%s\n' "$symbols" | awk '{print $NF}' | sed 's/@.*//' | grep -E "$FORBIDDEN_SYMBOLS" || true)
     if [ -n "$imported" ]; then
         echo "FAIL: $binary imports a process execution primitive:"
         echo "$imported" | sed 's/^/    /'
