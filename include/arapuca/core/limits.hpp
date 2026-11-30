@@ -72,6 +72,20 @@ inline constexpr std::size_t kMaxSampleBytes = std::size_t{32} * 1024 * 1024;
 /// Longest URL followed by the capture engine.
 inline constexpr std::size_t kMaxCaptureUrl = 2048;
 
+/// URLs one session may hand to the capture engine. A wget loop in a single
+/// session is a relay job, not a honeypot observation, so the rest are logged
+/// as refused and never fetched.
+inline constexpr std::size_t kMaxCapturesPerSession = 8;
+
+/// URLs one source address may hand to the capture engine in any hour. The
+/// per session limit alone does not stop a bot reconnecting in a loop.
+inline constexpr std::size_t kMaxCapturesPerSourcePerHour = 20;
+
+/// Sessions and source addresses the capture budget tracks at once. Beyond
+/// this it refuses rather than grow, so the table cannot be used to exhaust
+/// memory.
+inline constexpr std::size_t kMaxCaptureBudgetEntries = 65536;
+
 /// Redirects followed before giving up. Every hop is address checked again.
 inline constexpr long kMaxRedirects = 3;
 

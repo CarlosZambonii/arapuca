@@ -24,9 +24,20 @@ FORBIDDEN = re.compile(
     r"|posix_spawn|posix_spawnp|fork|vfork|wordexp)\s*\("
 )
 
-BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-LINE_COMMENT = re.compile(r"//[^\n]*")
-STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
+# One pass, earliest token first. Removing comments and then strings, as two
+# passes, lets a "//" inside a string swallow the code after it, and a raw
+# string such as R"HTML(...)HTML" has quotes that look like string boundaries.
+# Scanning left to right, each token is consumed exactly once, whatever it
+# contains. A digit separator (1'000) is not a character literal, hence the
+# lookbehind.
+TOKEN = re.compile(
+    r'(?<![0-9A-Za-z_])R"(?P<delim>[^()\\\s"]{0,16})\((?:.*?)\)(?P=delim)"'  # raw string
+    r"|/\*.*?\*/"  # block comment
+    r"|//[^\n]*"  # line comment
+    r'|"(?:\\.|[^"\\\n])*"'  # string literal
+    r"|(?<![0-9A-Za-z_])'(?:\\.|[^'\\\n])*'",  # character literal
+    re.DOTALL,
+)
 
 
 def blank_out(match: re.Match) -> str:
@@ -43,9 +54,7 @@ for root in ("src", "include"):
             continue
         checked += 1
         text = path.read_text(encoding="utf-8", errors="replace")
-        code = BLOCK_COMMENT.sub(blank_out, text)
-        code = LINE_COMMENT.sub(blank_out, code)
-        code = STRING_LITERAL.sub(blank_out, code)
+        code = TOKEN.sub(blank_out, text)
         for number, line in enumerate(code.splitlines(), start=1):
             if FORBIDDEN.search(line):
                 print(f"FAIL: process execution primitive in {path}:{number}")
@@ -57,3 +66,20 @@ if failed:
 
 print(f"OK: no process execution primitives in {checked} source files")
 PYEOF
+
+# The source check above can be fooled by a macro, a wrapper or a library
+# that calls the primitive for us. The binary's imported symbols cannot: if
+# the daemon links against one of these, it can run a process, whatever the
+# sources say. Checked when a built daemon is present.
+FORBIDDEN_SYMBOLS='^(system|popen|execl|execlp|execle|execv|execvp|execvpe|execve|posix_spawn|posix_spawnp|fork|vfork|wordexp)$'
+for binary in "${ARAPUCA_BINARY:-}" build/release/src/arapucad build/dev/src/arapucad; do
+    [ -n "$binary" ] && [ -f "$binary" ] || continue
+    imported=$(nm -D --undefined-only "$binary" | awk '{print $NF}' | sed 's/@.*//' | grep -E "$FORBIDDEN_SYMBOLS" || true)
+    if [ -n "$imported" ]; then
+        echo "FAIL: $binary imports a process execution primitive:"
+        echo "$imported" | sed 's/^/    /'
+        exit 1
+    fi
+    echo "OK: $binary imports no process execution primitive"
+    break
+done

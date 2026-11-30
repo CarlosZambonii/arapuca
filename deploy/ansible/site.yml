@@ -24,7 +24,16 @@
   vars:
     arapuca_user: ubuntu
     arapuca_dir: /opt/arapuca
-    arapuca_image: "ghcr.io/carloszambonii/arapuca:latest"
+    # The image is pinned by digest, and the digest is the one docker.yml
+    # signed. A tag can be moved by whoever can push to the registry; a digest
+    # can only be the bytes that were built. To deploy a newer image, take its
+    # digest from the docker.yml run that published it, and check the signature
+    # with the verify task below before changing this value.
+    arapuca_image_digest: "sha256:37b40b83f079c0e49854af260836d200d2fdfedcaab035e0bac2184b896fbb6e"
+    arapuca_image: "ghcr.io/carloszambonii/arapuca@{{ arapuca_image_digest }}"
+    # cosign is pinned, and its binary is checked against the release checksum.
+    arapuca_cosign_version: "v3.1.4"
+    arapuca_cosign_sha256: "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa"
     # The container listens here; the host maps the privileged ports onto them.
     arapuca_ssh_container_port: 2222
     arapuca_http_container_port: 8080
@@ -216,6 +225,62 @@
         enabled: true
         state: started
 
+    # The container's outbound traffic is the one thing the OCI security list
+    # cannot police: it allows all egress, because updates and telemetry need
+    # it. A captured wget that the address policy missed would still reach the
+    # metadata service or the LAN from inside the container. Dropping those
+    # ranges in DOCKER-USER, the chain Docker evaluates before its own rules,
+    # closes that path whatever the application code does.
+    #
+    # It is a oneshot unit after docker.service rather than a netfilter-persistent
+    # rule, because the saved rules load at boot, possibly before Docker has
+    # created DOCKER-USER, and a rule inserted into a missing chain is lost.
+    - name: Install the container egress guard
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/arapuca-egress-guard
+        mode: "0750"
+        content: |
+          #!/bin/sh
+          # Drop forwarded traffic from the honeypot's bridges to private,
+          # shared, loopback and link-local space. Idempotent: each rule is
+          # added only if it is not already there.
+          set -eu
+          RANGES="10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
+          for range in $RANGES; do
+              for bridge in docker0 'br-+'; do
+                  if ! iptables -C DOCKER-USER -i "$bridge" -d "$range" -j DROP 2>/dev/null; then
+                      iptables -I DOCKER-USER -i "$bridge" -d "$range" -j DROP
+                  fi
+              done
+          done
+      notify: Reload the egress guard unit
+
+    - name: Install the container egress guard unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arapuca-egress-guard.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Arapuca container egress guard
+          After=docker.service
+          Requires=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/local/sbin/arapuca-egress-guard
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload the egress guard unit
+
+    - name: Enable the container egress guard
+      ansible.builtin.systemd:
+        name: arapuca-egress-guard
+        enabled: true
+        state: started
+        daemon_reload: true
+
     # Docker inserts its own iptables rules and bypasses the INPUT chain for
     # published ports. Saying so here saves the next person an afternoon.
     - name: Record how Docker interacts with the firewall
@@ -234,6 +299,12 @@
           list, which is outside the host, rather than with iptables here. The
           INPUT rules below cover traffic to the host itself: the operator SSH
           port, and nothing else.
+
+          Container egress is different: the OCI list allows all outbound, so the
+          container could reach private and link-local space. The
+          arapuca-egress-guard unit drops forwarded traffic from the honeypot's
+          bridges to those ranges, in DOCKER-USER. Check it with:
+          iptables -S DOCKER-USER
       tags: [docs]
 
     # -----------------------------------------------------------------------
@@ -416,9 +487,82 @@
           VT_API_KEY={{ virustotal_api_key }}
       no_log: true
 
+    # The signature check. Keyless signing ties the image to a workflow run in
+    # this repository: the identity below is docker.yml on main, so an image
+    # signed by any other workflow, or by a fork, is refused. The honeypot is
+    # the thing attackers can reach, so the playbook does not start it on
+    # trust.
+    - name: Install cosign
+      ansible.builtin.get_url:
+        url: "https://github.com/sigstore/cosign/releases/download/{{ arapuca_cosign_version }}/cosign-linux-amd64"
+        dest: /usr/local/bin/cosign
+        mode: "0755"
+        checksum: "sha256:{{ arapuca_cosign_sha256 }}"
+
+    - name: Verify the honeypot image signature
+      ansible.builtin.command:
+        argv:
+          - cosign
+          - verify
+          - "{{ arapuca_image }}"
+          - --certificate-identity-regexp
+          - '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$'
+          - --certificate-oidc-issuer
+          - https://token.actions.githubusercontent.com
+      changed_when: false
+
+    # The quarantine is a host directory so that noexec can be set on the mount
+    # itself. Docker's local driver ignores noexec on the bind it makes, so the
+    # flag is applied here, to the host mount, by a unit that runs before Docker
+    # starts: at boot the containers come back before any playbook runs.
+    - name: Create the quarantine directory for the honeypot user
+      ansible.builtin.file:
+        path: /var/lib/arapuca/quarantine
+        state: directory
+        owner: "10001"
+        group: "10001"
+        mode: "0700"
+
+    - name: Install the quarantine mount unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arapuca-quarantine-mount.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Arapuca quarantine, mounted noexec
+          Before=docker.service
+          RequiresMountsFor=/var/lib/arapuca
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/bin/mount --bind /var/lib/arapuca/quarantine /var/lib/arapuca/quarantine
+          ExecStart=/usr/bin/mount -o remount,bind,noexec,nosuid,nodev /var/lib/arapuca/quarantine
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload the quarantine mount unit
+
+    - name: Mount the quarantine noexec
+      ansible.builtin.systemd:
+        name: arapuca-quarantine-mount
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    # The check that makes the claim true or stops the deploy. If the flag is
+    # not on the mount, the honeypot does not start.
+    - name: Refuse to continue unless the quarantine is noexec
+      ansible.builtin.command:
+        argv: [findmnt, -no, OPTIONS, --target, /var/lib/arapuca/quarantine]
+      register: quarantine_mount
+      changed_when: false
+      failed_when: "'noexec' not in quarantine_mount.stdout.split(',')"
+
     - name: Pull the image
       community.docker.docker_compose_v2_pull:
         project_src: "{{ arapuca_dir }}"
+
 
     - name: Start the honeypot
       community.docker.docker_compose_v2:
@@ -433,6 +577,16 @@
       loop:
         - 22
         - 80
+
+    # The host mount is checked above. This is the view that matters: the
+    # container's own mount of the quarantine must be noexec too, because that
+    # is the one a captured sample would run from.
+    - name: Refuse to continue unless the container sees the quarantine noexec
+      ansible.builtin.command:
+        argv: [docker, exec, arapuca, findmnt, -no, OPTIONS, --target, /var/lib/arapuca/quarantine]
+      register: container_quarantine
+      changed_when: false
+      failed_when: "'noexec' not in container_quarantine.stdout.split(',')"
 
     # The container writes its event log as uid 10001, and logrotate resolves
     # the owner in `create` through the passwd database rather than taking a
@@ -476,6 +630,20 @@
       changed_when: true
 
   handlers:
+    - name: Reload the quarantine mount unit
+      ansible.builtin.systemd:
+        name: arapuca-quarantine-mount
+        daemon_reload: true
+        enabled: true
+        state: restarted
+
+    - name: Reload the egress guard unit
+      ansible.builtin.systemd:
+        name: arapuca-egress-guard
+        daemon_reload: true
+        enabled: true
+        state: restarted
+
     - name: Reload sshd
       ansible.builtin.systemd:
         name: ssh

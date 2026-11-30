@@ -1623,6 +1623,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       statCountries: "pa\u00edses",
       statSamples: "amostras capturadas",
       statusLive: "sensor ao vivo",
+      statusStale: "dados aguardando atualiza\u00e7\u00e3o",
       collectingFor: "coletando h\u00e1 ",
       dayOne: "1 dia",
       dayMany: " dias",
@@ -1760,6 +1761,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     statCountries: "countries",
     statSamples: "samples captured",
     statusLive: "live sensor",
+    statusStale: "data awaiting refresh",
     collectingFor: "collecting for ",
     dayOne: "1 day",
     dayMany: " days",
@@ -3609,14 +3611,17 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
 
   function render() {
     var data = state.data;
-    renderCommands(data.target);
+    renderCommands(state.host);
     renderStats(data.totals);
     el("window-note").textContent = t("windowPrefix") + (data.window === "30 days" || !data.window ? t("days30") : data.window);
 
     if (data.generated_at) {
       el("generated").textContent = t("updated") + data.generated_at.replace("T", " ").replace("Z", " UTC");
     }
-    el("status").textContent = data.totals.events > 0 ? t("statusLive") : t("statusCollecting");
+    var exportTime = Date.parse(data.generated_at);
+    var stale = !Number.isFinite(exportTime) || Date.now() - exportTime > 2 * 60 * 60 * 1000;
+    el("status").textContent = stale ? t("statusStale") :
+      (data.totals.events > 0 ? t("statusLive") : t("statusCollecting"));
     renderUptime(data.collecting_since);
 
     if (!data.totals.events) {
@@ -4732,7 +4737,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     }).then(function (payload) {
       term.fs = payload.files || null;
       term.host = payload.hostname || term.host;
-      term.target = (state.data && state.data.target) || "";
+      term.target = state.host || "";
       section.hidden = false;
       termReset();
     }).catch(function () {
@@ -5068,10 +5073,16 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       });
     }
 
+    // The public host is written beside this page by the deploy, never into
+    // the committed data, so a page served without it simply shows the
+    // placeholder.
     Promise.allSettled([
       load("data/live.json", { cache: "no-store" }),
-      load(WORLD, {})
+      load(WORLD, {}),
+      load("data/host.json", { cache: "no-store" })
     ]).then(function (settled) {
+      state.host = settled[2].status === "fulfilled" && settled[2].value
+        ? (settled[2].value.target || "") : "";
       if (settled[0].status === "fulfilled") {
         state.data = settled[0].value;
       } else {

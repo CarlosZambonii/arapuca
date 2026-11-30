@@ -136,7 +136,7 @@ thing is that it sits where attackers can reach it:
 
 ```bash
 cosign verify ghcr.io/carloszambonii/arapuca:latest \
-  --certificate-identity-regexp '^https://github.com/CarlosZambonii/arapuca/' \
+  --certificate-identity-regexp '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -290,7 +290,7 @@ build once reached CI because the local gate only built the debug preset.
 Every change runs through: GCC and Clang on x86_64 and arm64,
 AddressSanitizer and UndefinedBehaviorSanitizer with leak detection,
 ThreadSanitizer, clang-tidy at zero findings with a security oriented
-profile, clang-format, CodeQL with the security extended queries, eight
+profile, clang-format, CodeQL with the security extended queries, nine
 libFuzzer targets for sixty seconds each, coverage against a floor, `ruff`
 and `mypy --strict` over the Python in `tools/`, a Trivy scan of the
 container image, a check that no process spawning primitive exists, and a

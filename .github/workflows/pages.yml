@@ -55,6 +55,12 @@ jobs:
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
+      - name: Write the configured public endpoint
+        env:
+          PUBLIC_HOST: ${{ vars.ARAPUCA_PUBLIC_HOST }}
+        run: |
+          jq -n --arg target "$PUBLIC_HOST" '{target: $target}' > web/data/host.json
+
       # web/ is published verbatim. There is no build step: the page is one
       # HTML file, its vendored d3 and topojson, and the JSON the live-map
       # workflow commits.

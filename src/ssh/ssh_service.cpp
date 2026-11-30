@@ -124,6 +124,11 @@ std::string_view denied_name(int type, int subtype) {
     return "unknown";
 }
 
+/// Longest a client may stay connected without logging in. Matches the
+/// authentication deadline in authenticate(), so a client is never cut off
+/// while it is still allowed to try.
+constexpr std::chrono::seconds kPreAuthTimeout{30};
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -142,6 +147,9 @@ public:
     Session& operator=(Session&&) = delete;
 
     ~Session() {
+        // Untracked before the socket is closed below, so the reaper can never
+        // shut down a descriptor number that has been reused.
+        service_.untrack_pre_auth(ssh_get_fd(session_));
         if (channel_ != nullptr) {
             ssh_channel_free(channel_);
         }
@@ -309,6 +317,10 @@ void SshService::Session::run() {
         return;
     }
 
+    // Tracked from the moment the connection is admitted, so the key exchange
+    // is covered too: it is where a silent client holds the slot longest.
+    service_.track_pre_auth(ssh_get_fd(session_));
+
     // Scope guard: the session slot is released however this function leaves.
     // A unique_ptr with a custom deleter says that without an ad hoc class
     // that would drag in the rule of five.
@@ -331,8 +343,13 @@ void SshService::Session::run() {
     start.detail = {{"client_version", client_version_}};
     publish(std::move(start));
 
-    if (authenticate() && open_channel()) {
-        interactive();
+    if (authenticate()) {
+        // Past the login the reaper has nothing to say, and the interactive
+        // loop keeps its own deadlines.
+        service_.untrack_pre_auth(ssh_get_fd(session_));
+        if (open_channel()) {
+            interactive();
+        }
     }
 
     emit_session_end();
@@ -714,6 +731,7 @@ void SshService::start() {
     bind_ = bind;
     running_ = true;
     acceptor_ = std::thread([this] { accept_loop(); });
+    reaper_ = std::thread([this] { reap_pre_auth(); });
 
     core::log().info("SSH honeypot listening on port {}", bound_port_.load());
 }
@@ -734,6 +752,9 @@ void SshService::stop() {
 
     if (acceptor_.joinable()) {
         acceptor_.join();
+    }
+    if (reaper_.joinable()) {
+        reaper_.join();
     }
 
     if (bind_ != nullptr) {
@@ -778,6 +799,45 @@ std::size_t SshService::active_sessions() const {
     return active_;
 }
 
+void SshService::track_pre_auth(int descriptor) {
+    if (descriptor < 0) {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(pre_auth_mutex_);
+    pre_auth_[descriptor] = std::chrono::steady_clock::now();
+}
+
+void SshService::untrack_pre_auth(int descriptor) {
+    if (descriptor < 0) {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(pre_auth_mutex_);
+    pre_auth_.erase(descriptor);
+}
+
+void SshService::reap_pre_auth() {
+    while (running_) {
+        {
+            // Shutdown, not close: it makes the blocked read return end of
+            // file, and leaves the descriptor owned by its session. Done under
+            // the same lock that untrack takes, so a session that has already
+            // been freed is never shut down.
+            const std::lock_guard<std::mutex> lock(pre_auth_mutex_);
+            const auto now = std::chrono::steady_clock::now();
+            for (auto it = pre_auth_.begin(); it != pre_auth_.end();) {
+                if (now - it->second >= kPreAuthTimeout) {
+                    core::log().debug("closing a connection that never logged in");
+                    ::shutdown(it->first, SHUT_RDWR);
+                    it = pre_auth_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{250});
+    }
+}
+
 void SshService::accept_loop() {
     auto* bind = static_cast<ssh_bind>(bind_);
 
@@ -795,16 +855,24 @@ void SshService::accept_loop() {
             continue;
         }
 
-        std::thread([this, session] {
-            try {
-                Session runner(*this, session);
-                runner.run();
-            } catch (const std::exception& error) {
-                core::log().warn("session ended with an exception: {}", error.what());
-            } catch (...) {
-                core::log().warn("session ended with an unknown exception");
-            }
-        }).detach();
+        // A thread that cannot start must not take the daemon down with it.
+        // Nothing was admitted yet, so the only resource to give back is the
+        // connection itself.
+        try {
+            std::thread([this, session] {
+                try {
+                    Session runner(*this, session);
+                    runner.run();
+                } catch (const std::exception& error) {
+                    core::log().warn("session ended with an exception: {}", error.what());
+                } catch (...) {
+                    core::log().warn("session ended with an unknown exception");
+                }
+            }).detach();
+        } catch (const std::system_error& error) {
+            core::log().warn("could not start a session thread: {}", error.what());
+            ssh_free(session);
+        }
     }
 }
 

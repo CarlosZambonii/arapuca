@@ -157,7 +157,10 @@ def _results_for_build():
         "totals": [{"events": 1380, "attackers": 15, "sessions": 334}],
         "captures": [{"samples": 0}],
         "countries": [{"facet": ["FR", "France"], "attacks": 718, "attackers": 1}],
-        "passwords": [{"facet": "123456", "tries": 40}],
+        "passwords": [
+            {"facet": "123456", "tries": 40, "sources": 9},
+            {"facet": "hunter2", "tries": 3, "sources": 1},
+        ],
         "usernames": [{"facet": "root", "tries": 30}],
         "commands": [
             {"facet": ["uname -a", "T1082", "System Information Discovery"], "seen": 4},
@@ -200,7 +203,7 @@ def _results_for_build():
 
 
 def test_build_shapes_the_payload():
-    payload = live_export.build(_results_for_build(), "sensor.example", None)
+    payload = live_export.build(_results_for_build(), None)
     assert payload["totals"]["events"] == 1380
     assert payload["totals"]["countries"] == 1
     assert payload["countries"][0]["iso2"] == "FR"
@@ -214,7 +217,7 @@ def test_build_shapes_the_payload():
 def test_build_keeps_an_hourly_series_beside_the_daily_one():
     # A sensor two days old has twenty eight empty columns in a thirty day
     # chart, so the page needs something denser to draw while it is young.
-    payload = live_export.build(_results_for_build(), "t", None)
+    payload = live_export.build(_results_for_build(), None)
     assert [row["count"] for row in payload["hourly"]] == [2, 3]
     assert payload["hourly"][0]["at"] == "2023-11-14T22:13:20Z"
 
@@ -222,7 +225,7 @@ def test_build_keeps_an_hourly_series_beside_the_daily_one():
 def test_build_carries_the_technique_the_sensor_mapped_each_command_to():
     # The grouping on the page is the sensor's own classification, not a
     # second set of rules in the browser.
-    commands = live_export.build(_results_for_build(), "t", None)["commands"]
+    commands = live_export.build(_results_for_build(), None)["commands"]
     assert commands[0]["label"] == "uname -a"
     assert commands[0]["technique_id"] == "T1082"
     assert commands[0]["technique"] == "System Information Discovery"
@@ -231,13 +234,41 @@ def test_build_carries_the_technique_the_sensor_mapped_each_command_to():
 
 
 def test_build_pairs_a_username_with_the_password_sent_beside_it():
-    pairs = live_export.build(_results_for_build(), "t", None)["pairs"]
+    pairs = live_export.build(_results_for_build(), None)["pairs"]
     assert pairs[0] == {"username": "root", "password": "123456", "tries": 31}
     # An empty password comes back as the facet "None" and is not a password.
     assert pairs[1] == {"username": "admin", "password": "", "tries": 4}
 
 
+def test_build_shows_a_password_only_once_enough_sources_sent_it():
+    payload = live_export.build(_results_for_build(), None)
+    labels = {row["label"]: row["value"] for row in payload["passwords"]}
+    assert labels["123456"] == 40  # nine addresses sent it: shown
+    assert "hunter2" not in labels  # one address sent it: withheld
+    assert labels["(withheld)"] == 3
+
+
+def test_build_withholds_a_single_visitors_password_everywhere():
+    results = _results_for_build()
+    results["pairs"].append({"facet": ["admin", "hunter2"], "tries": 3})
+    results["recent"][0]["password"] = "hunter2"
+    payload = live_export.build(results, None)
+    assert all(pair["password"] != "hunter2" for pair in payload["pairs"])
+    # The username of that pair stays: it is the attempt, not the secret.
+    assert {"username": "admin", "password": "", "tries": 3} in payload["pairs"]
+    assert payload["recent"][0]["password"] == ""
+
+
+def test_build_withholds_every_password_when_the_source_count_is_missing():
+    results = _results_for_build()
+    for row in results["passwords"]:
+        row.pop("sources")
+    payload = live_export.build(results, None)
+    assert all(row["label"] in ("(withheld)", "(empty)") for row in payload["passwords"])
+    assert payload["pairs"][0]["password"] == ""
+
+
 def test_build_masks_every_recent_address():
-    payload = live_export.build(_results_for_build(), "t", None)
+    payload = live_export.build(_results_for_build(), None)
     for event in payload["recent"]:
         assert event["ip"].endswith(".x") or ":...." in event["ip"] or event["ip"] == "unknown"

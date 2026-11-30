@@ -131,23 +131,6 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
-      - name: Write the software bill of materials
-        if: matrix.platform == 'linux/amd64'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: arapuca:ci
-          format: cyclonedx
-          output: arapuca-sbom.cdx.json
-          scanners: license
-
-      - name: Upload the bill of materials
-        if: matrix.platform == 'linux/amd64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sbom
-          path: arapuca-sbom.cdx.json
-          retention-days: 90
-
   publish:
     name: Publish multi-arch image
     needs: build
@@ -223,3 +206,31 @@ jobs:
           DIGEST: ${{ steps.push.outputs.digest }}
           IMAGE: ghcr.io/${{ steps.image.outputs.name }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      # The bill of materials is written for the image that was pushed and
+      # signed, not for the CI test image built earlier, which differs from it
+      # by the publish-time steps. It is then attested with the same keyless
+      # identity, so a consumer can check that this workflow vouches for the
+      # inventory, not only for the image.
+      - name: Write the bill of materials for the published image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
+          format: cyclonedx
+          output: arapuca-sbom.cdx.json
+          scanners: license
+
+      - name: Attest the bill of materials
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE: ghcr.io/${{ steps.image.outputs.name }}
+        run: |
+          cosign attest --yes --type cyclonedx \
+            --predicate arapuca-sbom.cdx.json "${IMAGE}@${DIGEST}"
+
+      - name: Upload the bill of materials
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: arapuca-sbom.cdx.json
+          retention-days: 90

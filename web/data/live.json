@@ -1,11 +1,11 @@
 {
   "generated_at": "2026-11-29T17:43:19.335414Z",
   "window": "30 days",
-  "target": "137.131.150.77",
+  "target": "",
   "sensor_location": {
     "lat": -23.5558,
     "lon": -46.6396,
-    "city": "S\u00e3o Paulo",
+    "city": "São Paulo",
     "country": "Brazil"
   },
   "totals": {
@@ -930,7 +930,7 @@
       "attackers": 2
     },
     {
-      "city": "V\u00e9lizy-Villacoublay",
+      "city": "Vélizy-Villacoublay",
       "iso2": "FR",
       "country": "France",
       "lat": 48.7837,
@@ -939,7 +939,7 @@
       "attackers": 5
     },
     {
-      "city": "Esl\u0101m\u0101b\u0101d",
+      "city": "Eslāmābād",
       "iso2": "IR",
       "country": "Iran",
       "lat": 35.6641,
@@ -1002,7 +1002,7 @@
       "attackers": 3
     },
     {
-      "city": "S\u00e3o Paulo",
+      "city": "São Paulo",
       "iso2": "BR",
       "country": "Brazil",
       "lat": -23.5558,
@@ -1011,7 +1011,7 @@
       "attackers": 53
     },
     {
-      "city": "Berngau (R\u00f6ckersb\u00fchl)",
+      "city": "Berngau (Röckersbühl)",
       "iso2": "DE",
       "country": "Germany",
       "lat": 49.2378,
@@ -1056,7 +1056,7 @@
       "attackers": 1
     },
     {
-      "city": "Ribeir\u00e3o Preto",
+      "city": "Ribeirão Preto",
       "iso2": "BR",
       "country": "Brazil",
       "lat": -21.1775,
@@ -1110,7 +1110,7 @@
       "attackers": 20
     },
     {
-      "city": "Jaboat\u00e3o dos Guararapes",
+      "city": "Jaboatão dos Guararapes",
       "iso2": "BR",
       "country": "Brazil",
       "lat": -8.11278,
@@ -1146,7 +1146,7 @@
       "attackers": 6
     },
     {
-      "city": "Concei\u00e7\u00e3o do Araguaia",
+      "city": "Conceição do Araguaia",
       "iso2": "BR",
       "country": "Brazil",
       "lat": -8.26441,
@@ -1155,7 +1155,7 @@
       "attackers": 1
     },
     {
-      "city": "Qu\u1eadn B\u1ed1n",
+      "city": "Quận Bốn",
       "iso2": "VN",
       "country": "Vietnam",
       "lat": 10.7644,
@@ -1272,7 +1272,7 @@
       "attackers": 33
     },
     {
-      "city": "Tehr\u0101n",
+      "city": "Tehrān",
       "iso2": "IR",
       "country": "Iran",
       "lat": 35.7219,
@@ -1407,7 +1407,7 @@
       "attackers": 1
     },
     {
-      "city": "An H\u1ea3i",
+      "city": "An Hải",
       "iso2": "VN",
       "country": "Vietnam",
       "lat": 16.0667,
@@ -1425,7 +1425,7 @@
       "attackers": 27
     },
     {
-      "city": "C\u1ea9m L\u1ec7",
+      "city": "Cẩm Lệ",
       "iso2": "VN",
       "country": "Vietnam",
       "lat": 16.0177,
@@ -1436,56 +1436,7 @@
   ],
   "located_events": 641057,
   "collecting_since": "2026-11-03T01:41:35.403000Z",
-  "passwords": [
-    {
-      "label": "(empty)",
-      "value": 125715
-    },
-    {
-      "label": "123456",
-      "value": 6479
-    },
-    {
-      "label": "123",
-      "value": 3050
-    },
-    {
-      "label": "1234",
-      "value": 2621
-    },
-    {
-      "label": "root",
-      "value": 1989
-    },
-    {
-      "label": "12345678",
-      "value": 1648
-    },
-    {
-      "label": "password",
-      "value": 1579
-    },
-    {
-      "label": "1",
-      "value": 1384
-    },
-    {
-      "label": "12345",
-      "value": 1304
-    },
-    {
-      "label": "admin",
-      "value": 1129
-    },
-    {
-      "label": "123456789",
-      "value": 1013
-    },
-    {
-      "label": "P@ssw0rd",
-      "value": 654
-    }
-  ],
+  "passwords": [],
   "usernames": [
     {
       "label": "root",
@@ -1602,78 +1553,7 @@
       "value": 56
     }
   ],
-  "pairs": [
-    {
-      "username": "root",
-      "password": "",
-      "tries": 51234
-    },
-    {
-      "username": "ubuntu",
-      "password": "",
-      "tries": 7761
-    },
-    {
-      "username": "admin",
-      "password": "",
-      "tries": 4344
-    },
-    {
-      "username": "user",
-      "password": "",
-      "tries": 2132
-    },
-    {
-      "username": "deploy",
-      "password": "",
-      "tries": 1667
-    },
-    {
-      "username": "test",
-      "password": "",
-      "tries": 1421
-    },
-    {
-      "username": "",
-      "password": "",
-      "tries": 833
-    },
-    {
-      "username": "user1",
-      "password": "",
-      "tries": 804
-    },
-    {
-      "username": "root",
-      "password": "root",
-      "tries": 767
-    },
-    {
-      "username": "support",
-      "password": "",
-      "tries": 743
-    },
-    {
-      "username": "Tronlong",
-      "password": "",
-      "tries": 712
-    },
-    {
-      "username": "claude",
-      "password": "",
-      "tries": 671
-    },
-    {
-      "username": "debian",
-      "password": "",
-      "tries": 669
-    },
-    {
-      "username": "postgres",
-      "password": "",
-      "tries": 627
-    }
-  ],
+  "pairs": [],
   "techniques": [
     {
       "id": "T1110",

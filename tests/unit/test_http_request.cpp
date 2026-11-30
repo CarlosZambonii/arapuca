@@ -3,7 +3,11 @@
 #include <arapuca/http/request_record.hpp>
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -167,6 +171,24 @@ TEST(Decoys, MissingDirectoryFallsBackToTheBuiltInSet) {
     const auto store = DecoyStore::from_directory("/nonexistent/decoys");
     EXPECT_GT(store.size(), 5U);
     EXPECT_NE(nullptr, store.find("/.env"));
+}
+
+// The decoy directory is operator material. Its README describes the server,
+// so it must never be served as a page.
+TEST(Decoys, ReadmeInTheDecoyDirectoryIsNotServed) {
+    const auto directory =
+        std::filesystem::temp_directory_path() / ("arapuca-decoy-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(directory);
+    {
+        std::ofstream(directory / "README.md") << "This is a honeypot.\n";
+        std::ofstream(directory / "env.txt") << "DB_PASSWORD=hunter2\n";
+    }
+
+    const auto store = DecoyStore::from_directory(directory);
+    std::filesystem::remove_all(directory);
+
+    EXPECT_EQ(nullptr, store.find("/README.md"));
+    EXPECT_NE(nullptr, store.find("/env.txt"));
 }
 
 }  // namespace

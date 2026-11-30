@@ -97,15 +97,20 @@ variable "operator_ssh_port" {
 
 variable "operator_cidr" {
   description = <<-EOT
-    Addresses allowed to reach the operator SSH port.
+    Addresses allowed to reach the operator SSH port. Required, with no default.
 
-    0.0.0.0/0 is accepted because residential addresses change and locking
-    yourself out of the only management path is worse than the exposure: the
-    port is non standard, password authentication is off, and only a key gets
-    in. Narrow it when you have a fixed address.
+    Set this to your own address, as a /32 (or the smallest range that covers
+    it). Never 0.0.0.0/0: the port is reachable from the whole internet, and
+    the only thing between it and a scanner is the key. If your address
+    changes, update this value and apply again; that is the price of not
+    leaving the management port open.
   EOT
   type        = string
-  default     = "0.0.0.0/0"
+
+  validation {
+    condition     = var.operator_cidr != "0.0.0.0/0" && var.operator_cidr != "::/0"
+    error_message = "operator_cidr must be your own address, not the whole internet."
+  }
 }
 
 variable "expose_honeypot_ports" {

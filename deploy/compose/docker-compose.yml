@@ -38,11 +38,13 @@ services:
       # Captured samples. noexec is the belt to the braces of writing every
       # sample mode 0400: even if a file were made executable, this mount
       # would refuse to run it.
-      - type: volume
-        source: arapuca-quarantine
-        target: /var/lib/arapuca/quarantine
-        volume:
-          nocopy: true
+      # A host directory, not a named volume. The noexec guarantee has to be set
+      # on the mount itself, and Docker's local volume driver does not apply
+      # noexec to the bind it makes: a probe on this exact setup ran a copied
+      # binary from the volume without complaint. The host mount is made noexec
+      # by arapuca-quarantine-mount.service, and the playbook refuses to deploy
+      # unless it is.
+      - /var/lib/arapuca/quarantine:/var/lib/arapuca/quarantine
       - arapuca-state:/var/lib/arapuca/state
       # GeoIP databases, installed on the host by Ansible and read only here.
       # They are refreshed monthly from outside the container, which is why
@@ -73,7 +75,10 @@ services:
     mem_limit: 400m
     memswap_limit: 600m
     cpus: 0.8
-    pids_limit: 256
+    # One thread per session, and the configured limits allow 256 SSH plus 256
+    # Telnet at once, plus the acceptors and the capture worker. The old 256
+    # was below that sum, so a full house of sessions failed to start threads.
+    pids_limit: 1024
 
     # Writing to the event log is the honeypot's whole purpose, so a process
     # that cannot write is a dead process even if it still answers.
@@ -91,6 +96,5 @@ services:
         max-file: "3"
 
 volumes:
-  arapuca-quarantine:
   arapuca-state:
   arapuca-logs:

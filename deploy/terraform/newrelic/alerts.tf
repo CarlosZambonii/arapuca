@@ -107,7 +107,7 @@ resource "newrelic_nrql_alert_condition" "malware_captured" {
   description = <<-EOT
     A sample was downloaded and quarantined.
 
-    The file is at /var/lib/docker/volumes/arapuca_arapuca-quarantine/_data/
+    The file is at /var/lib/arapuca/quarantine/
     named <sha256>.zip, encrypted with the password "infected". It is stored
     read only and was never executed.
 

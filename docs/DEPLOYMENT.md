@@ -119,3 +119,65 @@ isolates the layer immediately.
 * fail2ban on the operator SSH port.
 * Unattended upgrades, already enabled by cloud-init.
 * Docker, the New Relic Infrastructure Agent, and the compose stack.
+
+## Moving the quarantine to the host mount
+
+The quarantine used to be a named Docker volume, `arapuca_arapuca-quarantine`.
+It is now the host directory `/var/lib/arapuca/quarantine`, mounted `noexec` by
+`arapuca-quarantine-mount.service`, because Docker's volume driver does not
+apply `noexec`. The playbook refuses to start the honeypot unless the host and
+the container both see the mount as `noexec`.
+
+On an instance that already has samples in the old volume, copy them before
+running the playbook. Stop the honeypot first so nothing is written during the
+copy:
+
+```bash
+docker compose -f /opt/arapuca/docker-compose.yml stop
+docker run --rm \
+  -v arapuca_arapuca-quarantine:/from:ro \
+  -v /var/lib/arapuca/quarantine:/to \
+  ubuntu:24.04 sh -c 'cp -a /from/. /to/ && chown -R 10001:10001 /to'
+```
+
+Then run the playbook. Check the copy first: `ls /var/lib/arapuca/quarantine`
+should list the same `.zip` files as the old volume, and
+`docker run --rm -v arapuca_arapuca-quarantine:/from:ro ubuntu:24.04 ls /from`
+should match. Only then remove the old volume with
+`docker volume rm arapuca_arapuca-quarantine`. A fresh instance has no old
+volume and needs none of this.
+
+To confirm the mount on the host:
+
+```bash
+findmnt -no OPTIONS --target /var/lib/arapuca/quarantine   # must contain noexec
+```
+
+### Diagnosing missing samples
+
+On the sensor, summarize the current capture log without printing source
+addresses or requested URLs:
+
+```bash
+docker exec arapuca tail -n 10000 /var/log/arapuca/events.jsonl |
+  jq -r 'select(.event_type == "capture.download") |
+    [.outcome, (.quarantined | tostring), ((.error // "") != "" | tostring)] |
+    @tsv' | sort | uniq -c
+```
+
+The columns after the count are download outcome, quarantine result and
+whether an error was recorded. A quarantine result of `null` means the event
+has no such field.
+
+- `bad_scheme` means the downloader refused the protocol. Telnet can record
+  FTP and TFTP requests, but the downloader accepts HTTP and HTTPS only.
+- `timeout`, `connect_failed` and `http_error` indicate download failures.
+- `ok` with `quarantined=false` and an error calls for checking the stored
+  error locally, along with the quarantine mount and write access for UID
+  10001. Run `docker exec --user 10001:10001 arapuca test -w /var/lib/arapuca/quarantine`
+  to check access as the daemon user. If there is no error, check the running
+  capture configuration.
+- An empty summary only covers the selected log window. Check rotated logs
+  or New Relic before drawing conclusions about earlier activity. If the
+  window includes commands requesting downloads but no capture events, check
+  whether capture is enabled and whether requests were refused before queuing.

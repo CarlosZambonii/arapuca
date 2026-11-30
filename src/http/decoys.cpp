@@ -92,6 +92,11 @@ DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory) {
             continue;
         }
         const std::string filename = entry.path().filename().string();
+        // Documentation for whoever maintains the directory, not a page. It is
+        // served as /README.md otherwise, and it says what the server is.
+        if (filename.starts_with("README")) {
+            continue;
+        }
         const std::string body = read_file(entry.path());
         if (body.empty()) {
             continue;

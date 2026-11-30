@@ -34,12 +34,8 @@ jobs:
           NEW_RELIC_ACCOUNT_ID: ${{ secrets.NEW_RELIC_ACCOUNT_ID }}
           NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
           NEW_RELIC_REGION: ${{ vars.NEW_RELIC_REGION || 'US' }}
-        # The public address of the sensor is a repository variable rather than
-        # a committed value. Publishing it is a deliberate act, and the CI
-        # check that forbids a public address in the sources stays in force.
         run: |
           python tools/live_export.py \
-            --target "${{ vars.ARAPUCA_PUBLIC_HOST }}" \
             --sensor-location "${{ vars.ARAPUCA_SENSOR_LOCATION }}" \
             --output web/data/live.json
 

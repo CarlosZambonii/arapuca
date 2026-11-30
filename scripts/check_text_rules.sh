@@ -2,7 +2,8 @@
 # Project text conventions:
 #   1. No em dash anywhere. Commas, colons and parentheses instead.
 #   2. No real VPS address committed. A public IPv4 literal in the deployment
-#      or configuration directories is almost always an accident.
+#      or configuration directories is almost always an accident, and the
+#      public host must never appear in the published data either.
 #
 # Only files tracked by git are checked, so build output and fetched third party
 # sources are out of scope. The em dash is written as an escape below so this
@@ -46,7 +47,8 @@ fi
 
 echo "== hardcoded public address check =="
 # Private, loopback, link local, documentation and example ranges are fine.
-ALLOWED='^(0\.|10\.|127\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|224\.|240\.|255\.)'
+# 100.64/10 is shared carrier space (RFC 6598), not routable on the internet.
+ALLOWED='^(0\.|10\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|127\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|224\.|240\.|255\.)'
 scoped=()
 for file in "${tracked[@]}"; do
     case "$file" in
@@ -66,6 +68,27 @@ if [ ${#scoped[@]} -gt 0 ]; then
     fi
 else
     echo "OK: no deploy/ or config/ files tracked yet"
+fi
+
+echo "== sensor address check =="
+# The public host is written beside the page at deploy time. Committed data
+# must not carry it, in any form, because the repository is public and the
+# sensor's address is not.
+sensor_failed=0
+for file in "${tracked[@]}"; do
+    if [ "$file" = "web/data/host.json" ]; then
+        echo "FAIL: web/data/host.json is written at deploy and must not be committed"
+        sensor_failed=1
+    fi
+done
+if [ -f web/data/live.json ] && grep -qE '"target": *"[^"]+"' web/data/live.json; then
+    echo "FAIL: web/data/live.json carries a host; the exporter must leave it empty"
+    sensor_failed=1
+fi
+if [ "$sensor_failed" -eq 0 ]; then
+    echo "OK: no sensor address in committed data"
+else
+    status=1
 fi
 
 exit "$status"

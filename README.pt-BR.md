@@ -138,7 +138,7 @@ justamente que ela fica onde atacantes alcançam:
 
 ```bash
 cosign verify ghcr.io/carloszambonii/arapuca:latest \
-  --certificate-identity-regexp '^https://github.com/CarlosZambonii/arapuca/' \
+  --certificate-identity-regexp '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -289,7 +289,7 @@ CI uma vez porque o portão local só construía o preset de debug.
 Toda mudança passa por: GCC e Clang em x86_64 e arm64, AddressSanitizer e
 UndefinedBehaviorSanitizer com detecção de vazamento, ThreadSanitizer,
 clang-tidy com zero achados e perfil voltado a segurança, clang-format,
-CodeQL com as consultas de segurança estendidas, oito alvos libFuzzer por
+CodeQL com as consultas de segurança estendidas, nove alvos libFuzzer por
 sessenta segundos cada, cobertura contra um piso, `ruff` e `mypy --strict`
 no Python de `tools/`, um scan Trivy na imagem do contêiner, uma checagem de
 que nenhuma primitiva de criação de processo existe, e uma checagem de que

@@ -1,5 +1,6 @@
 #include <arapuca/core/clock.hpp>
 #include <arapuca/core/event.hpp>
+#include <arapuca/core/ids.hpp>
 #include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
 #include <arapuca/enrich/session_classifier.hpp>
@@ -19,6 +20,8 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <system_error>
+#include <thread>
 #include <utility>
 
 namespace arapuca::telnet {
@@ -357,7 +360,9 @@ void TelnetService::Session::run() {
     timeout.tv_sec = 2;
     (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-    id_ = Event::make(EventType::TelnetSessionStart, std::string(sensor())).session_id;
+    // Its own id, as the SSH side has. Event::make leaves session_id empty, so
+    // every Telnet event would otherwise share a blank session.
+    id_ = core::new_id();
     started_ = core::Clock::now();
     last_command_ = started_;
     const auto deadline = started_ + service_.deps_.config->telnet.session_timeout;
@@ -503,16 +508,22 @@ void TelnetService::accept_loop() {
             continue;
         }
 
-        std::thread([this, fd] {
-            try {
-                Session runner(*this, fd);
-                runner.run();
-            } catch (const std::exception& error) {
-                core::log().warn("Telnet session ended with an exception: {}", error.what());
-            } catch (...) {
-                core::log().warn("Telnet session ended with an unknown exception");
-            }
-        }).detach();
+        // A thread that cannot start must not take the daemon down with it.
+        try {
+            std::thread([this, fd] {
+                try {
+                    Session runner(*this, fd);
+                    runner.run();
+                } catch (const std::exception& error) {
+                    core::log().warn("Telnet session ended with an exception: {}", error.what());
+                } catch (...) {
+                    core::log().warn("Telnet session ended with an unknown exception");
+                }
+            }).detach();
+        } catch (const std::system_error& error) {
+            core::log().warn("could not start a Telnet session thread: {}", error.what());
+            ::close(fd);
+        }
     }
 }
 

@@ -4,6 +4,7 @@
 # ---------------------------------------------------------------------------
 add_library(arapuca_core
     capture/address_policy.cpp
+    capture/capture_budget.cpp
     capture/capture_engine.cpp
     capture/downloader.cpp
     capture/hashing.cpp

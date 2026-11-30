@@ -7,10 +7,12 @@
 // This file is the wiring. Everything it does is create collaborators, hand
 // them to each other, and wait for a signal.
 
+#include <arapuca/capture/capture_budget.hpp>
 #include <arapuca/capture/capture_engine.hpp>
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
 #include <arapuca/core/event_sink.hpp>
+#include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
@@ -166,6 +168,24 @@ int main(int argc, char** argv) {
 
         // --- capture ------------------------------------------------------
         arapuca::capture::CaptureEngine capture(config, bus, mitre);
+        // Shared by SSH and Telnet, so one address cannot get a fresh budget by
+        // switching protocol. A URL refused here is still in the transcript.
+        arapuca::capture::CaptureBudget capture_budget({
+            arapuca::limits::kMaxCapturesPerSession,
+            arapuca::limits::kMaxCapturesPerSourcePerHour,
+            arapuca::limits::kMaxCaptureBudgetEntries,
+        });
+        const auto admit_capture = [&capture,
+                                    &capture_budget](arapuca::ssh::CaptureRequest request) {
+            if (!capture_budget.admit(request.session_id, request.source_ip)) {
+                arapuca::core::log().info("capture refused for {}: budget spent",
+                                          request.source_ip);
+                return;
+            }
+            (void)capture.submit({std::move(request.url),
+                                  std::move(request.session_id),
+                                  std::move(request.source_ip)});
+        };
         if (config.capture.enabled) {
             capture.start();
             arapuca::core::log().info("capture engine started, quarantine at {}",
@@ -188,13 +208,9 @@ int main(int argc, char** argv) {
         ssh_deps.filesystem = &filesystem;
         ssh_deps.mitre = &mitre;
         ssh_deps.geo = &geo;
-        ssh_deps.on_capture = [&capture](arapuca::ssh::CaptureRequest request) {
-            // Queued, never fetched here. A download that hangs must not hold
-            // a session thread, because an attacker can measure that.
-            (void)capture.submit({std::move(request.url),
-                                  std::move(request.session_id),
-                                  std::move(request.source_ip)});
-        };
+        // Queued, never fetched here. A download that hangs must not hold a
+        // session thread, because an attacker can measure that.
+        ssh_deps.on_capture = admit_capture;
 
         arapuca::ssh::SshService ssh(std::move(ssh_deps));
         if (config.ssh.enabled) {
@@ -222,11 +238,7 @@ int main(int argc, char** argv) {
         telnet_deps.filesystem = &telnet_filesystem;
         telnet_deps.mitre = &mitre;
         telnet_deps.geo = &geo;
-        telnet_deps.on_capture = [&capture](arapuca::ssh::CaptureRequest request) {
-            (void)capture.submit({std::move(request.url),
-                                  std::move(request.session_id),
-                                  std::move(request.source_ip)});
-        };
+        telnet_deps.on_capture = admit_capture;
 
         arapuca::telnet::TelnetService telnet(std::move(telnet_deps));
         if (config.telnet.enabled) {

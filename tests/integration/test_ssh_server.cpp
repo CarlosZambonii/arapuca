@@ -16,8 +16,14 @@
 
 #include <libssh/libssh.h>
 
+#include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -467,6 +473,41 @@ TEST(SshServer, SeveralSessionsAtOnce) {
         thread.join();
     }
     EXPECT_EQ(4, succeeded.load());
+}
+
+// A client that connects and says nothing must not hold a session slot for as
+// long as it likes. The server sends its banner, then waits for the client's
+// key exchange; with no bytes arriving, it has to hang up within the
+// pre-auth bound. Slow, so it runs with the rest of the integration suite.
+TEST(SshServer, SilentClientIsDisconnectedBeforeLogin) {
+    Honeypot pot;
+
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(fd, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(pot.port());
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(0, ::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+
+    // Longer than the server's bound, so a hang shows up as -1, not as EOF.
+    timeval receive_timeout{};
+    receive_timeout.tv_sec = 60;
+    ASSERT_EQ(0,
+              ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout)));
+
+    const auto start = std::chrono::steady_clock::now();
+    std::array<char, 512> buffer{};
+    ssize_t received = 0;
+    do {
+        received = ::recv(fd, buffer.data(), buffer.size(), 0);
+    } while (received > 0);
+    const auto waited = std::chrono::steady_clock::now() - start;
+    ::close(fd);
+
+    EXPECT_EQ(0, received) << "the server kept a silent client open";
+    EXPECT_GE(waited, 20s);
+    EXPECT_LT(waited, 50s);
 }
 
 }  // namespace

@@ -21,9 +21,11 @@
 #include <arapuca/ssh/vfs.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -99,9 +101,16 @@ private:
     bool admit(const std::string& source_ip);
     void release(const std::string& source_ip);
 
+    /// Sessions that have not logged in yet, by socket, with when they
+    /// connected. The reaper shuts down any that stay quiet past the bound.
+    void track_pre_auth(int descriptor);
+    void untrack_pre_auth(int descriptor);
+    void reap_pre_auth();
+
     SshDependencies deps_;
     void* bind_ = nullptr;  ///< ssh_bind, opaque so libssh stays out of this header
     std::thread acceptor_;
+    std::thread reaper_;
     std::atomic<bool> running_{false};
     std::atomic<std::uint16_t> bound_port_{0};
 
@@ -109,6 +118,9 @@ private:
     std::size_t active_ = 0;
     std::unordered_map<std::string, std::size_t> per_ip_;
     AttemptTracker tracker_;
+
+    std::mutex pre_auth_mutex_;
+    std::map<int, std::chrono::steady_clock::time_point> pre_auth_;
 };
 
 }  // namespace arapuca::ssh

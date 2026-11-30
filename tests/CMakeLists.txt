@@ -5,6 +5,7 @@ add_executable(arapuca_unit_tests
     unit/test_address_policy.cpp
     unit/test_auth_policy.cpp
     unit/test_capture.cpp
+    unit/test_capture_budget.cpp
     unit/test_clock.cpp
     unit/test_command_line.cpp
     unit/test_config.cpp

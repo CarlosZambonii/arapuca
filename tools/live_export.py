@@ -11,8 +11,9 @@ deliberately coarser than what the IoC feed publishes:
 
   * Source addresses are shown with the last octet masked. An attacker can
     still recognise their own attempt, and a bystander is not named.
-  * Passwords are shown because they are the product of the honeypot and are
-    not anybody's secret: they are what is being sprayed at the internet.
+  * A password is shown only once MIN_SOURCES_FOR_PASSWORD distinct addresses
+    have sent it. A password one visitor tried is that visitor's guess, and it
+    is not published as the sensor's finding until it is part of a spray.
   * Nothing identifies the operator's own access path.
 """
 
@@ -30,6 +31,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from nerdgraph import ApiSettings, run_nrql, settings_from_environment
 
 SCOPE = "logtype = 'arapuca'"
+
+# Distinct source addresses that must have tried a password before the page
+# shows it. One address is one visitor's guess; several is a spray.
+MIN_SOURCES_FOR_PASSWORD = 5
 
 # ISO 3166-1 alpha-2 to numeric, packed as fixed five character blocks.
 # The world map's geometry is keyed on the numeric code, and the honeypot
@@ -72,7 +77,8 @@ QUERIES = {
     "countries": f"SELECT count(*) AS attacks, uniqueCount(src_ip) AS attackers "
     f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL "
     f"FACET geo.country_iso, geo.country LIMIT MAX SINCE 30 days ago",
-    "passwords": f"SELECT count(*) AS tries FROM Log WHERE {SCOPE} AND event_type "
+    "passwords": f"SELECT count(*) AS tries, uniqueCount(src_ip) AS sources FROM Log "
+    f"WHERE {SCOPE} AND event_type "
     f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
     f"FACET password LIMIT 12 SINCE 30 days ago",
     "usernames": f"SELECT count(*) AS tries FROM Log WHERE {SCOPE} AND event_type "
@@ -248,7 +254,6 @@ def iso_timestamp(value: Any) -> str:
 
 def build(
     results: dict[str, list[dict[str, Any]]],
-    target: str,
     sensor: dict[str, Any] | None,
     sessions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -295,6 +300,29 @@ def build(
             }
         )
 
+    # Which passwords may be published: only those several addresses have sent.
+    # A password missing from the sources count is withheld, so an export that
+    # lost the count fails closed rather than open.
+    shown_passwords = {
+        facet(row)[0]
+        for row in results["passwords"]
+        if facet(row) and int(row.get("sources") or 0) >= MIN_SOURCES_FOR_PASSWORD
+    }
+
+    def password_or_blank(value: Any) -> str:
+        text = str(value) if value is not None else ""
+        return text if text in shown_passwords else ""
+
+    passwords: list[dict[str, Any]] = []
+    for row in results["passwords"]:
+        names = facet(row)
+        label = names[0] if names else ""
+        if label in ("", "None"):
+            label = "(empty)"
+        elif label not in shown_passwords:
+            label = "(withheld)"
+        passwords.append({"label": label, "value": int(row.get("tries") or 0)})
+
     recent = []
     for row in results["recent"]:
         address = str(row.get("src_ip") or "")
@@ -307,7 +335,7 @@ def build(
                 "country": row.get("geo.country_iso") or "",
                 "kind": row.get("event_type") or "",
                 "username": row.get("username") or "",
-                "password": row.get("password") or "",
+                "password": password_or_blank(row.get("password")),
                 "command": (row.get("command") or "")[:120],
             }
         )
@@ -362,7 +390,9 @@ def build(
         pairs.append(
             {
                 "username": names[0] if names[0] != "None" else "",
-                "password": (names[1] if len(names) > 1 and names[1] != "None" else ""),
+                "password": password_or_blank(
+                    names[1] if len(names) > 1 and names[1] != "None" else ""
+                ),
                 "tries": int(row.get("tries") or 0),
             }
         )
@@ -384,7 +414,9 @@ def build(
     return {
         "generated_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
         "window": "30 days",
-        "target": target,
+        # The public host is not in this file. Pages writes it beside the
+        # page at deploy time (web/data/host.json), so the repository never
+        # holds the sensor's address, as CONTRIBUTING requires.
         "sensor_location": sensor,
         "totals": {
             "events": int(totals.get("events") or 0),
@@ -397,7 +429,7 @@ def build(
         "origins": origins,
         "located_events": located,
         "collecting_since": collecting_since,
-        "passwords": simple("passwords", "tries"),
+        "passwords": passwords,
         "usernames": simple("usernames", "tries"),
         "commands": commands,
         "pairs": pairs,
@@ -439,12 +471,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default="web/data/live.json")
     parser.add_argument(
-        "--target",
-        default="",
-        help="Public host attackers should aim at. Comes from a repository variable, "
-        "never from a committed file.",
-    )
-    parser.add_argument(
         "--sensor-location",
         default="",
         help="Where the sensor itself sits, as 'lat,lon,city,country'. Drawn as the "
@@ -478,7 +504,7 @@ def main() -> int:
                 print("ignoring an unparseable sensor location", file=sys.stderr)
 
     sessions = collect_sessions(api, results)
-    payload = build(results, arguments.target, sensor, sessions)
+    payload = build(results, sensor, sessions)
 
     path = pathlib.Path(arguments.output)
     path.parent.mkdir(parents=True, exist_ok=True)

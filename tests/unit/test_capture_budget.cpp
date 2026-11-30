@@ -1,0 +1,90 @@
+#include <arapuca/capture/capture_budget.hpp>
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <string>
+
+namespace {
+
+using arapuca::capture::CaptureBudget;
+using Clock = CaptureBudget::Clock;
+
+CaptureBudget make(std::size_t per_session, std::size_t per_source, std::size_t entries = 64) {
+    return CaptureBudget(CaptureBudget::Limits{per_session, per_source, entries});
+}
+
+// The relay case: one session handing over a long list of URLs. Only the
+// first few reach the capture engine.
+TEST(CaptureBudget, ASessionStopsAtItsOwnLimit) {
+    auto budget = make(3, 100);
+    const auto now = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.7", now));
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.7", now));
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.7", now));
+    EXPECT_FALSE(budget.admit("s1", "198.51.100.7", now));
+}
+
+// A bot that reconnects gets a new session each time, so the source budget is
+// what stops it.
+TEST(CaptureBudget, AnAddressStopsAcrossSessions) {
+    auto budget = make(100, 4);
+    const auto now = Clock::now();
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_TRUE(budget.admit("session-" + std::to_string(i), "198.51.100.7", now));
+    }
+    EXPECT_FALSE(budget.admit("session-new", "198.51.100.7", now));
+    // Another address is untouched.
+    EXPECT_TRUE(budget.admit("session-other", "203.0.113.9", now));
+}
+
+TEST(CaptureBudget, TheSourceBudgetComesBackAnHourLater) {
+    auto budget = make(100, 2);
+    const auto start = Clock::now();
+    EXPECT_TRUE(budget.admit("a", "198.51.100.7", start));
+    EXPECT_TRUE(budget.admit("b", "198.51.100.7", start));
+    EXPECT_FALSE(budget.admit("c", "198.51.100.7", start + std::chrono::minutes(59)));
+    EXPECT_TRUE(budget.admit("c", "198.51.100.7", start + std::chrono::hours(1)));
+}
+
+// A refused URL must not be charged, or the session would spend its budget on
+// captures that never happened.
+TEST(CaptureBudget, ARefusalChargesNothing) {
+    auto budget = make(100, 1);
+    const auto now = Clock::now();
+    EXPECT_TRUE(budget.admit("a", "198.51.100.7", now));
+    EXPECT_FALSE(budget.admit("b", "198.51.100.7", now));
+    // The refused session still has its full budget once the address frees up.
+    EXPECT_TRUE(budget.admit("b", "198.51.100.8", now));
+    EXPECT_TRUE(budget.admit("c", "198.51.100.9", now));
+}
+
+// A flood of distinct addresses must not grow the table past its bound.
+// Entries that have not expired are not evicted, so a new key is refused.
+TEST(CaptureBudget, TheTableIsBounded) {
+    auto budget = make(100, 100, 3);
+    const auto now = Clock::now();
+    EXPECT_TRUE(budget.admit("s", "198.51.100.1", now));
+    EXPECT_TRUE(budget.admit("s", "198.51.100.2", now));
+    EXPECT_TRUE(budget.admit("s", "198.51.100.3", now));
+    EXPECT_FALSE(budget.admit("s", "198.51.100.4", now));
+}
+
+TEST(CaptureBudget, ExpiredEntriesMakeRoomInAFullTable) {
+    auto budget = make(100, 100, 2);
+    const auto start = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.1", start));
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.2", start));
+    EXPECT_TRUE(budget.admit("s3", "198.51.100.3", start + std::chrono::hours(2)));
+}
+
+TEST(CaptureBudget, FullSourceTableDoesNotInvalidateNewSession) {
+    auto budget = make(100, 100, 2);
+    const auto start = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.1", start));
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.2", start));
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.3", start + std::chrono::hours(2)));
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.3", start + std::chrono::hours(2)));
+}
+
+}  // namespace
