@@ -480,7 +480,7 @@ TEST(SshServer, SeveralSessionsAtOnce) {
 // key exchange; with no bytes arriving, it has to hang up within the
 // pre-auth bound. Slow, so it runs with the rest of the integration suite.
 TEST(SshServer, SilentClientIsDisconnectedBeforeLogin) {
-    Honeypot pot;
+    const Honeypot pot;
 
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     ASSERT_GE(fd, 0);
@@ -501,10 +501,10 @@ TEST(SshServer, SilentClientIsDisconnectedBeforeLogin) {
 
     const auto start = std::chrono::steady_clock::now();
     std::array<char, 512> buffer{};
-    ssize_t received = 0;
-    do {
+    ssize_t received = ::recv(fd, buffer.data(), buffer.size(), 0);
+    while (received > 0) {
         received = ::recv(fd, buffer.data(), buffer.size(), 0);
-    } while (received > 0);
+    }
     const auto waited = std::chrono::steady_clock::now() - start;
     ::close(fd);
 
