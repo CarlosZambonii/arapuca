@@ -44,17 +44,14 @@ jobs:
     # A workflow_run event fires on every conclusion, including a failed
     # export; only deploy when the live-map run actually succeeded. Push and
     # workflow_dispatch carry no workflow_run payload, so they pass through.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # workflow_run checks out the default branch by default, which can
-          # race ahead of the commit that finished; pin to the exact commit
-          # the triggering run acted on.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: refs/heads/main
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
