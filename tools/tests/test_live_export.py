@@ -74,6 +74,8 @@ def test_collect_session_returns_commands_in_order(monkeypatch):
     assert session["country"] == "FR"
     assert [c["seq"] for c in session["commands"]] == [1, 2, 3, 4]
     assert session["commands"][0]["command"] == "uname -a"
+    assert session["commands"][1]["command"] == "cd [arguments withheld]"
+    assert session["commands"][3]["command"] == "[command withheld]"
 
 
 def test_collect_session_labels_the_service_and_masks_the_address(monkeypatch):
@@ -272,3 +274,16 @@ def test_build_masks_every_recent_address():
     payload = live_export.build(_results_for_build(), None)
     for event in payload["recent"]:
         assert event["ip"].endswith(".x") or ":...." in event["ip"] or event["ip"] == "unknown"
+
+
+def test_build_withholds_private_values_even_if_repeated():
+    results = _results_for_build()
+    results["passwords"].append({"facet": "private-secret", "tries": 10, "sources": 8})
+    results["recent"][0].update(
+        username="private-user", password="private-secret", command="echo private-argument"
+    )
+    payload = live_export.build(results, None)
+    assert payload["recent"][0]["username"] == "[username withheld]"
+    assert payload["recent"][0]["password"] == ""
+    assert payload["recent"][0]["command"] == "echo [arguments withheld]"
+    assert all(row["label"] != "private-secret" for row in payload["passwords"])

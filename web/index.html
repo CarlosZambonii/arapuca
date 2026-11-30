@@ -1622,13 +1622,14 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       statAddresses: "endere\u00e7os \u00fanicos",
       statCountries: "pa\u00edses",
       statSamples: "amostras capturadas",
-      statusLive: "sensor ao vivo",
-      statusStale: "dados aguardando atualiza\u00e7\u00e3o",
+      statusLive: "dados recentes",
+      statusStale: "dados atrasados",
+      statusPending: "dados indisponíveis",
       collectingFor: "coletando h\u00e1 ",
       dayOne: "1 dia",
       dayMany: " dias",
       collectingToday: "coletando desde hoje",
-      statusCollecting: "sensor no ar, coletando",
+      statusCollecting: "sem eventos registrados",
       statusUnavailable: "dados indispon\u00edveis",
       windowPrefix: "\u00faltimos ",
       days30: "30 dias",
@@ -1760,13 +1761,14 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     statAddresses: "unique addresses",
     statCountries: "countries",
     statSamples: "samples captured",
-    statusLive: "live sensor",
-    statusStale: "data awaiting refresh",
+    statusLive: "recent data",
+    statusStale: "data delayed",
+    statusPending: "data unavailable",
     collectingFor: "collecting for ",
     dayOne: "1 day",
     dayMany: " days",
     collectingToday: "collecting since today",
-    statusCollecting: "sensor online, collecting",
+    statusCollecting: "no events recorded",
     statusUnavailable: "data unavailable",
     windowPrefix: "last ",
     days30: "30 days",
@@ -3554,21 +3556,21 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
 
   function startLive() {
     if (liveTimer) { return; }
-    var dot = document.querySelector(".pulse");
-    if (dot) { dot.classList.add("live"); }
     // Every 90 seconds, and only while the tab is visible: a backgrounded tab
     // refreshing is spent battery and spent requests for a page nobody is
     // looking at.
     liveTimer = setInterval(function () {
       if (document.hidden) { return; }
+      renderFreshness(state.data);
       fetch("data/live.json", { cache: "no-store" })
         .then(function (response) { return response.ok ? response.json() : null; })
         .then(function (fresh) {
-          if (fresh && !sameData(fresh, state.data)) { applyRefresh(fresh); }
-          else if (fresh && state.data) { state.data.generated_at = fresh.generated_at; }
-          renderExportStatus(state.data);
+          if (!fresh) { return; }
+          if (!sameData(fresh, state.data)) { applyRefresh(fresh); }
+          else { state.data.generated_at = fresh.generated_at; }
+          renderFreshness(state.data);
         })
-        .catch(function () { renderExportStatus(state.data); });
+        .catch(function () { /* a failed poll is not worth surfacing */ });
     }, 90000);
   }
 
@@ -3611,15 +3613,18 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     renderCaveat();
   }
 
-  function renderExportStatus(data) {
-    if (!data || !data.totals) { return; }
-    if (data.generated_at) {
-      el("generated").textContent = t("updated") + data.generated_at.replace("T", " ").replace("Z", " UTC");
-    }
-    var exportTime = Date.parse(data.generated_at);
-    var stale = !Number.isFinite(exportTime) || Date.now() - exportTime > 2 * 60 * 60 * 1000;
-    el("status").textContent = stale ? t("statusStale") :
-      (data.totals.events > 0 ? t("statusLive") : t("statusCollecting"));
+  function renderFreshness(data) {
+    var stamp = Date.parse(data.generated_at || "");
+    var valid = Number.isFinite(stamp);
+    var delay = Date.now() - stamp;
+    var status = !valid ? "statusPending" : delay > 3 * 60 * 60 * 1000
+      ? "statusStale" : data.totals.events > 0 ? "statusLive" : "statusCollecting";
+    el("status").textContent = t(status);
+    var dot = document.querySelector(".pulse");
+    if (dot) { dot.classList.toggle("live", status === "statusLive"); }
+    el("generated").textContent = valid
+      ? t("updated") + data.generated_at.replace("T", " ").replace("Z", " UTC")
+      : t("statusPending");
   }
 
   function render() {
@@ -3628,7 +3633,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     renderStats(data.totals);
     el("window-note").textContent = t("windowPrefix") + (data.window === "30 days" || !data.window ? t("days30") : data.window);
 
-    renderExportStatus(data);
+    renderFreshness(data);
     renderUptime(data.collecting_since);
 
     if (!data.totals.events) {

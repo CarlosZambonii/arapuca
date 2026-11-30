@@ -181,3 +181,11 @@ has no such field.
   or New Relic before drawing conclusions about earlier activity. If the
   window includes commands requesting downloads but no capture events, check
   whether capture is enabled and whether requests were refused before queuing.
+
+### Health check
+
+The daemon writes a lifecycle heartbeat every 30 seconds. Compose checks
+that the event log was updated within the last two minutes. Deploy the Compose
+file with a signed image that includes the heartbeat. Update the pinned digest
+after the image publishing workflow succeeds. The check covers local event
+writes. Check New Relic separately for ingestion.

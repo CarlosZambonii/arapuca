@@ -7,13 +7,14 @@ stays here, in CI, and never reaches a browser: a page that queried the API
 directly would hand every visitor read access to the whole account.
 
 The page is a public invitation to attack the sensor, so what it publishes is
-deliberately coarser than what the IoC feed publishes:
+aggregated and filtered:
 
   * Source addresses are shown with the last octet masked. An attacker can
     still recognise their own attempt, and a bystander is not named.
-  * A password is shown only once MIN_SOURCES_FOR_PASSWORD distinct addresses
-    have sent it. A password one visitor tried is that visitor's guess, and it
+  * A common password is shown only once MIN_SOURCES_FOR_PASSWORD distinct
+    addresses have sent it. A password one visitor tried is that visitor's guess, and it
     is not published as the sensor's finding until it is part of a spray.
+  * Command arguments and uncommon usernames are withheld.
   * Nothing identifies the operator's own access path.
 """
 
@@ -30,11 +31,77 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from nerdgraph import ApiSettings, run_nrql, settings_from_environment
 
-SCOPE = "logtype = 'arapuca'"
+SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
 
 # Distinct source addresses that must have tried a password before the page
 # shows it. One address is one visitor's guess; several is a spray.
 MIN_SOURCES_FOR_PASSWORD = 5
+PUBLIC_PASSWORDS = frozenset(
+    {
+        "1234",
+        "12345",
+        "123456",
+        "123456789",
+        "admin",
+        "admin123",
+        "guest",
+        "password",
+        "qwerty",
+        "root",
+        "support",
+        "toor",
+        "user",
+    }
+)
+
+PUBLIC_COMMANDS = frozenset(
+    {
+        "busybox",
+        "cat",
+        "cd",
+        "chmod",
+        "curl",
+        "echo",
+        "ftpget",
+        "hostname",
+        "id",
+        "ls",
+        "mkdir",
+        "mount",
+        "ps",
+        "pwd",
+        "rm",
+        "sh",
+        "tftp",
+        "uname",
+        "uname -a",
+        "uname -m",
+        "uptime",
+        "wget",
+        "whoami",
+    }
+)
+PUBLIC_USERNAMES = frozenset({"admin", "guest", "root", "support", "user"})
+
+
+def public_command(value: str) -> str:
+    if not value:
+        return ""
+    if value == "(empty)" or value in PUBLIC_COMMANDS:
+        return value
+    name = value.split(maxsplit=1)[0]
+    if name in PUBLIC_COMMANDS:
+        return f"{name} [arguments withheld]"
+    return "[command withheld]"
+
+
+def public_username(value: str) -> str:
+    if value == "(empty)":
+        return value
+    if value in ("", "None"):
+        return ""
+    return value if value in PUBLIC_USERNAMES else "[username withheld]"
+
 
 # ISO 3166-1 alpha-2 to numeric, packed as fixed five character blocks.
 # The world map's geometry is keyed on the numeric code, and the honeypot
@@ -188,9 +255,9 @@ def collect_session(api: ApiSettings, session_id: str) -> dict[str, Any] | None:
         text = (row.get("command") or "").strip()
         if not text:
             continue
-        entry = {
+        entry: dict[str, Any] = {
             "seq": int(row.get("seq") or 0),
-            "command": text[:200],
+            "command": public_command(text),
             "since_prev_ms": max(0, int(row.get("since_prev_ms") or 0)),
             "at": iso_timestamp(row.get("timestamp")),
         }
@@ -306,7 +373,9 @@ def build(
     shown_passwords = {
         facet(row)[0]
         for row in results["passwords"]
-        if facet(row) and int(row.get("sources") or 0) >= MIN_SOURCES_FOR_PASSWORD
+        if facet(row)
+        and facet(row)[0] in PUBLIC_PASSWORDS
+        and int(row.get("sources") or 0) >= MIN_SOURCES_FOR_PASSWORD
     }
 
     def password_or_blank(value: Any) -> str:
@@ -334,9 +403,9 @@ def build(
                 "ip": mask(address),
                 "country": row.get("geo.country_iso") or "",
                 "kind": row.get("event_type") or "",
-                "username": row.get("username") or "",
+                "username": public_username(row.get("username") or ""),
                 "password": password_or_blank(row.get("password")),
-                "command": (row.get("command") or "")[:120],
+                "command": public_command((row.get("command") or "").strip()),
             }
         )
     recent.sort(key=lambda item: item["at"], reverse=True)
@@ -375,7 +444,10 @@ def build(
         label = names[0] if names else ""
         if label in ("", "None"):
             label = "(empty)"
-        entry: dict[str, Any] = {"label": label, "value": int(row.get("seen") or 0)}
+        entry: dict[str, Any] = {
+            "label": public_command(label.strip()),
+            "value": int(row.get("seen") or 0),
+        }
         if len(names) > 2 and names[1] not in ("", "None"):
             entry["technique_id"] = names[1]
             entry["technique"] = names[2] if names[2] != "None" else names[1]
@@ -389,7 +461,7 @@ def build(
             continue
         pairs.append(
             {
-                "username": names[0] if names[0] != "None" else "",
+                "username": public_username(names[0]),
                 "password": password_or_blank(
                     names[1] if len(names) > 1 and names[1] != "None" else ""
                 ),
@@ -430,7 +502,9 @@ def build(
         "located_events": located,
         "collecting_since": collecting_since,
         "passwords": passwords,
-        "usernames": simple("usernames", "tries"),
+        "usernames": [
+            {**row, "label": public_username(row["label"])} for row in simple("usernames", "tries")
+        ],
         "commands": commands,
         "pairs": pairs,
         "techniques": techniques,

@@ -49,6 +49,19 @@ TEST(BusyboxShell, UnameReportsAnEmbeddedArm) {
     const auto result = shell.execute("uname -a");
     EXPECT_NE(result.output.find("armv7l"), std::string::npos);
     EXPECT_EQ(result.output.find("Ubuntu"), std::string::npos);
+    EXPECT_EQ(shell.execute("uname -m").output, "armv7l\n");
+    EXPECT_EQ(shell.execute("uname -r").output, "3.10.14\n");
+    const auto hostname = shell.execute("hostname").output;
+    EXPECT_EQ(shell.execute("uname -mn").output,
+              hostname.substr(0, hostname.size() - 1) + " armv7l\n");
+    EXPECT_NE(shell.execute("uname -z").status, 0);
+}
+
+TEST(BusyboxShell, BannerHelpListsSimulatedBuiltins) {
+    Shell shell = make_shell();
+    const auto result = shell.execute("help");
+    EXPECT_EQ(result.status, 0);
+    EXPECT_NE(result.output.find("cd echo exit export help pwd"), std::string::npos);
 }
 
 TEST(BusyboxShell, WgetUrlIsCapturedForTheEngine) {

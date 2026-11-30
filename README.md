@@ -19,6 +19,17 @@ process spawning primitive appears anywhere in the sources.
 
 ---
 
+## Demo
+
+[Open the public map](https://carloszambonii.github.io/arapuca/) to see
+aggregated telemetry and the latest export time. A simulated session writes
+JSONL events, New Relic ingests them, and the exporter builds the public map.
+The container runs without privileges and VirusTotal receives hash lookups.
+
+To reproduce collection with synthetic data, follow
+[Running it locally](#running-it-locally), open a test SSH session, and run
+`uname -m`. Find the resulting event in `var/events.jsonl`.
+
 ## What it does
 
 **A fake SSH server** that accepts only credentials from a list of the weak

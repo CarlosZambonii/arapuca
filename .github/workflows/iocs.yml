@@ -10,6 +10,10 @@ on:
       window:
         description: "NRQL window to export"
         required: false
+        type: choice
+        options:
+          - "1 day ago"
+          - "7 days ago"
         default: "1 day ago"
 
 permissions:
@@ -38,7 +42,8 @@ jobs:
           NEW_RELIC_ACCOUNT_ID: ${{ secrets.NEW_RELIC_ACCOUNT_ID }}
           NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
           NEW_RELIC_REGION: ${{ vars.NEW_RELIC_REGION || 'US' }}
-        run: python tools/ioc_export.py --window "${{ inputs.window || '1 day ago' }}"
+          IOC_WINDOW: ${{ inputs.window || '1 day ago' }}
+        run: python tools/ioc_export.py --window "$IOC_WINDOW"
 
       - name: Commit the feed
         run: |

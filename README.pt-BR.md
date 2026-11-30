@@ -13,6 +13,17 @@ se qualquer primitiva de criação de processo aparecer no código fonte.
 
 ---
 
+## Demonstração
+
+[Abra o mapa público](https://carloszambonii.github.io/arapuca/) para ver a
+telemetria agregada e o horário da última exportação. O fluxo vai da sessão
+simulada ao registro JSONL, passa pelo New Relic e chega ao mapa. O contêiner
+roda sem privilégios e o VirusTotal recebe somente consultas de hash.
+
+Para reproduzir o fluxo de coleta com dados sintéticos, siga
+[Rodando localmente](#rodando-localmente), abra uma sessão SSH de teste e
+execute `uname -m`. Confira o evento resultante em `var/events.jsonl`.
+
 ## O que ele faz
 
 **Um servidor SSH falso** que aceita apenas credenciais de uma lista das

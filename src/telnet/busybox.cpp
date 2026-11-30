@@ -1,5 +1,6 @@
 #include <arapuca/telnet/busybox.hpp>
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -83,17 +84,56 @@ CommandOutcome cmd_ftpget(ShellContext& context, const std::vector<std::string>&
     return outcome;
 }
 
-// An embedded uname, so a bot that checks the kernel before fetching an
-// architecture specific payload sees armv7l rather than an Ubuntu x86_64.
-CommandOutcome cmd_uname(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+CommandOutcome cmd_help(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
     CommandOutcome outcome;
-    const bool all = argv.size() > 1;
-    if (all) {
-        outcome.output =
-            "Linux router 3.10.14 #1 SMP PREEMPT Thu Nov 15 13:19:42 CST 2018 armv7l GNU/Linux\n";
-    } else {
-        outcome.output = "Linux\n";
+    outcome.output =
+        "Built-in commands:\n------------------\n"
+        "cd echo exit export help pwd\n";
+    return outcome;
+}
+
+// Report the same device identity in each supported uname form.
+CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& argv) {
+    constexpr std::string_view fields = "snrvmo";
+    constexpr std::string_view version = "#1 SMP PREEMPT Thu Nov 15 13:19:42 CST 2018";
+    const std::array<std::string_view, fields.size()> values = {
+        "Linux",
+        context.hostname,
+        "3.10.14",
+        version,
+        "armv7l",
+        "GNU/Linux",
+    };
+
+    std::string selected;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const auto& option = argv[i];
+        if (!is_flag(option) || option.find_first_not_of("asnrvmop", 1) != std::string::npos) {
+            CommandOutcome outcome;
+            outcome.status = 1;
+            outcome.output = "Usage: uname [-amnrsvpo]\n";
+            return outcome;
+        }
+        selected.append(option.substr(1));
     }
+    if (selected.empty()) {
+        selected = "s";
+    }
+    if (selected.find('a') != std::string::npos) {
+        selected = fields;
+    }
+
+    CommandOutcome outcome;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (selected.find(fields[i]) != std::string::npos ||
+            (fields[i] == 'm' && selected.find('p') != std::string::npos)) {
+            if (!outcome.output.empty()) {
+                outcome.output += ' ';
+            }
+            outcome.output += values[i];
+        }
+    }
+    outcome.output += '\n';
     return outcome;
 }
 
@@ -117,6 +157,7 @@ CommandRegistry busybox_registry() {
     registry.add("tftp", cmd_tftp);
     registry.add("ftpget", cmd_ftpget);
     registry.add("uname", cmd_uname);
+    registry.add("help", cmd_help);
 
     for (const char* escalation : {"enable", "system", "shell", "linuxshell"}) {
         registry.add(escalation, cmd_noop_ok);

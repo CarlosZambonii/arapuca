@@ -83,7 +83,10 @@ services:
     # Writing to the event log is the honeypot's whole purpose, so a process
     # that cannot write is a dead process even if it still answers.
     healthcheck:
-      test: ["CMD", "/usr/local/bin/arapucad", "--version"]
+      test:
+        - CMD-SHELL
+        - >-
+          test -n "$$(find /var/log/arapuca/events.jsonl -type f -mmin -2 -print)"
       interval: 60s
       timeout: 5s
       retries: 3

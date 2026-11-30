@@ -45,7 +45,6 @@ SINCE {window}
 
 HASHES_QUERY = """
 SELECT count(*) AS captures,
-       latest(url) AS url,
        latest(size_bytes) AS size_bytes,
        latest(md5) AS md5,
        earliest(timestamp) AS first_seen
@@ -92,7 +91,9 @@ def as_timestamp(value: Any) -> str:
 def write_csv(path: pathlib.Path, rows: list[dict[str, Any]], columns: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer = csv.DictWriter(
+            handle, fieldnames=columns, extrasaction="ignore", lineterminator="\n"
+        )
         writer.writeheader()
         writer.writerows(rows)
 
@@ -164,7 +165,6 @@ def collect_hashes(window: str, api: ApiSettings) -> list[dict[str, Any]]:
                 "sha256": sha256,
                 "md5": row.get("md5") or "",
                 "size_bytes": int(row.get("size_bytes") or 0),
-                "url": row.get("url") or "",
                 "captures": int(row.get("captures") or 0),
                 "first_seen": as_timestamp(row.get("first_seen")),
                 "vt_detections": verdict.get("detections"),
@@ -181,7 +181,8 @@ def main() -> int:
     parser.add_argument(
         "--window",
         default="1 day ago",
-        help="NRQL SINCE window, for example '1 day ago' or '7 days ago'",
+        choices=("1 day ago", "7 days ago"),
+        help="NRQL SINCE window",
     )
     parser.add_argument("--output", default="iocs", help="directory to write into")
     arguments = parser.parse_args()
@@ -205,7 +206,6 @@ def main() -> int:
         "sha256",
         "md5",
         "size_bytes",
-        "url",
         "captures",
         "first_seen",
         "vt_detections",

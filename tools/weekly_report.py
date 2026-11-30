@@ -21,7 +21,7 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from nerdgraph import run_nrql, settings_from_environment
 
-SCOPE = "logtype = 'arapuca'"
+SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
 WINDOW = "SINCE 7 days ago"
 PREVIOUS = "SINCE 14 days ago UNTIL 7 days ago"
 
@@ -29,22 +29,16 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     totals=f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
     f"uniqueCount(session_id) AS sessions FROM Log WHERE {SCOPE} {{window}}",
     by_service=f"SELECT count(*) FROM Log WHERE {SCOPE} FACET service {{window}}",
-    top_passwords=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND event_type "
-    f"IN ('ssh.auth_attempt', 'http.login_attempt') FACET password LIMIT 15 {{window}}",
-    top_usernames=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND event_type "
-    f"IN ('ssh.auth_attempt', 'http.login_attempt') FACET username LIMIT 15 {{window}}",
-    accepted=f"SELECT count(*) AS sessions FROM Log WHERE {SCOPE} AND "
-    f"event_type = 'ssh.auth_attempt' AND accepted IS TRUE FACET username, password "
-    f"LIMIT 10 {{window}}",
-    top_commands=f"SELECT count(*) AS seen FROM Log WHERE {SCOPE} AND "
-    f"event_type = 'ssh.command' FACET command LIMIT 20 {{window}}",
+    authentication=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND event_type "
+    f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
+    f"FACET service {{window}}",
     countries=f"SELECT count(*) FROM Log WHERE {SCOPE} AND geo.country IS NOT NULL "
     f"FACET geo.country LIMIT 15 {{window}}",
     techniques=f"SELECT count(*) FROM Log WHERE {SCOPE} AND mitre.technique_id IS NOT NULL "
     f"FACET mitre.technique_id, mitre.technique LIMIT 15 {{window}}",
     decoys=f"SELECT count(*) AS hits FROM Log WHERE {SCOPE} AND decoy IS NOT NULL "
     f"FACET decoy LIMIT 15 {{window}}",
-    samples=f"SELECT latest(url) AS url, latest(size_bytes) AS size, "
+    samples=f"SELECT latest(size_bytes) AS size, "
     f"latest(vt_popular_label) AS label FROM Log WHERE {SCOPE} AND "
     f"event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE "
     f"FACET sha256 LIMIT 25 {{window}}",
@@ -52,10 +46,13 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"outcome = 'blocked_address' FACET blocked_range LIMIT 10 {{window}}",
     denied=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
     f"event_type = 'ssh.channel_denied' FACET request_type LIMIT 10 {{window}}",
+    session_depth=f"SELECT count(*) AS sessions, "
+    f"filter(count(*), WHERE command_count = 1) AS single_command, "
+    f"average(command_count) AS average_commands FROM Log WHERE {SCOPE} "
+    f"AND event_type IN ('ssh.session_end', 'telnet.session_end') "
+    f"AND command_count > 0 FACET service {{window}}",
     classification=f"SELECT count(*) FROM Log WHERE {SCOPE} AND "
     f"event_type = 'ssh.session_end' FACET classification {{window}}",
-    unknown_commands=f"SELECT count(*) AS seen FROM Log WHERE {SCOPE} AND "
-    f"event_type = 'ssh.command' AND unknown IS TRUE FACET command_argv0 LIMIT 15 {{window}}",
 )
 
 
@@ -105,6 +102,13 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
     samples = results["samples"]
     blocked = results["blocked"]
 
+    session_depth = [
+        f"| {facet_of(row)} | {int(row.get('sessions') or 0):,} | "
+        f"{int(row.get('single_command') or 0):,} | "
+        f"{float(row.get('average_commands') or 0):.1f} |"
+        for row in results["session_depth"]
+    ]
+
     parts = [
         f"# Arapuca weekly report, {week}",
         "",
@@ -130,40 +134,9 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
         ]
 
     parts += [
-        "## Credentials tried",
+        "## Authentication attempts",
         "",
-        "These are the passwords being sprayed at the internet right now. The",
-        "honeypot accepts only a short list, so most of these failed and were",
-        "recorded anyway: a refused login is as much of a product as an accepted",
-        "one.",
-        "",
-        "### Passwords",
-        "",
-        table(results["top_passwords"], "password", "attempts"),
-        "",
-        "### Usernames",
-        "",
-        table(results["top_usernames"], "username", "attempts"),
-        "",
-        "### Credentials that worked",
-        "",
-        "Pairs that matched the weak credential list, meaning the session reached",
-        "the fake shell. These are the sessions worth reading.",
-        "",
-        table(results["accepted"], "username / password", "sessions"),
-        "",
-        "## What they did once inside",
-        "",
-        table(results["top_commands"], "command", "times"),
-        "",
-        "### Commands the shell does not implement",
-        "",
-        "Automated traffic repeats itself, so an unrecognised command usually",
-        "means a person or a toolkit not seen here before. Worth implementing the",
-        "common ones: a shell that answers more convincingly keeps attackers",
-        "longer.",
-        "",
-        table(results["unknown_commands"], "command", "times"),
+        table(results["authentication"], "service", "attempts"),
         "",
         "## MITRE ATT&CK",
         "",
@@ -174,6 +147,12 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
         table(results["countries"], "country", "events"),
         "",
         "## Sessions",
+        "",
+        "Shell sessions with at least one command, grouped by protocol.",
+        "",
+        "| Protocol | Sessions | One command | Mean commands |",
+        "|---|---:|---:|---:|",
+        *session_depth,
         "",
         table(results["classification"], "classification", "sessions"),
         "",
@@ -195,15 +174,14 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
 
     if samples:
         parts += [
-            "| sha256 | size | URL | VirusTotal label |",
-            "|---|---:|---|---|",
+            "| sha256 | size | VirusTotal label |",
+            "|---|---:|---|",
         ]
         for row in samples:
             sha = facet_of(row)
-            url = str(row.get("url") or "").replace("|", "\\|")[:80]
             label = str(row.get("label") or "unknown to VirusTotal")
             size = int(row.get("size") or 0)
-            parts.append(f"| `{sha[:16]}...` | {size:,} | `{url}` | {label} |")
+            parts.append(f"| `{sha[:16]}...` | {size:,} | {label} |")
         parts += [
             "",
             "Each one is in quarantine as `<sha256>.zip`, encrypted with the",

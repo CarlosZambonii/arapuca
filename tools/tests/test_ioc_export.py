@@ -110,6 +110,7 @@ def test_collect_hashes_joins_virustotal(monkeypatch):
     assert out[0]["sha256"] == "a" * 64
     assert out[0]["vt_detections"] == 7
     assert out[0]["vt_label"] == "trojan"
+    assert "url" not in out[0]
 
 
 def test_write_csv_and_json(tmp_path):

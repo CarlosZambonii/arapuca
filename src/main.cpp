@@ -268,8 +268,15 @@ int main(int argc, char** argv) {
         publish_lifecycle(bus, config, "start", &sink);
         arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
 
+        constexpr auto heartbeat_interval = std::chrono::seconds{30};
+        auto next_heartbeat = std::chrono::steady_clock::now() + heartbeat_interval;
         while (!g_stop) {
             std::this_thread::sleep_for(std::chrono::milliseconds{250});
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= next_heartbeat) {
+                publish_lifecycle(bus, config, "heartbeat", &sink);
+                next_heartbeat = now + heartbeat_interval;
+            }
             if (g_reopen.exchange(false)) {
                 sink.reopen();
                 arapuca::core::log().info("reopened the event log after rotation");
