@@ -42,8 +42,50 @@ def test_collect_ips_shapes_and_sorts(monkeypatch):
     ]
     monkeypatch.setattr(ioc_export, "run_nrql", lambda *a, **k: rows)
     out = ioc_export.collect_ips("1 day ago", {"account_id": 1, "api_key": "k", "region": "US"})
-    assert [item["ip"] for item in out] == ["203.0.113.9", "198.51.100.1"]  # busiest first
+    # Masked, and busiest first.
+    assert [item["ip"] for item in out] == ["203.0.113.x", "198.51.100.x"]
     assert out[0]["events"] == 40
+
+
+def test_collect_ips_never_publishes_a_full_address(monkeypatch):
+    rows = [{"facet": "203.0.113.9", "events": 1}]
+    monkeypatch.setattr(ioc_export, "run_nrql", lambda *a, **k: rows)
+    out = ioc_export.collect_ips("1 day ago", {"account_id": 1, "api_key": "k", "region": "US"})
+    assert "203.0.113.9" not in str(out)
+
+
+def test_collect_ips_merges_addresses_that_share_a_masked_prefix(monkeypatch):
+    rows = [
+        {
+            "facet": "203.0.113.9",
+            "events": 2,
+            "sessions": 1,
+            "first_seen": 1_700_000_100_000,
+            "last_seen": 1_700_000_200_000,
+            "country": "FR",
+            "network": "AS1",
+        },
+        {
+            "facet": "203.0.113.77",
+            "events": 5,
+            "sessions": 3,
+            "first_seen": 1_700_000_000_000,
+            "last_seen": 1_700_000_150_000,
+            "country": "DE",
+            "network": "AS2",
+        },
+    ]
+    monkeypatch.setattr(ioc_export, "run_nrql", lambda *a, **k: rows)
+    out = ioc_export.collect_ips("1 day ago", {"account_id": 1, "api_key": "k", "region": "US"})
+    assert len(out) == 1
+    group = out[0]
+    assert group["ip"] == "203.0.113.x"
+    assert group["events"] == 7
+    assert group["sessions"] == 4
+    assert group["first_seen"] == "2023-11-14T22:13:20Z"
+    assert group["last_seen"] == "2023-11-14T22:16:40Z"
+    # The country and network come from the busiest address in the group.
+    assert (group["country"], group["network"]) == ("DE", "AS2")
 
 
 def test_collect_hashes_joins_virustotal(monkeypatch):

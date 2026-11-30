@@ -3,7 +3,7 @@
 
 Writes two pairs of files under iocs/:
 
-    iocs/ips-<date>.csv / .json      source addresses seen attacking
+    iocs/ips-<date>.csv / .json      source addresses seen attacking, last octet masked
     iocs/hashes-<date>.csv / .json   sha256 of samples captured
 
 plus iocs/latest-ips.csv and iocs/latest-hashes.csv, which are stable paths
@@ -26,6 +26,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+from live_export import mask
 from nerdgraph import ApiSettings, run_nrql, settings_from_environment
 
 IPS_QUERY = """
@@ -102,23 +103,48 @@ def write_json(path: pathlib.Path, payload: dict[str, Any]) -> None:
 
 
 def collect_ips(window: str, api: ApiSettings) -> list[dict[str, Any]]:
+    """Indicators keyed by masked address.
+
+    The feed publishes the last octet masked, the same as the public page, so
+    the full address of a visitor is never committed. Addresses that share a
+    masked prefix are merged into one row: their events and sessions add up,
+    the window runs from the earliest to the latest, and the country and
+    network come from the busiest address in the group.
+    """
     rows = run_nrql(IPS_QUERY.format(window=window), **api)
-    out: list[dict[str, Any]] = []
+    groups: dict[str, dict[str, Any]] = {}
+    busiest: dict[str, int] = {}
     for row in rows:
         address = facet_of(row)
         if not address:
             continue
-        out.append(
+        prefix = mask(address)
+        events = int(row.get("events") or 0)
+        first_seen = as_timestamp(row.get("first_seen"))
+        last_seen = as_timestamp(row.get("last_seen"))
+        group = groups.setdefault(
+            prefix,
             {
-                "ip": address,
-                "events": int(row.get("events") or 0),
-                "sessions": int(row.get("sessions") or 0),
-                "first_seen": as_timestamp(row.get("first_seen")),
-                "last_seen": as_timestamp(row.get("last_seen")),
-                "country": row.get("country") or "",
-                "network": row.get("network") or "",
-            }
+                "ip": prefix,
+                "events": 0,
+                "sessions": 0,
+                "first_seen": first_seen,
+                "last_seen": last_seen,
+                "country": "",
+                "network": "",
+            },
         )
+        group["events"] += events
+        group["sessions"] += int(row.get("sessions") or 0)
+        if first_seen and (not group["first_seen"] or first_seen < group["first_seen"]):
+            group["first_seen"] = first_seen
+        if last_seen > group["last_seen"]:
+            group["last_seen"] = last_seen
+        if events > busiest.get(prefix, -1):
+            busiest[prefix] = events
+            group["country"] = row.get("country") or ""
+            group["network"] = row.get("network") or ""
+    out = list(groups.values())
     out.sort(key=lambda item: item["events"], reverse=True)
     return out
 
