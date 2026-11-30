@@ -1,10 +1,10 @@
 # Arapuca weekly report, 2026-W49
 
-_Generated 2026-11-30 16:48 UTC from the sensor's own telemetry._
+_Generated 2026-11-30 19:41 UTC from the sensor's own telemetry._
 
 ## Summary
 
-- **106,597 events** from **2,137 distinct addresses** across **50,531 sessions** (down 37% on the week before).
+- **108,554 events** from **2,170 distinct addresses** across **50,779 sessions** (down 36% on the week before).
 - **1 new samples** captured and quarantined.
 - **0 download attempts refused** by the address policy.
 
@@ -12,21 +12,21 @@ _Generated 2026-11-30 16:48 UTC from the sensor's own telemetry._
 
 | service | attempts |
 |---|---:|
-| `ssh` | 31,550 |
-| `telnet` | 492 |
-| `http` | 243 |
+| `ssh` | 32,490 |
+| `telnet` | 461 |
+| `http` | 238 |
 
 
 ## MITRE ATT&CK
 
 | technique | events |
 |---|---:|
-| `T1110 / Brute Force` | 32,285 |
-| `T1552.001 / Credentials In Files` | 6,531 |
-| `T1059.004 / Command and Scripting Interpreter: Unix Shell` | 2,208 |
-| `T1021.004 / Remote Services: SSH` | 386 |
-| `T1082 / System Information Discovery` | 237 |
-| `T1105 / Ingress Tool Transfer` | 57 |
+| `T1110 / Brute Force` | 33,189 |
+| `T1552.001 / Credentials In Files` | 6,527 |
+| `T1059.004 / Command and Scripting Interpreter: Unix Shell` | 2,304 |
+| `T1021.004 / Remote Services: SSH` | 359 |
+| `T1082 / System Information Discovery` | 242 |
+| `T1105 / Ingress Tool Transfer` | 53 |
 | `T1003.008 / OS Credential Dumping: /etc/passwd and /etc/shadow` | 8 |
 | `T1087.001 / Account Discovery: Local Account` | 4 |
 
@@ -35,20 +35,20 @@ _Generated 2026-11-30 16:48 UTC from the sensor's own telemetry._
 
 | country | events |
 |---|---:|
-| `France` | 33,124 |
-| `The Netherlands` | 22,202 |
-| `Australia` | 16,128 |
+| `France` | 35,476 |
+| `The Netherlands` | 21,815 |
+| `Australia` | 16,125 |
 | `Andorra` | 7,818 |
-| `United States` | 3,181 |
-| `Brazil` | 2,735 |
-| `Germany` | 2,463 |
-| `United Kingdom` | 2,217 |
-| `China` | 1,880 |
-| `South Korea` | 1,787 |
-| `Malaysia` | 1,675 |
+| `United States` | 3,203 |
+| `Brazil` | 2,732 |
+| `Germany` | 2,474 |
+| `United Kingdom` | 2,226 |
+| `China` | 1,926 |
+| `South Korea` | 1,705 |
+| `Malaysia` | 1,599 |
 | `Vietnam` | 1,577 |
-| `India` | 1,384 |
-| `Hong Kong` | 959 |
+| `India` | 1,368 |
+| `Hong Kong` | 972 |
 | `Turkey` | 562 |
 
 
@@ -58,12 +58,12 @@ Shell sessions with at least one command, grouped by protocol.
 
 | Protocol | Sessions | One command | Mean commands |
 |---|---:|---:|---:|
-| ssh | 368 | 179 | 13.5 |
-| telnet | 117 | 10 | 3.8 |
+| ssh | 385 | 189 | 13.4 |
+| telnet | 107 | 10 | 3.8 |
 
 | classification | sessions |
 |---|---:|
-| `unknown` | 17,726 |
+| `unknown` | 18,226 |
 | `likely_human` | 1 |
 | `bot` | 1 |
 
@@ -80,8 +80,8 @@ visible from elsewhere. Every value in them is fabricated.
 
 | decoy | hits |
 |---|---:|
-| `login-form` | 2,186 |
-| `env` | 162 |
+| `login-form` | 2,185 |
+| `env` | 158 |
 | `git-config` | 40 |
 | `backup-sql` | 22 |
 | `config-php` | 13 |
@@ -119,7 +119,7 @@ transfer, not a shell.
 
 | request type | attempts |
 |---|---:|
-| `direct-tcpip` | 379 |
+| `direct-tcpip` | 352 |
 | `subsystem` | 7 |
 
 
