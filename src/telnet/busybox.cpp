@@ -94,13 +94,13 @@ CommandOutcome cmd_help(ShellContext& /*context*/, const std::vector<std::string
 
 // Report the same device identity in each supported uname form.
 CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& argv) {
-    constexpr std::string_view fields = "snrvmo";
-    constexpr std::string_view version = "#1 SMP PREEMPT Thu Nov 15 13:19:42 CST 2018";
-    const std::array<std::string_view, fields.size()> values = {
+    constexpr std::string_view kFields = "snrvmo";
+    constexpr std::string_view kVersion = "#1 SMP PREEMPT Thu Nov 15 13:19:42 CST 2018";
+    const std::array<std::string_view, kFields.size()> values = {
         "Linux",
         context.hostname,
         "3.10.14",
-        version,
+        kVersion,
         "armv7l",
         "GNU/Linux",
     };
@@ -120,17 +120,17 @@ CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& 
         selected = "s";
     }
     if (selected.find('a') != std::string::npos) {
-        selected = fields;
+        selected = kFields;
     }
 
     CommandOutcome outcome;
-    for (std::size_t i = 0; i < fields.size(); ++i) {
-        if (selected.find(fields[i]) != std::string::npos ||
-            (fields[i] == 'm' && selected.find('p') != std::string::npos)) {
+    for (std::size_t i = 0; i < kFields.size(); ++i) {
+        if (selected.find(kFields[i]) != std::string::npos ||
+            (kFields[i] == 'm' && selected.find('p') != std::string::npos)) {
             if (!outcome.output.empty()) {
                 outcome.output += ' ';
             }
-            outcome.output += values[i];
+            outcome.output += values.at(i);
         }
     }
     outcome.output += '\n';

@@ -248,8 +248,8 @@
           RANGES="10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
           for range in $RANGES; do
               for bridge in docker0 'br-+'; do
-                  if ! iptables -C DOCKER-USER -i "$bridge" -d "$range" -j DROP 2>/dev/null; then
-                      iptables -I DOCKER-USER -i "$bridge" -d "$range" -j DROP
+                  if ! iptables -w -C DOCKER-USER -i "$bridge" -d "$range" -j DROP 2>/dev/null; then
+                      iptables -w -I DOCKER-USER -i "$bridge" -d "$range" -j DROP
                   fi
               done
           done
@@ -264,6 +264,7 @@
           Description=Arapuca container egress guard
           After=docker.service
           Requires=docker.service
+          PartOf=docker.service
 
           [Service]
           Type=oneshot
@@ -271,7 +272,7 @@
           ExecStart=/usr/local/sbin/arapuca-egress-guard
 
           [Install]
-          WantedBy=multi-user.target
+          WantedBy=docker.service
       notify: Reload the egress guard unit
 
     - name: Enable the container egress guard
@@ -539,8 +540,10 @@
           ExecStart=/usr/bin/mount --bind /var/lib/arapuca/quarantine /var/lib/arapuca/quarantine
           ExecStart=/usr/bin/mount -o remount,bind,noexec,nosuid,nodev /var/lib/arapuca/quarantine
 
+          ExecStop=/usr/bin/umount /var/lib/arapuca/quarantine
+
           [Install]
-          WantedBy=multi-user.target
+          WantedBy=docker.service
       notify: Reload the quarantine mount unit
 
     - name: Mount the quarantine noexec
