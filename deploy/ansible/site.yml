@@ -29,7 +29,7 @@
     # can only be the bytes that were built. To deploy a newer image, take its
     # digest from the docker.yml run that published it, and check the signature
     # with the verify task below before changing this value.
-    arapuca_image_digest: "sha256:12e7df3b54daa14124a4d1df65774077de316492e2b31c735f639c481cb21645"
+    arapuca_image_digest: "sha256:2ee616b6e50de6db0eaf2b17f8aabff982d84c0f433c55f5b7a4e71e5bc1b901"
     arapuca_image: "ghcr.io/carloszambonii/arapuca@{{ arapuca_image_digest }}"
     # cosign is pinned, and its binary is checked against the release checksum.
     arapuca_cosign_version: "v3.1.4"
@@ -42,7 +42,8 @@
     newrelic_license_key: ""
     maxmind_account_id: ""
     maxmind_license_key: ""
-    virustotal_api_key: ""
+    # Null preserves the installed key. An explicit empty value disables lookups.
+    virustotal_api_key: null
     sensor_name: "arapuca"
 
   pre_tasks:
@@ -478,6 +479,20 @@
         - key: asn_db
           value: "/var/lib/arapuca/geoip/{{ 'GeoLite2-ASN.mmdb' if maxmind_license_key | length > 0 else 'dbip-asn.mmdb' }}"
 
+    - name: Check whether the environment file already exists
+      ansible.builtin.stat:
+        path: "{{ arapuca_dir }}/.env"
+      register: arapuca_env_file
+
+    - name: Read the installed environment when no VirusTotal key was supplied
+      ansible.builtin.slurp:
+        src: "{{ arapuca_dir }}/.env"
+      register: arapuca_installed_env
+      when:
+        - virustotal_api_key is none
+        - arapuca_env_file.stat.exists
+      no_log: true
+
     - name: Write the environment file
       ansible.builtin.copy:
         dest: "{{ arapuca_dir }}/.env"
@@ -485,7 +500,9 @@
         content: |
           ARAPUCA_IMAGE={{ arapuca_image }}
           ARAPUCA_SENSOR_NAME={{ sensor_name }}
-          VT_API_KEY={{ virustotal_api_key }}
+          {% set installed_line = (arapuca_installed_env.content | default('') | b64decode).splitlines()
+             | select('match', '^VT_API_KEY=') | first | default('VT_API_KEY=') %}
+          VT_API_KEY={{ installed_line.split('=', 1)[1] if virustotal_api_key is none else virustotal_api_key }}
       no_log: true
 
     # The signature check. Keyless signing ties the image to a workflow run in
