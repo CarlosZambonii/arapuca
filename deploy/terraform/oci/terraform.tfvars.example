@@ -22,9 +22,7 @@ ssh_public_key = "ssh-ed25519 AAAA... arapuca-oci-admin"
 # No default on purpose: this value is not committed.
 operator_ssh_port = 49222
 
-# Narrow this when you have a fixed address. 0.0.0.0/0 is accepted because
-# locking yourself out of the only management path is worse than the exposure
-# of a non standard port with password authentication disabled.
+# Set the smallest range that covers the address you manage the sensor from.
 operator_cidr = "203.0.113.10/32" # your address, never 0.0.0.0/0
 
 # Leave false until Ansible reports the honeypot container is running.

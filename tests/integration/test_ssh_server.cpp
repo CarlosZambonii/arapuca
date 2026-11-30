@@ -488,7 +488,10 @@ TEST(SshServer, SilentClientIsDisconnectedBeforeLogin) {
     address.sin_family = AF_INET;
     address.sin_port = htons(pot.port());
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    ASSERT_EQ(0, ::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+    // The socket API takes a generic sockaddr for protocol-specific addresses.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto* socket_address = reinterpret_cast<const sockaddr*>(&address);
+    ASSERT_EQ(0, ::connect(fd, socket_address, sizeof(address)));
 
     // Longer than the server's bound, so a hang shows up as -1, not as EOF.
     timeval receive_timeout{};

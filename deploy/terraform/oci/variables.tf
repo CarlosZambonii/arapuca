@@ -108,8 +108,8 @@ variable "operator_cidr" {
   type        = string
 
   validation {
-    condition     = var.operator_cidr != "0.0.0.0/0" && var.operator_cidr != "::/0"
-    error_message = "operator_cidr must be your own address, not the whole internet."
+    condition     = try(can(cidrhost(var.operator_cidr, 0)) && tonumber(split("/", var.operator_cidr)[1]) > 0, false)
+    error_message = "operator_cidr must be a valid CIDR with a prefix length greater than zero."
   }
 }
 

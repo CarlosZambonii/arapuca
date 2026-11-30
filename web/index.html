@@ -3565,8 +3565,10 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
         .then(function (response) { return response.ok ? response.json() : null; })
         .then(function (fresh) {
           if (fresh && !sameData(fresh, state.data)) { applyRefresh(fresh); }
+          else if (fresh && state.data) { state.data.generated_at = fresh.generated_at; }
+          renderExportStatus(state.data);
         })
-        .catch(function () { /* a failed poll is not worth surfacing */ });
+        .catch(function () { renderExportStatus(state.data); });
     }, 90000);
   }
 
@@ -3609,12 +3611,8 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     renderCaveat();
   }
 
-  function render() {
-    var data = state.data;
-    renderCommands(state.host);
-    renderStats(data.totals);
-    el("window-note").textContent = t("windowPrefix") + (data.window === "30 days" || !data.window ? t("days30") : data.window);
-
+  function renderExportStatus(data) {
+    if (!data || !data.totals) { return; }
     if (data.generated_at) {
       el("generated").textContent = t("updated") + data.generated_at.replace("T", " ").replace("Z", " UTC");
     }
@@ -3622,6 +3620,15 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     var stale = !Number.isFinite(exportTime) || Date.now() - exportTime > 2 * 60 * 60 * 1000;
     el("status").textContent = stale ? t("statusStale") :
       (data.totals.events > 0 ? t("statusLive") : t("statusCollecting"));
+  }
+
+  function render() {
+    var data = state.data;
+    renderCommands(state.host);
+    renderStats(data.totals);
+    el("window-note").textContent = t("windowPrefix") + (data.window === "30 days" || !data.window ? t("days30") : data.window);
+
+    renderExportStatus(data);
     renderUptime(data.collecting_since);
 
     if (!data.totals.events) {
