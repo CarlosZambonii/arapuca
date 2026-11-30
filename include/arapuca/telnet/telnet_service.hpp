@@ -16,9 +16,11 @@
 #include <arapuca/ssh/vfs.hpp>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -76,6 +78,8 @@ private:
     bool admit(const std::string& source_ip);
     void release(const std::string& source_ip);
     void accept_loop();
+    bool track_worker(int descriptor);
+    void finish_worker(int descriptor);
 
     TelnetDependencies deps_;
     ssh::AttemptTracker tracker_;
@@ -88,6 +92,9 @@ private:
     mutable std::mutex sessions_mutex_;
     std::size_t active_ = 0;
     std::unordered_map<std::string, std::size_t> per_ip_;
+    std::mutex workers_mutex_;
+    std::condition_variable workers_done_;
+    std::set<int> workers_;
 };
 
 }  // namespace arapuca::telnet

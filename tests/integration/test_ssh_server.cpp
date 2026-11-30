@@ -510,4 +510,14 @@ TEST(SshServer, SilentClientIsDisconnectedBeforeLogin) {
     EXPECT_LT(waited, 50s);
 }
 
+TEST(SshServer, StopDisconnectsAnOpenSession) {
+    auto honeypot = std::make_unique<Honeypot>();
+    Client client(honeypot->port());
+    ASSERT_TRUE(client.connect());
+
+    const auto start = std::chrono::steady_clock::now();
+    honeypot.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+}
+
 }  // namespace

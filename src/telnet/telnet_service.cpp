@@ -452,19 +452,22 @@ void TelnetService::stop() {
 
     const int fd = listen_fd_.exchange(-1);
     if (fd >= 0) {
-        // Shutting the listening descriptor down wakes the acceptor out of
-        // accept(), which has no timeout of its own.
+        // Wake accept() before closing the descriptor it is using.
         ::shutdown(fd, SHUT_RDWR);
-        ::close(fd);
     }
 
     if (acceptor_.joinable()) {
         acceptor_.join();
     }
-
-    for (int i = 0; i < 100 && active_sessions() > 0; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    if (fd >= 0) {
+        ::close(fd);
     }
+
+    std::unique_lock lock(workers_mutex_);
+    for (const int descriptor : workers_) {
+        (void)::shutdown(descriptor, SHUT_RDWR);
+    }
+    workers_done_.wait(lock, [this] { return workers_.empty(); });
 }
 
 bool TelnetService::admit(const std::string& source_ip) {
@@ -497,6 +500,22 @@ std::size_t TelnetService::active_sessions() const {
     return active_;
 }
 
+bool TelnetService::track_worker(int descriptor) {
+    const std::lock_guard<std::mutex> lock(workers_mutex_);
+    if (workers_.size() >= deps_.config->telnet.max_sessions) {
+        return false;
+    }
+    workers_.insert(descriptor);
+    return true;
+}
+
+void TelnetService::finish_worker(int descriptor) {
+    const std::lock_guard<std::mutex> lock(workers_mutex_);
+    (void)::close(descriptor);
+    workers_.erase(descriptor);
+    workers_done_.notify_all();
+}
+
 void TelnetService::accept_loop() {
     const int listener = listen_fd_.load();
     while (running_) {
@@ -508,9 +527,18 @@ void TelnetService::accept_loop() {
             continue;
         }
 
-        // A thread that cannot start must not take the daemon down with it.
+        const int cancellation_fd = ::dup(fd);
+        if (cancellation_fd < 0) {
+            (void)::close(fd);
+            continue;
+        }
+        if (!track_worker(cancellation_fd)) {
+            (void)::close(cancellation_fd);
+            (void)::close(fd);
+            continue;
+        }
         try {
-            std::thread([this, fd] {
+            std::thread([this, fd, cancellation_fd] {
                 try {
                     Session runner(*this, fd);
                     runner.run();
@@ -519,10 +547,12 @@ void TelnetService::accept_loop() {
                 } catch (...) {
                     core::log().warn("Telnet session ended with an unknown exception");
                 }
+                finish_worker(cancellation_fd);
             }).detach();
         } catch (const std::system_error& error) {
             core::log().warn("could not start a Telnet session thread: {}", error.what());
             ::close(fd);
+            finish_worker(cancellation_fd);
         }
     }
 }

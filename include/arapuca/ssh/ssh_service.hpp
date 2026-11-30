@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -101,10 +102,9 @@ private:
     bool admit(const std::string& source_ip);
     void release(const std::string& source_ip);
 
-    /// Sessions that have not logged in yet, by socket, with when they
-    /// connected. The reaper shuts down any that stay quiet past the bound.
-    void track_pre_auth(int descriptor);
-    void untrack_pre_auth(int descriptor);
+    bool track_worker(int descriptor);
+    void finish_worker(int descriptor);
+    void mark_authenticated(int descriptor);
     void reap_pre_auth();
 
     SshDependencies deps_;
@@ -120,6 +120,9 @@ private:
     AttemptTracker tracker_;
 
     std::mutex pre_auth_mutex_;
+    std::condition_variable workers_done_;
+    // Each worker has a duplicate socket descriptor that stays valid until
+    // libssh has finished cleaning up. Authenticated workers have no deadline.
     std::map<int, std::chrono::steady_clock::time_point> pre_auth_;
 };
 

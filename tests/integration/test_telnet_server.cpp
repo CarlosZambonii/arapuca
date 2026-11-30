@@ -214,6 +214,17 @@ TEST(TelnetServer, AcceptsAWeakCredentialAndDropsIntoBusybox) {
     EXPECT_TRUE(auths.front().detail.at("accepted").get<bool>());
 }
 
+TEST(TelnetServer, StopDisconnectsAnOpenSession) {
+    auto honeypot = std::make_unique<TelnetHoneypot>();
+    const RawClient client(honeypot->port());
+    ASSERT_TRUE(client.connected());
+    ASSERT_NE(client.read_until("login: ").find("login: "), std::string::npos);
+
+    const auto start = std::chrono::steady_clock::now();
+    honeypot.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+}
+
 TEST(TelnetServer, RefusesAnUnknownCredential) {
     const TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());
