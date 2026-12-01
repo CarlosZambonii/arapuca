@@ -174,6 +174,7 @@ int main(int argc, char** argv) {
             arapuca::limits::kMaxCapturesPerSession,
             arapuca::limits::kMaxCapturesPerSourcePerHour,
             arapuca::limits::kMaxCaptureBudgetEntries,
+            arapuca::limits::kMaxCapturesPerHour,
         });
         const auto admit_capture = [&capture,
                                     &capture_budget](arapuca::ssh::CaptureRequest request) {
