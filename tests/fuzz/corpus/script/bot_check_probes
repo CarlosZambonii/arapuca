@@ -1,0 +1,1 @@
+sh -c 'printf '"'"'\n%s|%s\n'"'"' '"'"'check_x_small_math'"'"' "$((51*536+31))"'; f_x() { echo "$1|$#"; }; f_x a; set -- a b; echo "$#|$1|$2|$$"

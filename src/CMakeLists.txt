@@ -24,11 +24,19 @@ add_library(arapuca_core
     http/request_record.cpp
     enrich/mitre_mapper.cpp
     enrich/session_classifier.cpp
+    ssh/arithmetic.cpp
     ssh/auth_policy.cpp
+    ssh/builtins.cpp
     ssh/command_line.cpp
     ssh/command_registry.cpp
+    ssh/interpreter.cpp
     ssh/line_editor.cpp
+    ssh/pattern.cpp
+    ssh/printf_format.cpp
+    ssh/script_parser.cpp
     ssh/shell.cpp
+    ssh/shell_memory.cpp
+    ssh/shell_text.cpp
     ssh/ssh_service.cpp
     ssh/vfs.cpp
     telnet/busybox.cpp

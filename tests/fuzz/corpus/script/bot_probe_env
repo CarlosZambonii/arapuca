@@ -1,0 +1,1 @@
+echo "PROBE$((41+1))"; id; echo "HN=$(hostname 2>/dev/null)"; [ -f /proc/net/arp ] && echo "ARP=1" || echo "ARP=0"; [ -f /.dockerenv ] && echo "DOCKER=1" || echo "DOCKER=0"

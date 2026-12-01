@@ -1,0 +1,1 @@
+echo one 2>/dev/null; echo two >&2 2>/dev/null; echo three

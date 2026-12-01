@@ -304,14 +304,13 @@ TEST(Shell, CommandsAfterExitAreNotRun) {
 
 // --- safety ---------------------------------------------------------------
 
-// Nothing is expanded and nothing is executed. A substitution is an argument,
-// and an argument is text to record.
-TEST(Shell, NoExpansionHappens) {
+// Expansion happens inside the simulation: $(whoami) runs the fake whoami
+// handler, never a process. Safety invariant S1 is about processes, and
+// scripts/check_no_exec.sh keeps it.
+TEST(Shell, SubstitutionIsSimulatedNotExecuted) {
     auto sh = shell();
-    const std::string out = run(sh, "echo $(whoami) $HOME `id`");
-    EXPECT_NE(std::string::npos, out.find("$(whoami)"));
-    EXPECT_NE(std::string::npos, out.find("$HOME"));
-    EXPECT_EQ(std::string::npos, out.find("uid=0"));
+    EXPECT_EQ("root /root uid=0(root) gid=0(root) groups=0(root)\n",
+              run(sh, "echo $(whoami) $HOME `id`"));
 }
 
 TEST(Shell, OutputIsCapped) {

@@ -1,0 +1,1 @@
+for i in 1 2 3; do case $i in 2) continue;; esac; while [ $i -lt 3 ]; do i=$((i+1)); done; echo $i; done; if [ -d /tmp ]; then echo y; elif true; then :; else exit 1; fi

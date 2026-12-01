@@ -1,0 +1,4 @@
+cat <<EOF > /tmp/a
+line $HOME $((1+2))
+EOF
+cat /tmp/a 2>&1 | grep line >/dev/null && echo ok; exec 2>/dev/null; nosuch

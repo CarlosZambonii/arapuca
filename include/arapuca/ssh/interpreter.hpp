@@ -1,0 +1,402 @@
+// Walking a parsed script: expansion, redirection, pipelines and builtins.
+//
+// This is where the fake shell stops being a tokenizer. $VAR, $(...),
+// $((...)), "$@", globs, here documents, 2>/dev/null, pipes, functions,
+// loops and `set --` all behave as they do in bash or in BusyBox ash,
+// because the bots that probe a honeypot check exactly these.
+//
+// Nothing is executed. A command name is looked up among the interpreter's
+// builtins, then among the fake command handlers; a file the attacker wrote
+// into the fake filesystem is interpreted if it is a script and otherwise
+// "runs" silently. There is no path from here to a process, a socket or the
+// real filesystem, and scripts/check_no_exec.sh checks that.
+//
+// Every dimension of the work is bounded by limits.hpp: the work units one
+// line may spend, the call depth, the bytes in a pipe, a word, a variable and
+// a file. When a bound is reached the line stops.
+#pragma once
+
+#include <arapuca/ssh/pattern.hpp>
+#include <arapuca/ssh/script.hpp>
+#include <arapuca/ssh/shell.hpp>
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace arapuca::ssh {
+
+class Interpreter {
+public:
+    /// Where a line's output ends up.
+    struct Streams {
+        std::string out;
+        std::string err;
+        std::vector<std::string> urls;
+        std::vector<std::string> unknown;
+    };
+
+    Interpreter(const CommandRegistry& registry, ShellContext& context, Streams& streams);
+
+    /// The wall clock time after which the line stops.
+    void set_deadline(std::chrono::steady_clock::time_point deadline) {
+        deadline_ = deadline;
+    }
+
+    /// Parse and run a script. Throws script::SyntaxError, which the caller
+    /// formats, because the message depends on the persona and on whether the
+    /// shell is interactive. Returns the exit status of the last command.
+    int run(std::string_view source, std::string_view stdin_data);
+
+    /// The prefix bash or ash puts before its own error messages:
+    /// "bash: ", "bash: line 3: " or "-sh: ".
+    [[nodiscard]] std::string prefix(std::size_t line = 0) const;
+
+private:
+    using Node = script::Node;
+    using Args = std::vector<std::string>;
+
+    /// Standard input, shared by the commands of one redirection scope so
+    /// that successive `read`s consume successive lines.
+    struct Input {
+        std::string data;
+        std::size_t pos = 0;
+
+        [[nodiscard]] std::string_view rest() const {
+            return std::string_view(data).substr(pos);
+        }
+    };
+
+    /// The descriptors a command sees. A null entry is /dev/null or closed.
+    struct Io {
+        std::shared_ptr<Input> input;
+        std::array<std::string*, 10> fds{};
+    };
+
+    // Control flow, unwound with exceptions so that break and return work
+    // from any depth of nested compound commands.
+    struct BreakSignal {
+        std::size_t levels = 1;
+    };
+
+    struct ContinueSignal {
+        std::size_t levels = 1;
+    };
+
+    struct ReturnSignal {
+        int status = 0;
+    };
+
+    struct ExitSignal {
+        int status = 0;
+    };
+
+    /// The line stops here: the work budget is spent or a fatal expansion
+    /// error occurred.
+    struct AbortSignal {
+        int status = 1;
+    };
+
+    /// What a subshell restores when it ends.
+    struct Snapshot {
+        std::map<std::string, std::string> env;
+        std::map<std::string, std::string> vars;
+        std::vector<std::string> positional;
+        std::map<std::string, ShellContext::Function> functions;
+        std::map<std::string, std::string> aliases;
+        std::set<std::string> readonly;
+        std::string cwd;
+        bool errexit = false;
+        bool nounset = false;
+        bool noglob = false;
+        bool xtrace = false;
+        bool exit_requested = false;
+    };
+
+    /// Expansion output before field splitting: each byte carries how it got
+    /// there, which decides whether IFS splits at it and whether it can be a
+    /// glob character.
+    struct Builder {
+        explicit Builder(Interpreter& owner) : owner_(&owner) {}
+
+        std::string text;
+        /// 'q' quoted, 'l' unquoted literal, 'e' unquoted expansion result,
+        /// 'B' a field break forced by "$@", 'Z' a quoted empty string that
+        /// still makes a field.
+        std::string mask;
+        void add(std::string_view piece, char kind);
+        void mark(char kind);
+
+    private:
+        /// Every byte added is charged to the line's work budget, so a large
+        /// expansion spends it like any other work.
+        Interpreter* owner_;
+    };
+
+    // --- execution --------------------------------------------------------
+    int execute(const Node& node, Io& io);
+    int run_list(const Node& node, Io& io);
+    int run_and_or(const Node& node, Io& io);
+    int run_pipeline(const Node& node, Io& io);
+    int run_simple(const Node& node, Io& io);
+    int run_if(const Node& node, Io& io);
+    int run_loop(const Node& node, Io& io);
+    int run_for(const Node& node, Io& io);
+    int run_arith_for(const Node& node, Io& io);
+    int run_case(const Node& node, Io& io);
+    int run_subshell(const Node& body, Io& io);
+    int run_condition(const Node& node, Io& io);
+    int run_body(const Node& node, Io& io);
+    int run_double_bracket(const std::vector<std::string>& raw, Io& io);
+
+    using OpenFiles = std::vector<std::pair<std::string, std::unique_ptr<std::string>>>;
+    using SavedEnv = std::vector<std::pair<std::string, std::optional<std::string>>>;
+
+    /// The descriptors being built for one command's redirections, the
+    /// files they opened, and where errors about them go.
+    struct RedirectScope {
+        Io io;
+        OpenFiles files;
+        std::size_t line = 0;
+        Io* outer = nullptr;
+    };
+
+    int assign_only(const Node& node, Io& io);
+    void trace(const Args& argv, Io& io);
+    SavedEnv prefix_assignments(const Node& node, bool keep, Io& io);
+    void restore_env(SavedEnv& saved);
+    bool redirect_failure(RedirectScope& scope, const std::string& message);
+    bool open_output(RedirectScope& scope,
+                     const std::string& target,
+                     bool append,
+                     std::string*& sink);
+    bool redirect_input(const script::Redirect& redirect,
+                        const std::string& target,
+                        RedirectScope& scope);
+    bool redirect_duplicate(const script::Redirect& redirect,
+                            const std::string& target,
+                            std::size_t fd,
+                            RedirectScope& scope);
+    bool apply_redirect(const script::Redirect& redirect, RedirectScope& scope);
+
+    int with_redirects(const std::vector<script::Redirect>& redirects,
+                       Io& io,
+                       const std::function<int(Io&)>& action,
+                       std::size_t line,
+                       bool permanent = false);
+
+    int dispatch(Args argv, Io& io, std::size_t line);
+    int call_function(const Node& body, Args argv, Io& io);
+    int run_handler(const CommandHandler& handler, const Args& argv, Io& io, std::size_t line);
+    int run_path(const std::string& path, Args argv, Io& io, std::size_t line);
+    int run_text(std::string_view text,
+                 Io& io,
+                 std::optional<Args> positional,
+                 bool subshell,
+                 std::string_view name,
+                 std::optional<std::string> arg0 = std::nullopt);
+    std::string substitute(std::string_view script, Io& io);
+
+    // --- expansion --------------------------------------------------------
+    Args expand_words(const std::vector<std::string>& raw, Io& io, bool split_and_glob = true);
+    std::string expand_single(std::string_view raw, Io& io, bool assignment = false);
+    Pattern expand_pattern(std::string_view raw, Io& io);
+    std::string expand_here(std::string_view body, Io& io);
+    std::string expand_arithmetic_text(std::string_view expression, Io& io);
+    std::size_t expand_tilde(std::string_view raw, std::size_t from, Builder& out, bool assignment);
+    std::size_t expand_quoted_char(std::string_view raw, std::size_t i, Io& io, Builder& out);
+    std::size_t expand_unquoted_char(
+        std::string_view raw, std::size_t i, Io& io, Builder& out, bool assignment);
+    std::size_t expand_paren(std::string_view raw, std::size_t at, Io& io, Builder& out, char kind);
+    std::optional<std::size_t> expand_old_arithmetic(
+        std::string_view raw, std::size_t at, Io& io, Builder& out, char kind);
+    void expand_into(std::string_view raw, Io& io, Builder& out, bool quoted, bool assignment);
+    std::size_t expand_dollar(
+        std::string_view raw, std::size_t at, Io& io, Builder& out, bool quoted);
+    void expand_braces(std::string_view inner, Io& io, Builder& out, bool quoted);
+    [[noreturn]] void bad_substitution(std::string_view inner, Io& io);
+    bool follow_indirection(std::string_view inner,
+                            std::string& name,
+                            std::optional<std::string>& value,
+                            Io& io);
+    bool brace_length(std::string_view inner, Io& io, Builder& out, char kind);
+    void brace_default(std::string_view op,
+                       std::string_view word,
+                       const std::string& name,
+                       const std::optional<std::string>& value,
+                       Io& io,
+                       Builder& out,
+                       bool quoted);
+    std::string trim_pattern(const std::string& current, std::string_view rest, Io& io);
+    std::size_t longest_match_at(const std::string& current,
+                                 std::size_t k,
+                                 const Pattern& pattern,
+                                 bool to_end);
+    std::string replace_pattern(const std::string& current, std::string_view spec, Io& io);
+    void substring(
+        const std::string& current, std::string_view spec, Io& io, Builder& out, char kind);
+    std::size_t expand_backtick(
+        std::string_view raw, std::size_t at, Io& io, Builder& out, bool quoted);
+    void expand_parameter(std::string_view name, Io& io, Builder& out, bool quoted);
+    Args split_fields(const Builder& built, bool glob);
+    using GlobCandidates = std::vector<std::pair<std::string, std::string>>;
+    void glob_step(const Pattern& component, GlobCandidates& candidates);
+    Args glob(const std::string& word, const std::string& mask);
+    std::int64_t arithmetic(std::string_view expression, Io& io);
+
+    // --- variables --------------------------------------------------------
+    [[nodiscard]] std::optional<std::string> get_var(std::string_view name) const;
+    [[nodiscard]] std::optional<std::string> special(std::string_view name) const;
+    [[nodiscard]] std::optional<std::string> special_parameter(std::string_view name) const;
+    [[nodiscard]] std::optional<std::string> shell_variable(std::string_view name) const;
+    [[nodiscard]] std::string option_flags() const;
+    [[nodiscard]] std::string shell_name() const;
+    bool set_var(const std::string& name, std::string value, Io& io);
+    void unset_var(const std::string& name);
+    /// Recompute ShellContext::variable_bytes after the variables changed in
+    /// bulk: a restored subshell, a function's locals put back.
+    void recount_variables();
+    /// Set the session's memory lease to what it now holds, plus `extra`
+    /// about to be written. False when the shared budget has no room.
+    bool account(std::size_t extra = 0);
+    Snapshot snapshot();
+    void restore(Snapshot saved);
+
+    // --- builtins ---------------------------------------------------------
+    using Builtin = int (Interpreter::*)(Args&, Io&);
+    [[nodiscard]] static const std::map<std::string, Builtin, std::less<>>& builtins();
+    void make_exported(const std::string& name);
+    bool export_one(const std::string& word, bool unexport, Io& io);
+    bool declare_one(const std::string& word,
+                     const std::string& command,
+                     bool scoped,
+                     bool do_export,
+                     bool do_readonly,
+                     Io& io);
+    std::pair<std::string, bool> read_record(Input& input,
+                                             bool raw,
+                                             char delimiter,
+                                             std::optional<std::size_t> count);
+    /// What `type` says about a name: its kind and the sentence, or nothing.
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> describe(
+        const std::string& name) const;
+    int run_shell_file(const std::string& self, const Args& rest, Io& io);
+    int run_nohup(Args rest, Io& io);
+    int b_colon(Args& argv, Io& io);
+    int b_false(Args& argv, Io& io);
+    int b_echo(Args& argv, Io& io);
+    int b_printf(Args& argv, Io& io);
+    int b_test(Args& argv, Io& io);
+    int b_set(Args& argv, Io& io);
+    int b_shift(Args& argv, Io& io);
+    int b_unset(Args& argv, Io& io);
+    int b_export(Args& argv, Io& io);
+    int b_readonly(Args& argv, Io& io);
+    int b_local(Args& argv, Io& io);
+    int b_read(Args& argv, Io& io);
+    int b_eval(Args& argv, Io& io);
+    int b_exec(Args& argv, Io& io);
+    int b_source(Args& argv, Io& io);
+    int b_return(Args& argv, Io& io);
+    int b_break(Args& argv, Io& io);
+    int b_continue(Args& argv, Io& io);
+    int b_exit(Args& argv, Io& io);
+    int b_cd(Args& argv, Io& io);
+    int b_type(Args& argv, Io& io);
+    int b_command(Args& argv, Io& io);
+    int b_hash(Args& argv, Io& io);
+    int b_alias(Args& argv, Io& io);
+    int b_unalias(Args& argv, Io& io);
+    int b_ulimit(Args& argv, Io& io);
+    int b_umask(Args& argv, Io& io);
+    int b_kill(Args& argv, Io& io);
+    int b_let(Args& argv, Io& io);
+    int b_shell(Args& argv, Io& io);
+    int b_wrapper(Args& argv, Io& io);
+    int b_env(Args& argv, Io& io);
+    int b_sleep(Args& argv, Io& io);
+    int b_time(Args& argv, Io& io);
+    int b_busybox(Args& argv, Io& io);
+
+    // --- helpers ----------------------------------------------------------
+    void charge(std::size_t units);
+
+    /// The status an expansion error ends a line with: 1 at a terminal, 127
+    /// in a script, as bash does.
+    [[nodiscard]] int expansion_failure() const {
+        return ctx_->interactive ? 1 : 127;
+    }
+
+    /// Brace expansion of one raw word: a{b,c} and {1..5}.
+    void expand_brace_word(const std::string& word,
+                           std::vector<std::string>& out,
+                           std::size_t depth);
+    void write(std::string* target, std::string_view text);
+    void out(Io& io, std::string_view text);
+    void err(Io& io, std::string_view text);
+    /// The absolute path a command name resolves to, or empty.
+    [[nodiscard]] std::string command_path(std::string_view name) const;
+    [[nodiscard]] static bool is_builtin(std::string_view name);
+    [[nodiscard]] bool can_write(std::string_view path) const;
+    bool test_expression(const Args& args, std::size_t begin, std::size_t end, Io& io, int& status);
+    [[nodiscard]] std::optional<bool> test_string(std::string_view op,
+                                                  std::string_view operand) const;
+    [[nodiscard]] std::optional<bool> test_special_file(std::string_view op,
+                                                        const std::string& path) const;
+    [[nodiscard]] bool test_file(std::string_view op,
+                                 const VfsNode& node,
+                                 const std::string& path) const;
+    [[nodiscard]] bool test_unary(std::string_view op, std::string_view operand) const;
+    std::optional<bool> test_binary(std::string_view left,
+                                    std::string_view op,
+                                    std::string_view right,
+                                    Io& io,
+                                    bool double_bracket,
+                                    int& status);
+
+    const CommandRegistry* registry_;
+    ShellContext* ctx_;
+    Streams* streams_;
+    std::size_t work_ = 0;
+    std::size_t depth_ = 0;
+    std::size_t loop_depth_ = 0;
+    std::size_t function_depth_ = 0;
+    std::size_t source_depth_ = 0;
+    std::size_t condition_depth_ = 0;
+    std::size_t line_ = 1;
+    /// Saved values of variables made local in each active function call.
+    std::vector<std::vector<std::pair<std::string, std::optional<std::string>>>> locals_;
+    /// The terminal's stdout buffer, for nohup, which writes to nohup.out
+    /// when its output would otherwise reach the terminal.
+    std::string* terminal_ = nullptr;
+    /// Set by a command substitution; the status of an assignment-only
+    /// command is the status of its last substitution.
+    int substitution_status_ = 0;
+    /// True when the last and-or list ended before its final command, which
+    /// exempts its failure from set -e.
+    bool errexit_exempt_ = false;
+    /// Files opened by `exec >file`, written when the line ends.
+    OpenFiles persistent_;
+    /// Recursion of execute(), against limits::kMaxExecutionDepth.
+    std::size_t frames_ = 0;
+    /// When this line's time is up, and how many charges since the clock was
+    /// last read.
+    std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
+    std::size_t charges_ = 0;
+    /// $0 inside `sh -c` or a script file; empty for the shell itself.
+    std::string arg0_;
+    /// The functions being run, innermost last, for $FUNCNAME.
+    std::vector<std::string> function_names_;
+};
+
+}  // namespace arapuca::ssh

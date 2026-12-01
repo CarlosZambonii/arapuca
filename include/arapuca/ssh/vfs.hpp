@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -77,10 +78,33 @@ public:
     /// later in the same session, and the next session starts clean, because
     /// each session holds its own copy of the tree.
     bool create_file(std::string_view absolute_path, std::string content);
+
+    enum class WriteResult : std::uint8_t {
+        Ok,
+        NoParent,     ///< a directory on the way does not exist
+        IsDirectory,  ///< the path names a directory
+        Limit,        ///< a session limit on files or bytes was reached
+    };
+
+    /// Write or append to a file, creating it if needed. This is what a
+    /// shell redirection does. Bounded by kMaxCreatedNodes, by
+    /// limits::kMaxVfsFileBytes per file and by limits::kMaxVfsWrittenBytes
+    /// for the whole session.
+    WriteResult write_file(std::string_view absolute_path, std::string_view content, bool append);
+
+    /// Change the permission string `ls -l` shows, as chmod does. False when
+    /// the path does not exist.
+    bool set_mode(std::string_view absolute_path, std::string mode);
     bool create_directory(std::string_view absolute_path);
     bool remove(std::string_view absolute_path);
 
     [[nodiscard]] std::size_t node_count() const;
+
+    /// Bytes written by write_file in this session, against
+    /// limits::kMaxVfsWrittenBytes.
+    [[nodiscard]] std::size_t written_bytes() const {
+        return written_bytes_;
+    }
 
     /// Longest path accepted, and deepest nesting resolved. Both bound the
     /// work an attacker can ask for with one command.
@@ -95,6 +119,7 @@ private:
 
     VfsNode root_;
     std::size_t created_ = 0;
+    std::size_t written_bytes_ = 0;
 };
 
 /// Split an absolute path into components, dropping empties. Exposed because
