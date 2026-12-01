@@ -55,6 +55,13 @@ bool CaptureBudget::admit(const std::string& session_id,
     }
 
     // The source budget: hits in the last hour only.
+    // The total budget is checked before anything is inserted, so a refusal
+    // here leaves both tables as they were.
+    expire(total_, now);
+    if (total_.size() >= limits_.total_per_hour) {
+        return false;
+    }
+
     auto source_it = per_source_.find(source_ip);
     if (source_it == per_source_.end()) {
         if (per_source_.size() >= limits_.max_entries || limits_.per_source_per_hour == 0) {
@@ -75,6 +82,7 @@ bool CaptureBudget::admit(const std::string& session_id,
     ++session_it->second.fetched;
     session_it->second.last_seen = now;
     source_it->second.push_back(now);
+    total_.push_back(now);
     return true;
 }
 
