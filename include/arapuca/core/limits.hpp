@@ -118,6 +118,17 @@ inline constexpr std::size_t kMaxShellMemoryProcess = std::size_t{96} * 1024 * 1
 inline constexpr std::ptrdiff_t kMaxConcurrentShells = 16;
 inline constexpr long kShellSlotWaitMillis = 5000;
 
+/// What one text tool reads across all its operands, so `sort - - - -`
+/// cannot multiply its input, and the files one tool may write.
+inline constexpr std::size_t kMaxToolInputBytes = std::size_t{256} * 1024;
+inline constexpr std::size_t kMaxToolOutputFiles = 16;
+
+/// Bytes one awk program may keep in its variables and arrays together.
+inline constexpr std::size_t kMaxAwkBytes = std::size_t{2} * 1024 * 1024;
+
+/// Commands one xargs may run.
+inline constexpr std::size_t kMaxXargsCalls = 256;
+
 /// Paths one glob may expand to.
 inline constexpr std::size_t kMaxGlobMatches = 1024;
 

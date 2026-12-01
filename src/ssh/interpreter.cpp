@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iterator>
+#include <new>
 #include <ranges>
 #include <set>
 #include <utility>
@@ -1076,7 +1077,17 @@ int Interpreter::run_handler(const CommandHandler& handler,
         ctx_->input.clear();
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
-    CommandOutcome outcome = handler(*ctx_, argv);
+    CommandOutcome outcome;
+    try {
+        outcome = handler(*ctx_, argv);
+    } catch (const std::bad_alloc&) {
+        // Every handler is bounded, so this is a defect, not an attack that
+        // works: the session gets the error a real program would print and
+        // the process carries on.
+        outcome = CommandOutcome{};
+        outcome.error = argv.front() + ": memory exhausted\n";
+        outcome.status = 1;
+    }
     ctx_->input.clear();
     charge(1 + outcome.output.size() / 16 + outcome.error.size() / 16);
 
@@ -1092,7 +1103,45 @@ int Interpreter::run_handler(const CommandHandler& handler,
             streams_->urls.push_back(std::move(url));
         }
     }
-    return outcome.status;
+    return apply_writes(outcome, argv.front(), io);
+}
+
+int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io) {
+    int status = outcome.status;
+    for (const auto& write : outcome.writes) {
+        std::string problem;
+        if (!can_write(write.path)) {
+            problem = "Permission denied";
+        } else if (!account(write.content.size())) {
+            problem = "No space left on device";
+        } else {
+            switch (ctx_->vfs.write_file(write.path, write.content, write.append)) {
+                case Vfs::WriteResult::Ok:
+                    break;
+                case Vfs::WriteResult::NoParent:
+                    problem = "No such file or directory";
+                    break;
+                case Vfs::WriteResult::IsDirectory:
+                    problem = "Is a directory";
+                    break;
+                case Vfs::WriteResult::Limit:
+                    problem = "No space left on device";
+                    break;
+            }
+        }
+        (void)account();
+        if (!problem.empty()) {
+            std::string message = command;
+            message += ": ";
+            message += write.path;
+            message += ": ";
+            message += problem;
+            message += '\n';
+            err(io, message);
+            status = 1;
+        }
+    }
+    return status;
 }
 
 std::string Interpreter::command_path(std::string_view name) const {

@@ -11,6 +11,7 @@
 #include <arapuca/ssh/interpreter.hpp>
 #include <arapuca/ssh/printf_format.hpp>
 #include <arapuca/ssh/shell_text.hpp>
+#include <arapuca/ssh/text_input.hpp>
 #include <arapuca/util/scoped_counter.hpp>
 
 #include <algorithm>
@@ -155,6 +156,7 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"stdbuf", &Interpreter::b_wrapper},
         {"sudo", &Interpreter::b_wrapper},
         {"env", &Interpreter::b_env},
+        {"xargs", &Interpreter::b_xargs},
         {"sleep", &Interpreter::b_sleep},
         {"usleep", &Interpreter::b_sleep},
         {"time", &Interpreter::b_time},
@@ -2013,6 +2015,280 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
     return dispatch(std::move(rest), io, line_);
 }
 
+int Interpreter::run_program(Args argv, Io& io, const std::string& caller) {
+    // env and xargs run programs, not shell builtins: `env cd` fails. These
+    // builtins also exist as programs under /usr/bin, so they still run.
+    static const std::set<std::string, std::less<>> kAlsoPrograms = {
+        "echo",    "printf", "test",   "[",      "true", "false", "kill", "sleep", "env",  "nohup",
+        "timeout", "nice",   "setsid", "stdbuf", "sudo", "sh",    "bash", "dash",  "time", "xargs"};
+    const std::string name = argv.front();
+    if (name.find('/') != std::string::npos) {
+        return run_path(name, std::move(argv), io, line_);
+    }
+    if (kAlsoPrograms.contains(name) && is_builtin(name)) {
+        return (this->*builtins().at(name))(argv, io);
+    }
+    // A handler counts only if the name is a program on disk; cd, export
+    // and the other shell-only names are handlers here but not programs.
+    const CommandHandler* handler = registry_->find(name);
+    if (handler != nullptr && !command_path(name).empty()) {
+        return run_handler(*handler, argv, io, line_);
+    }
+    err(io, caller + ": '" + name + "': No such file or directory\n");
+    return 127;
+}
+
+namespace {
+
+struct XargsOptions {
+    std::size_t per_call = 0;  ///< -n or -L; 0 means all
+    std::string replace;       ///< -I
+    bool delimited = false;    ///< -0 or -d: split on `delimiter` only
+    char delimiter = 0;
+    bool no_run_if_empty = false;
+    bool trace = false;
+    std::size_t first = 0;  ///< where the command starts in argv
+};
+
+/// -n N, -L N, -P N, -s N, also written -n2. Returns false when `word` is
+/// none of them.
+bool xargs_count(const std::vector<std::string>& argv, std::size_t& i, XargsOptions& options) {
+    const std::string& word = argv[i];
+    const bool counted = word == "-n" || word == "-L" || word == "-P" || word == "-s";
+    const bool attached = word.size() > 2 && word[0] == '-' &&
+                          std::string_view("nLPs").find(word[1]) != std::string_view::npos &&
+                          std::isdigit(static_cast<unsigned char>(word[2])) != 0;
+    const bool separate = counted && i + 1 < argv.size();
+    if (!attached && !separate) {
+        return false;
+    }
+    const std::string value = attached ? word.substr(2) : argv[++i];
+    if (word[1] == 'n' || word[1] == 'L') {
+        options.per_call = std::strtoul(value.c_str(), nullptr, 10);
+    }
+    return true;
+}
+
+/// -I R, -d C, -0, -r and -t. Returns false when `word` is none of them.
+bool xargs_flag(const std::vector<std::string>& argv, std::size_t& i, XargsOptions& options) {
+    const std::string& word = argv[i];
+    const bool has_value = i + 1 < argv.size();
+    if (word == "-I" && has_value) {
+        options.replace = argv[++i];
+    } else if (word.starts_with("-I") && word.size() > 2) {
+        options.replace = word.substr(2);
+    } else if (word == "-d" && has_value) {
+        const std::string decoded = decode_escapes(argv[++i], EscapeStyle::Printf).text;
+        options.delimited = true;
+        options.delimiter = decoded.empty() ? '\n' : decoded.front();
+    } else if (word == "-0" || word == "--null") {
+        options.delimited = true;
+        options.delimiter = '\0';
+    } else if (word == "-r" || word == "--no-run-if-empty") {
+        options.no_run_if_empty = true;
+    } else if (word == "-t" || word == "--verbose") {
+        options.trace = true;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+XargsOptions parse_xargs(const std::vector<std::string>& argv) {
+    XargsOptions options;
+    std::size_t i = 1;
+    for (; i < argv.size(); ++i) {
+        if (argv[i] == "--") {
+            ++i;
+            break;
+        }
+        if (!argv[i].starts_with('-') || argv[i] == "-") {
+            break;
+        }
+        if (!xargs_count(argv, i, options)) {
+            (void)xargs_flag(argv, i, options);
+        }
+    }
+    options.first = i;
+    return options;
+}
+
+/// -I: one item per line, leading blanks dropped.
+std::vector<std::string> xargs_lines(std::string_view input) {
+    std::vector<std::string> items;
+    for (auto line : split_lines(input)) {
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) {
+            line.remove_prefix(1);
+        }
+        if (!line.empty()) {
+            items.emplace_back(line);
+        }
+    }
+    return items;
+}
+
+/// -0 and -d: the pieces between delimiters, nothing else special.
+std::vector<std::string> xargs_pieces(std::string_view input, char delimiter) {
+    std::vector<std::string> items;
+    std::size_t start = 0;
+    while (start < input.size() && items.size() < limits::kMaxFields) {
+        const auto end = input.find(delimiter, start);
+        items.emplace_back(input.substr(start, end - start));
+        if (end == std::string_view::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return items;
+}
+
+/// The default: blank separated words, with '' "" and backslash quoting.
+std::vector<std::string> xargs_words(std::string_view input) {
+    std::vector<std::string> items;
+    std::string current;
+    bool have = false;
+    char quote = 0;
+    for (std::size_t i = 0; i < input.size() && items.size() < limits::kMaxFields; ++i) {
+        const char c = input[i];
+        if (quote != 0) {
+            if (c == quote) {
+                quote = 0;
+            } else {
+                current.push_back(c);
+            }
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+            have = true;
+        } else if (c == '\\' && i + 1 < input.size()) {
+            current.push_back(input[++i]);
+            have = true;
+        } else if (c == ' ' || c == '\t' || c == '\n') {
+            if (have) {
+                items.push_back(std::move(current));
+                current.clear();
+                have = false;
+            }
+        } else {
+            current.push_back(c);
+            have = true;
+        }
+    }
+    if (have) {
+        items.push_back(std::move(current));
+    }
+    return items;
+}
+
+/// Replace every `from` in `text`, in one pass, stopping at the size a word
+/// may expand to.
+std::string replace_all(const std::string& text, const std::string& from, const std::string& to) {
+    if (from.empty()) {
+        return text;
+    }
+    std::string out;
+    std::size_t at = 0;
+    while (at < text.size() && out.size() <= limits::kMaxExpandedWord) {
+        const auto found = text.find(from, at);
+        if (found == std::string::npos) {
+            out.append(text, at);
+            break;
+        }
+        out.append(text, at, found - at);
+        out += to;
+        at = found + from.size();
+    }
+    if (out.size() > limits::kMaxExpandedWord) {
+        out.resize(limits::kMaxExpandedWord);
+    }
+    return out;
+}
+
+/// The command lines xargs runs: one per item with -I, one per -n items, or
+/// one with them all.
+std::vector<std::vector<std::string>> xargs_calls(const std::vector<std::string>& command,
+                                                  const std::vector<std::string>& items,
+                                                  const XargsOptions& options) {
+    std::vector<std::vector<std::string>> calls;
+    if (!options.replace.empty()) {
+        for (const auto& item : items) {
+            if (calls.size() >= limits::kMaxXargsCalls) {
+                break;  // the rest would never run
+            }
+            std::vector<std::string> call;
+            call.reserve(command.size());
+            for (const auto& word : command) {
+                call.push_back(replace_all(word, options.replace, item));
+            }
+            calls.push_back(std::move(call));
+        }
+        return calls;
+    }
+    if (items.empty()) {
+        calls.push_back(command);  // GNU xargs runs the command once anyway
+        return calls;
+    }
+    const std::size_t chunk = options.per_call == 0 ? items.size() : options.per_call;
+    for (std::size_t at = 0; at < items.size() && calls.size() < limits::kMaxXargsCalls;
+         at += chunk) {
+        std::vector<std::string> call = command;
+        call.insert(
+            call.end(),
+            items.begin() + static_cast<std::ptrdiff_t>(at),
+            items.begin() + static_cast<std::ptrdiff_t>(std::min(items.size(), at + chunk)));
+        calls.push_back(std::move(call));
+    }
+    return calls;
+}
+
+}  // namespace
+
+int Interpreter::b_xargs(Args& argv, Io& io) {
+    const XargsOptions options = parse_xargs(argv);
+    Args command(argv.begin() + static_cast<std::ptrdiff_t>(std::min(options.first, argv.size())),
+                 argv.end());
+    if (command.empty()) {
+        command.emplace_back("echo");
+    }
+    std::string input;
+    if (io.input) {
+        input = std::string(io.input->rest());
+        io.input->pos = io.input->data.size();
+    }
+    std::vector<std::string> items;
+    if (!options.replace.empty()) {
+        items = xargs_lines(input);
+    } else if (options.delimited) {
+        items = xargs_pieces(input, options.delimiter);
+    } else {
+        items = xargs_words(input);
+    }
+    if (items.empty() && (options.no_run_if_empty || !options.replace.empty())) {
+        return 0;
+    }
+
+    int status = 0;
+    auto calls = xargs_calls(command, items, options);
+    for (std::size_t n = 0; n < calls.size() && n < limits::kMaxXargsCalls; ++n) {
+        charge(1);
+        if (options.trace) {
+            std::string line;
+            for (const auto& word : calls[n]) {
+                line += line.empty() ? "" : " ";
+                line += word;
+            }
+            err(io, line + "\n");
+        }
+        const int result = run_program(std::move(calls[n]), io, "xargs");
+        if (result == 127 || result == 126) {
+            return result;
+        }
+        if (result != 0) {
+            status = 123;
+        }
+    }
+    return status;
+}
+
 int Interpreter::b_env(Args& argv, Io& io) {
     std::size_t i = 1;
     bool clear = false;
@@ -2061,38 +2337,8 @@ int Interpreter::b_env(Args& argv, Io& io) {
             }
             out(io, listing);
         } else {
-            Args rest(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
-            const std::string& name = rest.front();
-            // env runs programs, not shell builtins: `env cd` fails.
-            static const std::set<std::string, std::less<>> kAlsoPrograms = {"echo",
-                                                                             "printf",
-                                                                             "test",
-                                                                             "[",
-                                                                             "true",
-                                                                             "false",
-                                                                             "kill",
-                                                                             "sleep",
-                                                                             "env",
-                                                                             "nohup",
-                                                                             "timeout",
-                                                                             "nice",
-                                                                             "setsid",
-                                                                             "stdbuf",
-                                                                             "sudo",
-                                                                             "sh",
-                                                                             "bash",
-                                                                             "dash",
-                                                                             "time"};
-            if (name.find('/') != std::string::npos) {
-                status = run_path(name, std::move(rest), io, line_);
-            } else if (kAlsoPrograms.contains(name) && is_builtin(name)) {
-                status = (this->*builtins().at(name))(rest, io);
-            } else if (const CommandHandler* handler = registry_->find(name)) {
-                status = run_handler(*handler, rest, io, line_);
-            } else {
-                err(io, "env: '" + name + "': No such file or directory\n");
-                status = 127;
-            }
+            status = run_program(
+                Args(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end()), io, "env");
         }
     } catch (...) {
         ctx_->env = saved;

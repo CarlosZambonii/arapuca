@@ -26,6 +26,7 @@ add_library(arapuca_core
     enrich/session_classifier.cpp
     ssh/arithmetic.cpp
     ssh/auth_policy.cpp
+    ssh/awk.cpp
     ssh/builtins.cpp
     ssh/command_line.cpp
     ssh/command_registry.cpp
@@ -33,10 +34,13 @@ add_library(arapuca_core
     ssh/line_editor.cpp
     ssh/pattern.cpp
     ssh/printf_format.cpp
+    ssh/regex.cpp
     ssh/script_parser.cpp
+    ssh/sed.cpp
     ssh/shell.cpp
     ssh/shell_memory.cpp
     ssh/shell_text.cpp
+    ssh/text_tools.cpp
     ssh/ssh_service.cpp
     ssh/vfs.cpp
     telnet/busybox.cpp

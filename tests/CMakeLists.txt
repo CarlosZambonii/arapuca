@@ -27,8 +27,10 @@ add_executable(arapuca_unit_tests
     unit/test_shell_bash_parity.cpp
     unit/test_telnet_protocol.cpp
     unit/test_telnet_shell.cpp
+    unit/test_text_tools.cpp
     unit/test_vfs.cpp
     unit/test_redaction.cpp
+    unit/test_regex.cpp
     unit/test_version.cpp)
 
 target_link_libraries(arapuca_unit_tests
