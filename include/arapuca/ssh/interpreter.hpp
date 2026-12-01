@@ -198,6 +198,7 @@ private:
     int dispatch(Args argv, Io& io, std::size_t line);
     int call_function(const Node& body, Args argv, Io& io);
     int run_handler(const CommandHandler& handler, const Args& argv, Io& io, std::size_t line);
+    int apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io);
     int run_path(const std::string& path, Args argv, Io& io, std::size_t line);
     int run_text(std::string_view text,
                  Io& io,
@@ -324,6 +325,8 @@ private:
     int b_shell(Args& argv, Io& io);
     int b_wrapper(Args& argv, Io& io);
     int b_env(Args& argv, Io& io);
+    int b_xargs(Args& argv, Io& io);
+    int run_program(Args argv, Io& io, const std::string& caller);
     int b_sleep(Args& argv, Io& io);
     int b_time(Args& argv, Io& io);
     int b_busybox(Args& argv, Io& io);

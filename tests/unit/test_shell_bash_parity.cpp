@@ -753,6 +753,593 @@ ab
 )gold",
      R"gold()gold",
      0},
+    {R"gold(seq 5)gold",
+     R"gold(1
+2
+3
+4
+5
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(seq 2 4; seq 10 -3 1; seq -s, 3; seq -w 8 11)gold",
+     R"gold(2
+3
+4
+10
+7
+4
+1
+1,2,3
+08
+09
+10
+11
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(seq 1 0.5 3)gold",
+     R"gold(1.0
+1.5
+2.0
+2.5
+3.0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(seq; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(seq: missing operand
+Try 'seq --help' for more information.
+)gold",
+     0},
+    {R"gold(seq x; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(seq: invalid floating point argument: 'x'
+Try 'seq --help' for more information.
+)gold",
+     0},
+    {R"gold(for i in $(seq 1 3); do echo n$i; done)gold",
+     R"gold(n1
+n2
+n3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a b\nc d e\n\nf\n' | wc)gold",
+     R"gold(      4       6      13
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a b\nc d e\n' | wc -l; printf 'a b\nc d e\n' | wc -w; printf 'abc' | wc -c)gold",
+     R"gold(2
+5
+3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo hello > /tmp/arapuca_w1; echo a b > /tmp/arapuca_w2; wc /tmp/arapuca_w1 /tmp/arapuca_w2; wc -l /tmp/arapuca_w1; rm -f /tmp/arapuca_w1 /tmp/arapuca_w2)gold",
+     R"gold( 1  1  6 /tmp/arapuca_w1
+ 1  2  4 /tmp/arapuca_w2
+ 2  3 10 total
+1 /tmp/arapuca_w1
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'root:x:0:0:root:/root:/bin/bash' | cut -d: -f1,6,7)gold",
+     R"gold(root:/root:/bin/bash
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'abcdefgh' | cut -c2-4; echo 'abcdefgh' | cut -c-3; echo 'abcdefgh' | cut -c6-)gold",
+     R"gold(bcd
+abc
+fgh
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a\tb\tc\nno-tab\n' | cut -f2; printf 'a,b\nnone\n' | cut -d, -f2 -s)gold",
+     R"gold(b
+no-tab
+b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo x | cut; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(cut: you must specify a list of bytes, characters, or fields
+Try 'cut --help' for more information.
+)gold",
+     0},
+    {R"gold(echo 'Hello World' | tr a-z A-Z; echo 'hello' | tr -d l; echo 'aaabbb   ccc' | tr -s ' a')gold",
+     R"gold(HELLO WORLD
+heo
+abbb ccc
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'Hello 123' | tr -cd '[:digit:]'; echo; echo 'a:b:c' | tr : '\n')gold",
+     R"gold(123
+a
+b
+c
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'b\na\nc\na\n' | sort; printf 'b\na\nc\na\n' | sort -u; printf 'b\na\nc\n' | sort -r)gold",
+     R"gold(a
+a
+b
+c
+a
+b
+c
+c
+b
+a
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf '10\n9\n100\n' | sort -n; printf '10\n9\n100\n' | sort)gold",
+     R"gold(9
+10
+100
+10
+100
+9
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'x 3\ny 1\nz 2\n' | sort -k2 -n; printf 'a:3\nb:1\n' | sort -t: -k2)gold",
+     R"gold(y 1
+z 2
+x 3
+b:1
+a:3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a\na\nb\nc\nc\nc\n' | uniq; printf 'a\na\nb\n' | uniq -c; printf 'a\na\nb\n' | uniq -d; printf 'a\na\nb\n' | uniq -u)gold",
+     R"gold(a
+b
+c
+      2 a
+      1 b
+a
+b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo hello | rev)gold",
+     R"gold(olleh
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo data | tee /tmp/arapuca_t2 >/dev/null; cat /tmp/arapuca_t2; rm -f /tmp/arapuca_t2)gold",
+     R"gold(data
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(basename /usr/local/bin/tool; basename /a/b/file.tar.gz .gz; dirname /usr/local/bin/tool; dirname file; dirname /)gold",
+     R"gold(tool
+file.tar
+/usr/local/bin
+.
+/
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo -n hello | base64; echo aGVsbG8= | base64 -d; echo)gold",
+     R"gold(aGVsbG8=
+hello
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'not base64!!' | base64 -d >/dev/null; echo " status=$?")gold",
+     R"gold( status=1
+)gold",
+     R"gold(base64: invalid input
+)gold",
+     0},
+    {R"gold(printf 'line1\nline2\n' | base64 -w0; echo)gold",
+     R"gold(bGluZTEKbGluZTIK
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'abc' | md5sum; printf 'abc' | sha256sum)gold",
+     R"gold(900150983cd24fb0d6963f7d28e17f72  -
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(expr 1 + 2; expr 7 / 2; expr 7 % 3; expr 2 \* 3)gold",
+     R"gold(3
+3
+1
+6
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(expr length hello; expr substr hello 2 3; expr index hello l)gold",
+     R"gold(5
+ell
+3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(expr 5 \> 3; expr 3 = 3; expr abc : 'a\(.\)c'; expr abc : 'a.c')gold",
+     R"gold(1
+1
+b
+3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(expr 0; echo $?; expr 1 / 0; echo $?; expr a + 1; echo $?)gold",
+     R"gold(0
+1
+2
+2
+)gold",
+     R"gold(expr: division by zero
+expr: non-integer argument
+)gold",
+     0},
+    {R"gold(echo 'hello world' | sed 's/world/there/')gold",
+     R"gold(hello there
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'aaa' | sed 's/a/b/g'; echo 'aaa' | sed 's/a/b/2')gold",
+     R"gold(bbb
+aba
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'one\ntwo\nthree\n' | sed -n '2p'; printf 'one\ntwo\nthree\n' | sed '2d'; printf 'one\ntwo\nthree\n' | sed -n '$p')gold",
+     R"gold(two
+one
+three
+three
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'one\ntwo\nthree\n' | sed '/two/d'; printf 'one\ntwo\nthree\n' | sed -n '/o/p')gold",
+     R"gold(one
+three
+one
+two
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'key=value' | sed 's/\(.*\)=\(.*\)/\2=\1/'; echo 'key=value' | sed -E 's/(.*)=(.*)/[\2]/')gold",
+     R"gold(value=key
+[value]
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'a.b.c' | sed 's/\./-/g'; echo '  spaced  ' | sed 's/^ *//;s/ *$//')gold",
+     R"gold(a-b-c
+spaced
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a\nb\nc\n' | sed '1,2s/^/> /'; printf 'a\nb\nc\n' | sed '2q')gold",
+     R"gold(> a
+> b
+c
+a
+b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo abc | sed 'y/abc/xyz/'; printf 'a\nb\n' | sed '='; printf 'a\nb\n' | sed '1i\
+header')gold",
+     R"gold(xyz
+1
+a
+2
+b
+header
+a
+b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo x > /tmp/arapuca_s1; sed -i 's/x/y/' /tmp/arapuca_s1; cat /tmp/arapuca_s1; rm -f /tmp/arapuca_s1)gold",
+     R"gold(y
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'test' | sed 's/t/T/; s/e/E/'; echo hello | sed 's/l*/X/g')gold",
+     R"gold(TEst
+XhXeXoX
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo abc | sed 'k'; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(sed: -e expression #1, char 1: unknown command: `k'
+)gold",
+     0},
+    {R"gold(echo 'a b c' | awk '{print $2}'; echo 'a b c' | awk '{print $NF}'; echo 'a b c' | awk '{print NF}')gold",
+     R"gold(b
+c
+3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'root:x:0:0' | awk -F: '{print $1, $3}')gold",
+     R"gold(root 0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf '1\n2\n3\n' | awk '{s+=$1} END {print s}')gold",
+     R"gold(6
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a 1\nb 2\nc 3\n' | awk 'NR==2'; printf 'a 1\nb 2\n' | awk '$2 > 1 {print $1}')gold",
+     R"gold(b 2
+b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'MemTotal: 100 kB\nMemFree: 40 kB\n' | awk '/MemTotal/{print $2}')gold",
+     R"gold(100
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo | awk '{print 1/3, 10/2, 2^10}')gold",
+     R"gold(0.333333 5 1024
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'hello' | awk '{print length($0), toupper($0), substr($0, 2, 3), index($0, "l")}')gold",
+     R"gold(5 HELLO ell 3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a\nb\na\n' | awk '!seen[$0]++')gold",
+     R"gold(a
+b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'x' | awk 'BEGIN {print "start"} {print} END {print "end", NR}')gold",
+     R"gold(start
+x
+end 1
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo '1 2 3' | awk '{for (i = 1; i <= NF; i++) sum += $i; print sum}')gold",
+     R"gold(6
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'a,b;c' | awk '{n = split($0, parts, /[,;]/); print n, parts[1], parts[3]}')gold",
+     R"gold(3 a c
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'foo bar foo' | awk '{gsub(/foo/, "baz"); print}')gold",
+     R"gold(baz bar baz
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo '3.5' | awk '{printf "%d %.2f %s\n", $1, $1, "x"}')gold",
+     R"gold(3 3.50 x
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(awk 'BEGIN { x["a"]=1; x["b"]=2; n=0; for (k in x) n++; print n }')gold",
+     R"gold(2
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'a b' | awk '{$2 = "z"; print; print NF}')gold",
+     R"gold(a z
+2
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 5 | awk '{ if ($1 > 3) print "big"; else print "small" }')gold",
+     R"gold(big
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(awk 'BEGIN { print substr("hello", 0, 2), substr("hello", -1) }')gold",
+     R"gold(he hello
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(awk '{print $1' </dev/null; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(awk: line 2: missing } near end of file
+)gold",
+     0},
+    {R"gold(echo a b c | xargs echo; echo 'a b c' | xargs -n1 echo)gold",
+     R"gold(a b c
+a
+b
+c
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'x\ny\n' | xargs -I{} echo item-{})gold",
+     R"gold(item-x
+item-y
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo | xargs; echo $?; printf '' | xargs -r echo none; echo $?)gold",
+     R"gold(
+0
+0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'one two' | xargs -n 1 printf '<%s>\n')gold",
+     R"gold(<one>
+<two>
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a\0b\0' | xargs -0 echo)gold",
+     R"gold(a b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(cat /etc/passwd 2>/dev/null | head -1 | cut -d: -f1 > /dev/null; echo ok)gold",
+     R"gold(ok
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(yes | head -3; yes no | head -2)gold",
+     R"gold(y
+y
+y
+no
+no
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'abcdef' | dd bs=2 count=2 2>/dev/null; echo)gold",
+     R"gold(abcd
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'abcdef' | dd bs=4 count=1 2>&1 >/dev/null | head -2)gold",
+     R"gold(1+0 records in
+1+0 records out
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(grep -c root <<< $'root\nuser\nroot'; grep -n user <<< $'root\nuser')gold",
+     R"gold(2
+2:user
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'foo123\nbar\n' | grep '[0-9]\+'; printf 'foo123\nbar\n' | grep -E '[0-9]+$')gold",
+     R"gold(foo123
+foo123
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'ab\nAB\n' | grep -i ab; printf 'cat\ncatalog\n' | grep -w cat; printf 'x\nxy\n' | grep -x x)gold",
+     R"gold(ab
+AB
+cat
+x
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'ab12cd34\n' | grep -o '[0-9]*' ; printf 'ab12cd34\n' | grep -oE '[0-9]+')gold",
+     R"gold(12
+34
+12
+34
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a|b\nab\n' | grep -F 'a|b'; printf 'one\ntwo\n' | grep -v one)gold",
+     R"gold(a|b
+two
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo x | grep '\('; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(grep: Unmatched ( or \(
+)gold",
+     0},
+    {R"gold(echo 'model name : Xeon' | grep 'model name' | awk -F: '{print $2}' | tr -d ' ')gold",
+     R"gold(Xeon
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a\nb\nc\n' | tail -n +2; printf 'a\nb\nc\n' | head -c 3; echo)gold",
+     R"gold(b
+c
+a
+b
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'aA_b!' | grep -o -i '\W'; echo a | grep -ci '[^a]'; echo foobar | grep -c '\bbar'; echo 'foo bar' | grep -o '\<bar\>')gold",
+     R"gold(!
+0
+0
+bar
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a\nb\n' | sed 'N;P;D'; printf 'x\nfoo\nfoo\n' | sed '0,/foo/s//bar/'; printf 'a\tb\n' | sed -n l)gold",
+     R"gold(a
+b
+x
+bar
+foo
+a\tb$
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(awk 'BEGIN { printf "%.2f|%c|%c|%d\n", 12345.678, 65, "hello", "3.9" }')gold",
+     R"gold(12345.68|A|h|3
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(awk 'BEGIN { a["x"]; a["y"]; print length(a); x = 5; print (x > 3) ? "big" : "small" }')gold",
+     R"gold(2
+big
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(awk 'BEGIN { print 1e15, 1e16, 1e19, 1e20, 2^53 + 1 }')gold",
+     R"gold(1000000000000000 10000000000000000 10000000000000000000 1e+20 9007199254740992
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo aGk | base64 -d; echo " rc=$?"; echo aGk= | base64 -d; echo " rc=$?")gold",
+     R"gold(hi rc=1
+hi rc=0
+)gold",
+     R"gold(base64: invalid input
+)gold",
+     0},
+    {R"gold(printf 'l1\nl2\n' > /tmp/arapuca_g1; awk 'BEGIN { while ((getline line < "/tmp/arapuca_g1") > 0) n++; print n, line }'; rm -f /tmp/arapuca_g1)gold",
+     R"gold(2 l2
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'a b' | awk '{ print $2 > "/tmp/arapuca_p1"; print "x" >> "/tmp/arapuca_p1" }'; cat /tmp/arapuca_p1; rm -f /tmp/arapuca_p1)gold",
+     R"gold(b
+x
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'one\ntwo\n' | cut -f1,1,1,2-,1 -d' '; echo abcdef | cut -c1,3,2-4)gold",
+     R"gold(one
+two
+abcd
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(echo 'Hello World 42' | tr '[:upper:][:digit:]' 'X'; echo 'abc' | tr -d '[:alpha:]'; echo)gold",
+     R"gold(Xello Xorld XX
+
+
+)gold",
+     R"gold()gold",
+     0},
 });
 // clang-format on
 

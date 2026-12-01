@@ -121,6 +121,17 @@ struct CommandOutcome {
     /// them here rather than re-parsing the line later keeps the knowledge of
     /// which arguments are URLs with the command that defines them.
     std::vector<std::string> urls;
+
+    /// Files the command writes, such as tee's or sed -i's. A handler never
+    /// writes the filesystem itself: the interpreter applies these with the
+    /// same permission check and memory accounting a redirection gets.
+    struct FileWrite {
+        std::string path;  ///< absolute
+        std::string content;
+        bool append = false;
+    };
+
+    std::vector<FileWrite> writes;
 };
 
 using CommandHandler =
@@ -130,6 +141,11 @@ class CommandRegistry {
 public:
     /// Every command the fake shell knows.
     [[nodiscard]] static CommandRegistry standard();
+
+    /// Add the text tools: seq, wc, cut, tr, sort, uniq, sed, awk, base64,
+    /// expr and the rest. Part of standard(); separate because they live in
+    /// their own source file.
+    void add_text_tools();
 
     void add(std::string name, CommandHandler handler);
     [[nodiscard]] const CommandHandler* find(std::string_view name) const;

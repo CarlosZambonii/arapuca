@@ -10,11 +10,13 @@
 // taught us nothing.
 
 #include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/regex.hpp>
 #include <arapuca/ssh/shell.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -1054,6 +1056,9 @@ struct GrepOptions {
     bool names_only = false;
     bool no_names = false;
     bool extended = false;
+    bool fixed = false;
+    bool word = false;
+    bool whole_line = false;
     std::size_t max_count = std::string::npos;
     std::vector<std::string> patterns;
     std::vector<std::string> files;
@@ -1089,6 +1094,15 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
             case 'E':
                 options.extended = true;
                 break;
+            case 'F':
+                options.fixed = true;
+                break;
+            case 'w':
+                options.word = true;
+                break;
+            case 'x':
+                options.whole_line = true;
+                break;
             default:
                 break;
         }
@@ -1098,6 +1112,7 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
 GrepOptions parse_grep(const std::vector<std::string>& argv) {
     GrepOptions options;
     options.extended = argv.front() == "egrep";
+    options.fixed = argv.front() == "fgrep";
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (word == "-e" && i + 1 < argv.size()) {
@@ -1127,68 +1142,92 @@ std::string lower_case(std::string text) {
     return text;
 }
 
-/// One alternative of a grep pattern. Plain substring search, never a
-/// regular expression engine: the pattern comes from the attacker, and a
-/// backtracking engine on attacker input is a denial of service. With -E,
-/// a|b is split into alternatives, and ^ and $ anchor, which covers what
-/// reconnaissance scripts write.
+/// One pattern of a grep: a fixed string with -F, otherwise a regular
+/// expression through the linear time engine in regex.cpp, never a
+/// backtracking one, because the pattern comes from the attacker.
 struct Needle {
-    std::string text;
-    bool start = false;
-    bool end = false;
+    std::string fixed;
+    std::shared_ptr<Regex> regex;
 };
 
-std::vector<Needle> grep_needles(const GrepOptions& options) {
-    std::vector<std::string> pieces;
+/// Each pattern, split at newlines as grep does, compiled. Returns the error
+/// grep would print for a malformed one.
+std::optional<std::string> grep_needles(const GrepOptions& options, std::vector<Needle>& needles) {
     for (const auto& pattern : options.patterns) {
-        if (options.extended) {
-            std::size_t start = 0;
-            while (true) {
-                const auto bar = pattern.find('|', start);
-                pieces.push_back(pattern.substr(start, bar - start));
-                if (bar == std::string::npos) {
-                    break;
-                }
-                start = bar + 1;
-            }
-        } else if (pattern.empty()) {
+        std::vector<std::string> pieces = lines_of(pattern);
+        if (pieces.empty()) {
             pieces.emplace_back();
-        } else {
-            for (const auto& line : lines_of(pattern)) {
-                pieces.push_back(line);
+        }
+        for (auto& piece : pieces) {
+            Needle needle;
+            if (options.fixed) {
+                needle.fixed = options.ignore_case ? lower_case(piece) : piece;
+            } else {
+                try {
+                    needle.regex = std::make_shared<Regex>(
+                        piece,
+                        options.extended ? Regex::Flavor::Extended : Regex::Flavor::Basic,
+                        options.ignore_case);
+                } catch (const RegexError& error) {
+                    return std::string("grep: ") + error.what() + "\n";
+                }
             }
+            needles.push_back(std::move(needle));
         }
     }
-    std::vector<Needle> needles;
-    for (auto& piece : pieces) {
-        Needle needle;
-        needle.text = options.ignore_case ? lower_case(piece) : piece;
-        needle.start = needle.text.starts_with('^');
-        needle.end = needle.text.ends_with('$') && !needle.text.ends_with("\\$");
-        if (needle.start) {
-            needle.text.erase(0, 1);
-        }
-        if (needle.end) {
-            needle.text.pop_back();
-        }
-        needles.push_back(std::move(needle));
-    }
-    return needles;
+    return std::nullopt;
 }
 
-/// Where `needle` matches `subject`, or npos.
-std::size_t find_needle(const Needle& needle, const std::string& subject) {
-    if (needle.start && needle.end) {
-        return subject == needle.text ? 0 : std::string::npos;
+bool word_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+
+/// Whether [begin, end) of `line` satisfies -w and -x.
+bool acceptable(const GrepOptions& options,
+                std::string_view line,
+                std::size_t begin,
+                std::size_t end) {
+    if (options.whole_line) {
+        return begin == 0 && end == line.size();
     }
-    if (needle.start) {
-        return subject.starts_with(needle.text) ? 0 : std::string::npos;
+    if (options.word) {
+        const bool left = begin == 0 || !word_char(line[begin - 1]);
+        const bool right = end == line.size() || !word_char(line[end]);
+        return left && right && end > begin;
     }
-    if (needle.end) {
-        return subject.ends_with(needle.text) ? subject.size() - needle.text.size()
-                                              : std::string::npos;
+    return true;
+}
+
+/// The first match of `needle` in `line` that -w and -x accept, as a span.
+std::optional<std::pair<std::size_t, std::size_t>> find_needle(const GrepOptions& options,
+                                                               const Needle& needle,
+                                                               const std::string& line,
+                                                               const Charge& budget,
+                                                               std::size_t start = 0) {
+    const std::string subject = options.fixed && options.ignore_case ? lower_case(line) : line;
+    for (std::size_t from = start; from <= subject.size();) {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+        if (options.fixed) {
+            begin = subject.find(needle.fixed, from);
+            if (begin == std::string::npos) {
+                return std::nullopt;
+            }
+            end = begin + needle.fixed.size();
+        } else {
+            const auto match = needle.regex->search(subject, from, budget);
+            if (!match) {
+                return std::nullopt;
+            }
+            begin = match->begin();
+            end = match->end();
+        }
+        if (acceptable(options, subject, begin, end)) {
+            return std::make_pair(begin, end);
+        }
+        from = begin + 1;
     }
-    return subject.find(needle.text);
+    return std::nullopt;
 }
 
 /// The files grep reads: views into the filesystem and the input, never
@@ -1224,11 +1263,14 @@ std::vector<std::pair<std::string, std::string_view>> grep_sources(const ShellCo
 /// thousands of files stops at the budget.
 class GrepRun {
 public:
-    explicit GrepRun(GrepOptions options)
-        : options_(std::move(options)), needles_(grep_needles(options_)) {}
+    explicit GrepRun(GrepOptions options) : options_(std::move(options)) {}
 
     [[nodiscard]] const GrepOptions& options() const {
         return options_;
+    }
+
+    std::optional<std::string> compile() {
+        return grep_needles(options_, needles_);
     }
 
     /// Search one source. Returns true when any line was selected.
@@ -1238,22 +1280,24 @@ public:
         std::size_t number = 0;
         for (const auto& line : lines_of(content)) {
             ++number;
-            work_ += needles_.size() * (1 + line.size() / 64);
-            if (work_ > limits::kMaxShellWork || count >= options_.max_count ||
+            if (!charge(1 + line.size() / 64) || count >= options_.max_count ||
                 out.size() >= limits::kMaxPipeBytes) {
                 break;
             }
-            std::string hit;
-            if (match(line, hit) == options_.invert) {
+            std::vector<std::pair<std::size_t, std::size_t>> hits;
+            if (matches(line, hits) == options_.invert) {
                 continue;
             }
             ++count;
-            if (!silent) {
-                write_line(name,
-                           number,
-                           many,
-                           options_.only_matching && !options_.invert ? hit : line,
-                           out);
+            if (silent) {
+                continue;
+            }
+            if (options_.only_matching && !options_.invert) {
+                for (const auto& [begin, end] : hits) {
+                    write_line(name, number, many, line.substr(begin, end - begin), out);
+                }
+            } else {
+                write_line(name, number, many, line, out);
             }
         }
         if (options_.count_only) {
@@ -1266,16 +1310,61 @@ public:
     }
 
 private:
-    bool match(const std::string& line, std::string& hit) const {
-        const std::string subject = options_.ignore_case ? lower_case(line) : line;
-        for (const auto& needle : needles_) {
-            const std::size_t at = find_needle(needle, subject);
-            if (at != std::string::npos) {
-                hit = line.substr(at, needle.text.size());
-                return true;
+    /// Each line is tried against each pattern; the work is bounded like any
+    /// other, so thousands of patterns over thousands of files stop at the
+    /// budget.
+    bool charge(std::size_t units) {
+        work_ += units * std::max<std::size_t>(1, needles_.size());
+        return work_ <= limits::kMaxShellWork;
+    }
+
+    /// The first match of `needle` at or after `at` that is not empty. Sets
+    /// `any` when there was a match at all, empty or not.
+    std::optional<std::pair<std::size_t, std::size_t>> first_non_empty(const Needle& needle,
+                                                                       const std::string& line,
+                                                                       const Charge& budget,
+                                                                       std::size_t at,
+                                                                       bool& any) {
+        for (std::size_t from = at; from <= line.size();) {
+            const auto hit = find_needle(options_, needle, line, budget, from);
+            if (!hit) {
+                return std::nullopt;
             }
+            any = true;
+            if (hit->second > hit->first) {
+                return hit;
+            }
+            from = hit->first + 1;
         }
-        return false;
+        return std::nullopt;
+    }
+
+    /// Whether the line matches, and with -o every non-empty match, leftmost
+    /// first across all the patterns, as GNU grep prints them.
+    bool matches(const std::string& line, std::vector<std::pair<std::size_t, std::size_t>>& hits) {
+        const Charge budget = [this](std::size_t units) { return charge(units); };
+        if (!options_.only_matching) {
+            return std::any_of(needles_.begin(), needles_.end(), [&](const Needle& needle) {
+                return find_needle(options_, needle, line, budget).has_value();
+            });
+        }
+        bool any = false;
+        for (std::size_t at = 0; at <= line.size();) {
+            std::optional<std::pair<std::size_t, std::size_t>> best;
+            for (const auto& needle : needles_) {
+                const auto span = first_non_empty(needle, line, budget, at, any);
+                if (span && (!best || span->first < best->first ||
+                             (span->first == best->first && span->second > best->second))) {
+                    best = span;
+                }
+            }
+            if (!best) {
+                break;
+            }
+            hits.push_back(*best);
+            at = best->second;
+        }
+        return any;
     }
 
     void write_line(const std::string& name,
@@ -1307,6 +1396,9 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
         return fail(
             "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n",
             2);
+    }
+    if (const auto error = run.compile()) {
+        return fail(*error, 2);
     }
 
     CommandOutcome outcome;
@@ -1390,6 +1482,7 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("who", cmd_w);
     registry.add("grep", cmd_grep);
     registry.add("egrep", cmd_grep);
+    registry.add("fgrep", cmd_grep);
 
     registry.add("head", [](ShellContext& context, const std::vector<std::string>& argv) {
         return cmd_head_tail(context, argv, true);
@@ -1401,6 +1494,8 @@ CommandRegistry CommandRegistry::standard() {
     for (const char* interpreter : {"python", "python3", "perl", "sh", "bash", "php"}) {
         registry.add(interpreter, cmd_interpreter);
     }
+
+    registry.add_text_tools();
 
     return registry;
 }

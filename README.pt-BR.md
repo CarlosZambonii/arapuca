@@ -35,7 +35,11 @@ roubar. O shell interpreta o POSIX sh que os bots usam para distinguir uma
 máquina real de uma isca (variáveis, `$((...))`, `$(...)`, pipes,
 redirecionamentos, laços, funções, here documents) e dá as mesmas respostas do
 bash, conferidas caso a caso contra o bash real na suíte de testes. Tudo isso
-dentro da simulação: um nome de comando só chega a um handler fabricado.
+dentro da simulação: um nome de comando só chega a um handler fabricado. As
+ferramentas de texto pelas quais os scripts passam a saída respondem como no
+Ubuntu 22.04: awk (mawk), sed, grep, cut, sort, uniq, tr, wc, seq, base64, expr
+e xargs, entre outras, com expressões regulares num motor de tempo linear, para
+que um padrão hostil não trave o sensor.
 
 **Um servidor HTTP falso** com um painel de administração genérico nos quinze
 caminhos que os scanners realmente pedem, e arquivos isca em `/.env`,
@@ -303,7 +307,7 @@ CI uma vez porque o portão local só construía o preset de debug.
 Toda mudança passa por: GCC e Clang em x86_64 e arm64, AddressSanitizer e
 UndefinedBehaviorSanitizer com detecção de vazamento, ThreadSanitizer,
 clang-tidy com zero achados e perfil voltado a segurança, clang-format,
-CodeQL com as consultas de segurança estendidas, dez alvos libFuzzer por
+CodeQL com as consultas de segurança estendidas, onze alvos libFuzzer por
 sessenta segundos cada, cobertura contra um piso, `ruff` e `mypy --strict`
 no Python de `tools/`, um scan Trivy na imagem do contêiner, uma checagem de
 que nenhuma primitiva de criação de processo existe, e uma checagem de que

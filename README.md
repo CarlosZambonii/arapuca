@@ -39,9 +39,12 @@ commands over a fabricated filesystem: a slightly neglected Ubuntu server with
 plausible users, a deployed application and credentials worth stealing. The
 shell interprets the POSIX sh that bots write to tell a real machine from a
 decoy (variables, `$((...))`, `$(...)`, pipes, redirections, loops, functions,
-here documents) and gives the answers bash gives, checked case by case
-against real bash in the test suite. It does all of this inside the
-simulation: a command name only ever reaches a fabricated handler.
+here documents) and gives the answers bash gives, checked case by case against
+real bash in the test suite. It does all of this inside the simulation: a
+command name only ever reaches a fabricated handler. The text tools scripts
+pipe through answer as on Ubuntu 22.04: awk (mawk), sed, grep, cut, sort,
+uniq, tr, wc, seq, base64, expr and xargs among them, with regular expressions
+on a linear time engine so a hostile pattern cannot stall the sensor.
 
 **A fake HTTP server** with a generic admin panel at the fifteen paths
 scanners actually request, and decoy files at `/.env`, `/.git/config`,
@@ -306,7 +309,7 @@ build once reached CI because the local gate only built the debug preset.
 Every change runs through: GCC and Clang on x86_64 and arm64,
 AddressSanitizer and UndefinedBehaviorSanitizer with leak detection,
 ThreadSanitizer, clang-tidy at zero findings with a security oriented
-profile, clang-format, CodeQL with the security extended queries, ten
+profile, clang-format, CodeQL with the security extended queries, eleven
 libFuzzer targets for sixty seconds each, coverage against a floor, `ruff`
 and `mypy --strict` over the Python in `tools/`, a Trivy scan of the
 container image, a check that no process spawning primitive exists, and a
