@@ -16,10 +16,13 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
+#include <iomanip>
 #include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -144,6 +147,32 @@ std::string long_entry(const VfsNode& node, const std::string& name) {
 
 // --- individual commands --------------------------------------------------
 
+/// The entries of one directory as ls shows them: . and .. first with -a,
+/// hidden names only with -a or -A, each a long line with -l.
+std::vector<std::string> directory_entries(const ShellContext& context,
+                                           const std::string& path,
+                                           const VfsNode& node,
+                                           bool long_format,
+                                           bool show_dots,
+                                           bool show_hidden) {
+    std::vector<std::string> rendered;
+    if (show_dots) {
+        const auto slash = path.find_last_of('/');
+        const VfsNode* parent = context.vfs.find(
+            slash == 0 || slash == std::string::npos ? std::string("/") : path.substr(0, slash));
+        rendered.push_back(long_format ? long_entry(node, ".") : ".");
+        rendered.push_back(long_format ? long_entry(parent != nullptr ? *parent : node, "..")
+                                       : "..");
+    }
+    for (const auto& [name, child] : node.children) {
+        if (!show_hidden && !name.empty() && name.front() == '.') {
+            continue;
+        }
+        rendered.push_back(long_format ? long_entry(child, name) : name);
+    }
+    return rendered;
+}
+
 CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& argv) {
     const auto targets = operands(argv);
     const std::string path = context.resolve(targets.empty() ? "." : targets.front());
@@ -156,7 +185,9 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
     }
 
     const bool long_format = has_flag(argv, 'l');
-    const bool show_hidden = has_flag(argv, 'a');
+    // -a also lists . and .., -A only the hidden entries.
+    const bool show_dots = has_flag(argv, 'a');
+    const bool show_hidden = show_dots || has_flag(argv, 'A');
 
     if (!node->is_directory) {
         const std::string name = targets.empty() ? path : targets.front();
@@ -172,24 +203,19 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
         out << "total " << blocks << "\n";
     }
 
-    std::vector<std::string> rendered;
-    for (const auto& [name, child] : node->children) {
-        if (!show_hidden && !name.empty() && name.front() == '.') {
-            continue;
-        }
-        rendered.push_back(long_format ? long_entry(child, name) : name);
-    }
-
+    const auto rendered =
+        directory_entries(context, path, *node, long_format, show_dots, show_hidden);
     if (long_format) {
         for (const auto& line : rendered) {
             out << line << "\n";
         }
+    } else if (!context.output_is_terminal || has_flag(argv, '1')) {
+        for (const auto& name : rendered) {
+            out << name << "\n";
+        }
     } else {
         for (std::size_t i = 0; i < rendered.size(); ++i) {
             out << rendered[i] << (i + 1 == rendered.size() ? "\n" : "  ");
-        }
-        if (rendered.empty()) {
-            out << "";
         }
     }
     return ok(out.str());
@@ -400,8 +426,8 @@ CommandOutcome cmd_top(ShellContext& /*context*/, const std::vector<std::string>
         "top - 06:31:02 up 5 days,  3:14,  1 user,  load average: 0.08, 0.12, 0.09\n"
         "Tasks: 112 total,   1 running, 111 sleeping,   0 stopped,   0 zombie\n"
         "%Cpu(s):  1.3 us,  0.7 sy,  0.0 ni, 97.8 id,  0.2 wa,  0.0 hi,  0.0 si,  0.0 st\n"
-        "MiB Mem :   3936.0 total,    793.3 free,   1102.4 used,   2040.3 buff/cache\n"
-        "MiB Swap:      0.0 total,      0.0 free,      0.0 used.   2514.1 avail Mem\n"
+        "MiB Mem :   3936.0 total,    773.9 free,   1121.9 used,   2040.1 buff/cache\n"
+        "MiB Swap:      0.0 total,      0.0 free,      0.0 used.   2514.3 avail Mem\n"
         "\n"
         "    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n"
         "   2031 deploy    20   0  918244  68120  12044 S   0.7   1.7   4:02.11 app\n"
@@ -416,10 +442,24 @@ CommandOutcome cmd_free(ShellContext& /*context*/, const std::vector<std::string
             "Mem:           3.8Gi       1.1Gi       774Mi        12Mi       2.0Gi       2.5Gi\n"
             "Swap:             0B          0B          0B\n");
     }
-    return ok(
-        "               total        used        free      shared  buff/cache   available\n"
-        "Mem:         4030400     1128848      792504       12544     2089048     2574592\n"
-        "Swap:              0           0           0\n");
+    // The same memory as /proc/meminfo, in KiB, scaled the way procps does:
+    // a plain shift, so 4030400 KiB is 3935 MiB and 3 GiB.
+    static constexpr std::array<std::uint64_t, 6> kMemory = {
+        4030400, 1148848, 792504, 12544, 2089048, 2574592};
+    unsigned shift = 0;
+    if (has_flag(argv, 'm') || has_option(argv, "--mega") || has_option(argv, "--mebi")) {
+        shift = 10;
+    } else if (has_flag(argv, 'g') || has_option(argv, "--giga") || has_option(argv, "--gibi")) {
+        shift = 20;
+    }
+    std::ostringstream out;
+    out << "               total        used        free      shared  buff/cache   available\n"
+        << "Mem:    ";
+    for (const auto kib : kMemory) {
+        out << std::setw(12) << (kib >> shift);
+    }
+    out << "\nSwap:   " << std::setw(12) << 0 << std::setw(12) << 0 << std::setw(12) << 0 << "\n";
+    return ok(out.str());
 }
 
 CommandOutcome cmd_df(ShellContext& /*context*/, const std::vector<std::string>& argv) {
@@ -453,38 +493,289 @@ CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>
     return ok(out.str());
 }
 
-CommandOutcome cmd_which(ShellContext& /*context*/, const std::vector<std::string>& argv) {
-    static const std::vector<std::pair<std::string, std::string>> kKnown = {
-        {"bash", "/bin/bash"},
-        {"sh", "/bin/sh"},
-        {"ls", "/bin/ls"},
-        {"cat", "/bin/cat"},
-        {"wget", "/usr/bin/wget"},
+/// Where each program lives. Ubuntu 22.04 has a merged /usr and puts
+/// /usr/bin before /bin on PATH, so which answers /usr/bin/bash, not /bin/bash.
+const std::vector<std::pair<std::string_view, std::string_view>>& known_programs() {
+    static const std::vector<std::pair<std::string_view, std::string_view>> kKnown = {
+        {"awk", "/usr/bin/awk"},
+        {"base64", "/usr/bin/base64"},
+        {"bash", "/usr/bin/bash"},
+        {"cat", "/usr/bin/cat"},
+        {"chattr", "/usr/bin/chattr"},
+        {"chmod", "/usr/bin/chmod"},
+        {"chown", "/usr/bin/chown"},
+        {"cp", "/usr/bin/cp"},
+        {"crontab", "/usr/bin/crontab"},
         {"curl", "/usr/bin/curl"},
-        {"python3", "/usr/bin/python3"},
-        {"perl", "/usr/bin/perl"},
+        {"cut", "/usr/bin/cut"},
+        {"dash", "/usr/bin/dash"},
+        {"dd", "/usr/bin/dd"},
+        {"df", "/usr/bin/df"},
+        {"docker", "/usr/bin/docker"},
+        {"echo", "/usr/bin/echo"},
+        {"env", "/usr/bin/env"},
+        {"free", "/usr/bin/free"},
         {"gcc", "/usr/bin/gcc"},
         {"git", "/usr/bin/git"},
-        {"docker", "/usr/bin/docker"},
-        {"systemctl", "/usr/bin/systemctl"},
-        {"crontab", "/usr/bin/crontab"},
+        {"grep", "/usr/bin/grep"},
+        {"head", "/usr/bin/head"},
+        {"hostname", "/usr/bin/hostname"},
+        {"id", "/usr/bin/id"},
+        {"ifconfig", "/usr/sbin/ifconfig"},
+        {"ip", "/usr/sbin/ip"},
+        {"iptables", "/usr/sbin/iptables"},
+        {"kill", "/usr/bin/kill"},
+        {"ls", "/usr/bin/ls"},
+        {"lsattr", "/usr/bin/lsattr"},
+        {"lscpu", "/usr/bin/lscpu"},
+        {"md5sum", "/usr/bin/md5sum"},
+        {"mkdir", "/usr/bin/mkdir"},
+        {"mv", "/usr/bin/mv"},
         {"nc", "/usr/bin/nc"},
+        {"netstat", "/usr/bin/netstat"},
+        {"nohup", "/usr/bin/nohup"},
+        {"nproc", "/usr/bin/nproc"},
+        {"passwd", "/usr/bin/passwd"},
+        {"perl", "/usr/bin/perl"},
+        {"ps", "/usr/bin/ps"},
+        {"python3", "/usr/bin/python3"},
+        {"rm", "/usr/bin/rm"},
+        {"scp", "/usr/bin/scp"},
+        {"sed", "/usr/bin/sed"},
+        {"service", "/usr/sbin/service"},
+        {"sh", "/usr/bin/sh"},
+        {"sleep", "/usr/bin/sleep"},
+        {"sort", "/usr/bin/sort"},
+        {"ss", "/usr/bin/ss"},
+        {"ssh", "/usr/bin/ssh"},
+        {"su", "/usr/bin/su"},
+        {"sudo", "/usr/bin/sudo"},
+        {"systemctl", "/usr/bin/systemctl"},
+        {"tail", "/usr/bin/tail"},
+        {"tar", "/usr/bin/tar"},
+        {"top", "/usr/bin/top"},
+        {"touch", "/usr/bin/touch"},
+        {"uname", "/usr/bin/uname"},
+        {"uptime", "/usr/bin/uptime"},
+        {"useradd", "/usr/sbin/useradd"},
+        {"w", "/usr/bin/w"},
+        {"wc", "/usr/bin/wc"},
+        {"wget", "/usr/bin/wget"},
+        {"whoami", "/usr/bin/whoami"},
+        {"xargs", "/usr/bin/xargs"},
     };
+    return kKnown;
+}
 
+std::optional<std::string_view> program_path(std::string_view name) {
+    const auto& known = known_programs();
+    const auto found = std::find_if(
+        known.begin(), known.end(), [&](const auto& entry) { return entry.first == name; });
+    if (found == known.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
+/// which prints nothing for a program it cannot find and exits 1; whereis
+/// prints the bare name with a colon and exits 0.
+CommandOutcome cmd_which(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    const bool whereis = argv.front() == "whereis";
     std::string out;
     int status = 0;
     for (const auto& target : operands(argv)) {
-        const auto found = std::find_if(
-            kKnown.begin(), kKnown.end(), [&](const auto& entry) { return entry.first == target; });
-        if (found == kKnown.end()) {
-            status = 1;
+        const auto path = program_path(target);
+        if (whereis) {
+            out += target + ":";
+            if (path) {
+                out += " " + std::string(*path);
+            }
+            out += "\n";
+        } else if (path) {
+            out += std::string(*path) + "\n";
         } else {
-            out += found->second + "\n";
+            status = 1;
         }
     }
     CommandOutcome outcome;
     outcome.output = std::move(out);
     outcome.status = status;
+    return outcome;
+}
+
+/// The same two vCPUs that /proc/cpuinfo and nproc report. util-linux 2.37
+/// prints the indented tree only on a terminal; into a pipe it prints flat
+/// "Label: value" lines, with the sections folded into the labels.
+CommandOutcome cmd_lscpu(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+    struct Row {
+        int depth;
+        std::string_view tree_label;
+        std::string_view flat_label;  // empty: the row is a section heading only
+        std::string_view value;
+    };
+
+    static constexpr std::string_view kFlags =
+        "fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr "
+        "sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology "
+        "nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic "
+        "movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm "
+        "3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 "
+        "avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd "
+        "avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke";
+    static const std::vector<Row> kRows = {
+        {0, "Architecture:", "Architecture:", "x86_64"},
+        {1, "CPU op-mode(s):", "CPU op-mode(s):", "32-bit, 64-bit"},
+        {1, "Address sizes:", "Address sizes:", "46 bits physical, 48 bits virtual"},
+        {1, "Byte Order:", "Byte Order:", "Little Endian"},
+        {0, "CPU(s):", "CPU(s):", "2"},
+        {1, "On-line CPU(s) list:", "On-line CPU(s) list:", "0,1"},
+        {0, "Vendor ID:", "Vendor ID:", "GenuineIntel"},
+        {1, "Model name:", "Model name:", "Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz"},
+        {2, "CPU family:", "CPU family:", "6"},
+        {2, "Model:", "Model:", "85"},
+        {2, "Thread(s) per core:", "Thread(s) per core:", "1"},
+        {2, "Core(s) per socket:", "Core(s) per socket:", "2"},
+        {2, "Socket(s):", "Socket(s):", "1"},
+        {2, "Stepping:", "Stepping:", "7"},
+        {2, "BogoMIPS:", "BogoMIPS:", "5000.00"},
+        {2, "Flags:", "Flags:", kFlags},
+        {0, "Virtualization features:", "", ""},
+        {1, "Hypervisor vendor:", "Hypervisor vendor:", "KVM"},
+        {1, "Virtualization type:", "Virtualization type:", "full"},
+        {0, "Caches (sum of all):", "", ""},
+        {1, "L1d:", "L1d cache:", "64 KiB (2 instances)"},
+        {1, "L1i:", "L1i cache:", "64 KiB (2 instances)"},
+        {1, "L2:", "L2 cache:", "2 MiB (2 instances)"},
+        {1, "L3:", "L3 cache:", "35.8 MiB (1 instance)"},
+        {0, "NUMA:", "", ""},
+        {1, "NUMA node(s):", "NUMA node(s):", "1"},
+        {1, "NUMA node0 CPU(s):", "NUMA node0 CPU(s):", "0,1"},
+        {0, "Vulnerabilities:", "", ""},
+        {1,
+         "Gather data sampling:",
+         "Vulnerability Gather data sampling:",
+         "Unknown: Dependent on hypervisor status"},
+        {1, "Itlb multihit:", "Vulnerability Itlb multihit:", "KVM: Mitigation: VMX unsupported"},
+        {1, "L1tf:", "Vulnerability L1tf:", "Not affected"},
+        {1, "Mds:", "Vulnerability Mds:", "Not affected"},
+        {1, "Meltdown:", "Vulnerability Meltdown:", "Not affected"},
+        {1,
+         "Mmio stale data:",
+         "Vulnerability Mmio stale data:",
+         "Vulnerable: Clear CPU buffers attempted, no microcode; SMT Host state unknown"},
+        {1, "Retbleed:", "Vulnerability Retbleed:", "Mitigation; Enhanced IBRS"},
+        {1, "Spec rstack overflow:", "Vulnerability Spec rstack overflow:", "Not affected"},
+        {1,
+         "Spec store bypass:",
+         "Vulnerability Spec store bypass:",
+         "Mitigation; Speculative Store Bypass disabled via prctl and seccomp"},
+        {1,
+         "Spectre v1:",
+         "Vulnerability Spectre v1:",
+         "Mitigation; usercopy/swapgs barriers and __user pointer sanitization"},
+        {1,
+         "Spectre v2:",
+         "Vulnerability Spectre v2:",
+         "Mitigation; Enhanced IBRS, IBPB conditional, RSB filling, PBRSB-eIBRS SW sequence"},
+        {1, "Srbds:", "Vulnerability Srbds:", "Not affected"},
+        {1, "Tsx async abort:", "Vulnerability Tsx async abort:", "Not affected"},
+    };
+    std::string out;
+    if (context.output_is_terminal) {
+        for (const auto& row : kRows) {
+            const std::string label = std::string(static_cast<std::size_t>(row.depth) * 2, ' ') +
+                                      std::string(row.tree_label);
+            out += label + std::string(label.size() < 25 ? 25 - label.size() : 1, ' ') +
+                   std::string(row.value) + "\n";
+        }
+        return ok(out);
+    }
+    std::size_t width = 0;
+    for (const auto& row : kRows) {
+        width = std::max(width, row.flat_label.size());
+    }
+    for (const auto& row : kRows) {
+        if (!row.flat_label.empty()) {
+            out += std::string(row.flat_label) +
+                   std::string(width + 1 - row.flat_label.size(), ' ') + std::string(row.value) +
+                   "\n";
+        }
+    }
+    return ok(out);
+}
+
+/// chattr +i and chattr -ia are how bots pin their authorized_keys and
+/// unpin someone else's. Root succeeds in silence; anyone else gets the
+/// e2fsprogs refusal. Nothing is stored: lsattr always shows the extent flag.
+CommandOutcome cmd_chattr(ShellContext& context, const std::vector<std::string>& argv) {
+    // As in e2fsprogs: -R, -V and -f are options, -v and -p take a value,
+    // any other word that starts
+    // with -, + or = is a mode such as -ia or +i, and the rest are files.
+    bool has_mode = false;
+    std::vector<std::string> files;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-v" || word == "-p") {
+            ++i;  // the version or project number
+            continue;
+        }
+        if (word.size() > 1 && word.front() == '-' &&
+            word.find_first_not_of("RVf", 1) == std::string::npos) {
+            continue;
+        }
+        if (!word.empty() && (word.front() == '-' || word.front() == '+' || word.front() == '=')) {
+            has_mode = true;
+            continue;
+        }
+        files.push_back(word);
+    }
+    if (!has_mode || files.empty()) {
+        return fail("Usage: chattr [-pRVf] [-+=aAcCdDeijPsStTuFx] [-v version] files...\n");
+    }
+    CommandOutcome outcome;
+    for (const auto& file : files) {
+        const VfsNode* node = context.vfs.find(context.resolve(file));
+        if (node == nullptr) {
+            outcome.error +=
+                "chattr: No such file or directory while trying to stat " + file + "\n";
+            outcome.status = 1;
+        } else if (context.username != "root") {
+            outcome.error +=
+                "chattr: Operation not permitted while setting flags on " + file + "\n";
+            outcome.status = 1;
+        }
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_lsattr(ShellContext& context, const std::vector<std::string>& argv) {
+    static constexpr std::string_view kFlags = "--------------e------- ";
+    const bool directory_itself = has_flag(argv, 'd');
+    auto files = operands(argv);
+    if (files.empty()) {
+        files.emplace_back(".");
+    }
+    CommandOutcome outcome;
+    for (const auto& file : files) {
+        const std::string path = context.resolve(file);
+        const VfsNode* node = context.vfs.find(path);
+        if (node == nullptr) {
+            outcome.error +=
+                "lsattr: No such file or directory while trying to stat " + file + "\n";
+            outcome.status = 1;
+            continue;
+        }
+        if (!node->is_directory || directory_itself) {
+            outcome.output += std::string(kFlags) + file + "\n";
+            continue;
+        }
+        const std::string prefix = file.ends_with('/') ? file : file + "/";
+        for (const auto& name : context.vfs.list(path)) {
+            if (!name.starts_with('.')) {
+                outcome.output.append(kFlags).append(prefix).append(name).append("\n");
+            }
+        }
+    }
     return outcome;
 }
 
@@ -1060,6 +1351,8 @@ struct GrepOptions {
     bool word = false;
     bool whole_line = false;
     std::size_t max_count = std::string::npos;
+    /// -m was given something that is not a number.
+    bool bad_max_count = false;
     std::vector<std::string> patterns;
     std::vector<std::string> files;
 };
@@ -1109,6 +1402,24 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
     }
 }
 
+/// The number after -m, or nothing when it is not one: grep then refuses
+/// with "invalid max count". A very long number is no limit at all.
+std::optional<std::size_t> grep_count(std::string_view value) {
+    const bool digits = !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+        return c >= '0' && c <= '9';
+    });
+    if (!digits) {
+        return std::nullopt;
+    }
+    return value.size() <= 9 ? std::stoul(std::string(value)) : std::string::npos;
+}
+
+void set_max_count(GrepOptions& options, std::string_view value) {
+    const auto count = grep_count(value);
+    options.bad_max_count = options.bad_max_count || !count;
+    options.max_count = count.value_or(std::string::npos);
+}
+
 GrepOptions parse_grep(const std::vector<std::string>& argv) {
     GrepOptions options;
     options.extended = argv.front() == "egrep";
@@ -1117,13 +1428,12 @@ GrepOptions parse_grep(const std::vector<std::string>& argv) {
         const std::string& word = argv[i];
         if (word == "-e" && i + 1 < argv.size()) {
             options.patterns.push_back(argv[++i]);
-        } else if (word == "-m" && i + 1 < argv.size()) {
-            const std::string& value = argv[++i];
-            const bool digits = !value.empty() && value.size() <= 9 &&
-                                std::all_of(value.begin(), value.end(), [](char c) {
-                                    return c >= '0' && c <= '9';
-                                });
-            options.max_count = digits ? std::stoul(value) : std::string::npos;
+        } else if ((word == "-m" || word == "--max-count") && i + 1 < argv.size()) {
+            set_max_count(options, argv[++i]);
+        } else if (word.starts_with("--max-count=")) {
+            set_max_count(options, std::string_view(word).substr(12));
+        } else if (word.size() > 2 && word.starts_with("-m")) {
+            set_max_count(options, std::string_view(word).substr(2));
         } else if (word.size() > 1 && word[0] == '-' && word != "-") {
             grep_flags(std::string_view(word).substr(1), options);
         } else if (options.patterns.empty()) {
@@ -1392,6 +1702,9 @@ private:
 CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& argv) {
     GrepRun run(parse_grep(argv));
     const GrepOptions& options = run.options();
+    if (options.bad_max_count) {
+        return fail("grep: invalid max count\n", 2);
+    }
     if (options.patterns.empty()) {
         return fail(
             "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n",
@@ -1452,6 +1765,9 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("history", cmd_history);
     registry.add("which", cmd_which);
     registry.add("whereis", cmd_which);
+    registry.add("lscpu", cmd_lscpu);
+    registry.add("chattr", cmd_chattr);
+    registry.add("lsattr", cmd_lsattr);
     registry.add("wget", cmd_wget);
     registry.add("curl", cmd_curl);
     registry.add("chmod", cmd_chmod);
