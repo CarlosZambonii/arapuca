@@ -24,6 +24,60 @@ root:
       hostname:
         type: file
         content: "srv-web-03\n"
+      issue:
+        type: file
+        content: |+
+          Ubuntu 22.04.3 LTS \n \l
+
+      issue.net:
+        type: file
+        content: "Ubuntu 22.04.3 LTS\n"
+      lsb-release:
+        type: file
+        content: |
+          DISTRIB_ID=Ubuntu
+          DISTRIB_RELEASE=22.04
+          DISTRIB_CODENAME=jammy
+          DISTRIB_DESCRIPTION="Ubuntu 22.04.3 LTS"
+      debian_version:
+        type: file
+        content: "bookworm/sid\n"
+      timezone:
+        type: file
+        content: "Etc/UTC\n"
+      machine-id:
+        type: file
+        content: "5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e\n"
+      shells:
+        type: file
+        content: |
+          # /etc/shells: valid login shells
+          /bin/sh
+          /bin/bash
+          /usr/bin/bash
+          /bin/rbash
+          /usr/bin/rbash
+          /usr/bin/sh
+          /bin/dash
+          /usr/bin/dash
+          /usr/bin/tmux
+          /usr/bin/screen
+      group:
+        type: file
+        content: |
+          root:x:0:
+          daemon:x:1:
+          bin:x:2:
+          sys:x:3:
+          adm:x:4:syslog
+          sudo:x:27:deploy,mdias
+          www-data:x:33:
+          shadow:x:42:
+          ssl-cert:x:112:postgres
+          postgres:x:113:
+          deploy:x:1000:
+          mdias:x:1001:
+          nogroup:x:65534:
       hosts:
         type: file
         content: |
@@ -136,7 +190,7 @@ root:
                 owner: mdias
                 group: mdias
                 mode: "-rw-------"
-                content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyNotRealDoNotUse mdias@laptop\n"
+                content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMHAwdZe7ihHlTT11t14WiQwQ5LujYceo/zLrtSvMpkJ mdias@laptop\n"
   lib:
     type: dir
   opt:
@@ -176,21 +230,165 @@ root:
     children:
       cpuinfo:
         type: file
-        content: |
+        content: |+
           processor	: 0
           vendor_id	: GenuineIntel
           cpu family	: 6
           model		: 85
           model name	: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz
+          stepping	: 7
+          microcode	: 0x5003604
           cpu MHz		: 2500.000
           cache size	: 36608 KB
+          physical id	: 0
+          siblings	: 2
+          core id		: 0
+          cpu cores	: 2
+          apicid		: 0
+          initial apicid	: 0
+          fpu		: yes
+          fpu_exception	: yes
+          cpuid level	: 13
+          wp		: yes
+          flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke
+          bugs		: spectre_v1 spectre_v2 spec_store_bypass swapgs itlb_multihit mmio_stale_data retbleed eibrs_pbrsb gds
+          bogomips	: 5000.00
+          clflush size	: 64
+          cache_alignment	: 64
+          address sizes	: 46 bits physical, 48 bits virtual
+          power management:
+
+          processor	: 1
+          vendor_id	: GenuineIntel
+          cpu family	: 6
+          model		: 85
+          model name	: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz
+          stepping	: 7
+          microcode	: 0x5003604
+          cpu MHz		: 2500.000
+          cache size	: 36608 KB
+          physical id	: 0
+          siblings	: 2
+          core id		: 1
+          cpu cores	: 2
+          apicid		: 1
+          initial apicid	: 1
+          fpu		: yes
+          fpu_exception	: yes
+          cpuid level	: 13
+          wp		: yes
+          flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke
+          bugs		: spectre_v1 spectre_v2 spec_store_bypass swapgs itlb_multihit mmio_stale_data retbleed eibrs_pbrsb gds
+          bogomips	: 5000.00
+          clflush size	: 64
+          cache_alignment	: 64
+          address sizes	: 46 bits physical, 48 bits virtual
+          power management:
+
       meminfo:
         type: file
         content: |
           MemTotal:        4030400 kB
-          MemFree:          812344 kB
-          MemAvailable:    2914208 kB
+          MemFree:          792504 kB
+          MemAvailable:    2574592 kB
+          Buffers:          142316 kB
+          Cached:          1783420 kB
+          SwapCached:            0 kB
+          Active:          1204880 kB
+          Inactive:        1381236 kB
+          Active(anon):     612088 kB
+          Inactive(anon):    60412 kB
+          Active(file):     592792 kB
+          Inactive(file):  1320824 kB
+          Unevictable:       27648 kB
+          Mlocked:           27648 kB
           SwapTotal:             0 kB
+          SwapFree:              0 kB
+          Dirty:               148 kB
+          Writeback:             0 kB
+          AnonPages:        660732 kB
+          Mapped:           286412 kB
+          Shmem:             12544 kB
+          KReclaimable:     163312 kB
+          Slab:             251684 kB
+          SReclaimable:     163312 kB
+          SUnreclaim:        88372 kB
+          KernelStack:        4176 kB
+          PageTables:         9512 kB
+          NFS_Unstable:          0 kB
+          Bounce:                0 kB
+          WritebackTmp:          0 kB
+          CommitLimit:     2015200 kB
+          Committed_AS:    1795228 kB
+          VmallocTotal:   34359738367 kB
+          VmallocUsed:       21864 kB
+          VmallocChunk:          0 kB
+          Percpu:             1536 kB
+          HardwareCorrupted:        0 kB
+          AnonHugePages:         0 kB
+          ShmemHugePages:        0 kB
+          ShmemPmdMapped:        0 kB
+          FileHugePages:         0 kB
+          FilePmdMapped:         0 kB
+          HugePages_Total:        0
+          HugePages_Free:        0
+          HugePages_Rsvd:        0
+          HugePages_Surp:        0
+          Hugepagesize:       2048 kB
+          Hugetlb:               0 kB
+          DirectMap4k:      143208 kB
+          DirectMap2M:     4050944 kB
+          DirectMap1G:     2097152 kB
+      uptime:
+        type: file
+        content: "443642.71 884213.54\n"
+      loadavg:
+        type: file
+        content: "0.08 0.12 0.09 1/187 41190\n"
+      version:
+        type: file
+        content: "Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023\n"
+      cmdline:
+        type: file
+        content: "BOOT_IMAGE=/boot/vmlinuz-5.15.0-91-generic root=UUID=6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5 ro console=tty1 console=ttyS0\n"
+      mounts:
+        type: file
+        content: |
+          sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+          proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+          udev /dev devtmpfs rw,nosuid,relatime,size=1995084k,nr_inodes=498771,mode=755,inode64 0 0
+          devpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000 0 0
+          tmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime,size=403040k,mode=755,inode64 0 0
+          /dev/vda1 / ext4 rw,relatime,discard,errors=remount-ro 0 0
+          tmpfs /dev/shm tmpfs rw,nosuid,nodev,inode64 0 0
+          cgroup2 /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot 0 0
+      "1":
+        type: dir
+        children:
+          comm:
+            type: file
+            content: "systemd\n"
+          cgroup:
+            type: file
+            content: "0::/init.scope\n"
+      self:
+        type: dir
+        children:
+          cgroup:
+            type: file
+            content: "0::/user.slice/user-0.slice/session-1.scope\n"
+      net:
+        type: dir
+        children:
+          tcp:
+            type: file
+            content: "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode                                                     \n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 18342 1 0000000000000000 100 0 0 10 0                     \n   1: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000   106        0 21877 1 0000000000000000 100 0 0 10 0                     \n   2: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 22410 1 0000000000000000 100 0 0 10 0                     \n   3: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 19021 1 0000000000000000 100 0 0 10 0                     \n   4: 0E03000A:0016 176433C6:C822 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 0000000000000000 20 4 30 10 -1                   \n"
+          route:
+            type: file
+            content: "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \nens3\t00000000\t0103000A\t0003\t0\t0\t100\t00000000\t0\t0\t0                                                                             \nens3\t0003000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0                                                                               \n"
+          dev:
+            type: file
+            content: "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo:48211630  402117    0    0    0     0          0         0 48211630  402117    0    0    0     0       0          0\n  ens3:2914884012 8824119    0    0    0     0          0         0 1884221904 7120043    0    0    0     0       0          0\n"
   root:
     type: dir
     mode: "drwx------"
@@ -203,6 +401,78 @@ root:
           ufw allow 22
           systemctl restart sshd
           exit
+      ".bashrc":
+        type: file
+        content: |
+          # ~/.bashrc: executed by bash(1) for non-login shells.
+          # see /usr/share/doc/bash/examples/startup-files (in the package bash-doc)
+          # for examples
+
+          # If not running interactively, don't do anything
+          [ -z "$PS1" ] && return
+
+          # don't put duplicate lines in the history. See bash(1) for more options
+          # ... or force ignoredups and ignorespace
+          HISTCONTROL=ignoredups:ignorespace
+
+          # append to the history file, don't overwrite it
+          shopt -s histappend
+
+          # for setting history length see HISTSIZE and HISTFILESIZE in bash(1)
+          HISTSIZE=1000
+          HISTFILESIZE=2000
+
+          # check the window size after each command and, if necessary,
+          # update the values of LINES and COLUMNS.
+          shopt -s checkwinsize
+
+          # set a fancy prompt (non-color, unless we know we "want" color)
+          case "$TERM" in
+              xterm-color) color_prompt=yes;;
+          esac
+
+          PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
+
+          # enable color support of ls and also add handy aliases
+          if [ -x /usr/bin/dircolors ]; then
+              test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"
+              alias ls='ls --color=auto'
+              alias grep='grep --color=auto'
+          fi
+
+          # some more ls aliases
+          alias ll='ls -alF'
+          alias la='ls -A'
+          alias l='ls -CF'
+
+          if [ -f ~/.bash_aliases ]; then
+              . ~/.bash_aliases
+          fi
+      ".profile":
+        type: file
+        content: |
+          # ~/.profile: executed by Bourne-compatible login shells.
+
+          if [ "$BASH" ]; then
+            if [ -f ~/.bashrc ]; then
+              . ~/.bashrc
+            fi
+          fi
+
+          mesg n 2> /dev/null || true
+      ".ssh":
+        type: dir
+        mode: "drwx------"
+        children:
+          authorized_keys:
+            type: file
+            mode: "-rw-------"
+            content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOc0f08m6urHccgo4lBR6wkGx9hYJ47sO44sMmjXxj9m ops@bastion\n"
+      ".cache":
+        type: dir
+        mode: "drwx------"
+      snap:
+        type: dir
   run:
     type: dir
   sbin:

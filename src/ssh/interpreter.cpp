@@ -1077,6 +1077,7 @@ int Interpreter::run_handler(const CommandHandler& handler,
         ctx_->input.clear();
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
+    ctx_->output_is_terminal = ctx_->interactive && io.fds[1] == terminal_;
     CommandOutcome outcome;
     try {
         outcome = handler(*ctx_, argv);

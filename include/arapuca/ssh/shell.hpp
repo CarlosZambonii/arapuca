@@ -101,6 +101,10 @@ struct ShellContext {
     /// pipeline, a redirected file or a here document. Handlers that read
     /// stdin, such as cat and grep with no file, read it from here.
     std::string input;
+    /// Whether the standard output of the command now being run is the
+    /// session's terminal. ls prints columns only then: into a pipe, a file
+    /// or an exec channel without a pty it prints one name per line.
+    bool output_is_terminal = true;
 
     [[nodiscard]] std::string home() const;
     /// Resolve a path argument against the working directory.
