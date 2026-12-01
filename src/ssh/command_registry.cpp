@@ -9,9 +9,13 @@
 // disconnects, and a session that ends at the first command is a session that
 // taught us nothing.
 
+#include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/shell.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cctype>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -26,11 +30,30 @@ CommandOutcome ok(std::string output = {}) {
     return outcome;
 }
 
-CommandOutcome fail(std::string output, int status = 1) {
+/// A failure: the message goes to standard error, where 2>/dev/null can
+/// silence it, as on a real system.
+CommandOutcome fail(std::string error, int status = 1) {
     CommandOutcome outcome;
-    outcome.output = std::move(output);
+    outcome.error = std::move(error);
     outcome.status = status;
     return outcome;
+}
+
+/// Split text into lines without their newlines. A last line with no
+/// newline still counts.
+std::vector<std::string> lines_of(std::string_view text) {
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        const auto end = text.find('\n', start);
+        if (end == std::string_view::npos) {
+            lines.emplace_back(text.substr(start));
+            break;
+        }
+        lines.emplace_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    return lines;
 }
 
 /// Arguments that are not option flags.
@@ -205,50 +228,128 @@ CommandOutcome cmd_id(ShellContext& context, const std::vector<std::string>& /*a
 }
 
 CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& argv) {
-    const std::string kernel = "5.15.0-91-generic";
-    const std::string full = "Linux " + context.hostname + " " + kernel +
-                             " #101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023 x86_64 x86_64 "
-                             "x86_64 GNU/Linux\n";
-    if (has_flag(argv, 'a')) {
-        return ok(full);
+    // GNU uname prints the fields in this order whatever order the flags came
+    // in: kernel name, node name, release, version, machine, processor,
+    // hardware platform, operating system. Bots read `uname -s -v -n -r -m`
+    // and compare field by field.
+    constexpr std::string_view kFlags = "snrvmpio";
+    const std::array<std::string, 8> values = {
+        "Linux",
+        context.hostname,
+        "5.15.0-91-generic",
+        "#101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023",
+        "x86_64",
+        "x86_64",
+        "x86_64",
+        "GNU/Linux",
+    };
+    static const std::array<std::pair<std::string_view, char>, 9> kLong = {{
+        {"--kernel-name", 's'},
+        {"--nodename", 'n'},
+        {"--kernel-release", 'r'},
+        {"--kernel-version", 'v'},
+        {"--machine", 'm'},
+        {"--processor", 'p'},
+        {"--hardware-platform", 'i'},
+        {"--operating-system", 'o'},
+        {"--all", 'a'},
+    }};
+
+    std::string selected;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& option = argv[i];
+        if (option.starts_with("--")) {
+            const auto* const found =
+                std::find_if(kLong.begin(), kLong.end(), [&](const auto& entry) {
+                    return entry.first == option;
+                });
+            if (found == kLong.end()) {
+                return fail("uname: unrecognized option '" + option +
+                            "'\nTry 'uname --help' for more information.\n");
+            }
+            selected.push_back(found->second);
+            continue;
+        }
+        if (option.size() < 2 || option[0] != '-') {
+            return fail("uname: extra operand '" + option +
+                        "'\nTry 'uname --help' for more information.\n");
+        }
+        for (const char flag : std::string_view(option).substr(1)) {
+            if (flag != 'a' && kFlags.find(flag) == std::string_view::npos) {
+                return fail(std::string("uname: invalid option -- '") + flag +
+                            "'\nTry 'uname --help' for more information.\n");
+            }
+            selected.push_back(flag);
+        }
     }
-    if (has_flag(argv, 'r')) {
-        return ok(kernel + "\n");
+    if (selected.empty()) {
+        selected = "s";
     }
-    if (has_flag(argv, 'm')) {
-        return ok("x86_64\n");
+    const bool all = selected.find('a') != std::string::npos;
+
+    std::string out;
+    for (std::size_t i = 0; i < kFlags.size(); ++i) {
+        if (!all && selected.find(kFlags[i]) == std::string::npos) {
+            continue;
+        }
+        if (!out.empty()) {
+            out += ' ';
+        }
+        out += values.at(i);
     }
-    if (has_flag(argv, 'n')) {
-        return ok(context.hostname + "\n");
-    }
-    return ok("Linux\n");
+    return ok(out + "\n");
 }
 
 CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& argv) {
-    const auto targets = operands(argv);
+    auto targets = operands(argv);
     if (targets.empty()) {
-        // A real cat would block on stdin. Returning nothing is the closest
-        // thing that does not hang the session.
-        return ok();
+        targets.emplace_back("-");
     }
 
-    std::string out;
-    int status = 0;
+    // Output past what a pipe holds is never read, so it is never built: a
+    // cat of the same file four thousand times stops at the cap instead of
+    // assembling hundreds of megabytes first.
+    CommandOutcome outcome;
+    const auto append = [&](std::string_view text) {
+        const std::size_t room =
+            limits::kMaxPipeBytes - std::min(limits::kMaxPipeBytes, outcome.output.size());
+        outcome.output.append(text.substr(0, room));
+    };
     for (const auto& target : targets) {
+        if (outcome.output.size() >= limits::kMaxPipeBytes) {
+            break;
+        }
+        if (target == "-") {
+            append(context.input);
+            continue;
+        }
         const VfsNode* node = context.vfs.find(context.resolve(target));
         if (node == nullptr) {
-            out += "cat: " + target + ": No such file or directory\n";
-            status = 1;
+            outcome.error += "cat: " + target + ": No such file or directory\n";
+            outcome.status = 1;
             continue;
         }
         if (node->is_directory) {
-            out += "cat: " + target + ": Is a directory\n";
-            status = 1;
+            outcome.error += "cat: " + target + ": Is a directory\n";
+            outcome.status = 1;
             continue;
         }
-        out += node->content;
+        append(node->content);
     }
-    return status == 0 ? ok(std::move(out)) : fail(std::move(out), status);
+    if (has_flag(argv, 'n')) {
+        std::string numbered;
+        std::size_t index = 1;
+        for (const auto& line : lines_of(outcome.output)) {
+            const std::string number = std::to_string(index++);
+            numbered.append(number.size() < 6 ? 6 - number.size() : 0, ' ');
+            numbered += number;
+            numbered += '\t';
+            numbered += line;
+            numbered += '\n';
+        }
+        outcome.output = std::move(numbered);
+    }
+    return outcome;
 }
 
 CommandOutcome cmd_echo(ShellContext& /*context*/, const std::vector<std::string>& argv) {
@@ -379,7 +480,10 @@ CommandOutcome cmd_which(ShellContext& /*context*/, const std::vector<std::strin
             out += found->second + "\n";
         }
     }
-    return status == 0 ? ok(std::move(out)) : fail(std::move(out), status);
+    CommandOutcome outcome;
+    outcome.output = std::move(out);
+    outcome.status = status;
+    return outcome;
 }
 
 /// wget and curl are the reason the capture engine exists. The URL is recorded
@@ -388,35 +492,65 @@ CommandOutcome cmd_which(ShellContext& /*context*/, const std::vector<std::strin
 CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
     std::string url;
+    std::string output_name;
+    bool quiet = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if (looks_like_url(argv[i])) {
-            url = argv[i];
+        const std::string& word = argv[i];
+        if ((word == "-O" || word == "--output-document") && i + 1 < argv.size()) {
+            output_name = argv[++i];
+            continue;
+        }
+        if (word.starts_with("-O") && word.size() > 2) {
+            output_name = word.substr(2);
+            continue;
+        }
+        if (word.starts_with("--output-document=")) {
+            output_name = word.substr(18);
+            continue;
+        }
+        if (word == "-q" || word == "--quiet" || word == "-nv" || word == "--no-verbose") {
+            quiet = true;
+            continue;
+        }
+        if (looks_like_url(word)) {
+            url = word;
             outcome.urls.push_back(url);
         }
     }
 
     if (url.empty()) {
-        outcome.output =
+        outcome.error =
             "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\n"
             "Try `wget --help' for more options.\n";
         outcome.status = 1;
         return outcome;
     }
 
-    const std::string name = basename_of(url);
-    const std::string saved = context.resolve(name);
-    (void)context.vfs.create_file(saved, "");
+    // The body is not available here: the capture engine fetches it later,
+    // in isolation. The file exists, empty, so ls, chmod and ./file work.
+    const bool to_stdout = output_name == "-";
+    const std::string name = output_name.empty() ? basename_of(url) : output_name;
+    if (!to_stdout) {
+        (void)context.vfs.create_file(context.resolve(name), "");
+    }
 
+    if (quiet) {
+        return outcome;
+    }
+    // wget writes its progress to standard error, so `wget ... 2>/dev/null`
+    // is silent and `wget -O- ... | sh` pipes only the body.
     std::ostringstream out;
     out << "--2026-11-02 06:31:04--  " << url << "\n"
         << "Resolving host... 198.51.100.9\n"
         << "Connecting to host|198.51.100.9|:80... connected.\n"
         << "HTTP request sent, awaiting response... 200 OK\n"
         << "Length: 1894 (1.8K) [application/octet-stream]\n"
-        << "Saving to: '" << name << "'\n\n"
-        << name << "      100%[===================>]   1.85K  --.-KB/s    in 0s\n\n"
-        << "2026-11-02 06:31:04 (112 MB/s) - '" << name << "' saved [1894/1894]\n\n";
-    outcome.output = out.str();
+        << "Saving to: '" << (to_stdout ? std::string("STDOUT") : name) << "'\n\n"
+        << (to_stdout ? std::string("-") : name)
+        << "      100%[===================>]   1.85K  --.-KB/s    in 0s\n\n"
+        << "2026-11-02 06:31:04 (112 MB/s) - '" << (to_stdout ? std::string("-") : name)
+        << "' saved [1894/1894]\n\n";
+    outcome.error = out.str();
     return outcome;
 }
 
@@ -431,7 +565,7 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
     }
 
     if (url.empty()) {
-        outcome.output = "curl: try 'curl --help' for more information\n";
+        outcome.error = "curl: try 'curl --help' for more information\n";
         outcome.status = 2;
         return outcome;
     }
@@ -443,7 +577,7 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
         const std::string name = basename_of(url);
         (void)context.vfs.create_file(context.resolve(name), "");
         if (!has_flag(argv, 's')) {
-            outcome.output =
+            outcome.error =
                 "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  "
                 "Current\n"
                 "                                 Dload  Upload   Total   Spent    Left  "
@@ -455,17 +589,134 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
     return outcome;
 }
 
-CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& argv) {
-    const auto targets = operands(argv);
-    if (targets.size() < 2) {
-        return fail("chmod: missing operand\n");
+/// chmod 755: three octal digits, or four with the special bits first.
+std::string octal_mode(char type, std::string_view spec) {
+    const std::string_view digits = spec.size() > 3 ? spec.substr(spec.size() - 3) : spec;
+    std::string result(1, type);
+    for (std::size_t pad = digits.size(); pad < 3; ++pad) {
+        result += "---";
     }
-    for (std::size_t i = 1; i < targets.size(); ++i) {
-        if (!context.vfs.exists(context.resolve(targets[i]))) {
-            return fail("chmod: cannot access '" + targets[i] + "': No such file or directory\n");
+    constexpr std::string_view kLetters = "rwx";
+    for (const char digit : digits) {
+        const int bits = digit - '0';
+        for (std::size_t bit = 0; bit < 3; ++bit) {
+            result.push_back((bits & (4 >> bit)) != 0 ? kLetters[bit] : '-');
         }
     }
-    return ok();
+    return result;
+}
+
+/// The u, g, o or a in front of a symbolic mode, as the set of classes it
+/// names. None, or a, means all three.
+std::string read_who(std::string_view spec, std::size_t& i) {
+    std::string who;
+    while (i < spec.size() && std::string_view("ugoa").find(spec[i]) != std::string_view::npos) {
+        who.push_back(spec[i++]);
+    }
+    if (who.empty() || who.find('a') != std::string::npos) {
+        who = "ugo";
+    }
+    return who;
+}
+
+/// Apply one +rwx, -x or =rw to the classes in `who`.
+void apply_clause(std::string& mode, std::string_view who, char op, std::string_view perms) {
+    constexpr std::string_view kLetters = "rwx";
+    for (const char target : who) {
+        std::size_t base = 7;
+        if (target == 'u') {
+            base = 1;
+        } else if (target == 'g') {
+            base = 4;
+        }
+        for (std::size_t bit = 0; bit < 3; ++bit) {
+            const char letter = kLetters[bit];
+            const bool named = perms.find(letter) != std::string_view::npos ||
+                               (letter == 'x' && perms.find('X') != std::string_view::npos);
+            if (op == '=') {
+                mode[base + bit] = named ? letter : '-';
+            } else if (named) {
+                mode[base + bit] = op == '+' ? letter : '-';
+            }
+        }
+    }
+}
+
+/// The permission string chmod leaves behind, for the modes bots use:
+/// octal (755, 0777) and symbolic with x, r or w (+x, u+x, a+rwx, -x).
+std::string apply_mode(std::string mode, std::string_view spec, bool directory) {
+    if (mode.size() != 10) {
+        mode = directory ? "drwxr-xr-x" : "-rw-r--r--";
+    }
+    const bool octal = !spec.empty() && std::all_of(spec.begin(), spec.end(), [](char c) {
+        return c >= '0' && c <= '7';
+    });
+    if (octal) {
+        return octal_mode(mode[0], spec);
+    }
+    std::size_t i = 0;
+    std::string who = read_who(spec, i);
+    while (i < spec.size()) {
+        const char op = spec[i++];
+        if (op != '+' && op != '-' && op != '=') {
+            break;
+        }
+        const std::size_t start = i;
+        while (i < spec.size() &&
+               std::string_view("rwxXst").find(spec[i]) != std::string_view::npos) {
+            ++i;
+        }
+        apply_clause(mode, who, op, spec.substr(start, i - start));
+        if (i < spec.size() && spec[i] == ',') {
+            ++i;
+            who = read_who(spec, i);
+        }
+    }
+    return mode;
+}
+
+CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& argv) {
+    // The mode may itself start with a dash (-x), so operands are taken
+    // positionally after options like -R.
+    std::vector<std::string> words;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (words.empty() && (word == "-R" || word == "-f" || word == "-v" || word == "--")) {
+            continue;
+        }
+        words.push_back(word);
+    }
+    if (words.empty()) {
+        return fail(argv.front() + ": missing operand\nTry '" + argv.front() +
+                    " --help' for more information.\n");
+    }
+    if (words.size() < 2) {
+        return fail(argv.front() + ": missing operand after '" + words.front() + "'\nTry '" +
+                    argv.front() + " --help' for more information.\n");
+    }
+    const bool is_chmod = argv.front() == "chmod";
+    CommandOutcome outcome;
+    for (std::size_t i = 1; i < words.size(); ++i) {
+        const std::string path = context.resolve(words[i]);
+        const VfsNode* node = context.vfs.find(path);
+        if (node == nullptr) {
+            outcome.error +=
+                argv.front() + ": cannot access '" + words[i] + "': No such file or directory\n";
+            outcome.status = 1;
+            continue;
+        }
+        if (context.username != "root" && node->owner != context.username) {
+            outcome.error += argv.front() + ": changing permissions of '" + words[i] +
+                             "': Operation not permitted\n";
+            outcome.status = 1;
+            continue;
+        }
+        if (is_chmod) {
+            (void)context.vfs.set_mode(path,
+                                       apply_mode(node->mode, words.front(), node->is_directory));
+        }
+    }
+    return outcome;
 }
 
 CommandOutcome cmd_rm(ShellContext& context, const std::vector<std::string>& argv) {
@@ -683,69 +934,398 @@ CommandOutcome cmd_w(ShellContext& context, const std::vector<std::string>& /*ar
         "-bash\n");
 }
 
+struct HeadTailOptions {
+    std::size_t count = 10;
+    bool bytes = false;
+    bool from_line = false;  ///< tail -n +N
+    std::vector<std::string> files;
+};
+
+/// The N of -n N, -nN or -N; tail also takes +N. False when it is not one.
+bool parse_count(std::string value, bool head, HeadTailOptions& options) {
+    if (!value.empty() && value.front() == '+' && !head) {
+        options.from_line = true;
+        value.erase(0, 1);
+    }
+    if (!value.empty() && value.front() == '-') {
+        value.erase(0, 1);
+    }
+    const bool digits = !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+        return c >= '0' && c <= '9';
+    });
+    if (!digits) {
+        return false;
+    }
+    options.count = value.size() > 9 ? std::size_t{999999999} : std::stoul(value);
+    return true;
+}
+
+/// Parse head and tail's options. Returns an error message when one is bad.
+std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
+                                           bool head,
+                                           HeadTailOptions& options) {
+    const std::string name = head ? "head" : "tail";
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        const bool numeric_flag =
+            word.size() > 1 && word[0] == '-' &&
+            std::all_of(word.begin() + 1, word.end(), [](char c) { return c >= '0' && c <= '9'; });
+        if ((word == "-n" || word == "-c") && i + 1 < argv.size()) {
+            options.bytes = word == "-c";
+            if (!parse_count(argv[++i], head, options)) {
+                return name + ": invalid number of " + (options.bytes ? "bytes" : "lines") + ": '" +
+                       argv[i] + "'\n";
+            }
+        } else if ((word.starts_with("-n") || word.starts_with("-c")) && word.size() > 2) {
+            options.bytes = word[1] == 'c';
+            if (!parse_count(word.substr(2), head, options)) {
+                return name + ": invalid number of lines: '" + word.substr(2) + "'\n";
+            }
+        } else if (numeric_flag) {
+            (void)parse_count(word.substr(1), head, options);
+        } else if (word != "-f" && word != "-q" && word != "-v" && word != "-F") {
+            options.files.push_back(word);
+        }
+    }
+    return std::nullopt;
+}
+
+/// The lines or bytes head or tail keeps of `text`.
+std::string select_head_tail(const std::string& text, bool head, const HeadTailOptions& options) {
+    const std::size_t count = options.count;
+    if (options.bytes) {
+        if (head) {
+            return text.substr(0, std::min(count, text.size()));
+        }
+        return text.size() > count ? text.substr(text.size() - count) : text;
+    }
+    const auto lines = lines_of(text);
+    std::size_t first = 0;
+    std::size_t last = lines.size();
+    if (head) {
+        last = std::min(count, lines.size());
+    } else if (options.from_line) {
+        first = count == 0 ? 0 : std::min(count - 1, lines.size());
+    } else {
+        first = lines.size() > count ? lines.size() - count : 0;
+    }
+    std::string out;
+    for (std::size_t i = first; i < last; ++i) {
+        out += lines[i];
+        out += '\n';
+    }
+    return out;
+}
+
 CommandOutcome cmd_head_tail(ShellContext& context,
                              const std::vector<std::string>& argv,
                              bool from_start) {
-    const auto targets = operands(argv);
-    if (targets.empty()) {
-        return ok();
-    }
-    const VfsNode* node = context.vfs.find(context.resolve(targets.front()));
-    if (node == nullptr) {
-        return fail(std::string(from_start ? "head" : "tail") + ": cannot open '" +
-                    targets.front() + "' for reading: No such file or directory\n");
+    const std::string name = from_start ? "head" : "tail";
+    HeadTailOptions options;
+    if (const auto error = parse_head_tail(argv, from_start, options)) {
+        return fail(*error);
     }
 
-    std::vector<std::string> lines;
-    std::istringstream input(node->content);
-    std::string line;
-    while (std::getline(input, line)) {
-        lines.push_back(line);
-    }
-
-    constexpr std::size_t kCount = 10;
-    std::string out;
-    if (from_start) {
-        for (std::size_t i = 0; i < lines.size() && i < kCount; ++i) {
-            out += lines[i] + "\n";
-        }
+    std::string text;
+    if (options.files.empty() || (options.files.size() == 1 && options.files.front() == "-")) {
+        text = context.input;
     } else {
-        const std::size_t start = lines.size() > kCount ? lines.size() - kCount : 0;
-        for (std::size_t i = start; i < lines.size(); ++i) {
-            out += lines[i] + "\n";
+        const std::string& file = options.files.front();
+        const VfsNode* node = context.vfs.find(context.resolve(file));
+        if (node == nullptr) {
+            return fail(name + ": cannot open '" + file +
+                        "' for reading: No such file or directory\n");
         }
+        if (node->is_directory) {
+            return fail(name + ": error reading '" + file + "': Is a directory\n");
+        }
+        text = node->content;
     }
-    return ok(std::move(out));
+    return ok(select_head_tail(text, from_start, options));
 }
 
-CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& argv) {
-    const auto targets = operands(argv);
-    if (targets.size() < 2) {
-        return fail("usage: grep [OPTION]... PATTERNS [FILE]...\n", 2);
-    }
+struct GrepOptions {
+    bool invert = false;
+    bool ignore_case = false;
+    bool count_only = false;
+    bool quiet = false;
+    bool numbers = false;
+    bool only_matching = false;
+    bool names_only = false;
+    bool no_names = false;
+    bool extended = false;
+    std::size_t max_count = std::string::npos;
+    std::vector<std::string> patterns;
+    std::vector<std::string> files;
+};
 
-    const std::string& pattern = targets.front();
-    std::string out;
-    bool matched = false;
-    for (std::size_t i = 1; i < targets.size(); ++i) {
-        const VfsNode* node = context.vfs.find(context.resolve(targets[i]));
-        if (node == nullptr) {
-            out += "grep: " + targets[i] + ": No such file or directory\n";
-            continue;
+void grep_flags(std::string_view flags, GrepOptions& options) {
+    for (const char flag : flags) {
+        switch (flag) {
+            case 'v':
+                options.invert = true;
+                break;
+            case 'i':
+                options.ignore_case = true;
+                break;
+            case 'c':
+                options.count_only = true;
+                break;
+            case 'q':
+                options.quiet = true;
+                break;
+            case 'n':
+                options.numbers = true;
+                break;
+            case 'o':
+                options.only_matching = true;
+                break;
+            case 'l':
+                options.names_only = true;
+                break;
+            case 'h':
+                options.no_names = true;
+                break;
+            case 'E':
+                options.extended = true;
+                break;
+            default:
+                break;
         }
-        std::istringstream input(node->content);
-        std::string line;
-        while (std::getline(input, line)) {
-            // Plain substring search, never a regular expression. The pattern
-            // comes from the attacker, and a backtracking engine on attacker
-            // input is a denial of service.
-            if (line.find(pattern) != std::string::npos) {
-                out += line + "\n";
-                matched = true;
+    }
+}
+
+GrepOptions parse_grep(const std::vector<std::string>& argv) {
+    GrepOptions options;
+    options.extended = argv.front() == "egrep";
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-e" && i + 1 < argv.size()) {
+            options.patterns.push_back(argv[++i]);
+        } else if (word == "-m" && i + 1 < argv.size()) {
+            const std::string& value = argv[++i];
+            const bool digits = !value.empty() && value.size() <= 9 &&
+                                std::all_of(value.begin(), value.end(), [](char c) {
+                                    return c >= '0' && c <= '9';
+                                });
+            options.max_count = digits ? std::stoul(value) : std::string::npos;
+        } else if (word.size() > 1 && word[0] == '-' && word != "-") {
+            grep_flags(std::string_view(word).substr(1), options);
+        } else if (options.patterns.empty()) {
+            options.patterns.push_back(word);
+        } else {
+            options.files.push_back(word);
+        }
+    }
+    return options;
+}
+
+std::string lower_case(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return text;
+}
+
+/// One alternative of a grep pattern. Plain substring search, never a
+/// regular expression engine: the pattern comes from the attacker, and a
+/// backtracking engine on attacker input is a denial of service. With -E,
+/// a|b is split into alternatives, and ^ and $ anchor, which covers what
+/// reconnaissance scripts write.
+struct Needle {
+    std::string text;
+    bool start = false;
+    bool end = false;
+};
+
+std::vector<Needle> grep_needles(const GrepOptions& options) {
+    std::vector<std::string> pieces;
+    for (const auto& pattern : options.patterns) {
+        if (options.extended) {
+            std::size_t start = 0;
+            while (true) {
+                const auto bar = pattern.find('|', start);
+                pieces.push_back(pattern.substr(start, bar - start));
+                if (bar == std::string::npos) {
+                    break;
+                }
+                start = bar + 1;
+            }
+        } else if (pattern.empty()) {
+            pieces.emplace_back();
+        } else {
+            for (const auto& line : lines_of(pattern)) {
+                pieces.push_back(line);
             }
         }
     }
-    return matched ? ok(std::move(out)) : fail(std::move(out), 1);
+    std::vector<Needle> needles;
+    for (auto& piece : pieces) {
+        Needle needle;
+        needle.text = options.ignore_case ? lower_case(piece) : piece;
+        needle.start = needle.text.starts_with('^');
+        needle.end = needle.text.ends_with('$') && !needle.text.ends_with("\\$");
+        if (needle.start) {
+            needle.text.erase(0, 1);
+        }
+        if (needle.end) {
+            needle.text.pop_back();
+        }
+        needles.push_back(std::move(needle));
+    }
+    return needles;
+}
+
+/// Where `needle` matches `subject`, or npos.
+std::size_t find_needle(const Needle& needle, const std::string& subject) {
+    if (needle.start && needle.end) {
+        return subject == needle.text ? 0 : std::string::npos;
+    }
+    if (needle.start) {
+        return subject.starts_with(needle.text) ? 0 : std::string::npos;
+    }
+    if (needle.end) {
+        return subject.ends_with(needle.text) ? subject.size() - needle.text.size()
+                                              : std::string::npos;
+    }
+    return subject.find(needle.text);
+}
+
+/// The files grep reads: views into the filesystem and the input, never
+/// copies; the nodes stay put for the life of the call.
+std::vector<std::pair<std::string, std::string_view>> grep_sources(const ShellContext& context,
+                                                                   const GrepOptions& options,
+                                                                   CommandOutcome& outcome) {
+    std::vector<std::pair<std::string, std::string_view>> sources;
+    if (options.files.empty()) {
+        sources.emplace_back("(standard input)", context.input);
+    }
+    for (const auto& file : options.files) {
+        if (file == "-") {
+            sources.emplace_back("(standard input)", context.input);
+            continue;
+        }
+        const VfsNode* node = context.vfs.find(context.resolve(file));
+        if (node == nullptr) {
+            outcome.error += "grep: " + file + ": No such file or directory\n";
+            outcome.status = 2;
+        } else if (node->is_directory) {
+            outcome.error += "grep: " + file + ": Is a directory\n";
+        } else {
+            sources.emplace_back(file, node->content);
+        }
+    }
+    return sources;
+}
+
+/// One grep run: its options and needles, what it has written so far, and
+/// the work it has spent, which is bounded like any other work: each line is
+/// tried against each alternative, so a grep with thousands of patterns over
+/// thousands of files stops at the budget.
+class GrepRun {
+public:
+    explicit GrepRun(GrepOptions options)
+        : options_(std::move(options)), needles_(grep_needles(options_)) {}
+
+    [[nodiscard]] const GrepOptions& options() const {
+        return options_;
+    }
+
+    /// Search one source. Returns true when any line was selected.
+    bool search(const std::string& name, std::string_view content, bool many, std::string& out) {
+        const bool silent = options_.quiet || options_.count_only || options_.names_only;
+        std::size_t count = 0;
+        std::size_t number = 0;
+        for (const auto& line : lines_of(content)) {
+            ++number;
+            work_ += needles_.size() * (1 + line.size() / 64);
+            if (work_ > limits::kMaxShellWork || count >= options_.max_count ||
+                out.size() >= limits::kMaxPipeBytes) {
+                break;
+            }
+            std::string hit;
+            if (match(line, hit) == options_.invert) {
+                continue;
+            }
+            ++count;
+            if (!silent) {
+                write_line(name,
+                           number,
+                           many,
+                           options_.only_matching && !options_.invert ? hit : line,
+                           out);
+            }
+        }
+        if (options_.count_only) {
+            out += (many ? name + ":" : "") + std::to_string(count) + "\n";
+        }
+        if (options_.names_only && count > 0) {
+            out += name + "\n";
+        }
+        return count > 0;
+    }
+
+private:
+    bool match(const std::string& line, std::string& hit) const {
+        const std::string subject = options_.ignore_case ? lower_case(line) : line;
+        for (const auto& needle : needles_) {
+            const std::size_t at = find_needle(needle, subject);
+            if (at != std::string::npos) {
+                hit = line.substr(at, needle.text.size());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void write_line(const std::string& name,
+                    std::size_t number,
+                    bool many,
+                    const std::string& text,
+                    std::string& out) const {
+        if (many) {
+            out += name;
+            out += ':';
+        }
+        if (options_.numbers) {
+            out += std::to_string(number);
+            out += ':';
+        }
+        out += text;
+        out += '\n';
+    }
+
+    GrepOptions options_;
+    std::vector<Needle> needles_;
+    std::size_t work_ = 0;
+};
+
+CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& argv) {
+    GrepRun run(parse_grep(argv));
+    const GrepOptions& options = run.options();
+    if (options.patterns.empty()) {
+        return fail(
+            "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n",
+            2);
+    }
+
+    CommandOutcome outcome;
+    const auto sources = grep_sources(context, options, outcome);
+    const bool many = options.files.size() > 1 && !options.no_names;
+    bool matched_any = false;
+    for (const auto& [name, content] : sources) {
+        matched_any = run.search(name, content, many, outcome.output) || matched_any;
+    }
+    if (options.quiet) {
+        outcome.output.clear();
+        if (matched_any) {
+            outcome.error.clear();
+        }
+    }
+    if (outcome.status == 0 || matched_any) {
+        outcome.status = matched_any ? 0 : 1;
+    }
+    return outcome;
 }
 
 CommandOutcome cmd_interpreter(ShellContext& /*context*/, const std::vector<std::string>& argv) {
@@ -809,6 +1389,7 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("w", cmd_w);
     registry.add("who", cmd_w);
     registry.add("grep", cmd_grep);
+    registry.add("egrep", cmd_grep);
 
     registry.add("head", [](ShellContext& context, const std::vector<std::string>& argv) {
         return cmd_head_tail(context, argv, true);

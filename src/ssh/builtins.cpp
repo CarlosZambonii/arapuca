@@ -1,0 +1,2161 @@
+// The shell's own commands: the ones bash and ash implement themselves rather
+// than by running a program. They change the shell's state (cd, set, export,
+// read, local), steer its control flow (break, return, exit, eval) or are
+// simply faster built in (echo, printf, test).
+//
+// Each one is written against the behaviour of bash 5.1 on Ubuntu 22.04 and,
+// where they differ, BusyBox ash, down to the error messages and exit
+// statuses, because those are what a probing script compares.
+
+#include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/interpreter.hpp>
+#include <arapuca/ssh/printf_format.hpp>
+#include <arapuca/ssh/shell_text.hpp>
+#include <arapuca/util/scoped_counter.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cerrno>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <limits>
+#include <set>
+#include <system_error>
+
+namespace arapuca::ssh {
+namespace {
+
+bool is_integer(std::string_view text) {
+    std::size_t i = 0;
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) {
+        ++i;
+    }
+    if (i < text.size() && (text[i] == '-' || text[i] == '+')) {
+        ++i;
+    }
+    const std::size_t digits = i;
+    while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+        ++i;
+    }
+    if (i == digits) {
+        return false;
+    }
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) {
+        ++i;
+    }
+    return i == text.size();
+}
+
+std::int64_t to_integer(std::string_view text) {
+    std::string trimmed(text);
+    trimmed.erase(0, trimmed.find_first_not_of(" \t"));
+    errno = 0;
+    const long long value = std::strtoll(trimmed.c_str(), nullptr, 10);
+    if (errno == ERANGE) {
+        return trimmed.starts_with('-') ? std::numeric_limits<std::int64_t>::min()
+                                        : std::numeric_limits<std::int64_t>::max();
+    }
+    return value;
+}
+
+/// The integer comparisons of test: -eq -ne -lt -le -gt -ge.
+bool compare_integers(std::string_view op, std::int64_t a, std::int64_t b) {
+    if (op == "-eq") {
+        return a == b;
+    }
+    if (op == "-ne") {
+        return a != b;
+    }
+    if (op == "-lt") {
+        return a < b;
+    }
+    if (op == "-le") {
+        return a <= b;
+    }
+    if (op == "-gt") {
+        return a > b;
+    }
+    return a >= b;
+}
+
+/// The fake processes `kill` knows about, matching what `ps aux` shows.
+bool known_pid(std::int64_t pid) {
+    static constexpr std::array<std::int64_t, 9> kPids = {
+        1, 412, 655, 1104, 1210, 2031, 41122, 41124, 41880};
+    return std::find(kPids.begin(), kPids.end(), pid) != kPids.end();
+}
+
+bool valid_duration(std::string_view text) {
+    if (text == "infinity" || text == "inf") {
+        return true;
+    }
+    std::string number(text);
+    if (!number.empty() && std::string_view("smhd").find(number.back()) != std::string_view::npos) {
+        number.pop_back();
+    }
+    if (number.empty()) {
+        return false;
+    }
+    char* end = nullptr;
+    errno = 0;
+    const double parsed = std::strtod(number.c_str(), &end);
+    return end != nullptr && *end == '\0' && errno == 0 && parsed >= 0 && std::isfinite(parsed);
+}
+
+}  // namespace
+
+const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::builtins() {
+    static const std::map<std::string, Builtin, std::less<>> kBuiltins = {
+        {":", &Interpreter::b_colon},
+        {"true", &Interpreter::b_colon},
+        {"false", &Interpreter::b_false},
+        {"echo", &Interpreter::b_echo},
+        {"printf", &Interpreter::b_printf},
+        {"test", &Interpreter::b_test},
+        {"[", &Interpreter::b_test},
+        {"set", &Interpreter::b_set},
+        {"shift", &Interpreter::b_shift},
+        {"unset", &Interpreter::b_unset},
+        {"export", &Interpreter::b_export},
+        {"readonly", &Interpreter::b_readonly},
+        {"local", &Interpreter::b_local},
+        {"declare", &Interpreter::b_local},
+        {"typeset", &Interpreter::b_local},
+        {"read", &Interpreter::b_read},
+        {"eval", &Interpreter::b_eval},
+        {"exec", &Interpreter::b_exec},
+        {".", &Interpreter::b_source},
+        {"source", &Interpreter::b_source},
+        {"return", &Interpreter::b_return},
+        {"break", &Interpreter::b_break},
+        {"continue", &Interpreter::b_continue},
+        {"exit", &Interpreter::b_exit},
+        {"logout", &Interpreter::b_exit},
+        {"cd", &Interpreter::b_cd},
+        {"type", &Interpreter::b_type},
+        {"command", &Interpreter::b_command},
+        {"hash", &Interpreter::b_hash},
+        {"alias", &Interpreter::b_alias},
+        {"unalias", &Interpreter::b_unalias},
+        {"ulimit", &Interpreter::b_ulimit},
+        {"umask", &Interpreter::b_umask},
+        {"kill", &Interpreter::b_kill},
+        {"let", &Interpreter::b_let},
+        {"sh", &Interpreter::b_shell},
+        {"bash", &Interpreter::b_shell},
+        {"dash", &Interpreter::b_shell},
+        {"ash", &Interpreter::b_shell},
+        {"nohup", &Interpreter::b_wrapper},
+        {"timeout", &Interpreter::b_wrapper},
+        {"nice", &Interpreter::b_wrapper},
+        {"setsid", &Interpreter::b_wrapper},
+        {"stdbuf", &Interpreter::b_wrapper},
+        {"sudo", &Interpreter::b_wrapper},
+        {"env", &Interpreter::b_env},
+        {"sleep", &Interpreter::b_sleep},
+        {"usleep", &Interpreter::b_sleep},
+        {"time", &Interpreter::b_time},
+        {"busybox", &Interpreter::b_busybox},
+        {"trap", &Interpreter::b_colon},
+        {"wait", &Interpreter::b_colon},
+        {"jobs", &Interpreter::b_colon},
+        {"disown", &Interpreter::b_colon},
+        {"shopt", &Interpreter::b_colon},
+        {"times", &Interpreter::b_colon},
+    };
+    return kBuiltins;
+}
+
+// The builtin table holds member function pointers of one signature, so
+// these two stay members although they need no state.
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+int Interpreter::b_colon(Args& /*argv*/, Io& /*io*/) {
+    return 0;
+}
+
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+int Interpreter::b_false(Args& /*argv*/, Io& /*io*/) {
+    return 1;
+}
+
+// --- echo and printf -----------------------------------------------------------
+
+int Interpreter::b_echo(Args& argv, Io& io) {
+    bool newline = true;
+    bool escapes = false;
+    std::size_t i = 1;
+    for (; i < argv.size(); ++i) {
+        const std::string& option = argv[i];
+        if (option.size() < 2 || option[0] != '-' ||
+            option.find_first_not_of("neE", 1) != std::string::npos) {
+            break;
+        }
+        for (const char flag : std::string_view(option).substr(1)) {
+            if (flag == 'n') {
+                newline = false;
+            } else if (flag == 'e') {
+                escapes = true;
+            } else {
+                escapes = false;
+            }
+        }
+    }
+
+    std::string text;
+    for (std::size_t k = i; k < argv.size(); ++k) {
+        if (k > i) {
+            text += ' ';
+        }
+        text += argv[k];
+    }
+    if (escapes) {
+        const Decoded decoded = decode_escapes(text, EscapeStyle::Echo);
+        out(io, decoded.text);
+        if (decoded.stop) {
+            return 0;
+        }
+    } else {
+        out(io, text);
+    }
+    if (newline) {
+        out(io, "\n");
+    }
+    return 0;
+}
+
+int Interpreter::b_printf(Args& argv, Io& io) {
+    std::size_t first = 1;
+    std::string target_var;
+    if (argv.size() > 2 && argv[1] == "-v") {
+        target_var = argv[2];
+        first = 3;
+    }
+    if (first < argv.size() && argv[first] == "--") {
+        ++first;
+    }
+    if (first >= argv.size()) {
+        err(io, prefix() + "printf: usage: printf [-v var] format [arguments]\n");
+        return 2;
+    }
+    if (!target_var.empty() && !script::is_name(target_var)) {
+        err(io, prefix() + "printf: `" + target_var + "': not a valid identifier\n");
+        return 2;
+    }
+
+    const Charge budget = [this](std::size_t units) {
+        charge(units);
+        return true;
+    };
+    const Args arguments(argv.begin() + static_cast<std::ptrdiff_t>(first) + 1, argv.end());
+    const Decoded format = decode_escapes(argv[first], EscapeStyle::Printf);
+    PrintfResult result = format_printf(format.text, arguments, budget, limits::kMaxPipeBytes);
+    for (const auto& message : result.errors) {
+        err(io, prefix() + "printf: " + message + "\n");
+    }
+    if (!target_var.empty()) {
+        return set_var(target_var, std::move(result.text), io) ? result.status : 1;
+    }
+    out(io, result.text);
+    return result.status;
+}
+
+// --- test, [ and [[ -------------------------------------------------------------
+
+std::optional<bool> Interpreter::test_string(std::string_view op, std::string_view operand) const {
+    if (op == "-n") {
+        return !operand.empty();
+    }
+    if (op == "-z") {
+        return operand.empty();
+    }
+    if (op == "-t") {
+        return ctx_->interactive && (operand == "0" || operand == "1" || operand == "2");
+    }
+    if (op == "-v") {
+        return get_var(operand).has_value();
+    }
+    if (op == "-o") {
+        return (operand == "errexit" && ctx_->errexit) || (operand == "nounset" && ctx_->nounset) ||
+               (operand == "noglob" && ctx_->noglob) || (operand == "xtrace" && ctx_->xtrace);
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> Interpreter::test_special_file(std::string_view op,
+                                                   const std::string& path) const {
+    if (op == "-L" || op == "-h") {
+        // Ubuntu 22.04 merged /usr: these are symbolic links to usr/.
+        static const std::set<std::string, std::less<>> kLinks = {
+            "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"};
+        return ctx_->persona == Persona::Bash && kLinks.contains(path);
+    }
+    if (op == "-c") {
+        static const std::set<std::string, std::less<>> kCharacter = {
+            "/dev/null", "/dev/zero", "/dev/tty", "/dev/random", "/dev/urandom", "/dev/full"};
+        return kCharacter.contains(path);
+    }
+    static const std::set<std::string, std::less<>> kNever = {
+        "-b", "-p", "-S", "-g", "-u", "-k", "-N"};
+    if (kNever.contains(op)) {
+        return false;
+    }
+    return std::nullopt;
+}
+
+bool Interpreter::test_file(std::string_view op,
+                            const VfsNode& node,
+                            const std::string& path) const {
+    const bool denied = ctx_->username != "root" && (path == "/root" || path.starts_with("/root/"));
+    if (op == "-e" || op == "-a") {
+        return true;
+    }
+    if (op == "-f") {
+        return !node.is_directory;
+    }
+    if (op == "-d") {
+        return node.is_directory;
+    }
+    if (op == "-s") {
+        return node.is_directory || !node.content.empty();
+    }
+    if (op == "-r") {
+        return !denied;
+    }
+    if (op == "-w") {
+        return !denied && can_write(path);
+    }
+    if (op == "-x") {
+        const std::string& mode = node.mode;
+        const bool execute_bit =
+            mode.size() >= 10 && (mode[3] == 'x' || mode[6] == 'x' || mode[9] == 'x');
+        return !denied && (node.is_directory || execute_bit);
+    }
+    if (op == "-O" || op == "-G") {
+        return node.owner == (ctx_->username == "root" ? std::string("root") : ctx_->username);
+    }
+    return false;
+}
+
+bool Interpreter::test_unary(std::string_view op, std::string_view operand) const {
+    if (const auto result = test_string(op, operand)) {
+        return *result;
+    }
+    const std::string path = ctx_->resolve(operand);
+    if (const auto result = test_special_file(op, path)) {
+        return *result;
+    }
+    const VfsNode* node = operand.empty() ? nullptr : ctx_->vfs.find(path);
+    return node != nullptr && test_file(op, *node, path);
+}
+
+std::optional<bool> Interpreter::test_binary(std::string_view left,
+                                             std::string_view op,
+                                             std::string_view right,
+                                             Io& io,
+                                             bool double_bracket,
+                                             int& status) {
+    if (op == "=" || op == "==") {
+        return left == right;
+    }
+    if (op == "!=") {
+        return left != right;
+    }
+    if (op == "<") {
+        return left < right;
+    }
+    if (op == ">") {
+        return left > right;
+    }
+    if (op == "-nt" || op == "-ot" || op == "-ef") {
+        return op == "-ef" && left == right && ctx_->vfs.exists(ctx_->resolve(left));
+    }
+    static const std::set<std::string, std::less<>> kNumeric = {
+        "-eq", "-ne", "-lt", "-le", "-gt", "-ge"};
+    if (!kNumeric.contains(op)) {
+        return std::nullopt;
+    }
+    std::int64_t a = 0;
+    std::int64_t b = 0;
+    if (double_bracket) {
+        // Inside [[ ]] the operands of -eq and friends are arithmetic.
+        a = arithmetic(expand_arithmetic_text(left, io), io);
+        b = arithmetic(expand_arithmetic_text(right, io), io);
+    } else {
+        for (const auto operand : {left, right}) {
+            if (!is_integer(operand)) {
+                const std::string where = ctx_->persona == Persona::Busybox ? "" : "[: ";
+                err(io,
+                    prefix() + where + std::string(operand) + ": integer expression expected\n");
+                status = 2;
+                return false;
+            }
+        }
+        a = to_integer(left);
+        b = to_integer(right);
+    }
+    return compare_integers(op, a, b);
+}
+
+namespace {
+
+/// The grammar of test and [: -o below -a below !, with brackets. POSIX's
+/// rules by argument count fall out of trying the longest reading first.
+/// Recursion is bounded by kMaxTestDepth.
+class TestParser {
+public:
+    struct Hooks {
+        std::function<bool(std::string_view, std::string_view)> unary;
+        std::function<std::optional<bool>(std::string_view, std::string_view, std::string_view)>
+            binary;
+        std::function<void(const std::string&)> error;
+        std::function<void()> charge;
+    };
+
+    TestParser(const std::vector<std::string>& args,
+               std::size_t begin,
+               std::size_t end,
+               Hooks hooks)
+        : args_(&args), pos_(begin), end_(end), hooks_(std::move(hooks)) {}
+
+    bool run(int& status) {
+        if (pos_ == end_) {
+            return false;
+        }
+        const bool value = or_expr();
+        if (pos_ != end_ && status_ == 0) {
+            hooks_.error("[: too many arguments\n");
+            status_ = 2;
+        }
+        status = status_;
+        return value;
+    }
+
+    [[nodiscard]] int status() const {
+        return status_;
+    }
+
+    void set_status(int status) {
+        status_ = status;
+    }
+
+private:
+    static constexpr std::size_t kMaxTestDepth = 64;
+
+    [[nodiscard]] const std::string& at(std::size_t i) const {
+        return (*args_)[i];
+    }
+
+    // NOLINTBEGIN(misc-no-recursion): bounded by kMaxTestDepth
+    bool or_expr() {
+        bool value = and_expr();
+        while (pos_ < end_ && at(pos_) == "-o" && pos_ + 1 < end_) {
+            ++pos_;
+            const bool right = and_expr();
+            value = value || right;
+        }
+        return value;
+    }
+
+    bool and_expr() {
+        bool value = primary();
+        while (pos_ < end_ && at(pos_) == "-a" && pos_ + 1 < end_) {
+            ++pos_;
+            const bool right = primary();
+            value = value && right;
+        }
+        return value;
+    }
+
+    bool primary() {
+        hooks_.charge();
+        if (depth_ >= kMaxTestDepth || pos_ >= end_) {
+            status_ = 2;
+            return false;
+        }
+        const util::ScopedCounter nesting(depth_);
+        const std::size_t remaining = end_ - pos_;
+        const std::string& first = at(pos_);
+        if (first == "!" && remaining > 1) {
+            ++pos_;
+            return !primary();
+        }
+        if (first == "(" && remaining > 2) {
+            return bracketed();
+        }
+        if (remaining >= 3) {
+            if (const auto value = hooks_.binary(first, at(pos_ + 1), at(pos_ + 2))) {
+                pos_ += 3;
+                return *value;
+            }
+        }
+        if (remaining >= 2 && is_unary(first)) {
+            const bool value = hooks_.unary(first, at(pos_ + 1));
+            pos_ += 2;
+            return value;
+        }
+        ++pos_;
+        return !first.empty();
+    }
+
+    bool bracketed() {
+        ++pos_;
+        const bool value = or_expr();
+        if (pos_ < end_ && at(pos_) == ")") {
+            ++pos_;
+        } else {
+            hooks_.error("[: `)' expected\n");
+            status_ = 2;
+        }
+        return value;
+    }
+
+    // NOLINTEND(misc-no-recursion)
+
+    static bool is_unary(std::string_view op) {
+        static const std::set<std::string, std::less<>> kUnary = {
+            "-a", "-b", "-c", "-d", "-e", "-f", "-g", "-h", "-k", "-n", "-o", "-p", "-r",
+            "-s", "-t", "-u", "-v", "-w", "-x", "-z", "-G", "-L", "-N", "-O", "-S"};
+        return kUnary.contains(op);
+    }
+
+    const std::vector<std::string>* args_;
+    std::size_t pos_;
+    std::size_t end_;
+    std::size_t depth_ = 0;
+    int status_ = 0;
+    Hooks hooks_;
+};
+
+bool is_test_binary(std::string_view op) {
+    static const std::set<std::string, std::less<>> kBinary = {
+        "=", "==", "!=", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef"};
+    return kBinary.contains(op);
+}
+
+/// The grammar of [[ ]], which differs from test's: && and || instead of -a
+/// and -o, pattern matching on the right of ==, and no expansion at all on
+/// the side of && or || that is not evaluated, so its command substitutions
+/// never run.
+class ConditionalParser {
+public:
+    struct Hooks {
+        std::function<std::string(const std::string&)> expand;
+        std::function<bool(const std::string&, const std::string&)> match;
+        std::function<bool(std::string_view, const std::string&)> unary;
+        std::function<std::optional<bool>(const std::string&, std::string_view, const std::string&)>
+            binary;
+        std::function<void()> charge;
+    };
+
+    ConditionalParser(const std::vector<std::string>& raw, Hooks hooks)
+        : raw_(&raw), end_(raw.size() - 1), hooks_(std::move(hooks)) {}
+
+    /// 0 true, 1 false, 2 a malformed expression.
+    int run() {
+        const bool value = or_expr(true);
+        if (pos_ != end_ || malformed_) {
+            return 2;
+        }
+        return value ? 0 : 1;
+    }
+
+private:
+    static constexpr std::size_t kMaxDepth = 64;
+
+    [[nodiscard]] const std::string& at(std::size_t i) const {
+        return (*raw_)[i];
+    }
+
+    // NOLINTBEGIN(misc-no-recursion): bounded by kMaxDepth
+    bool or_expr(bool live) {
+        bool value = and_expr(live);
+        while (pos_ < end_ && at(pos_) == "||") {
+            ++pos_;
+            const bool right = and_expr(live && !value);
+            value = value || right;
+        }
+        return value;
+    }
+
+    bool and_expr(bool live) {
+        bool value = primary(live);
+        while (pos_ < end_ && at(pos_) == "&&") {
+            ++pos_;
+            const bool right = primary(live && value);
+            value = value && right;
+        }
+        return value;
+    }
+
+    bool primary(bool live) {
+        hooks_.charge();
+        if (depth_ >= kMaxDepth || pos_ >= end_) {
+            malformed_ = true;
+            return false;
+        }
+        const util::ScopedCounter nesting(depth_);
+        const std::string& word = at(pos_);
+        if (word == "!") {
+            ++pos_;
+            return !primary(live);
+        }
+        if (word == "(") {
+            ++pos_;
+            const bool value = or_expr(live);
+            if (pos_ < end_ && at(pos_) == ")") {
+                ++pos_;
+            } else {
+                malformed_ = true;
+            }
+            return value;
+        }
+        if (pos_ + 2 < end_ && is_test_binary(at(pos_ + 1))) {
+            return binary(live);
+        }
+        if (pos_ + 1 < end_ && is_unary(word)) {
+            const std::string& operand = at(pos_ + 1);
+            pos_ += 2;
+            return live && hooks_.unary(word, hooks_.expand(operand));
+        }
+        ++pos_;
+        return live && !hooks_.expand(word).empty();
+    }
+
+    // NOLINTEND(misc-no-recursion)
+
+    bool binary(bool live) {
+        const std::string& left_raw = at(pos_);
+        const std::string& op = at(pos_ + 1);
+        const std::string& right_raw = at(pos_ + 2);
+        pos_ += 3;
+        if (!live) {
+            return false;
+        }
+        const std::string left = hooks_.expand(left_raw);
+        if (op == "==" || op == "=" || op == "!=") {
+            const bool matched = hooks_.match(left, right_raw);
+            return op == "!=" ? !matched : matched;
+        }
+        if (op == "=~") {
+            return regex_like(left, hooks_.expand(right_raw));
+        }
+        return hooks_.binary(left, op, hooks_.expand(right_raw)).value_or(false);
+    }
+
+    /// A regular expression engine on attacker input is a denial of service
+    /// waiting to happen. Anchors and a literal body cover the checks bots
+    /// write; anything else is a substring test.
+    static bool regex_like(const std::string& left, std::string pattern) {
+        const bool anchored_start = pattern.starts_with('^');
+        const bool anchored_end = pattern.ends_with('$');
+        if (anchored_start) {
+            pattern.erase(0, 1);
+        }
+        if (anchored_end && !pattern.empty()) {
+            pattern.pop_back();
+        }
+        if (anchored_start && anchored_end) {
+            return left == pattern;
+        }
+        if (anchored_start) {
+            return left.starts_with(pattern);
+        }
+        if (anchored_end) {
+            return left.ends_with(pattern);
+        }
+        return left.find(pattern) != std::string::npos;
+    }
+
+    static bool is_unary(std::string_view op) {
+        static const std::set<std::string, std::less<>> kUnary = {
+            "-a", "-b", "-c", "-d", "-e", "-f", "-g", "-h", "-k", "-n", "-p", "-r", "-s",
+            "-t", "-u", "-v", "-w", "-x", "-z", "-G", "-L", "-N", "-O", "-S", "-o"};
+        return kUnary.contains(op);
+    }
+
+    const std::vector<std::string>* raw_;
+    std::size_t pos_ = 1;  // after the [[
+    std::size_t end_;      // the ]]
+    std::size_t depth_ = 0;
+    bool malformed_ = false;
+    Hooks hooks_;
+};
+
+}  // namespace
+
+bool Interpreter::test_expression(
+    const Args& args, std::size_t begin, std::size_t end, Io& io, int& status) {
+    TestParser::Hooks hooks;
+    hooks.unary = [this](std::string_view op, std::string_view operand) {
+        return test_unary(op, operand);
+    };
+    hooks.binary = [this, &io, &status](std::string_view left,
+                                        std::string_view op,
+                                        std::string_view right) -> std::optional<bool> {
+        if (!is_test_binary(op)) {
+            return std::nullopt;
+        }
+        return test_binary(left, op, right, io, false, status).value_or(false);
+    };
+    hooks.error = [this, &io](const std::string& message) { err(io, prefix() + message); };
+    hooks.charge = [this] { charge(1); };
+    TestParser parser(args, begin, end, std::move(hooks));
+    int parsed = 0;
+    const bool value = parser.run(parsed);
+    if (status == 0) {
+        status = parsed;
+    }
+    return value;
+}
+
+int Interpreter::b_test(Args& argv, Io& io) {
+    std::size_t end = argv.size();
+    if (argv.front() == "[") {
+        if (argv.back() != "]") {
+            err(io, prefix() + "[: missing `]'\n");
+            return 2;
+        }
+        --end;
+    }
+    int status = 0;
+    const bool value = test_expression(argv, 1, end, io, status);
+    if (status != 0) {
+        return status;
+    }
+    return value ? 0 : 1;
+}
+
+int Interpreter::run_double_bracket(const std::vector<std::string>& raw, Io& io) {
+    // raw[0] is [[ and the last word is ]].
+    if (raw.size() < 2 || raw.back() != "]]") {
+        err(io, prefix() + "syntax error in conditional expression\n");
+        return 2;
+    }
+    const Charge budget = [this](std::size_t units) {
+        charge(units);
+        return true;
+    };
+    int status = 0;
+    ConditionalParser::Hooks hooks;
+    hooks.expand = [this, &io](const std::string& word) { return expand_single(word, io); };
+    hooks.match = [this, &io, &budget](const std::string& left, const std::string& pattern) {
+        return pattern_match(expand_pattern(pattern, io), left, budget);
+    };
+    hooks.unary = [this](std::string_view op, const std::string& operand) {
+        return test_unary(op, operand);
+    };
+    hooks.binary = [this, &io, &status](
+                       const std::string& left, std::string_view op, const std::string& right) {
+        return test_binary(left, op, right, io, true, status);
+    };
+    hooks.charge = [this] { charge(1); };
+    ConditionalParser parser(raw, std::move(hooks));
+    const int result = parser.run();
+    if (result == 2 || status != 0) {
+        if (status == 0) {
+            err(io, prefix() + "syntax error in conditional expression\n");
+        }
+        return 2;
+    }
+    return result;
+}
+
+// --- variables and options -------------------------------------------------------
+
+namespace {
+
+/// Every variable, exported or not, as `set` lists them.
+std::string list_variables(const ShellContext& context) {
+    std::map<std::string, std::string> all = context.env;
+    for (const auto& [name, value] : context.vars) {
+        all[name] = value;
+    }
+    std::string listing;
+    for (const auto& [name, value] : all) {
+        listing += name;
+        listing += '=';
+        listing += shell_quote(value);
+        listing += '\n';
+    }
+    return listing;
+}
+
+std::string option_table(const ShellContext& context) {
+    const auto row = [](std::string_view name, bool on) {
+        std::string line(name);
+        line.append(15 - std::min<std::size_t>(15, name.size()), ' ');
+        line += on ? "\ton\n" : "\toff\n";
+        return line;
+    };
+    return row("errexit", context.errexit) + row("noglob", context.noglob) +
+           row("nounset", context.nounset) + row("xtrace", context.xtrace);
+}
+
+/// set -o name and set +o name. False for a name bash does not know.
+bool set_named_option(ShellContext& context, std::string_view option, bool on) {
+    if (option == "errexit") {
+        context.errexit = on;
+    } else if (option == "nounset") {
+        context.nounset = on;
+    } else if (option == "noglob") {
+        context.noglob = on;
+    } else if (option == "xtrace") {
+        context.xtrace = on;
+    } else {
+        static const std::set<std::string, std::less<>> kAccepted = {
+            "pipefail",  "posix",       "vi",        "emacs",      "monitor",
+            "notify",    "allexport",   "noclobber", "noexec",     "verbose",
+            "history",   "braceexpand", "hashall",   "ignoreeof",  "interactive-comments",
+            "keyword",   "onecmd",      "physical",  "privileged", "errtrace",
+            "functrace", "nolog"};
+        return kAccepted.contains(option);
+    }
+    return true;
+}
+
+/// set -eux and set +e. Returns the first letter bash would refuse.
+std::optional<char> set_flags(ShellContext& context, std::string_view flags, bool on) {
+    for (const char flag : flags) {
+        switch (flag) {
+            case 'e':
+                context.errexit = on;
+                break;
+            case 'u':
+                context.nounset = on;
+                break;
+            case 'f':
+                context.noglob = on;
+                break;
+            case 'x':
+                context.xtrace = on;
+                break;
+            default:
+                if (std::string_view("abhkmnpvtBCHPT").find(flag) == std::string_view::npos) {
+                    return flag;
+                }
+        }
+    }
+    return std::nullopt;
+}
+
+struct DeclareOptions {
+    bool do_export = false;
+    bool do_readonly = false;
+    bool print = false;
+    bool list_functions = false;
+    std::vector<std::string> names;
+};
+
+DeclareOptions parse_declare(const std::vector<std::string>& argv) {
+    DeclareOptions options;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        const bool flag_word = word.size() > 1 && (word[0] == '-' || word[0] == '+') &&
+                               script::split_assignment(word).name.empty();
+        if (!flag_word) {
+            options.names.push_back(word);
+            continue;
+        }
+        for (const char flag : std::string_view(word).substr(1)) {
+            options.do_export = options.do_export || flag == 'x';
+            options.do_readonly = options.do_readonly || flag == 'r';
+            options.print = options.print || flag == 'p';
+            options.list_functions = options.list_functions || flag == 'f' || flag == 'F';
+        }
+    }
+    return options;
+}
+
+/// declare -p, or declare with no names: every variable, or the ones named.
+std::string declare_listing(const ShellContext& context, const std::vector<std::string>& names) {
+    std::map<std::string, std::string> all = context.env;
+    for (const auto& [name, value] : context.vars) {
+        all[name] = value;
+    }
+    std::string listing;
+    for (const auto& [name, value] : all) {
+        if (!names.empty() && std::find(names.begin(), names.end(), name) == names.end()) {
+            continue;
+        }
+        listing += context.env.contains(name) ? "declare -x " : "declare -- ";
+        listing += name;
+        listing += "=\"";
+        listing += value;
+        listing += "\"\n";
+    }
+    return listing;
+}
+
+struct ReadOptions {
+    bool raw = false;
+    char delimiter = '\n';
+    std::optional<std::size_t> count;
+    std::vector<std::string> names;
+};
+
+/// read's options. Returns the error to print for a bad one.
+std::optional<std::string> parse_read(const std::vector<std::string>& argv, ReadOptions& options) {
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        const bool has_value = i + 1 < argv.size();
+        if (word == "-r") {
+            options.raw = true;
+        } else if ((word == "-p" || word == "-t" || word == "-u" || word == "-a") && has_value) {
+            if (word == "-a") {
+                options.names.push_back(argv[i + 1]);
+            }
+            ++i;
+        } else if ((word == "-n" || word == "-N") && has_value) {
+            const std::string& value = argv[++i];
+            options.count =
+                is_integer(value)
+                    ? static_cast<std::size_t>(std::max<std::int64_t>(0, to_integer(value)))
+                    : 0;
+        } else if (word == "-d" && has_value) {
+            const std::string& value = argv[++i];
+            options.delimiter = value.empty() ? '\0' : value.front();
+        } else if (word.starts_with('-') && word.size() > 1) {
+            if (word.find_first_not_of("rse", 1) != std::string::npos) {
+                return "read: " + word + ": invalid option\n";
+            }
+            options.raw = options.raw || word.find('r') != std::string::npos;
+        } else {
+            options.names.push_back(word);
+        }
+    }
+    for (const auto& name : options.names) {
+        if (!script::is_name(name)) {
+            return "read: `" + name + "': not a valid identifier\n";
+        }
+    }
+    return std::nullopt;
+}
+
+/// The fields read gives its names: one per name, the last taking the rest
+/// of the line, split by IFS with its blanks trimmed.
+std::vector<std::string> read_fields(const std::string& line,
+                                     const std::string& ifs,
+                                     std::size_t count) {
+    const auto is_ifs = [&](char c) { return ifs.find(c) != std::string::npos; };
+    const auto is_space = [&](char c) { return (c == ' ' || c == '\t' || c == '\n') && is_ifs(c); };
+    std::vector<std::string> fields;
+    std::size_t at = 0;
+    for (std::size_t n = 0; n < count; ++n) {
+        while (at < line.size() && is_space(line[at])) {
+            ++at;
+        }
+        std::string value;
+        if (n + 1 == count) {
+            value = line.substr(std::min(at, line.size()));
+            while (!value.empty() && is_space(value.back())) {
+                value.pop_back();
+            }
+        } else {
+            while (at < line.size() && !is_ifs(line[at])) {
+                value.push_back(line[at++]);
+            }
+            if (at < line.size() && !is_space(line[at])) {
+                ++at;  // one non-blank delimiter
+            }
+        }
+        fields.push_back(std::move(value));
+    }
+    return fields;
+}
+
+}  // namespace
+
+int Interpreter::b_set(Args& argv, Io& io) {
+    if (argv.size() == 1) {
+        out(io, list_variables(*ctx_));
+        return 0;
+    }
+    const auto set_positional = [&](std::size_t from) {
+        ctx_->positional.assign(argv.begin() + static_cast<std::ptrdiff_t>(from), argv.end());
+    };
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--") {
+            set_positional(i + 1);
+            return 0;
+        }
+        if (word == "-") {
+            ctx_->xtrace = false;
+            if (i + 1 < argv.size()) {
+                set_positional(i + 1);
+            }
+            return 0;
+        }
+        if (word.size() < 2 || (word[0] != '-' && word[0] != '+')) {
+            set_positional(i);
+            return 0;
+        }
+        const bool on = word[0] == '-';
+        if (word == "-o" || word == "+o") {
+            if (i + 1 >= argv.size()) {
+                out(io, option_table(*ctx_));
+                return 0;
+            }
+            const std::string& option = argv[++i];
+            if (!set_named_option(*ctx_, option, on)) {
+                err(io, prefix() + "set: " + option + ": invalid option name\n");
+                return 1;
+            }
+            continue;
+        }
+        if (const auto bad = set_flags(*ctx_, std::string_view(word).substr(1), on)) {
+            err(io,
+                prefix() + "set: " + std::string(1, word[0]) + *bad +
+                    ": invalid option\nset: usage: set [-abefhkmnptuvxBCHP] [-o option-name] "
+                    "[--] [arg ...]\n");
+            return 2;
+        }
+    }
+    return 0;
+}
+
+int Interpreter::b_shift(Args& argv, Io& io) {
+    std::size_t count = 1;
+    if (argv.size() > 1) {
+        if (!is_integer(argv[1]) || to_integer(argv[1]) < 0) {
+            err(io, prefix() + "shift: " + argv[1] + ": numeric argument required\n");
+            return 1;
+        }
+        count = static_cast<std::size_t>(to_integer(argv[1]));
+    }
+    if (count > ctx_->positional.size()) {
+        return 1;
+    }
+    ctx_->positional.erase(ctx_->positional.begin(),
+                           ctx_->positional.begin() + static_cast<std::ptrdiff_t>(count));
+    return 0;
+}
+
+int Interpreter::b_unset(Args& argv, Io& io) {
+    bool functions = false;
+    bool variables = false;
+    int status = 0;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& name = argv[i];
+        if (name == "-f") {
+            functions = true;
+            continue;
+        }
+        if (name == "-v") {
+            variables = true;
+            continue;
+        }
+        if (ctx_->readonly.contains(name)) {
+            err(io, prefix() + "unset: " + name + ": cannot unset: readonly variable\n");
+            status = 1;
+            continue;
+        }
+        if (functions) {
+            ctx_->functions.erase(name);
+            continue;
+        }
+        if (!variables && !get_var(name) && ctx_->functions.contains(name)) {
+            ctx_->functions.erase(name);
+            continue;
+        }
+        unset_var(name);
+    }
+    return status;
+}
+
+void Interpreter::make_exported(const std::string& name) {
+    if (const auto var = ctx_->vars.find(name); var != ctx_->vars.end()) {
+        ctx_->env[name] = var->second;
+        ctx_->vars.erase(var);
+    }
+}
+
+bool Interpreter::export_one(const std::string& word, bool unexport, Io& io) {
+    const auto assignment = script::split_assignment(word);
+    const std::string name = assignment.name.empty() ? word : assignment.name;
+    if (!script::is_name(name)) {
+        err(io, prefix() + "export: `" + word + "': not a valid identifier\n");
+        return false;
+    }
+    if (unexport) {
+        if (const auto env = ctx_->env.find(name); env != ctx_->env.end()) {
+            ctx_->vars[name] = env->second;
+            ctx_->env.erase(env);
+        }
+        return true;
+    }
+    if (!assignment.name.empty()) {
+        std::string value = assignment.value;
+        if (assignment.append) {
+            value.insert(0, get_var(name).value_or(""));
+        }
+        if (!set_var(name, std::move(value), io)) {
+            return false;
+        }
+    }
+    make_exported(name);
+    return true;
+}
+
+int Interpreter::b_export(Args& argv, Io& io) {
+    bool unexport = false;
+    std::vector<std::string> names;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-n") {
+            unexport = true;
+        } else if (word != "-p" && word != "-f" && word != "--") {
+            names.push_back(word);
+        }
+    }
+    if (names.empty()) {
+        std::string listing;
+        for (const auto& [name, value] : ctx_->env) {
+            if (ctx_->persona == Persona::Busybox) {
+                listing += "export " + name + "=" + shell_quote(value) + "\n";
+            } else {
+                listing += "declare -x ";
+                listing += name;
+                listing += "=\"";
+                listing += value;
+                listing += "\"\n";
+            }
+        }
+        out(io, listing);
+        return 0;
+    }
+    int status = 0;
+    for (const auto& word : names) {
+        if (!export_one(word, unexport, io)) {
+            status = 1;
+        }
+    }
+    return status;
+}
+
+int Interpreter::b_readonly(Args& argv, Io& io) {
+    int status = 0;
+    bool any = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.starts_with('-')) {
+            continue;
+        }
+        any = true;
+        const auto assignment = script::split_assignment(word);
+        const std::string name = assignment.name.empty() ? word : assignment.name;
+        if (!script::is_name(name)) {
+            err(io, prefix() + "readonly: `" + word + "': not a valid identifier\n");
+            status = 1;
+            continue;
+        }
+        if (!assignment.name.empty() && !set_var(name, assignment.value, io)) {
+            status = 1;
+            continue;
+        }
+        ctx_->readonly.insert(name);
+    }
+    if (!any) {
+        for (const auto& name : ctx_->readonly) {
+            out(io, "declare -r " + name + "=\"" + get_var(name).value_or("") + "\"\n");
+        }
+    }
+    return status;
+}
+
+bool Interpreter::declare_one(const std::string& word,
+                              const std::string& command,
+                              bool scoped,
+                              bool do_export,
+                              bool do_readonly,
+                              Io& io) {
+    const auto assignment = script::split_assignment(word);
+    const std::string name = assignment.name.empty() ? word : assignment.name;
+    if (!script::is_name(name)) {
+        err(io, prefix() + command + ": `" + word + "': not a valid identifier\n");
+        return false;
+    }
+    if (scoped) {
+        // The value from outside the function, put back when it returns.
+        auto& frame = locals_.back();
+        const bool saved = std::any_of(
+            frame.begin(), frame.end(), [&](const auto& entry) { return entry.first == name; });
+        if (!saved) {
+            const auto var = ctx_->vars.find(name);
+            frame.emplace_back(
+                name,
+                var == ctx_->vars.end() ? std::nullopt : std::optional<std::string>(var->second));
+        }
+    }
+    std::string value = assignment.value;
+    if (assignment.name.empty()) {
+        // `local x` starts x empty; `declare x` outside a function keeps it.
+        value = scoped ? std::string() : get_var(name).value_or("");
+    }
+    if (!set_var(name, std::move(value), io)) {
+        return false;
+    }
+    if (do_export) {
+        make_exported(name);
+    }
+    if (do_readonly) {
+        ctx_->readonly.insert(name);
+    }
+    return true;
+}
+
+int Interpreter::b_local(Args& argv, Io& io) {
+    if (argv.front() == "local" && function_depth_ == 0) {
+        err(io, prefix() + "local: can only be used in a function\n");
+        return 1;
+    }
+    const DeclareOptions options = parse_declare(argv);
+    if (options.list_functions) {
+        std::string listing;
+        for (const auto& [name, function] : ctx_->functions) {
+            listing += "declare -f " + name + "\n";
+        }
+        out(io, listing);
+        return 0;
+    }
+    if (options.names.empty() || options.print) {
+        out(io, declare_listing(*ctx_, options.names));
+        return 0;
+    }
+    const bool scoped = function_depth_ > 0 && !locals_.empty();
+    int status = 0;
+    for (const auto& word : options.names) {
+        if (!declare_one(word, argv.front(), scoped, options.do_export, options.do_readonly, io)) {
+            status = 1;
+        }
+    }
+    return status;
+}
+
+std::pair<std::string, bool> Interpreter::read_record(Input& input,
+                                                      bool raw,
+                                                      char delimiter,
+                                                      std::optional<std::size_t> count) {
+    std::string line;
+    while (input.pos < input.data.size()) {
+        charge(1);
+        if (count && line.size() >= *count) {
+            return {line, true};
+        }
+        const char c = input.data[input.pos++];
+        if (!raw && c == '\\' && input.pos < input.data.size()) {
+            const char next = input.data[input.pos++];
+            if (next != '\n') {
+                line.push_back(next);  // a backslash escapes; one before a newline joins lines
+            }
+            continue;
+        }
+        if (c == delimiter) {
+            return {line, true};
+        }
+        line.push_back(c);
+    }
+    return {line, count && line.size() >= *count};
+}
+
+int Interpreter::b_read(Args& argv, Io& io) {
+    ReadOptions options;
+    if (const auto error = parse_read(argv, options)) {
+        err(io, prefix() + *error);
+        return error->find("invalid option") != std::string::npos ? 2 : 1;
+    }
+
+    // A terminal has no queued input here: the session's next line is a new
+    // command, not an answer. read behaves as at end of file.
+    if (!io.input || io.input->pos >= io.input->data.size()) {
+        for (const auto& name : options.names) {
+            (void)set_var(name, "", io);
+        }
+        if (options.names.empty()) {
+            (void)set_var("REPLY", "", io);
+        }
+        return 1;
+    }
+
+    auto [line, found] = read_record(*io.input, options.raw, options.delimiter, options.count);
+    if (options.names.empty()) {
+        (void)set_var("REPLY", std::move(line), io);
+        return found ? 0 : 1;
+    }
+    const auto ifs = get_var("IFS");
+    auto fields = read_fields(line, ifs ? *ifs : std::string(" \t\n"), options.names.size());
+    for (std::size_t n = 0; n < options.names.size(); ++n) {
+        (void)set_var(options.names[n], std::move(fields[n]), io);
+    }
+    return found ? 0 : 1;
+}
+
+// --- evaluation and control flow -------------------------------------------------
+
+int Interpreter::b_eval(Args& argv, Io& io) {
+    std::string text;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (i > 1) {
+            text += ' ';
+        }
+        text += argv[i];
+    }
+    if (text.empty()) {
+        return 0;
+    }
+    return run_text(text, io, std::nullopt, false, "eval");
+}
+
+int Interpreter::b_exec(Args& argv, Io& io) {
+    if (argv.size() == 1) {
+        return 0;
+    }
+    Args rest(argv.begin() + 1, argv.end());
+    const int status = dispatch(std::move(rest), io, line_);
+    throw ExitSignal{status};
+}
+
+int Interpreter::b_source(Args& argv, Io& io) {
+    if (argv.size() < 2) {
+        err(io,
+            prefix() + argv.front() + ": filename argument required\n" + argv.front() +
+                ": usage: " + argv.front() + " filename [arguments]\n");
+        return 2;
+    }
+    const std::string& file = argv[1];
+    const VfsNode* node = ctx_->vfs.find(ctx_->resolve(file));
+    if (node == nullptr || node->is_directory) {
+        err(io,
+            prefix() + file + ": " +
+                (node == nullptr ? "No such file or directory" : "is a directory") + "\n");
+        return 1;
+    }
+    const std::string content = node->content;
+    std::optional<Args> positional;
+    if (argv.size() > 2) {
+        positional = Args(argv.begin() + 2, argv.end());
+    }
+    const util::ScopedCounter sourcing(source_depth_);
+
+    return run_text(content, io, std::move(positional), false, file);
+}
+
+int Interpreter::b_return(Args& argv, Io& io) {
+    if (function_depth_ == 0 && source_depth_ == 0) {
+        err(io, prefix() + "return: can only `return' from a function or sourced script\n");
+        return 1;
+    }
+    int status = ctx_->last_status;
+    if (argv.size() > 1) {
+        if (!is_integer(argv[1])) {
+            err(io, prefix() + "return: " + argv[1] + ": numeric argument required\n");
+            status = 2;
+        } else {
+            status = static_cast<int>(static_cast<std::uint64_t>(to_integer(argv[1])) & 0xFFU);
+        }
+    }
+    throw ReturnSignal{status};
+}
+
+int Interpreter::b_break(Args& argv, Io& io) {
+    std::size_t levels = 1;
+    if (argv.size() > 1) {
+        if (!is_integer(argv[1]) || to_integer(argv[1]) < 1) {
+            err(io, prefix() + "break: " + argv[1] + ": loop count out of range\n");
+            return 1;
+        }
+        levels = static_cast<std::size_t>(std::min<std::int64_t>(to_integer(argv[1]), 1024));
+    }
+    if (loop_depth_ == 0) {
+        err(io, prefix() + "break: only meaningful in a `for', `while', or `until' loop\n");
+        return 0;
+    }
+    throw BreakSignal{std::min(levels, loop_depth_)};
+}
+
+int Interpreter::b_continue(Args& argv, Io& io) {
+    std::size_t levels = 1;
+    if (argv.size() > 1) {
+        if (!is_integer(argv[1]) || to_integer(argv[1]) < 1) {
+            err(io, prefix() + "continue: " + argv[1] + ": loop count out of range\n");
+            return 1;
+        }
+        levels = static_cast<std::size_t>(std::min<std::int64_t>(to_integer(argv[1]), 1024));
+    }
+    if (loop_depth_ == 0) {
+        err(io, prefix() + "continue: only meaningful in a `for', `while', or `until' loop\n");
+        return 0;
+    }
+    throw ContinueSignal{std::min(levels, loop_depth_)};
+}
+
+int Interpreter::b_exit(Args& argv, Io& io) {
+    int status = ctx_->last_status;
+    if (argv.size() > 1) {
+        if (!is_integer(argv[1])) {
+            err(io, prefix() + "exit: " + argv[1] + ": numeric argument required\n");
+            status = 2;
+        } else {
+            status = static_cast<int>(static_cast<std::uint64_t>(to_integer(argv[1])) & 0xFFU);
+        }
+    }
+    if (ctx_->interactive && ctx_->persona == Persona::Bash && depth_ == 0) {
+        err(io, "logout\n");
+    }
+    throw ExitSignal{status};
+}
+
+// --- the working directory and command lookup ----------------------------------
+
+int Interpreter::b_cd(Args& argv, Io& io) {
+    std::vector<std::string> operands;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if ((argv[i] == "-L" || argv[i] == "-P" || argv[i] == "--") && operands.empty()) {
+            continue;
+        }
+        operands.push_back(argv[i]);
+    }
+    const bool ash = ctx_->persona == Persona::Busybox;
+    if (operands.size() > 1 && !ash) {
+        err(io, prefix() + "cd: too many arguments\n");
+        return 1;
+    }
+
+    std::string target;
+    bool print = false;
+    if (operands.empty()) {
+        const auto home = get_var("HOME");
+        if (!home) {
+            err(io, prefix() + "cd: HOME not set\n");
+            return 1;
+        }
+        target = *home;
+    } else if (operands.front() == "-") {
+        const auto old = get_var("OLDPWD");
+        if (!old) {
+            err(io, prefix() + "cd: OLDPWD not set\n");
+            return 1;
+        }
+        target = *old;
+        print = true;
+    } else {
+        target = operands.front();
+    }
+    if (target.empty()) {
+        return 0;
+    }
+
+    const std::string path = ctx_->resolve(target);
+    const VfsNode* node = ctx_->vfs.find(path);
+    const auto fail = [&](const std::string& reason) {
+        if (ash) {
+            err(io, prefix() + "cd: can't cd to " + target + ": " + reason + "\n");
+            return 2;
+        }
+        err(io, prefix() + "cd: " + target + ": " + reason + "\n");
+        return 1;
+    };
+    if (node == nullptr) {
+        return fail("No such file or directory");
+    }
+    if (!node->is_directory) {
+        return fail("Not a directory");
+    }
+    if (ctx_->username != "root" && (path == "/root" || path.starts_with("/root/"))) {
+        return fail("Permission denied");
+    }
+
+    const std::string previous = ctx_->cwd;
+    ctx_->cwd = path;
+    (void)set_var("OLDPWD", previous, io);
+    if (const auto var = ctx_->vars.find("OLDPWD"); var != ctx_->vars.end()) {
+        ctx_->env["OLDPWD"] = var->second;
+        ctx_->vars.erase(var);
+    }
+    ctx_->env["PWD"] = path;
+    if (print) {
+        out(io, path + "\n");
+    }
+    return 0;
+}
+
+std::optional<std::pair<std::string, std::string>> Interpreter::describe(
+    const std::string& name) const {
+    static const std::set<std::string, std::less<>> kKeywords = {
+        "if",   "then", "else",     "elif", "fi", "case", "esac", "for", "while",  "until", "do",
+        "done", "in",   "function", "{",    "}",  "!",    "[[",   "]]",  "select", "time"};
+    // Builtins that are also programs under /usr/bin, which type still
+    // reports as builtins because the shell finds those first.
+    static const std::set<std::string, std::less<>> kAlsoPrograms = {
+        "echo", "printf", "test", "[", "true", "false", "kill", "time"};
+    if (const auto alias = ctx_->aliases.find(name); alias != ctx_->aliases.end()) {
+        return std::pair<std::string, std::string>{"alias",
+                                                   name + " is aliased to `" + alias->second + "'"};
+    }
+    if (kKeywords.contains(name) && ctx_->persona == Persona::Bash) {
+        return std::pair<std::string, std::string>{"keyword", name + " is a shell keyword"};
+    }
+    if (ctx_->functions.contains(name)) {
+        return std::pair<std::string, std::string>{"function", name + " is a function"};
+    }
+    if (is_builtin(name) && (command_path(name).empty() || kAlsoPrograms.contains(name))) {
+        return std::pair<std::string, std::string>{"builtin", name + " is a shell builtin"};
+    }
+    const std::string path = command_path(name);
+    if (!path.empty()) {
+        return std::pair<std::string, std::string>{"file", name + " is " + path};
+    }
+    return std::nullopt;
+}
+
+int Interpreter::b_type(Args& argv, Io& io) {
+    bool brief = false;
+    bool path_only = false;
+    int status = 0;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& name = argv[i];
+        if (name == "-t") {
+            brief = true;
+        } else if (name == "-p" || name == "-P") {
+            path_only = true;
+        } else if (name != "-a" && name != "-f") {
+            if (path_only) {
+                const std::string path = command_path(name);
+                if (path.empty()) {
+                    status = 1;
+                } else {
+                    out(io, path + "\n");
+                }
+                continue;
+            }
+            const auto description = describe(name);
+            if (!description) {
+                if (!brief) {
+                    err(io, prefix() + "type: " + name + ": not found\n");
+                }
+                status = 1;
+                continue;
+            }
+            out(io, (brief ? description->first : description->second) + "\n");
+        }
+    }
+    return status;
+}
+
+int Interpreter::b_command(Args& argv, Io& io) {
+    std::size_t i = 1;
+    bool describe = false;
+    bool verbose = false;
+    while (i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-') {
+        if (argv[i] == "--") {
+            ++i;
+            break;
+        }
+        describe = describe || argv[i].find('v') != std::string::npos;
+        verbose = verbose || argv[i].find('V') != std::string::npos;
+        ++i;
+    }
+    if (i >= argv.size()) {
+        return 0;
+    }
+    if (describe || verbose) {
+        if (verbose) {
+            Args type_args = {"type"};
+            type_args.insert(
+                type_args.end(), argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
+            return b_type(type_args, io);
+        }
+        int status = 0;
+        for (; i < argv.size(); ++i) {
+            const std::string& name = argv[i];
+            if (ctx_->functions.contains(name) || ctx_->aliases.contains(name)) {
+                out(io, name + "\n");
+                continue;
+            }
+            const std::string path = command_path(name);
+            if (!path.empty()) {
+                out(io, path + "\n");
+            } else if (is_builtin(name)) {
+                out(io, name + "\n");
+            } else {
+                status = 1;
+            }
+        }
+        return status;
+    }
+
+    // command NAME runs NAME skipping shell functions.
+    Args rest(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
+    const std::string& name = rest.front();
+    if (const auto builtin = builtins().find(name); builtin != builtins().end()) {
+        return (this->*builtin->second)(rest, io);
+    }
+    if (name.find('/') != std::string::npos) {
+        return run_path(name, std::move(rest), io, line_);
+    }
+    if (const CommandHandler* handler = registry_->find(name)) {
+        return run_handler(*handler, rest, io, line_);
+    }
+    err(io,
+        prefix() + name +
+            (ctx_->persona == Persona::Busybox ? ": not found\n" : ": command not found\n"));
+    return 127;
+}
+
+int Interpreter::b_hash(Args& argv, Io& io) {
+    if (argv.size() == 1) {
+        out(io, "hash: hash table empty\n");
+        return 0;
+    }
+    int status = 0;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i].starts_with('-')) {
+            continue;
+        }
+        if (command_path(argv[i]).empty() && !is_builtin(argv[i])) {
+            err(io, prefix() + "hash: " + argv[i] + ": not found\n");
+            status = 1;
+        }
+    }
+    return status;
+}
+
+int Interpreter::b_alias(Args& argv, Io& io) {
+    if (argv.size() == 1) {
+        std::string listing;
+        for (const auto& [name, value] : ctx_->aliases) {
+            listing += "alias ";
+            listing += name;
+            listing += "='";
+            listing += value;
+            listing += "'\n";
+        }
+        out(io, listing);
+        return 0;
+    }
+    int status = 0;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-p") {
+            continue;
+        }
+        const auto equals = word.find('=');
+        if (equals == std::string::npos) {
+            const auto alias = ctx_->aliases.find(word);
+            if (alias == ctx_->aliases.end()) {
+                err(io, prefix() + "alias: " + word + ": not found\n");
+                status = 1;
+            } else {
+                out(io, "alias " + word + "='" + alias->second + "'\n");
+            }
+            continue;
+        }
+        const std::string name = word.substr(0, equals);
+        const std::string value = word.substr(equals + 1);
+        if (value.size() > limits::kMaxAliasBytes ||
+            (!ctx_->aliases.contains(name) && ctx_->aliases.size() >= limits::kMaxAliases)) {
+            err(io, prefix() + "alias: " + name + ": cannot allocate\n");
+            status = 1;
+            continue;
+        }
+        const auto previous = ctx_->aliases.find(name);
+        const std::optional<std::string> old = previous == ctx_->aliases.end()
+                                                   ? std::nullopt
+                                                   : std::optional<std::string>(previous->second);
+        ctx_->aliases[name] = value;
+        if (!account()) {
+            if (old) {
+                ctx_->aliases[name] = *old;
+            } else {
+                ctx_->aliases.erase(name);
+            }
+            err(io, prefix() + "alias: " + name + ": cannot allocate\n");
+            status = 1;
+        }
+    }
+    return status;
+}
+
+int Interpreter::b_unalias(Args& argv, Io& io) {
+    int status = 0;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "-a") {
+            ctx_->aliases.clear();
+            continue;
+        }
+        if (ctx_->aliases.erase(argv[i]) == 0) {
+            err(io, prefix() + "unalias: " + argv[i] + ": not found\n");
+            status = 1;
+        }
+    }
+    return status;
+}
+
+int Interpreter::b_ulimit(Args& argv, Io& io) {
+    std::string flag = "-f";
+    bool setting = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i].starts_with('-')) {
+            flag = argv[i];
+        } else {
+            setting = true;
+        }
+    }
+    if (setting) {
+        return 0;
+    }
+    if (flag.find('a') != std::string::npos) {
+        out(io,
+            "real-time non-blocking time  (microseconds, -R) unlimited\n"
+            "core file size              (blocks, -c) 0\n"
+            "data seg size               (kbytes, -d) unlimited\n"
+            "scheduling priority                 (-e) 0\n"
+            "file size                   (blocks, -f) unlimited\n"
+            "pending signals                     (-i) 15405\n"
+            "max locked memory           (kbytes, -l) 498572\n"
+            "max memory size             (kbytes, -m) unlimited\n"
+            "open files                          (-n) 1024\n"
+            "pipe size                (512 bytes, -p) 8\n"
+            "POSIX message queues         (bytes, -q) 819200\n"
+            "real-time priority                  (-r) 0\n"
+            "stack size                  (kbytes, -s) 8192\n"
+            "cpu time                   (seconds, -t) unlimited\n"
+            "max user processes                  (-u) 15405\n"
+            "virtual memory              (kbytes, -v) unlimited\n"
+            "file locks                          (-x) unlimited\n");
+        return 0;
+    }
+    const char which = flag.size() > 1 ? flag.back() : 'f';
+    switch (which) {
+        case 'n':
+            out(io, "1024\n");
+            break;
+        case 'u':
+        case 'i':
+            out(io, "15405\n");
+            break;
+        case 'c':
+            out(io, "0\n");
+            break;
+        case 's':
+            out(io, "8192\n");
+            break;
+        case 'l':
+            out(io, "498572\n");
+            break;
+        case 'p':
+            out(io, "8\n");
+            break;
+        default:
+            out(io, "unlimited\n");
+    }
+    return 0;
+}
+
+int Interpreter::b_umask(Args& argv, Io& io) {
+    if (argv.size() == 1) {
+        out(io, "0022\n");
+    } else if (argv[1] == "-S") {
+        out(io, "u=rwx,g=rx,o=rx\n");
+    }
+    return 0;
+}
+
+int Interpreter::b_kill(Args& argv, Io& io) {
+    if (argv.size() > 1 && argv[1] == "-l") {
+        out(io,
+            " 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n"
+            " 6) SIGABRT\t 7) SIGBUS\t 8) SIGFPE\t 9) SIGKILL\t10) SIGUSR1\n"
+            "11) SIGSEGV\t12) SIGUSR2\t13) SIGPIPE\t14) SIGALRM\t15) SIGTERM\n");
+        return 0;
+    }
+    int status = 0;
+    bool any = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-s" || word == "-n") {
+            ++i;
+            continue;
+        }
+        if (word.starts_with('-')) {
+            continue;
+        }
+        any = true;
+        if (word.starts_with('%')) {
+            err(io, prefix() + "kill: " + word + ": no such job\n");
+            status = 1;
+            continue;
+        }
+        if (!is_integer(word)) {
+            err(io, prefix() + "kill: " + word + ": arguments must be process or job IDs\n");
+            status = 1;
+            continue;
+        }
+        const std::int64_t pid = to_integer(word);
+        const bool background = pid >= 41190 && pid < ctx_->next_pid;
+        if (!known_pid(pid) && !background && pid != ctx_->pid) {
+            err(io, prefix() + "kill: (" + word + ") - No such process\n");
+            status = 1;
+        }
+    }
+    if (!any) {
+        err(io,
+            "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l "
+            "[sigspec]\n");
+        return 2;
+    }
+    return status;
+}
+
+int Interpreter::b_let(Args& argv, Io& io) {
+    if (argv.size() < 2) {
+        err(io, prefix() + "let: expression expected\n");
+        return 1;
+    }
+    std::int64_t value = 0;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        try {
+            value = arithmetic(argv[i], io);
+        } catch (const AbortSignal&) {
+            return 1;
+        }
+    }
+    return value != 0 ? 0 : 1;
+}
+
+// --- running other shells and wrapped commands --------------------------------
+
+namespace {
+
+/// How sh, bash, dash or ash was asked to run: -c with a string, a script
+/// file, or a script on standard input, and the words after the options.
+struct ShellInvocation {
+    bool command = false;
+    bool from_stdin = false;
+    std::vector<std::string> rest;
+};
+
+ShellInvocation parse_shell(const std::vector<std::string>& argv) {
+    ShellInvocation call;
+    std::size_t i = 1;
+    for (; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--") {
+            ++i;
+            break;
+        }
+        if (word == "-o" || word == "+o" || word == "--rcfile" || word == "--init-file") {
+            ++i;  // the option's value
+            continue;
+        }
+        if (word.size() < 2 || (word[0] != '-' && word[0] != '+')) {
+            break;
+        }
+        if (!word.starts_with("--")) {
+            call.command = call.command || word.find('c') != std::string::npos;
+            call.from_stdin = call.from_stdin || word.find('s') != std::string::npos;
+        }
+    }
+    call.rest.assign(argv.begin() + static_cast<std::ptrdiff_t>(std::min(i, argv.size())),
+                     argv.end());
+    return call;
+}
+
+}  // namespace
+
+int Interpreter::run_shell_file(const std::string& self, const Args& rest, Io& io) {
+    const std::string& file = rest.front();
+    const VfsNode* node = ctx_->vfs.find(ctx_->resolve(file));
+    if (node != nullptr && !node->is_directory) {
+        const std::string content = node->content;
+        return run_text(content, io, Args(rest.begin() + 1, rest.end()), true, file, file);
+    }
+    if (ctx_->persona == Persona::Busybox) {
+        err(io, "sh: can't open '" + file + "': No such file or directory\n");
+        return 2;
+    }
+    err(io,
+        self + ": " + file + ": " +
+            (node == nullptr ? "No such file or directory" : "Is a directory") + "\n");
+    return node == nullptr ? 127 : 126;
+}
+
+int Interpreter::b_shell(Args& argv, Io& io) {
+    const std::string& self = argv.front();
+    const bool ash = ctx_->persona == Persona::Busybox;
+    if (ash && self == "bash") {
+        err(io, prefix() + "bash: not found\n");
+        return 127;
+    }
+    const ShellInvocation call = parse_shell(argv);
+    const Args& rest = call.rest;
+
+    if (call.command) {
+        if (rest.empty()) {
+            err(io,
+                ash ? std::string("sh: -c requires an argument\n")
+                    : self + ": -c: option requires an argument\n");
+            return 2;
+        }
+        Args positional;
+        if (rest.size() > 2) {
+            positional.assign(rest.begin() + 2, rest.end());
+        }
+        // sh -c 'script' name args: $0 is the name, or the shell itself.
+        std::string zero = rest.size() > 1 ? rest[1] : self;
+        return run_text(rest.front(), io, positional, true, "-c", std::move(zero));
+    }
+    if (!rest.empty() && !call.from_stdin) {
+        return run_shell_file(self, rest, io);
+    }
+
+    // No command and no file: the script comes from standard input, as in
+    // `curl ... | sh` or `echo id | bash`.
+    if (!io.input) {
+        return 0;
+    }
+    const std::string script(io.input->rest());
+    io.input->pos = io.input->data.size();
+    if (script.find_first_not_of(" \\t\\n") == std::string::npos) {
+        return 0;
+    }
+    return run_text(
+        script, io, rest.empty() ? std::nullopt : std::optional<Args>(rest), true, self, self);
+}
+
+namespace {
+
+/// Where the wrapped command starts, past the wrapper's own options and,
+/// for timeout, its duration.
+std::size_t wrapped_command(const std::vector<std::string>& argv) {
+    const std::string& self = argv.front();
+    std::size_t i = 1;
+    while (i < argv.size() && argv[i].starts_with('-') && argv[i] != "-") {
+        const std::string& option = argv[i];
+        ++i;
+        if (option == "--") {
+            break;
+        }
+        const bool takes_value =
+            (self == "nice" && option == "-n") ||
+            (self == "timeout" && (option == "-s" || option == "-k" || option == "--signal" ||
+                                   option == "--kill-after")) ||
+            (self == "sudo" &&
+             (option == "-u" || option == "-g" || option == "-C" || option == "-p"));
+        if (takes_value && i < argv.size()) {
+            ++i;
+        }
+    }
+    return i;
+}
+
+}  // namespace
+
+int Interpreter::run_nohup(Args rest, Io& io) {
+    // Output that would reach the terminal goes to nohup.out instead.
+    Io redirected = io;
+    std::string captured;
+    redirected.fds[1] = &captured;
+    if (io.fds[2] == terminal_) {
+        redirected.fds[2] = &captured;
+    }
+    err(io, "nohup: ignoring input and appending output to 'nohup.out'\n");
+    const int status = dispatch(std::move(rest), redirected, line_);
+    const std::string path = ctx_->resolve("nohup.out");
+    if (can_write(path) && account(captured.size())) {
+        (void)ctx_->vfs.write_file(path, captured, true);
+    }
+    (void)account();
+    return status;
+}
+
+int Interpreter::b_wrapper(Args& argv, Io& io) {
+    const std::string self = argv.front();
+    if (self == "sudo" && ctx_->username != "root") {
+        if (const CommandHandler* handler = registry_->find("sudo")) {
+            return run_handler(*handler, argv, io, line_);
+        }
+    }
+
+    std::size_t i = wrapped_command(argv);
+    if (self == "timeout") {
+        if (i >= argv.size()) {
+            err(io, "timeout: missing operand\\nTry 'timeout --help' for more information.\\n");
+            return 125;
+        }
+        if (!valid_duration(argv[i])) {
+            err(io,
+                "timeout: invalid time interval '" + argv[i] +
+                    "'\\nTry 'timeout --help' for more information.\\n");
+            return 125;
+        }
+        ++i;
+    }
+    if (i >= argv.size()) {
+        if (self == "nohup") {
+            err(io, "nohup: missing operand\\nTry 'nohup --help' for more information.\\n");
+            return 125;
+        }
+        if (self == "sudo") {
+            err(io, "usage: sudo -h | -K | -k | -V\\n");
+            return 1;
+        }
+        return 0;
+    }
+
+    Args rest(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
+    if (self == "nohup" && terminal_ != nullptr && io.fds[1] == terminal_) {
+        return run_nohup(std::move(rest), io);
+    }
+    return dispatch(std::move(rest), io, line_);
+}
+
+int Interpreter::b_env(Args& argv, Io& io) {
+    std::size_t i = 1;
+    bool clear = false;
+    std::vector<std::pair<std::string, std::string>> settings;
+    std::vector<std::string> removals;
+    for (; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-i" || word == "-" || word == "--ignore-environment") {
+            clear = true;
+        } else if (word == "-u" && i + 1 < argv.size()) {
+            removals.push_back(argv[++i]);
+        } else if (word == "--") {
+            ++i;
+            break;
+        } else if (const auto assignment = script::split_assignment(word);
+                   !assignment.name.empty()) {
+            settings.emplace_back(assignment.name, assignment.value);
+        } else {
+            break;
+        }
+    }
+
+    const auto saved = ctx_->env;
+    if (clear) {
+        ctx_->env.clear();
+    }
+    for (const auto& name : removals) {
+        ctx_->env.erase(name);
+    }
+    for (const auto& [name, value] : settings) {
+        if (ctx_->env.size() < limits::kMaxShellVariables &&
+            value.size() <= limits::kMaxExpandedWord) {
+            ctx_->env[name] = value;
+        }
+    }
+
+    int status = 0;
+    try {
+        if (i >= argv.size()) {
+            std::string listing;
+            for (const auto& [name, value] : ctx_->env) {
+                listing += name;
+                listing += '=';
+                listing += value;
+                listing += '\n';
+            }
+            out(io, listing);
+        } else {
+            Args rest(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
+            const std::string& name = rest.front();
+            // env runs programs, not shell builtins: `env cd` fails.
+            static const std::set<std::string, std::less<>> kAlsoPrograms = {"echo",
+                                                                             "printf",
+                                                                             "test",
+                                                                             "[",
+                                                                             "true",
+                                                                             "false",
+                                                                             "kill",
+                                                                             "sleep",
+                                                                             "env",
+                                                                             "nohup",
+                                                                             "timeout",
+                                                                             "nice",
+                                                                             "setsid",
+                                                                             "stdbuf",
+                                                                             "sudo",
+                                                                             "sh",
+                                                                             "bash",
+                                                                             "dash",
+                                                                             "time"};
+            if (name.find('/') != std::string::npos) {
+                status = run_path(name, std::move(rest), io, line_);
+            } else if (kAlsoPrograms.contains(name) && is_builtin(name)) {
+                status = (this->*builtins().at(name))(rest, io);
+            } else if (const CommandHandler* handler = registry_->find(name)) {
+                status = run_handler(*handler, rest, io, line_);
+            } else {
+                err(io, "env: '" + name + "': No such file or directory\n");
+                status = 127;
+            }
+        }
+    } catch (...) {
+        ctx_->env = saved;
+        throw;
+    }
+    ctx_->env = saved;
+    return status;
+}
+
+int Interpreter::b_sleep(Args& argv, Io& io) {
+    if (argv.size() < 2) {
+        err(io,
+            argv.front() + ": missing operand\nTry '" + argv.front() +
+                " --help' for more information.\n");
+        return 1;
+    }
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (!valid_duration(argv[i])) {
+            if (ctx_->persona == Persona::Busybox) {
+                err(io, "sleep: invalid number '" + argv[i] + "'\n");
+            } else {
+                err(io,
+                    "sleep: invalid time interval '" + argv[i] +
+                        "'\nTry 'sleep --help' for more information.\n");
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int Interpreter::b_time(Args& argv, Io& io) {
+    int status = 0;
+    if (argv.size() > 1) {
+        status = dispatch(Args(argv.begin() + 1, argv.end()), io, line_);
+    }
+    err(io, "\nreal\t0m0.002s\nuser\t0m0.001s\nsys\t0m0.000s\n");
+    return status;
+}
+
+int Interpreter::b_busybox(Args& argv, Io& io) {
+    if (ctx_->persona == Persona::Bash) {
+        if (streams_->unknown.size() < limits::kMaxUrlsPerLine) {
+            streams_->unknown.push_back(argv.front());
+        }
+        err(io, prefix() + argv.front() + ": command not found\n");
+        return 127;
+    }
+    const CommandHandler* own = registry_->find("busybox");
+    if (argv.size() < 2) {
+        return own == nullptr ? 0 : run_handler(*own, argv, io, line_);
+    }
+    // A real BusyBox runs the applets it has. Mirai's probe, a random applet
+    // name, still gets "applet not found" from the handler.
+    Args rest(argv.begin() + 1, argv.end());
+    const std::string& applet = rest.front();
+    if (applet != "busybox" && (is_builtin(applet) || registry_->find(applet) != nullptr)) {
+        if (const auto builtin = builtins().find(applet); builtin != builtins().end()) {
+            return (this->*builtin->second)(rest, io);
+        }
+        return run_handler(*registry_->find(applet), rest, io, line_);
+    }
+    return own == nullptr ? 127 : run_handler(*own, argv, io, line_);
+}
+
+}  // namespace arapuca::ssh

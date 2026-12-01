@@ -1,3 +1,4 @@
+#include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/vfs.hpp>
 
 #include <yaml-cpp/yaml.h>
@@ -285,6 +286,7 @@ bool Vfs::create_file(std::string_view absolute_path, std::string content) {
         return false;
     }
 
+    const bool existed = parent->children.contains(leaf);
     VfsNode& node = parent->children[leaf];
     if (node.is_directory) {
         return false;
@@ -294,7 +296,59 @@ bool Vfs::create_file(std::string_view absolute_path, std::string content) {
     if (node.mode.empty()) {
         node.mode = "-rw-r--r--";
     }
-    ++created_;
+    // Only a new node counts against the limit. Overwriting a file the
+    // attacker already made is not growth, and counting it would let a loop
+    // of `echo x > f` exhaust the session's writes.
+    if (!existed) {
+        ++created_;
+    }
+    return true;
+}
+
+Vfs::WriteResult Vfs::write_file(std::string_view absolute_path,
+                                 std::string_view content,
+                                 bool append) {
+    std::string leaf;
+    VfsNode* parent = parent_of(absolute_path, leaf);
+    if (parent == nullptr || leaf.empty()) {
+        return WriteResult::NoParent;
+    }
+    const auto found = parent->children.find(leaf);
+    if (found != parent->children.end() && found->second.is_directory) {
+        return WriteResult::IsDirectory;
+    }
+    if (found == parent->children.end() && created_ >= kMaxCreatedNodes) {
+        return WriteResult::Limit;
+    }
+    const std::size_t current = found == parent->children.end() ? 0 : found->second.content.size();
+    const std::size_t final_size = append ? current + content.size() : content.size();
+    if (final_size > limits::kMaxVfsFileBytes ||
+        written_bytes_ + content.size() > limits::kMaxVfsWrittenBytes) {
+        return WriteResult::Limit;
+    }
+
+    if (found == parent->children.end()) {
+        ++created_;
+    }
+    VfsNode& node = parent->children[leaf];
+    if (node.mode.empty()) {
+        node.mode = "-rw-r--r--";
+    }
+    if (append) {
+        node.content.append(content);
+    } else {
+        node.content.assign(content);
+    }
+    written_bytes_ += content.size();
+    return WriteResult::Ok;
+}
+
+bool Vfs::set_mode(std::string_view absolute_path, std::string mode) {
+    VfsNode* node = find_mutable(absolute_path);
+    if (node == nullptr) {
+        return false;
+    }
+    node->mode = std::move(mode);
     return true;
 }
 

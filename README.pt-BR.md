@@ -26,12 +26,16 @@ execute `uname -m`. Confira o evento resultante em `var/events.jsonl`.
 
 ## O que ele faz
 
-**Um servidor SSH falso** que aceita apenas credenciais de uma lista das
-fracas que atacantes reais tentam, e registra cada tentativa, tendo ela
-funcionado ou não. A sessão que entra cai num shell falso com mais de quarenta
-comandos sobre um sistema de arquivos fabricado: um servidor Ubuntu meio
-abandonado, com usuários plausíveis, uma aplicação em produção e credenciais
-que valem a pena roubar.
+**Um servidor SSH falso** que aceita apenas credenciais de uma lista das fracas
+que atacantes reais tentam, e registra cada tentativa, tendo ela funcionado ou
+não. A sessão que entra cai num shell falso com mais de quarenta comandos sobre
+um sistema de arquivos fabricado: um servidor Ubuntu meio abandonado, com
+usuários plausíveis, uma aplicação em produção e credenciais que valem a pena
+roubar. O shell interpreta o POSIX sh que os bots usam para distinguir uma
+máquina real de uma isca (variáveis, `$((...))`, `$(...)`, pipes,
+redirecionamentos, laços, funções, here documents) e dá as mesmas respostas do
+bash, conferidas caso a caso contra o bash real na suíte de testes. Tudo isso
+dentro da simulação: um nome de comando só chega a um handler fabricado.
 
 **Um servidor HTTP falso** com um painel de administração genérico nos quinze
 caminhos que os scanners realmente pedem, e arquivos isca em `/.env`,
@@ -101,8 +105,8 @@ teste, e várias são garantidas pela estrutura do código, não por revisão.
 
 | | Invariante | Como se sustenta |
 |---|---|---|
-| S1 | Entrada do atacante nunca é executada | Nenhum `system`, `exec*`, `popen`, `fork` ou `wordexp` em `src/` ou `include/`. Uma checagem no CI quebra o build se aparecer |
-| S2 | Todo buffer controlado pelo atacante tem limite | Todos os limites num único cabeçalho, aplicados antes de alocar. Com fuzzing |
+| S1 | Entrada do atacante nunca é executada | Nenhum `system`, `exec*`, `popen`, `fork` ou `wordexp` em `src/` ou `include/`, nem entre os símbolos importados pelo daemon. Uma checagem no CI quebra o build se aparecer. O interpretador do shell avalia scripts só contra handlers fabricados e o sistema de arquivos em memória |
+| S2 | Todo buffer controlado pelo atacante tem limite | Todos os limites num único cabeçalho, aplicados antes de alocar. O interpretador tem limite de trabalho, de tempo por linha e por sessão, de profundidade e de memória, com um orçamento para o processo inteiro e um teto de execuções simultâneas. Com fuzzing |
 | S3 | Amostras nunca são executáveis | Gravadas com modo `0400`, e o volume da quarentena é `noexec` |
 | S4 | Amostras nunca são enviadas | O cliente do VirusTotal não tem função de upload, e não dá para adicionar uma sem mudar a interface |
 | S5 | O processo não é privilegiado | uid 10001, portas altas, e o host mapeia a 22 e a 80 nelas |
@@ -299,7 +303,7 @@ CI uma vez porque o portão local só construía o preset de debug.
 Toda mudança passa por: GCC e Clang em x86_64 e arm64, AddressSanitizer e
 UndefinedBehaviorSanitizer com detecção de vazamento, ThreadSanitizer,
 clang-tidy com zero achados e perfil voltado a segurança, clang-format,
-CodeQL com as consultas de segurança estendidas, nove alvos libFuzzer por
+CodeQL com as consultas de segurança estendidas, dez alvos libFuzzer por
 sessenta segundos cada, cobertura contra um piso, `ruff` e `mypy --strict`
 no Python de `tools/`, um scan Trivy na imagem do contêiner, uma checagem de
 que nenhuma primitiva de criação de processo existe, e uma checagem de que

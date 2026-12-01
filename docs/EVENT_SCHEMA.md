@@ -102,7 +102,10 @@ Populated by the first matching rule in `config/mitre.yaml`.
 | `command_argv0` | string | First token, for grouping without parsing in NRQL |
 | `seq` | integer | Position in the session, starting at 1 |
 | `since_prev_ms` | integer | Milliseconds since the previous command. The signal the classifier reads |
-| `response_bytes` | integer | Size of what the fake shell answered |
+| `response_bytes` | integer | Size of what the fake shell answered on standard output (on a terminal, standard error too) |
+| `stderr_bytes` | integer | Size of what a one shot `exec` command wrote to standard error, which goes on the channel's own stream |
+| `stdin` | string | Optional. What the client sent on standard input to a one shot command, as in `ssh host sh < script`, redacted and truncated like `command` |
+| `stdin_bytes` | integer | Optional. Full size of that input before truncation |
 | `status` | integer | Exit status the fake shell reported |
 | `unknown` | boolean | True when no handler claimed the command. High signal: automated traffic repeats itself |
 | `segments` | integer | Commands on the line, so `a; b && c` is three |

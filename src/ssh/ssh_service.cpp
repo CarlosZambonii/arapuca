@@ -169,7 +169,9 @@ private:
                    bool accepted,
                    std::string_view rule);
     void emit_denied(std::string_view request, std::string_view target_host, int target_port);
-    void emit_command(const std::string& line, const Shell::Result& result);
+    void emit_command(const std::string& line,
+                      const Shell::Result& result,
+                      std::string_view stdin_data = {});
     void emit_session_end();
 
     bool authenticate();
@@ -179,6 +181,8 @@ private:
     void interactive();
     bool handle_line(const std::string& line);
     void run_once(const std::string& command);
+    std::string read_exec_stdin();
+    void finish_channel();
     void send(std::string_view text);
 
     /// Sensor name, which Session reaches through the service rather than
@@ -204,6 +208,9 @@ private:
     LineEditor editor_;
     enrich::SessionSignals signals_;
     std::size_t command_count_ = 0;
+    /// The status the channel reports when it closes: the one shot command's,
+    /// or the interactive shell's last.
+    int exit_status_ = -1;
 };
 
 Event SshService::Session::make_event(EventType type) {
@@ -249,7 +256,9 @@ void SshService::Session::emit_denied(std::string_view request,
     publish(std::move(event));
 }
 
-void SshService::Session::emit_command(const std::string& line, const Shell::Result& result) {
+void SshService::Session::emit_command(const std::string& line,
+                                       const Shell::Result& result,
+                                       std::string_view stdin_data) {
     const auto now = core::Clock::now();
     const auto since =
         command_count_ == 0
@@ -272,9 +281,16 @@ void SshService::Session::emit_command(const std::string& line, const Shell::Res
                     {"seq", command_count_},
                     {"since_prev_ms", since},
                     {"response_bytes", result.output.size()},
+                    {"stderr_bytes", result.error.size()},
                     {"status", result.status},
                     {"unknown", !result.unknown_commands.empty()},
                     {"segments", result.segments.size()}};
+    if (!stdin_data.empty()) {
+        // `ssh host sh < script` sends the commands on standard input. They
+        // are the session's real content, so they are recorded with it.
+        event.detail["stdin"] = safe(stdin_data, limits::kMaxCommandLine);
+        event.detail["stdin_bytes"] = stdin_data.size();
+    }
     event.mitre = service_.deps_.mitre->match(EventType::SshCommand, line);
     publish(std::move(event));
 }
@@ -346,6 +362,7 @@ void SshService::Session::run() {
         if (open_channel()) {
             interactive();
         }
+        finish_channel();
     }
 
     emit_session_end();
@@ -513,15 +530,47 @@ bool SshService::Session::open_channel() {
     return accept_session_channel() && wait_for_shell_or_exec();
 }
 
+/// Standard input a one shot command was sent, read until the client closes
+/// it, or until it has been idle for kExecStdinIdleMs. Bounded in time and in
+/// bytes, because the client decides both.
+std::string SshService::Session::read_exec_stdin() {
+    std::string data;
+    if (channel_ == nullptr) {
+        return data;
+    }
+    std::array<char, 4096> buffer{};
+    const auto deadline = core::Clock::now() + std::chrono::milliseconds{limits::kExecStdinTotalMs};
+    while (core::Clock::now() < deadline && data.size() < limits::kMaxScriptBytes) {
+        if (ssh_channel_is_open(channel_) == 0 || ssh_channel_is_eof(channel_) != 0) {
+            break;
+        }
+        const int read = ssh_channel_read_timeout(channel_,
+                                                  buffer.data(),
+                                                  static_cast<std::uint32_t>(buffer.size()),
+                                                  0,
+                                                  static_cast<int>(limits::kExecStdinIdleMs));
+        if (read <= 0) {
+            break;  // an error, or idle: either way the command runs now
+        }
+        const std::size_t room = limits::kMaxScriptBytes - data.size();
+        data.append(buffer.data(), std::min(room, static_cast<std::size_t>(read)));
+    }
+    return data;
+}
+
 void SshService::Session::run_once(const std::string& command) {
     ShellContext context;
     context.username = username_;
     context.cwd = context.home();
     context.vfs = *service_.deps_.filesystem;
+    // An exec request runs `bash -c`: not interactive, so errors carry line
+    // numbers and no "logout" is printed.
+    context.interactive = false;
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
 
-    const Shell::Result result = shell_->execute(command);
-    emit_command(command, result);
+    const std::string input = read_exec_stdin();
+    const Shell::Result result = shell_->execute(command, input);
+    emit_command(command, result, input);
 
     for (const auto& url : result.urls) {
         if (service_.deps_.on_capture) {
@@ -531,8 +580,52 @@ void SshService::Session::run_once(const std::string& command) {
 
     send(result.output);
     if (channel_ != nullptr) {
-        ssh_channel_send_eof(channel_);
+        if (!result.error.empty()) {
+            (void)ssh_channel_write_stderr(
+                channel_, result.error.data(), static_cast<std::uint32_t>(result.error.size()));
+        }
+        // A real sshd reports how the command ended. Without it, a client such
+        // as Go's x/crypto/ssh returns "exited without exit status", which no
+        // real server ever causes.
+        exit_status_ = result.status;
     }
+}
+
+/// End the channel the way OpenSSH's sshd does: exit status, end of file,
+/// then a channel close, and let the client be the one that drops the TCP
+/// connection. Cutting the connection with the channel still open makes the
+/// OpenSSH client print "Connection to ... closed by remote host", which a
+/// real server never causes after a command that simply finished.
+void SshService::Session::finish_channel() {
+    if (channel_ == nullptr || ssh_channel_is_open(channel_) == 0) {
+        return;
+    }
+    int status = exit_status_;
+    if (status < 0) {
+        status = shell_ ? shell_->context().last_status : 0;
+    }
+    (void)ssh_channel_request_send_exit_status(channel_, status);
+    (void)ssh_channel_send_eof(channel_);
+    (void)ssh_channel_close(channel_);
+
+    // Let the client answer with its own close and drop the connection
+    // first, as it does with sshd. Bounded, so a client that never answers
+    // cannot hold the session.
+    ssh_event event = ssh_event_new();
+    if (event == nullptr) {
+        return;
+    }
+    if (ssh_event_add_session(event, session_) == SSH_OK) {
+        const auto deadline =
+            core::Clock::now() + std::chrono::milliseconds{limits::kExecStdinTotalMs};
+        while (core::Clock::now() < deadline && ssh_is_connected(session_) != 0) {
+            if (ssh_event_dopoll(event, 100) == SSH_ERROR) {
+                break;
+            }
+        }
+        (void)ssh_event_remove_session(event, session_);
+    }
+    ssh_event_free(event);
 }
 
 /// Handle one completed line: run it through the fake shell, record it, hand
