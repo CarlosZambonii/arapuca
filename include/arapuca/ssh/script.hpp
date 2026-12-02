@@ -132,6 +132,15 @@ public:
           token_(std::move(token)),
           incomplete_(incomplete) {}
 
+    /// The same, with what dash says about it: the token the grammar
+    /// expected at this point, or a whole reason of its own such as
+    /// "Unterminated quoted string".
+    SyntaxError(std::string token, bool incomplete, std::string expected, std::string reason)
+        : SyntaxError(std::move(token), incomplete) {
+        expected_ = std::move(expected);
+        reason_ = std::move(reason);
+    }
+
     /// The token the parser stopped at, as bash names it in its message.
     [[nodiscard]] const std::string& token() const {
         return token_;
@@ -144,21 +153,46 @@ public:
         return incomplete_;
     }
 
+    /// The line the error is on, counted from 1.
+    [[nodiscard]] std::size_t line() const {
+        return line_;
+    }
+
+    void set_line(std::size_t line) {
+        line_ = line;
+    }
+
+    /// The message dash prints after "Syntax error: ", such as
+    /// `"fi" unexpected` or `end of file unexpected (expecting "done")`.
+    [[nodiscard]] std::string dash_message() const;
+
 private:
     std::string token_;
     bool incomplete_ = false;
+    std::string expected_;
+    std::string reason_;
+    std::size_t line_ = 1;
+};
+
+/// Which shell's grammar to parse. Dash is POSIX sh without the bash
+/// additions: no [[ ]], (( )), function keyword, <<<, &> or |&.
+enum class Dialect : std::uint8_t {
+    Bash,
+    Dash,
 };
 
 /// Parse a whole script. Throws SyntaxError. Returns a List node, possibly
 /// with no children for an empty or comment only script.
-[[nodiscard]] NodePtr parse(std::string_view source);
+[[nodiscard]] NodePtr parse(std::string_view source, Dialect dialect = Dialect::Bash);
 
 /// The index just past the quoting or substitution unit that starts at
 /// `at`: a quoted string, $(...), ${...}, $((...)), `...`, a backslash
 /// escape, or one plain character. The expander uses it to find where a
-/// construct ends with exactly the rules the parser used. Throws SyntaxError
-/// when the unit is not closed.
-[[nodiscard]] std::size_t skip_unit(std::string_view text, std::size_t at);
+/// construct ends with exactly the rules the parser used, so it is given
+/// the parser's dialect. Throws SyntaxError when the unit is not closed.
+[[nodiscard]] std::size_t skip_unit(std::string_view text,
+                                    std::size_t at,
+                                    Dialect dialect = Dialect::Bash);
 
 /// True for a valid shell variable name: a letter or underscore, then
 /// letters, digits and underscores.

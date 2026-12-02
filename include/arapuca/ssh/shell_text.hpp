@@ -14,9 +14,10 @@
 namespace arapuca::ssh {
 
 enum class EscapeStyle : std::uint8_t {
-    AnsiC,   ///< $'...'
-    Echo,    ///< echo -e and printf %b
-    Printf,  ///< printf's format string
+    AnsiC,     ///< $'...'
+    Echo,      ///< echo -e and printf %b
+    DashEcho,  ///< dash's echo: as Echo, and \nnn without the leading zero too
+    Printf,    ///< printf's format string
 };
 
 struct Decoded {

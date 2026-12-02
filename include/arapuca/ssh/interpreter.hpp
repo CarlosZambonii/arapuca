@@ -207,6 +207,13 @@ private:
                  bool subshell,
                  std::string_view name,
                  std::optional<std::string> arg0 = std::nullopt);
+    /// The message for a text that does not parse, and its status.
+    int parse_failure(const script::SyntaxError& error,
+                      Io& io,
+                      std::string_view name,
+                      const std::optional<std::string>& arg0);
+    /// A word the parser took that the expander cannot close.
+    int expansion_syntax_error(const script::SyntaxError& error, Io& io);
     std::string substitute(std::string_view script, Io& io);
 
     // --- expansion --------------------------------------------------------
@@ -227,6 +234,8 @@ private:
         std::string_view raw, std::size_t at, Io& io, Builder& out, bool quoted);
     void expand_braces(std::string_view inner, Io& io, Builder& out, bool quoted);
     [[noreturn]] void bad_substitution(std::string_view inner, Io& io);
+    /// $name with set -u and no such variable: bash's message, or dash's.
+    [[noreturn]] void unbound(std::string_view name, Io& io);
     bool follow_indirection(std::string_view inner,
                             std::string& name,
                             std::optional<std::string>& value,
@@ -247,6 +256,10 @@ private:
     std::string replace_pattern(const std::string& current, std::string_view spec, Io& io);
     void substring(
         const std::string& current, std::string_view spec, Io& io, Builder& out, char kind);
+    /// ${x/a/b}, ${x:1:2} and ${x^^}, which dash does not have. False for
+    /// anything else.
+    bool bash_brace_form(
+        const std::string& current, std::string_view rest, Io& io, Builder& out, char kind);
     std::size_t expand_backtick(
         std::string_view raw, std::size_t at, Io& io, Builder& out, bool quoted);
     void expand_parameter(std::string_view name, Io& io, Builder& out, bool quoted);
@@ -329,11 +342,28 @@ private:
     int b_xargs(Args& argv, Io& io);
     int run_program(Args argv, Io& io, const std::string& caller);
     int b_sleep(Args& argv, Io& io);
+    /// What sh -c says with no command after it.
+    [[nodiscard]] std::string missing_command_message(const std::string& self, bool ash) const;
+    /// type's answer for a name it cannot find, and its status.
+    int type_not_found(const std::string& name, bool brief, Io& io);
+    /// command -v for one name: the status so far, or the failure.
+    int command_v(const std::string& name, Io& io, int status);
     int b_time(Args& argv, Io& io);
     int b_busybox(Args& argv, Io& io);
 
     // --- helpers ----------------------------------------------------------
     void charge(std::size_t units);
+
+    [[nodiscard]] bool dash() const {
+        return dialect_ == script::Dialect::Dash;
+    }
+
+    /// A builtin of bash that dash does not have: dash looks for a program
+    /// of that name and finds none.
+    [[nodiscard]] static bool bash_only(std::string_view name);
+    /// An error after which dash, not being interactive, exits with status 2:
+    /// a bad substitution, an illegal option to a special builtin.
+    [[noreturn]] void dash_fatal(Io& io, const std::string& message);
 
     /// The status an expansion error ends a line with: 1 at a terminal, 127
     /// in a script, as bash does.
@@ -399,6 +429,12 @@ private:
     std::size_t charges_ = 0;
     /// $0 inside `sh -c` or a script file; empty for the shell itself.
     std::string arg0_;
+    /// The language being run: bash, or dash inside `sh` and `dash`, which
+    /// is what /bin/sh is on Ubuntu.
+    script::Dialect dialect_ = script::Dialect::Bash;
+    /// The builtin whose text is running, as dash names it in the errors of
+    /// that text: eval. Empty inside any other builtin.
+    std::string dash_command_;
     /// The functions being run, innermost last, for $FUNCNAME.
     std::vector<std::string> function_names_;
 };
