@@ -758,7 +758,7 @@ CommandOutcome cmd_sed(ShellContext& context, const std::vector<std::string>& ar
             SedRun run(commands, options.quiet);
             std::string edited;
             (void)run.process(source.text, edited, true);
-            outcome.writes.push_back({context.resolve(source.name), std::move(edited), false});
+            outcome.writes.push_back({context.resolve(source.name), std::move(edited), false, {}});
         }
         return outcome;
     }

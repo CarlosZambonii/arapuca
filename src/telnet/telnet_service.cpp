@@ -310,6 +310,11 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     context.cwd = "/";
     context.persona = ssh::Persona::Busybox;
     context.vfs = *service_.deps_.filesystem;
+    if (!source_ip_.empty()) {
+        context.client_address = source_ip_;
+        context.client_port = source_port_;
+    }
+    context.local_port = 23;
     shell_ = std::make_unique<ssh::Shell>(*service_.deps_.registry, std::move(context));
 
     send(busybox_shell_banner());

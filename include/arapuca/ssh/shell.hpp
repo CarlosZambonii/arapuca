@@ -105,11 +105,53 @@ struct ShellContext {
     /// session's terminal. ls prints columns only then: into a pipe, a file
     /// or an exec channel without a pty it prints one name per line.
     bool output_is_terminal = true;
+    /// An exec request that came after a pty request, as `ssh -t host cmd`
+    /// sends. The command is not interactive but its output is a terminal.
+    bool exec_pty = false;
+    /// The width the client gave for its terminal, which ls fills.
+    std::size_t terminal_columns = 80;
+
+    /// The attacker's own address and source port, as netstat, w and
+    /// /proc/net/tcp show them on a real host. The defaults are a
+    /// documentation address, for tests and for a session whose peer could
+    /// not be read.
+    std::string client_address = "198.51.100.23";
+    std::uint16_t client_port = 51234;
+    /// The port the attacker connected to: 22 for SSH, 23 for Telnet.
+    std::uint16_t local_port = 22;
+    /// The name of the command now being run, which /proc/self/comm shows.
+    std::string current_command;
+
+    /// Whether standard input and output are a terminal at all, which
+    /// `[ -t 1 ]` and ls's columns ask.
+    [[nodiscard]] bool has_terminal() const {
+        return interactive || exec_pty;
+    }
 
     [[nodiscard]] std::string home() const;
     /// Resolve a path argument against the working directory.
     [[nodiscard]] std::string resolve(std::string_view path) const;
 };
+
+/// A program which and whereis know: its name, its path, and its manual
+/// page under /usr/share/man (empty when none is installed).
+struct KnownProgram {
+    std::string_view name;
+    std::string_view path;
+    std::string_view manual;
+};
+
+/// The programs this host has, in name order.
+[[nodiscard]] const std::vector<KnownProgram>& known_programs();
+
+/// Whether the session's user may write `path`, which must be canonical
+/// (no links in it): root anywhere but /proc and /sys, anyone else only in
+/// their home and the world writable directories.
+[[nodiscard]] bool may_write(const ShellContext& context, std::string_view path);
+
+/// Whether the session's user is kept out of `path`, which must be
+/// canonical: /root is closed to everyone but root.
+[[nodiscard]] bool is_private(const ShellContext& context, std::string_view path);
 
 struct CommandOutcome {
     /// What the command writes to standard output.
@@ -133,6 +175,9 @@ struct CommandOutcome {
         std::string path;  ///< absolute
         std::string content;
         bool append = false;
+        /// The mode the file gets, as a hard link keeps its source's. Empty
+        /// leaves the mode as it is, or the default for a new file.
+        std::string mode;
     };
 
     std::vector<FileWrite> writes;

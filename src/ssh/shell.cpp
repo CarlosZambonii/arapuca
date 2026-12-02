@@ -3,8 +3,12 @@
 #include <arapuca/ssh/shell.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <chrono>
+#include <optional>
 #include <semaphore>
+#include <string>
 #include <utility>
 
 namespace arapuca::ssh {
@@ -15,6 +19,28 @@ std::string ShellContext::home() const {
 
 std::string ShellContext::resolve(std::string_view path) const {
     return Vfs::resolve(cwd, path).value_or(cwd);
+}
+
+bool may_write(const ShellContext& context, std::string_view path) {
+    if (path == "/dev/null") {
+        return true;
+    }
+    if (path.starts_with("/proc") || path.starts_with("/sys")) {
+        return false;
+    }
+    if (context.username == "root") {
+        return true;
+    }
+    const std::string home = context.home();
+    const auto under = [&](std::string_view dir) {
+        return path == dir ||
+               (path.starts_with(dir) && path.size() > dir.size() && path[dir.size()] == '/');
+    };
+    return under(home) || under("/tmp") || under("/var/tmp") || under("/dev/shm");
+}
+
+bool is_private(const ShellContext& context, std::string_view path) {
+    return context.username != "root" && (path == "/root" || path.starts_with("/root/"));
 }
 
 void CommandRegistry::add(std::string name, CommandHandler handler) {
@@ -52,8 +78,87 @@ std::string applet_not_found(std::string_view name) {
     return message;
 }
 
+namespace {
+
+/// `value` as `digits` upper case hex digits, as /proc/net/tcp prints.
+std::string hex(unsigned value, int digits) {
+    static constexpr std::string_view kDigits = "0123456789ABCDEF";
+    std::string out(static_cast<std::size_t>(digits), '0');
+    for (int i = digits - 1; i >= 0; --i) {
+        out[static_cast<std::size_t>(i)] = kDigits[value & 0xFU];
+        value >>= 4U;
+    }
+    return out;
+}
+
+/// An IPv4 address as /proc/net/tcp prints it: the four bytes in network
+/// order read as one little-endian word, so 198.51.100.23 is 176433C6.
+std::optional<std::string> proc_net_address(std::string_view dotted) {
+    std::array<unsigned, 4> bytes{};
+    std::size_t index = 0;
+    std::size_t start = 0;
+    while (start <= dotted.size()) {
+        const auto dot = std::min(dotted.find('.', start), dotted.size());
+        const std::string_view part = dotted.substr(start, dot - start);
+        start = dot + 1;
+        unsigned value = 0;
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), value);
+        if (index == bytes.size() || part.empty() || error != std::errc{} ||
+            end != part.data() + part.size() || value > 255) {
+            return std::nullopt;
+        }
+        bytes.at(index++) = value;
+    }
+    if (index != bytes.size()) {
+        return std::nullopt;
+    }
+    return hex(bytes[3], 2) + hex(bytes[2], 2) + hex(bytes[1], 2) + hex(bytes[0], 2);
+}
+
+/// The attacker's own connection, in the places a real host shows it. An
+/// IPv4 peer reached through an IPv6 socket is written as plain IPv4. A
+/// peer that is not IPv4 at all keeps the default address, because the
+/// host's listing has only IPv4 lines to put it in.
+void show_connection(ShellContext& context) {
+    std::string address = context.client_address;
+    if (address.starts_with("::ffff:")) {
+        address.erase(0, 7);
+    }
+    auto remote = proc_net_address(address);
+    if (!remote) {
+        address = ShellContext{}.client_address;
+        context.client_port = ShellContext{}.client_port;
+        remote = proc_net_address(address);
+    }
+    context.client_address = address;
+    context.vfs.set_generated(
+        "/proc/net/tcp",
+        std::string(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+            "timeout inode                                                     \n"
+            "   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0     "
+            "   "
+            "0 18342 1 0000000000000000 100 0 0 10 0                     \n"
+            "   1: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000   106     "
+            "   "
+            "0 21877 1 0000000000000000 100 0 0 10 0                     \n"
+            "   2: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000     "
+            "   "
+            "0 22410 1 0000000000000000 100 0 0 10 0                     \n"
+            "   3: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0     "
+            "   "
+            "0 19021 1 0000000000000000 100 0 0 10 0                     \n") +
+            "   4: 0E03000A:" + hex(context.local_port, 4) + " " + remote.value_or("") + ":" +
+            hex(context.client_port, 4) +
+            " 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 "
+            "0000000000000000 20 4 30 10 -1                   \n");
+}
+
+}  // namespace
+
 Shell::Shell(const CommandRegistry& registry, ShellContext context)
     : registry_(&registry), context_(std::move(context)) {
+    show_connection(context_);
     if (context_.random_state == 0) {
         // Each session draws its own $RANDOM sequence, as each new bash does.
         const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();

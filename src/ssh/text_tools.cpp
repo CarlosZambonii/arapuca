@@ -48,9 +48,13 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
             total += context.input.size();
             continue;
         }
-        const VfsNode* node = context.vfs.find(context.resolve(file));
+        const std::string path = context.resolve(file);
+        const VfsNode* node = context.vfs.find(path);
         if (node == nullptr) {
-            outcome.error += std::string(tool) + ": " + file + ": No such file or directory\n";
+            outcome.error += std::string(tool) + ": " + file + ": " +
+                             (context.vfs.loops(path) ? "Too many levels of symbolic links"
+                                                      : "No such file or directory") +
+                             "\n";
             outcome.status = 1;
         } else if (node->is_directory) {
             outcome.error += std::string(tool) + ": " + file + ": Is a directory\n";
@@ -822,7 +826,7 @@ CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& a
     }
     std::string text = join_lines(lines);
     if (!options.output.empty()) {
-        outcome.writes.push_back({context.resolve(options.output), std::move(text), false});
+        outcome.writes.push_back({context.resolve(options.output), std::move(text), false, {}});
     } else {
         outcome.output = std::move(text);
     }
@@ -901,7 +905,7 @@ CommandOutcome cmd_tee(ShellContext& context, const std::vector<std::string>& ar
             outcome.status = 1;
             break;
         }
-        outcome.writes.push_back({path, context.input, append});
+        outcome.writes.push_back({path, context.input, append, {}});
     }
     return outcome;
 }
@@ -1002,7 +1006,7 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
     if (output_file.empty()) {
         outcome.output = std::string(copied);
     } else {
-        outcome.writes.push_back({context.resolve(output_file), std::string(copied), false});
+        outcome.writes.push_back({context.resolve(output_file), std::string(copied), false, {}});
     }
     if (!quiet) {
         const std::size_t full = copied.size() / block;

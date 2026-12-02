@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -191,14 +192,14 @@ TEST(VfsMutate, CreateDirectory) {
 
 TEST(VfsMutate, Remove) {
     auto vfs = small();
-    EXPECT_TRUE(vfs.remove("/etc/passwd"));
+    EXPECT_EQ(vfs.remove("/etc/passwd"), Vfs::RemoveResult::Ok);
     EXPECT_FALSE(vfs.exists("/etc/passwd"));
-    EXPECT_FALSE(vfs.remove("/etc/passwd"));
+    EXPECT_EQ(vfs.remove("/etc/passwd"), Vfs::RemoveResult::NotFound);
 }
 
 TEST(VfsMutate, RootCannotBeRemoved) {
     auto vfs = small();
-    EXPECT_FALSE(vfs.remove("/"));
+    EXPECT_EQ(vfs.remove("/"), Vfs::RemoveResult::NotFound);
     EXPECT_TRUE(vfs.is_directory("/"));
 }
 
@@ -278,6 +279,119 @@ TEST(VfsLoad, ShippedFilesystemLoadsAndLooksLikeAServer) {
     const auto* shadow = vfs.find("/etc/shadow");
     ASSERT_NE(nullptr, shadow);
     EXPECT_NE(std::string::npos, shadow->content.find("$6$"));
+}
+
+}  // namespace
+
+namespace {
+
+Vfs linked() {
+    return Vfs::from_yaml(R"(
+bin: {type: link, target: usr/bin}
+etc:
+  type: dir
+  children:
+    passwd: {type: file, content: "root\n"}
+    alternatives:
+      type: dir
+      children:
+        awk: {type: link, target: /usr/bin/mawk}
+usr:
+  type: dir
+  children:
+    bin:
+      type: dir
+      children:
+        mawk: {type: file, mode: "-rwxr-xr-x", size: 162104, elf: true}
+        awk: {type: link, target: /etc/alternatives/awk}
+tmp: {type: dir}
+)");
+}
+
+TEST(VfsLinks, FollowsRelativeAndAbsoluteTargets) {
+    const auto vfs = linked();
+    EXPECT_EQ("/usr/bin/mawk", vfs.canonical("/bin/awk", true).value_or(""));
+    EXPECT_EQ("/usr/bin/awk", vfs.canonical("/bin/awk", false).value_or(""));
+    ASSERT_NE(nullptr, vfs.find("/bin/mawk"));
+    EXPECT_EQ(162104U, vfs.find("/bin/mawk")->size());
+    EXPECT_EQ(64U, vfs.find("/bin/mawk")->content.size());
+    EXPECT_TRUE(vfs.find_link("/bin")->is_link());
+    EXPECT_TRUE(vfs.is_directory("/bin"));
+    EXPECT_EQ(std::vector<std::string>({"awk", "mawk"}), vfs.list("/bin"));
+}
+
+TEST(VfsLinks, DotDotAfterALinkIsTheTargetsParent) {
+    const auto vfs = linked();
+    EXPECT_EQ("/usr", vfs.canonical("/bin/..", true).value_or(""));
+}
+
+// A link is attacker input once ln exists. Whatever it says, the walk must
+// stay inside the virtual root and finish.
+TEST(VfsLinks, NoTargetLeavesTheRoot) {
+    auto vfs = linked();
+    ASSERT_TRUE(vfs.create_link("/tmp/up", "../../../../../../etc"));
+    EXPECT_EQ("/etc", vfs.canonical("/tmp/up", true).value_or(""));
+    EXPECT_EQ("root\n", vfs.find("/tmp/up/passwd")->content);
+    ASSERT_TRUE(vfs.create_link("/tmp/abs", "/../../etc/passwd"));
+    EXPECT_EQ("/etc/passwd", vfs.canonical("/tmp/abs", true).value_or(""));
+}
+
+TEST(VfsLinks, LoopsStopAtTheKernelsLimit) {
+    auto vfs = linked();
+    ASSERT_TRUE(vfs.create_link("/tmp/a", "b"));
+    ASSERT_TRUE(vfs.create_link("/tmp/b", "a"));
+    EXPECT_FALSE(vfs.canonical("/tmp/a", true).has_value());
+    EXPECT_TRUE(vfs.loops("/tmp/a"));
+    EXPECT_EQ(nullptr, vfs.find("/tmp/a"));
+    EXPECT_NE(nullptr, vfs.find_link("/tmp/a"));
+    EXPECT_EQ(Vfs::WriteResult::Loop, vfs.write_file("/tmp/a", "x", false));
+    // A link to itself, and a link that grows the path on every hop.
+    ASSERT_TRUE(vfs.create_link("/tmp/self", "self"));
+    EXPECT_TRUE(vfs.loops("/tmp/self"));
+    ASSERT_TRUE(vfs.create_link("/tmp/grow", "grow/grow/grow/grow"));
+    EXPECT_TRUE(vfs.loops("/tmp/grow"));
+    // Forty links in a chain resolve; forty one do not.
+    std::string previous = "/etc/passwd";
+    for (int i = 0; i < 41; ++i) {
+        const std::string name = "/tmp/c" + std::to_string(i);
+        ASSERT_TRUE(vfs.create_link(name, previous));
+        previous = name;
+    }
+    EXPECT_NE(nullptr, vfs.find("/tmp/c39"));
+    EXPECT_EQ(nullptr, vfs.find("/tmp/c40"));
+}
+
+TEST(VfsLinks, WritesGoThroughAndRemovalStopsAtTheLink) {
+    auto vfs = linked();
+    ASSERT_TRUE(vfs.create_link("/tmp/l", "/tmp/target"));
+    EXPECT_EQ(nullptr, vfs.find("/tmp/l"));  // dangling
+    EXPECT_EQ(Vfs::WriteResult::Ok, vfs.write_file("/tmp/l", "data", false));
+    EXPECT_EQ("data", vfs.find("/tmp/target")->content);
+    EXPECT_EQ(Vfs::RemoveResult::Ok, vfs.remove("/tmp/l"));
+    EXPECT_NE(nullptr, vfs.find("/tmp/target"));
+    EXPECT_FALSE(vfs.create_link("/tmp/target", "x")) << "the name exists";
+    EXPECT_FALSE(vfs.create_link("/tmp/empty", ""));
+    EXPECT_FALSE(vfs.create_link("/tmp/long", std::string(Vfs::kMaxPathLength + 1, 'a')));
+}
+
+TEST(VfsLinks, YamlRejectsALinkWithoutATarget) {
+    EXPECT_THROW((void)Vfs::from_yaml("bad: {type: link}\n"), VfsError);
+}
+
+TEST(VfsAttributes, ImmutableAndAppendOnly) {
+    auto vfs = linked();
+    ASSERT_TRUE(vfs.set_attributes("/etc/passwd", "i"));
+    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/etc/passwd", "x", true));
+    EXPECT_EQ(Vfs::RemoveResult::NotPermitted, vfs.remove("/etc/passwd"));
+    EXPECT_FALSE(vfs.set_mode("/etc/passwd", "-rw-------"));
+    ASSERT_TRUE(vfs.set_attributes("/etc/passwd", "a"));
+    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/etc/passwd", "x", false));
+    EXPECT_EQ(Vfs::WriteResult::Ok, vfs.write_file("/etc/passwd", "x", true));
+    EXPECT_EQ("root\nx", vfs.find("/etc/passwd")->content);
+    ASSERT_TRUE(vfs.set_attributes("/tmp", "i"));
+    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/tmp/new", "x", false));
+    EXPECT_FALSE(vfs.create_directory("/tmp/d"));
+    EXPECT_FALSE(vfs.create_link("/tmp/l", "x"));
 }
 
 }  // namespace

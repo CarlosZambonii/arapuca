@@ -322,21 +322,7 @@ void Interpreter::err(Io& io, std::string_view text) {
 }
 
 bool Interpreter::can_write(std::string_view path) const {
-    if (path == "/dev/null") {
-        return true;
-    }
-    if (path.starts_with("/proc") || path.starts_with("/sys")) {
-        return false;
-    }
-    if (ctx_->username == "root") {
-        return true;
-    }
-    const std::string home = ctx_->home();
-    const auto under = [&](std::string_view dir) {
-        return path == dir ||
-               (path.starts_with(dir) && path.size() > dir.size() && path[dir.size()] == '/');
-    };
-    return under(home) || under("/tmp") || under("/var/tmp") || under("/dev/shm");
+    return may_write(*ctx_, path);
 }
 
 // --- execution -------------------------------------------------------------
@@ -847,7 +833,14 @@ bool Interpreter::open_output(RedirectScope& scope,
         (void)redirect_failure(scope, "connect: Connection refused");
         return redirect_failure(scope, target + ": Connection refused");
     }
-    const std::string path = ctx_->resolve(target);
+    // Through a link the file written is the link's target, so the target
+    // is what the permission check and /dev/null ask about.
+    const std::string resolved = ctx_->resolve(target);
+    const std::string path = ctx_->vfs.canonical(resolved, true).value_or(resolved);
+    if (path == "/dev/null") {
+        sink = nullptr;
+        return true;
+    }
     if (!can_write(path)) {
         return redirect_failure(scope, target + ": Permission denied");
     }
@@ -862,6 +855,10 @@ bool Interpreter::open_output(RedirectScope& scope,
             return redirect_failure(scope, target + ": Is a directory");
         case Vfs::WriteResult::Limit:
             return redirect_failure(scope, target + ": No space left on device");
+        case Vfs::WriteResult::NotPermitted:
+            return redirect_failure(scope, target + ": Operation not permitted");
+        case Vfs::WriteResult::Loop:
+            return redirect_failure(scope, target + ": Too many levels of symbolic links");
     }
     auto buffer = std::make_unique<std::string>();
     sink = buffer.get();
@@ -1059,6 +1056,48 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     return 127;
 }
 
+/// /proc/self is the process that reads it, so its files are written for
+/// each command just before it runs: `cat /proc/self/comm` answers cat.
+void Interpreter::refresh_proc_self(std::string_view program) {
+    std::string comm(basename_of(program));
+    comm.resize(std::min<std::size_t>(comm.size(), 15));  // TASK_COMM_LEN less the NUL
+    if (ctx_->current_command == comm) {
+        return;
+    }
+    ctx_->current_command = comm;
+    const std::string pid = std::to_string(ctx_->next_pid);
+    const std::string id = ctx_->username == "root" ? "0" : "1000";
+    ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
+    ctx_->vfs.set_generated(
+        "/proc/self/status",
+        "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid +
+            "\nNgid:\t0\nPid:\t" + pid + "\nPPid:\t" + std::to_string(ctx_->pid) +
+            "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + id +
+            "\t" + id + "\t" + id + "\t" + id + "\nFDSize:\t64\nGroups:\t" +
+            (id == "0" ? std::string() : std::string("4 24 27 30 46 110 ")) + "\nNStgid:\t" + pid +
+            "\nNSpid:\t" + pid + "\nNSpgid:\t" + pid + "\nNSsid:\t" + std::to_string(ctx_->pid) +
+            "\nVmPeak:\t    5812 kB\nVmSize:\t    5812 kB\nVmLck:\t       0 kB\nVmPin:\t       0 "
+            "kB\n"
+            "VmHWM:\t    1024 kB\nVmRSS:\t    1024 kB\nRssAnon:\t      88 kB\nRssFile:\t     936 "
+            "kB\n"
+            "RssShmem:\t       0 kB\nVmData:\t     360 kB\nVmStk:\t     132 kB\nVmExe:\t      24 "
+            "kB\n"
+            "VmLib:\t    1840 kB\nVmPTE:\t      52 kB\nVmSwap:\t       0 kB\nHugetlbPages:\t       "
+            "0 kB\n"
+            "CoreDumping:\t0\nTHP_enabled:\t1\nThreads:\t1\nSigQ:\t0/7645\n"
+            "SigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\n"
+            "SigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\n"
+            "CapInh:\t0000000000000000\nCapPrm:\t" +
+            (id == "0" ? std::string("000001ffffffffff") : std::string("0000000000000000")) +
+            "\nCapEff:\t" +
+            (id == "0" ? std::string("000001ffffffffff") : std::string("0000000000000000")) +
+            "\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\n"
+            "Seccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\n"
+            "SpeculationIndirectBranch:\tconditional enabled\nCpus_allowed:\t3\n"
+            "Cpus_allowed_list:\t0-1\nMems_allowed:\t00000000,00000001\nMems_allowed_list:\t0\n"
+            "voluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n");
+}
+
 int Interpreter::run_handler(const CommandHandler& handler,
                              const Args& argv,
                              Io& io,
@@ -1077,7 +1116,8 @@ int Interpreter::run_handler(const CommandHandler& handler,
         ctx_->input.clear();
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
-    ctx_->output_is_terminal = ctx_->interactive && io.fds[1] == terminal_;
+    ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
+    refresh_proc_self(argv.front());
     CommandOutcome outcome;
     try {
         outcome = handler(*ctx_, argv);
@@ -1111,13 +1151,20 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
     int status = outcome.status;
     for (const auto& write : outcome.writes) {
         std::string problem;
-        if (!can_write(write.path)) {
+        const std::string target = ctx_->vfs.canonical(write.path, true).value_or(write.path);
+        if (target == "/dev/null") {
+            continue;
+        }
+        if (!can_write(target)) {
             problem = "Permission denied";
         } else if (!account(write.content.size())) {
             problem = "No space left on device";
         } else {
             switch (ctx_->vfs.write_file(write.path, write.content, write.append)) {
                 case Vfs::WriteResult::Ok:
+                    if (!write.mode.empty()) {
+                        (void)ctx_->vfs.set_mode(target, write.mode);
+                    }
                     break;
                 case Vfs::WriteResult::NoParent:
                     problem = "No such file or directory";
@@ -1127,6 +1174,12 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
                     break;
                 case Vfs::WriteResult::Limit:
                     problem = "No space left on device";
+                    break;
+                case Vfs::WriteResult::NotPermitted:
+                    problem = "Operation not permitted";
+                    break;
+                case Vfs::WriteResult::Loop:
+                    problem = "Too many levels of symbolic links";
                     break;
             }
         }

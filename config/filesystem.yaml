@@ -12,15 +12,29 @@
 # Every credential below is fabricated and invalid.
 
 root:
+  # Ubuntu 22.04 merged /usr: the old top level directories are links.
   bin:
-    type: dir
+    type: link
+    target: usr/bin
   boot:
     type: dir
   dev:
     type: dir
+    children:
+      "null":
+        type: file
+        mode: "crw-rw-rw-"
+        mtime: "Nov  2 06:12"
   etc:
     type: dir
     children:
+      alternatives:
+        type: dir
+        children:
+          awk: {type: link, target: "/usr/bin/mawk", mtime: "Mar 23  2022"}
+          nc: {type: link, target: "/bin/nc.openbsd", mtime: "Mar 23  2022"}
+          iptables: {type: link, target: "/usr/sbin/iptables-legacy", mtime: "Mar 23  2022"}
+          which: {type: link, target: "/usr/bin/which.debianutils", mtime: "Mar 23  2022"}
       hostname:
         type: file
         content: "srv-web-03\n"
@@ -192,7 +206,17 @@ root:
                 mode: "-rw-------"
                 content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMHAwdZe7ihHlTT11t14WiQwQ5LujYceo/zLrtSvMpkJ mdias@laptop\n"
   lib:
-    type: dir
+    type: link
+    target: usr/lib
+  lib32:
+    type: link
+    target: usr/lib32
+  lib64:
+    type: link
+    target: usr/lib64
+  libx32:
+    type: link
+    target: usr/libx32
   opt:
     type: dir
     children:
@@ -377,6 +401,12 @@ root:
           cgroup:
             type: file
             content: "0::/user.slice/user-0.slice/session-1.scope\n"
+          # Written for each command just before it runs, as the process
+          # reading them would see them.
+          comm:
+            type: file
+          status:
+            type: file
       net:
         type: dir
         children:
@@ -476,7 +506,8 @@ root:
   run:
     type: dir
   sbin:
-    type: dir
+    type: link
+    target: usr/sbin
   srv:
     type: dir
   tmp:
@@ -485,14 +516,121 @@ root:
   usr:
     type: dir
     children:
+      # The programs the shell knows, with their real sizes. Each file holds
+      # only its ELF header, which is what a loader reads to pick an
+      # architecture. tests/unit/test_host_files.cpp checks this list against
+      # the table which and whereis answer from.
       bin:
         type: dir
+        children:
+          apt: {type: file, mode: "-rwxr-xr-x", size: 18824, elf: true, mtime: "Mar 23  2022"}
+          "apt-get": {type: file, mode: "-rwxr-xr-x", size: 22912, elf: true, mtime: "Mar 23  2022"}
+          awk: {type: link, target: "/etc/alternatives/awk", mtime: "Mar 23  2022"}
+          base64: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          basename: {type: file, mode: "-rwxr-xr-x", size: 35328, elf: true, mtime: "Mar 23  2022"}
+          bash: {type: file, mode: "-rwxr-xr-x", size: 1396520, elf: true, mtime: "Mar 23  2022"}
+          cat: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          chattr: {type: file, mode: "-rwxr-xr-x", size: 14736, elf: true, mtime: "Mar 23  2022"}
+          chmod: {type: file, mode: "-rwxr-xr-x", size: 64448, elf: true, mtime: "Mar 23  2022"}
+          chown: {type: file, mode: "-rwxr-xr-x", size: 72672, elf: true, mtime: "Mar 23  2022"}
+          cp: {type: file, mode: "-rwxr-xr-x", size: 141832, elf: true, mtime: "Mar 23  2022"}
+          crontab: {type: file, mode: "-rwxr-sr-x", group: crontab, size: 47480, elf: true, mtime: "Mar 23  2022"}
+          curl: {type: file, mode: "-rwxr-xr-x", size: 260328, elf: true, mtime: "Mar 23  2022"}
+          cut: {type: file, mode: "-rwxr-xr-x", size: 47480, elf: true, mtime: "Mar 23  2022"}
+          dash: {type: file, mode: "-rwxr-xr-x", size: 125688, elf: true, mtime: "Mar 23  2022"}
+          date: {type: file, mode: "-rwxr-xr-x", size: 104960, elf: true, mtime: "Mar 23  2022"}
+          dd: {type: file, mode: "-rwxr-xr-x", size: 76848, elf: true, mtime: "Mar 23  2022"}
+          df: {type: file, mode: "-rwxr-xr-x", size: 88672, elf: true, mtime: "Mar 23  2022"}
+          dir: {type: file, mode: "-rwxr-xr-x", size: 138208, elf: true, mtime: "Mar 23  2022"}
+          dirname: {type: file, mode: "-rwxr-xr-x", size: 35328, elf: true, mtime: "Mar 23  2022"}
+          docker: {type: file, mode: "-rwxr-xr-x", size: 52883224, elf: true, mtime: "Mar 23  2022"}
+          echo: {type: file, mode: "-rwxr-xr-x", size: 35120, elf: true, mtime: "Mar 23  2022"}
+          egrep: {type: file, mode: "-rwxr-xr-x", size: 28, content: "#!/bin/sh\nexec grep -E \"$@\"\n", mtime: "Mar 23  2022"}
+          env: {type: file, mode: "-rwxr-xr-x", size: 48536, elf: true, mtime: "Mar 23  2022"}
+          expr: {type: file, mode: "-rwxr-xr-x", size: 47360, elf: true, mtime: "Mar 23  2022"}
+          fgrep: {type: file, mode: "-rwxr-xr-x", size: 28, content: "#!/bin/sh\nexec grep -F \"$@\"\n", mtime: "Mar 23  2022"}
+          free: {type: file, mode: "-rwxr-xr-x", size: 22992, elf: true, mtime: "Mar 23  2022"}
+          gcc: {type: link, target: "gcc-11", mtime: "Mar 23  2022"}
+          "gcc-11": {type: file, mode: "-rwxr-xr-x", size: 928584, elf: true, mtime: "Mar 23  2022"}
+          git: {type: file, mode: "-rwxr-xr-x", size: 3958272, elf: true, mtime: "Mar 23  2022"}
+          grep: {type: file, mode: "-rwxr-xr-x", size: 186040, elf: true, mtime: "Mar 23  2022"}
+          head: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
+          hostname: {type: file, mode: "-rwxr-xr-x", size: 22760, elf: true, mtime: "Mar 23  2022"}
+          htop: {type: file, mode: "-rwxr-xr-x", size: 326192, elf: true, mtime: "Mar 23  2022"}
+          id: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          kill: {type: file, mode: "-rwxr-xr-x", size: 30952, elf: true, mtime: "Mar 23  2022"}
+          ln: {type: file, mode: "-rwxr-xr-x", size: 68304, elf: true, mtime: "Mar 23  2022"}
+          ls: {type: file, mode: "-rwxr-xr-x", size: 138208, elf: true, mtime: "Mar 23  2022"}
+          lsattr: {type: file, mode: "-rwxr-xr-x", size: 14736, elf: true, mtime: "Mar 23  2022"}
+          lscpu: {type: file, mode: "-rwxr-xr-x", size: 104200, elf: true, mtime: "Mar 23  2022"}
+          mawk: {type: file, mode: "-rwxr-xr-x", size: 162104, elf: true, mtime: "Mar 23  2022"}
+          md5sum: {type: file, mode: "-rwxr-xr-x", size: 47480, elf: true, mtime: "Mar 23  2022"}
+          mkdir: {type: file, mode: "-rwxr-xr-x", size: 72704, elf: true, mtime: "Mar 23  2022"}
+          mv: {type: file, mode: "-rwxr-xr-x", size: 137544, elf: true, mtime: "Mar 23  2022"}
+          nc: {type: link, target: "/etc/alternatives/nc", mtime: "Mar 23  2022"}
+          "nc.openbsd": {type: file, mode: "-rwxr-xr-x", size: 35048, elf: true, mtime: "Mar 23  2022"}
+          netstat: {type: file, mode: "-rwxr-xr-x", size: 158760, elf: true, mtime: "Mar 23  2022"}
+          nohup: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          nproc: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          passwd: {type: file, mode: "-rwsr-xr-x", size: 59976, elf: true, mtime: "Mar 23  2022"}
+          perl: {type: file, mode: "-rwxr-xr-x", size: 3807808, elf: true, mtime: "Mar 23  2022"}
+          printenv: {type: file, mode: "-rwxr-xr-x", size: 35272, elf: true, mtime: "Mar 23  2022"}
+          ps: {type: file, mode: "-rwxr-xr-x", size: 137688, elf: true, mtime: "Mar 23  2022"}
+          pwd: {type: file, mode: "-rwxr-xr-x", size: 35320, elf: true, mtime: "Mar 23  2022"}
+          python3: {type: link, target: "python3.10", mtime: "Mar 23  2022"}
+          "python3.10": {type: file, mode: "-rwxr-xr-x", size: 5904904, elf: true, mtime: "Mar 23  2022"}
+          rev: {type: file, mode: "-rwxr-xr-x", size: 14728, elf: true, mtime: "Mar 23  2022"}
+          rm: {type: file, mode: "-rwxr-xr-x", size: 59912, elf: true, mtime: "Mar 23  2022"}
+          scp: {type: file, mode: "-rwxr-xr-x", size: 109912, elf: true, mtime: "Mar 23  2022"}
+          sed: {type: file, mode: "-rwxr-xr-x", size: 112880, elf: true, mtime: "Mar 23  2022"}
+          seq: {type: file, mode: "-rwxr-xr-x", size: 47552, elf: true, mtime: "Mar 23  2022"}
+          sh: {type: link, target: "dash", mtime: "Mar 23  2022"}
+          sha256sum: {type: file, mode: "-rwxr-xr-x", size: 55744, elf: true, mtime: "Mar 23  2022"}
+          sleep: {type: file, mode: "-rwxr-xr-x", size: 35336, elf: true, mtime: "Mar 23  2022"}
+          sort: {type: file, mode: "-rwxr-xr-x", size: 104040, elf: true, mtime: "Mar 23  2022"}
+          ss: {type: file, mode: "-rwxr-xr-x", size: 186696, elf: true, mtime: "Mar 23  2022"}
+          ssh: {type: file, mode: "-rwxr-xr-x", size: 841720, elf: true, mtime: "Mar 23  2022"}
+          su: {type: file, mode: "-rwsr-xr-x", size: 55672, elf: true, mtime: "Mar 23  2022"}
+          sudo: {type: file, mode: "-rwsr-xr-x", size: 232416, elf: true, mtime: "Mar 23  2022"}
+          systemctl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
+          tail: {type: file, mode: "-rwxr-xr-x", size: 55752, elf: true, mtime: "Mar 23  2022"}
+          tar: {type: file, mode: "-rwxr-xr-x", size: 487144, elf: true, mtime: "Mar 23  2022"}
+          tee: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          top: {type: file, mode: "-rwxr-xr-x", size: 133552, elf: true, mtime: "Mar 23  2022"}
+          touch: {type: file, mode: "-rwxr-xr-x", size: 96720, elf: true, mtime: "Mar 23  2022"}
+          tr: {type: file, mode: "-rwxr-xr-x", size: 47496, elf: true, mtime: "Mar 23  2022"}
+          uname: {type: file, mode: "-rwxr-xr-x", size: 35208, elf: true, mtime: "Mar 23  2022"}
+          uniq: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
+          uptime: {type: file, mode: "-rwxr-xr-x", size: 14568, elf: true, mtime: "Mar 23  2022"}
+          w: {type: file, mode: "-rwxr-xr-x", size: 27168, elf: true, mtime: "Mar 23  2022"}
+          wc: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
+          wget: {type: file, mode: "-rwxr-xr-x", size: 503144, elf: true, mtime: "Mar 23  2022"}
+          whereis: {type: file, mode: "-rwxr-xr-x", size: 31048, elf: true, mtime: "Mar 23  2022"}
+          which: {type: link, target: "/etc/alternatives/which", mtime: "Mar 23  2022"}
+          "which.debianutils": {type: file, mode: "-rwxr-xr-x", size: 946, content: "#!/bin/sh\n", mtime: "Mar 23  2022"}
+          who: {type: file, mode: "-rwxr-xr-x", size: 55744, elf: true, mtime: "Mar 23  2022"}
+          whoami: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          xargs: {type: file, mode: "-rwxr-xr-x", size: 72408, elf: true, mtime: "Mar 23  2022"}
+          "yes": {type: file, mode: "-rwxr-xr-x", size: 31144, elf: true, mtime: "Mar 23  2022"}
       lib:
+        type: dir
+      lib32:
+        type: dir
+      lib64:
+        type: dir
+      libx32:
         type: dir
       local:
         type: dir
       sbin:
         type: dir
+        children:
+          ifconfig: {type: file, mode: "-rwxr-xr-x", size: 80264, elf: true, mtime: "Mar 23  2022"}
+          ip: {type: file, mode: "-rwxr-xr-x", size: 693904, elf: true, mtime: "Mar 23  2022"}
+          iptables: {type: link, target: "/etc/alternatives/iptables", mtime: "Mar 23  2022"}
+          "iptables-legacy": {type: file, mode: "-rwxr-xr-x", size: 99208, elf: true, mtime: "Mar 23  2022"}
+          service: {type: file, mode: "-rwxr-xr-x", size: 9126, content: "#!/bin/sh\n", mtime: "Mar 23  2022"}
+          useradd: {type: file, mode: "-rwxr-xr-x", size: 137736, elf: true, mtime: "Mar 23  2022"}
       share:
         type: dir
   var:

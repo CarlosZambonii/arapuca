@@ -8,6 +8,9 @@
     "etc",
     "home",
     "lib",
+    "lib32",
+    "lib64",
+    "libx32",
     "opt",
     "proc",
     "root",
@@ -25,12 +28,14 @@
    "owner": "root"
   },
   "/bin": {
-   "children": [],
-   "dir": true,
+   "content": "",
+   "dir": false,
    "group": "root",
-   "mode": "drwxr-xr-x",
+   "link": "usr/bin",
+   "mode": "lrwxrwxrwx",
    "mtime": "Nov  2 14:30",
-   "owner": "root"
+   "owner": "root",
+   "size": 7
   },
   "/boot": {
    "children": [],
@@ -41,29 +46,102 @@
    "owner": "root"
   },
   "/dev": {
-   "children": [],
-   "dir": true,
-   "group": "root",
-   "mode": "drwxr-xr-x",
-   "mtime": "Nov  2 14:30",
-   "owner": "root"
-  },
-  "/etc": {
    "children": [
-    "crontab",
-    "hostname",
-    "hosts",
-    "os-release",
-    "passwd",
-    "resolv.conf",
-    "shadow",
-    "ssh"
+    "null"
    ],
    "dir": true,
    "group": "root",
    "mode": "drwxr-xr-x",
    "mtime": "Nov  2 14:30",
    "owner": "root"
+  },
+  "/dev/null": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "crw-rw-rw-",
+   "mtime": "Nov  2 06:12",
+   "owner": "root",
+   "size": 0
+  },
+  "/etc": {
+   "children": [
+    "alternatives",
+    "crontab",
+    "debian_version",
+    "group",
+    "hostname",
+    "hosts",
+    "issue",
+    "issue.net",
+    "lsb-release",
+    "machine-id",
+    "os-release",
+    "passwd",
+    "resolv.conf",
+    "shadow",
+    "shells",
+    "ssh",
+    "timezone"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/etc/alternatives": {
+   "children": [
+    "awk",
+    "iptables",
+    "nc",
+    "which"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/etc/alternatives/awk": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/usr/bin/mawk",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 13
+  },
+  "/etc/alternatives/iptables": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/usr/sbin/iptables-legacy",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 25
+  },
+  "/etc/alternatives/nc": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/bin/nc.openbsd",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 15
+  },
+  "/etc/alternatives/which": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/usr/bin/which.debianutils",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 26
   },
   "/etc/crontab": {
    "content": "17 *    * * *   root    cd / && run-parts --report /etc/cron.hourly\n25 6    * * *   root    test -x /usr/sbin/anacron || run-parts --report /etc/cron.daily\n*/10 *  * * *   deploy  /opt/app/scripts/sync.sh >> /var/log/sync.log 2>&1\n",
@@ -73,6 +151,24 @@
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 231
+  },
+  "/etc/debian_version": {
+   "content": "bookworm/sid\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 13
+  },
+  "/etc/group": {
+   "content": "root:x:0:\ndaemon:x:1:\nbin:x:2:\nsys:x:3:\nadm:x:4:syslog\nsudo:x:27:deploy,mdias\nwww-data:x:33:\nshadow:x:42:\nssl-cert:x:112:postgres\npostgres:x:113:\ndeploy:x:1000:\nmdias:x:1001:\nnogroup:x:65534:\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 192
   },
   "/etc/hostname": {
    "content": "srv-web-03\n",
@@ -91,6 +187,42 @@
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 94
+  },
+  "/etc/issue": {
+   "content": "Ubuntu 22.04.3 LTS \\n \\l\n\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 26
+  },
+  "/etc/issue.net": {
+   "content": "Ubuntu 22.04.3 LTS\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 19
+  },
+  "/etc/lsb-release": {
+   "content": "DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE=22.04\nDISTRIB_CODENAME=jammy\nDISTRIB_DESCRIPTION=\"Ubuntu 22.04.3 LTS\"\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 104
+  },
+  "/etc/machine-id": {
+   "content": "5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 33
   },
   "/etc/os-release": {
    "content": "PRETTY_NAME=\"Ubuntu 22.04.3 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.3 LTS (Jammy Jellyfish)\"\nID=ubuntu\nID_LIKE=debian\n",
@@ -128,6 +260,15 @@
    "owner": "root",
    "size": 360
   },
+  "/etc/shells": {
+   "content": "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n/usr/bin/tmux\n/usr/bin/screen\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 158
+  },
   "/etc/ssh": {
    "children": [
     "sshd_config"
@@ -146,6 +287,15 @@
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 84
+  },
+  "/etc/timezone": {
+   "content": "Etc/UTC\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 8
   },
   "/home": {
    "children": [
@@ -218,21 +368,53 @@
    "owner": "mdias"
   },
   "/home/mdias/.ssh/authorized_keys": {
-   "content": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyNotRealDoNotUse mdias@laptop\n",
+   "content": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMHAwdZe7ihHlTT11t14WiQwQ5LujYceo/zLrtSvMpkJ mdias@laptop\n",
    "dir": false,
    "group": "mdias",
    "mode": "-rw-------",
    "mtime": "Nov  2 14:30",
    "owner": "mdias",
-   "size": 80
+   "size": 94
   },
   "/lib": {
-   "children": [],
-   "dir": true,
+   "content": "",
+   "dir": false,
    "group": "root",
-   "mode": "drwxr-xr-x",
+   "link": "usr/lib",
+   "mode": "lrwxrwxrwx",
    "mtime": "Nov  2 14:30",
-   "owner": "root"
+   "owner": "root",
+   "size": 7
+  },
+  "/lib32": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "usr/lib32",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 9
+  },
+  "/lib64": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "usr/lib64",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 9
+  },
+  "/libx32": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "usr/libx32",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 10
   },
   "/opt": {
    "children": [
@@ -275,8 +457,16 @@
   },
   "/proc": {
    "children": [
+    "1",
+    "cmdline",
     "cpuinfo",
-    "meminfo"
+    "loadavg",
+    "meminfo",
+    "mounts",
+    "net",
+    "self",
+    "uptime",
+    "version"
    ],
    "dir": true,
    "group": "root",
@@ -284,27 +474,184 @@
    "mtime": "Nov  2 14:30",
    "owner": "root"
   },
-  "/proc/cpuinfo": {
-   "content": "processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 85\nmodel name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\ncpu MHz\t\t: 2500.000\ncache size\t: 36608 KB\n",
+  "/proc/1": {
+   "children": [
+    "cgroup",
+    "comm"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/proc/1/cgroup": {
+   "content": "0::/init.scope\n",
    "dir": false,
    "group": "root",
    "mode": "-rw-r--r--",
    "mtime": "Nov  2 14:30",
    "owner": "root",
-   "size": 168
+   "size": 15
+  },
+  "/proc/1/comm": {
+   "content": "systemd\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 8
+  },
+  "/proc/cmdline": {
+   "content": "BOOT_IMAGE=/boot/vmlinuz-5.15.0-91-generic root=UUID=6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5 ro console=tty1 console=ttyS0\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 120
+  },
+  "/proc/cpuinfo": {
+   "content": "processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 85\nmodel name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\nstepping\t: 7\nmicrocode\t: 0x5003604\ncpu MHz\t\t: 2500.000\ncache size\t: 36608 KB\nphysical id\t: 0\nsiblings\t: 2\ncore id\t\t: 0\ncpu cores\t: 2\napicid\t\t: 0\ninitial apicid\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke\nbugs\t\t: spectre_v1 spectre_v2 spec_store_bypass swapgs itlb_multihit mmio_stale_data retbleed eibrs_pbrsb gds\nbogomips\t: 5000.00\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 1\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 85\nmodel name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\nstepping\t: 7\nmicrocode\t: 0x5003604\ncpu MHz\t\t: 2500.000\ncache size\t: 36608 KB\nphysical id\t: 0\nsiblings\t: 2\ncore id\t\t: 1\ncpu cores\t: 2\napicid\t\t: 1\ninitial apicid\t: 1\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke\nbugs\t\t: spectre_v1 spectre_v2 spec_store_bypass swapgs itlb_multihit mmio_stale_data retbleed eibrs_pbrsb gds\nbogomips\t: 5000.00\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 2360
+  },
+  "/proc/loadavg": {
+   "content": "0.08 0.12 0.09 1/187 41190\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 27
   },
   "/proc/meminfo": {
-   "content": "MemTotal:        4030400 kB\nMemFree:          812344 kB\nMemAvailable:    2914208 kB\nSwapTotal:             0 kB\n",
+   "content": "MemTotal:        4030400 kB\nMemFree:          792504 kB\nMemAvailable:    2574592 kB\nBuffers:          142316 kB\nCached:          1783420 kB\nSwapCached:            0 kB\nActive:          1204880 kB\nInactive:        1381236 kB\nActive(anon):     612088 kB\nInactive(anon):    60412 kB\nActive(file):     592792 kB\nInactive(file):  1320824 kB\nUnevictable:       27648 kB\nMlocked:           27648 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nDirty:               148 kB\nWriteback:             0 kB\nAnonPages:        660732 kB\nMapped:           286412 kB\nShmem:             12544 kB\nKReclaimable:     163312 kB\nSlab:             251684 kB\nSReclaimable:     163312 kB\nSUnreclaim:        88372 kB\nKernelStack:        4176 kB\nPageTables:         9512 kB\nNFS_Unstable:          0 kB\nBounce:                0 kB\nWritebackTmp:          0 kB\nCommitLimit:     2015200 kB\nCommitted_AS:    1795228 kB\nVmallocTotal:   34359738367 kB\nVmallocUsed:       21864 kB\nVmallocChunk:          0 kB\nPercpu:             1536 kB\nHardwareCorrupted:        0 kB\nAnonHugePages:         0 kB\nShmemHugePages:        0 kB\nShmemPmdMapped:        0 kB\nFileHugePages:         0 kB\nFilePmdMapped:         0 kB\nHugePages_Total:        0\nHugePages_Free:        0\nHugePages_Rsvd:        0\nHugePages_Surp:        0\nHugepagesize:       2048 kB\nHugetlb:               0 kB\nDirectMap4k:      143208 kB\nDirectMap2M:     4050944 kB\nDirectMap1G:     2097152 kB\n",
    "dir": false,
    "group": "root",
    "mode": "-rw-r--r--",
    "mtime": "Nov  2 14:30",
    "owner": "root",
-   "size": 112
+   "size": 1423
+  },
+  "/proc/mounts": {
+   "content": "sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\nudev /dev devtmpfs rw,nosuid,relatime,size=1995084k,nr_inodes=498771,mode=755,inode64 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000 0 0\ntmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime,size=403040k,mode=755,inode64 0 0\n/dev/vda1 / ext4 rw,relatime,discard,errors=remount-ro 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,inode64 0 0\ncgroup2 /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot 0 0\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 566
+  },
+  "/proc/net": {
+   "children": [
+    "dev",
+    "route",
+    "tcp"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/proc/net/dev": {
+   "content": "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo:48211630  402117    0    0    0     0          0         0 48211630  402117    0    0    0     0       0          0\n  ens3:2914884012 8824119    0    0    0     0          0         0 1884221904 7120043    0    0    0     0       0          0\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 450
+  },
+  "/proc/net/route": {
+   "content": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \nens3\t00000000\t0103000A\t0003\t0\t0\t100\t00000000\t0\t0\t0                                                                             \nens3\t0003000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0                                                                               \n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 384
+  },
+  "/proc/net/tcp": {
+   "content": "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode                                                     \n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 18342 1 0000000000000000 100 0 0 10 0                     \n   1: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000   106        0 21877 1 0000000000000000 100 0 0 10 0                     \n   2: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 22410 1 0000000000000000 100 0 0 10 0                     \n   3: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 19021 1 0000000000000000 100 0 0 10 0                     \n   4: 0E03000A:0016 176433C6:C822 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 0000000000000000 20 4 30 10 -1                   \n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 900
+  },
+  "/proc/self": {
+   "children": [
+    "cgroup",
+    "comm",
+    "status"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/proc/self/cgroup": {
+   "content": "0::/user.slice/user-0.slice/session-1.scope\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 44
+  },
+  "/proc/self/comm": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 0
+  },
+  "/proc/self/status": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 0
+  },
+  "/proc/uptime": {
+   "content": "443642.71 884213.54\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 20
+  },
+  "/proc/version": {
+   "content": "Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 185
   },
   "/root": {
    "children": [
-    ".bash_history"
+    ".bash_history",
+    ".bashrc",
+    ".cache",
+    ".profile",
+    ".ssh",
+    "snap"
    ],
    "dir": true,
    "group": "root",
@@ -321,6 +668,59 @@
    "owner": "root",
    "size": 70
   },
+  "/root/.bashrc": {
+   "content": "# ~/.bashrc: executed by bash(1) for non-login shells.\n# see /usr/share/doc/bash/examples/startup-files (in the package bash-doc)\n# for examples\n\n# If not running interactively, don't do anything\n[ -z \"$PS1\" ] && return\n\n# don't put duplicate lines in the history. See bash(1) for more options\n# ... or force ignoredups and ignorespace\nHISTCONTROL=ignoredups:ignorespace\n\n# append to the history file, don't overwrite it\nshopt -s histappend\n\n# for setting history length see HISTSIZE and HISTFILESIZE in bash(1)\nHISTSIZE=1000\nHISTFILESIZE=2000\n\n# check the window size after each command and, if necessary,\n# update the values of LINES and COLUMNS.\nshopt -s checkwinsize\n\n# set a fancy prompt (non-color, unless we know we \"want\" color)\ncase \"$TERM\" in\n    xterm-color) color_prompt=yes;;\nesac\n\nPS1='${debian_chroot:+($debian_chroot)}\\u@\\h:\\w\\$ '\n\n# enable color support of ls and also add handy aliases\nif [ -x /usr/bin/dircolors ]; then\n    test -r ~/.dircolors && eval \"$(dircolors -b ~/.dircolors)\" || eval \"$(dircolors -b)\"\n    alias ls='ls --color=auto'\n    alias grep='grep --color=auto'\nfi\n\n# some more ls aliases\nalias ll='ls -alF'\nalias la='ls -A'\nalias l='ls -CF'\n\nif [ -f ~/.bash_aliases ]; then\n    . ~/.bash_aliases\nfi\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 1233
+  },
+  "/root/.cache": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwx------",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/root/.profile": {
+   "content": "# ~/.profile: executed by Bourne-compatible login shells.\n\nif [ \"$BASH\" ]; then\n  if [ -f ~/.bashrc ]; then\n    . ~/.bashrc\n  fi\nfi\n\nmesg n 2> /dev/null || true\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 161
+  },
+  "/root/.ssh": {
+   "children": [
+    "authorized_keys"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwx------",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/root/.ssh/authorized_keys": {
+   "content": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOc0f08m6urHccgo4lBR6wkGx9hYJ47sO44sMmjXxj9m ops@bastion\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-------",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 93
+  },
+  "/root/snap": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
   "/run": {
    "children": [],
    "dir": true,
@@ -330,12 +730,14 @@
    "owner": "root"
   },
   "/sbin": {
-   "children": [],
-   "dir": true,
+   "content": "",
+   "dir": false,
    "group": "root",
-   "mode": "drwxr-xr-x",
+   "link": "usr/sbin",
+   "mode": "lrwxrwxrwx",
    "mtime": "Nov  2 14:30",
-   "owner": "root"
+   "owner": "root",
+   "size": 8
   },
   "/srv": {
    "children": [],
@@ -357,6 +759,9 @@
    "children": [
     "bin",
     "lib",
+    "lib32",
+    "lib64",
+    "libx32",
     "local",
     "sbin",
     "share"
@@ -368,6 +773,911 @@
    "owner": "root"
   },
   "/usr/bin": {
+   "children": [
+    "apt",
+    "apt-get",
+    "awk",
+    "base64",
+    "basename",
+    "bash",
+    "cat",
+    "chattr",
+    "chmod",
+    "chown",
+    "cp",
+    "crontab",
+    "curl",
+    "cut",
+    "dash",
+    "date",
+    "dd",
+    "df",
+    "dir",
+    "dirname",
+    "docker",
+    "echo",
+    "egrep",
+    "env",
+    "expr",
+    "fgrep",
+    "free",
+    "gcc",
+    "gcc-11",
+    "git",
+    "grep",
+    "head",
+    "hostname",
+    "htop",
+    "id",
+    "kill",
+    "ln",
+    "ls",
+    "lsattr",
+    "lscpu",
+    "mawk",
+    "md5sum",
+    "mkdir",
+    "mv",
+    "nc",
+    "nc.openbsd",
+    "netstat",
+    "nohup",
+    "nproc",
+    "passwd",
+    "perl",
+    "printenv",
+    "ps",
+    "pwd",
+    "python3",
+    "python3.10",
+    "rev",
+    "rm",
+    "scp",
+    "sed",
+    "seq",
+    "sh",
+    "sha256sum",
+    "sleep",
+    "sort",
+    "ss",
+    "ssh",
+    "su",
+    "sudo",
+    "systemctl",
+    "tail",
+    "tar",
+    "tee",
+    "top",
+    "touch",
+    "tr",
+    "uname",
+    "uniq",
+    "uptime",
+    "w",
+    "wc",
+    "wget",
+    "whereis",
+    "which",
+    "which.debianutils",
+    "who",
+    "whoami",
+    "xargs",
+    "yes"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/bin/apt": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 18824
+  },
+  "/usr/bin/apt-get": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 22912
+  },
+  "/usr/bin/awk": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/etc/alternatives/awk",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 21
+  },
+  "/usr/bin/base64": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 39424
+  },
+  "/usr/bin/basename": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35328
+  },
+  "/usr/bin/bash": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 1396520
+  },
+  "/usr/bin/cat": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35280
+  },
+  "/usr/bin/chattr": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 14736
+  },
+  "/usr/bin/chmod": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 64448
+  },
+  "/usr/bin/chown": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 72672
+  },
+  "/usr/bin/cp": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 141832
+  },
+  "/usr/bin/crontab": {
+   "content": "",
+   "dir": false,
+   "group": "crontab",
+   "mode": "-rwxr-sr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47480
+  },
+  "/usr/bin/curl": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 260328
+  },
+  "/usr/bin/cut": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47480
+  },
+  "/usr/bin/dash": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 125688
+  },
+  "/usr/bin/date": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 104960
+  },
+  "/usr/bin/dd": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 76848
+  },
+  "/usr/bin/df": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 88672
+  },
+  "/usr/bin/dir": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 138208
+  },
+  "/usr/bin/dirname": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35328
+  },
+  "/usr/bin/docker": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 52883224
+  },
+  "/usr/bin/echo": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35120
+  },
+  "/usr/bin/egrep": {
+   "content": "#!/bin/sh\nexec grep -E \"$@\"\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 28
+  },
+  "/usr/bin/env": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 48536
+  },
+  "/usr/bin/expr": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47360
+  },
+  "/usr/bin/fgrep": {
+   "content": "#!/bin/sh\nexec grep -F \"$@\"\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 28
+  },
+  "/usr/bin/free": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 22992
+  },
+  "/usr/bin/gcc": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "gcc-11",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 6
+  },
+  "/usr/bin/gcc-11": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 928584
+  },
+  "/usr/bin/git": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 3958272
+  },
+  "/usr/bin/grep": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 186040
+  },
+  "/usr/bin/head": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 43432
+  },
+  "/usr/bin/hostname": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 22760
+  },
+  "/usr/bin/htop": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 326192
+  },
+  "/usr/bin/id": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 39424
+  },
+  "/usr/bin/kill": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 30952
+  },
+  "/usr/bin/ln": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 68304
+  },
+  "/usr/bin/ls": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 138208
+  },
+  "/usr/bin/lsattr": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 14736
+  },
+  "/usr/bin/lscpu": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 104200
+  },
+  "/usr/bin/mawk": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 162104
+  },
+  "/usr/bin/md5sum": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47480
+  },
+  "/usr/bin/mkdir": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 72704
+  },
+  "/usr/bin/mv": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 137544
+  },
+  "/usr/bin/nc": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/etc/alternatives/nc",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 20
+  },
+  "/usr/bin/nc.openbsd": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35048
+  },
+  "/usr/bin/netstat": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 158760
+  },
+  "/usr/bin/nohup": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35280
+  },
+  "/usr/bin/nproc": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35280
+  },
+  "/usr/bin/passwd": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwsr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 59976
+  },
+  "/usr/bin/perl": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 3807808
+  },
+  "/usr/bin/printenv": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35272
+  },
+  "/usr/bin/ps": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 137688
+  },
+  "/usr/bin/pwd": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35320
+  },
+  "/usr/bin/python3": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "python3.10",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 10
+  },
+  "/usr/bin/python3.10": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 5904904
+  },
+  "/usr/bin/rev": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 14728
+  },
+  "/usr/bin/rm": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 59912
+  },
+  "/usr/bin/scp": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 109912
+  },
+  "/usr/bin/sed": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 112880
+  },
+  "/usr/bin/seq": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47552
+  },
+  "/usr/bin/sh": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "dash",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4
+  },
+  "/usr/bin/sha256sum": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 55744
+  },
+  "/usr/bin/sleep": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35336
+  },
+  "/usr/bin/sort": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 104040
+  },
+  "/usr/bin/ss": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 186696
+  },
+  "/usr/bin/ssh": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 841720
+  },
+  "/usr/bin/su": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwsr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 55672
+  },
+  "/usr/bin/sudo": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwsr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 232416
+  },
+  "/usr/bin/systemctl": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 997224
+  },
+  "/usr/bin/tail": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 55752
+  },
+  "/usr/bin/tar": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 487144
+  },
+  "/usr/bin/tee": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 39424
+  },
+  "/usr/bin/top": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 133552
+  },
+  "/usr/bin/touch": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 96720
+  },
+  "/usr/bin/tr": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47496
+  },
+  "/usr/bin/uname": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35208
+  },
+  "/usr/bin/uniq": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 43432
+  },
+  "/usr/bin/uptime": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 14568
+  },
+  "/usr/bin/w": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 27168
+  },
+  "/usr/bin/wc": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 43432
+  },
+  "/usr/bin/wget": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 503144
+  },
+  "/usr/bin/whereis": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 31048
+  },
+  "/usr/bin/which": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/etc/alternatives/which",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 23
+  },
+  "/usr/bin/which.debianutils": {
+   "content": "#!/bin/sh\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 946
+  },
+  "/usr/bin/who": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 55744
+  },
+  "/usr/bin/whoami": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35280
+  },
+  "/usr/bin/xargs": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 72408
+  },
+  "/usr/bin/yes": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 31144
+  },
+  "/usr/lib": {
    "children": [],
    "dir": true,
    "group": "root",
@@ -375,7 +1685,23 @@
    "mtime": "Nov  2 14:30",
    "owner": "root"
   },
-  "/usr/lib": {
+  "/usr/lib32": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/lib64": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/libx32": {
    "children": [],
    "dir": true,
    "group": "root",
@@ -392,12 +1718,74 @@
    "owner": "root"
   },
   "/usr/sbin": {
-   "children": [],
+   "children": [
+    "ifconfig",
+    "ip",
+    "iptables",
+    "iptables-legacy",
+    "service",
+    "useradd"
+   ],
    "dir": true,
    "group": "root",
    "mode": "drwxr-xr-x",
    "mtime": "Nov  2 14:30",
    "owner": "root"
+  },
+  "/usr/sbin/ifconfig": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 80264
+  },
+  "/usr/sbin/ip": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 693904
+  },
+  "/usr/sbin/iptables": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/etc/alternatives/iptables",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 26
+  },
+  "/usr/sbin/iptables-legacy": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 99208
+  },
+  "/usr/sbin/service": {
+   "content": "#!/bin/sh\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 9126
+  },
+  "/usr/sbin/useradd": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 137736
   },
   "/usr/share": {
    "children": [],

@@ -4175,15 +4175,32 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     return "/" + stack.join("/");
   }
 
-  function termFind(path) {
+  /* The node at a path, following links as the daemon's Vfs::canonical
+     does: a link's target replaces it, ".." then applies to the target, and
+     a walk past 40 links fails. With keepLink a link at the end is returned
+     itself, as ls -l shows it. */
+  function termFind(path, keepLink) {
     if (!term.fs) { return null; }
-    var node = term.fs[path];
-    if (node) { return node; }
-    // "/etc/" and "/etc" are the same place.
-    if (path.length > 1 && path.charAt(path.length - 1) === "/") {
-      return term.fs[path.slice(0, -1)] || null;
+    var pending = path.split("/").filter(Boolean).reverse();
+    var done = [];
+    var hops = 0;
+    while (pending.length) {
+      var name = pending.pop();
+      if (name === ".") { continue; }
+      if (name === "..") { done.pop(); continue; }
+      var node = term.fs["/" + done.concat([name]).join("/")];
+      if (node && node.link && (pending.length || !keepLink)) {
+        hops += 1;
+        if (hops > 40) { return null; }
+        if (node.link.charAt(0) === "/") { done = []; }
+        node.link.split("/").filter(Boolean).reverse().forEach(function (part) {
+          pending.push(part);
+        });
+        continue;
+      }
+      done.push(name);
     }
-    return null;
+    return term.fs["/" + done.join("/")] || null;
   }
 
   function termShortCwd() {
@@ -4199,7 +4216,8 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
   function termLongEntry(node, name) {
     var links = node.dir ? String(2 + ((node.children || []).length)) : "1";
     return node.mode + " " + links + " " + node.owner + " " + node.group + " " +
-      termPad(node.dir ? 4096 : node.size, 6) + " " + node.mtime + " " + name;
+      termPad(node.dir ? 4096 : node.size, 6) + " " + node.mtime + " " + name +
+      (node.link ? " -> " + node.link : "");
   }
 
   var TERM_COMMANDS = {
@@ -4207,11 +4225,13 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       var targets = termOperands(argv);
       var asked = targets.length ? targets[0] : ".";
       var path = termResolve(asked);
-      var node = termFind(path);
-      if (!node) { return err("ls: cannot access '" + asked + "': No such file or directory\n"); }
-
       var long = termFlag(argv, "l");
       var hidden = termFlag(argv, "a");
+      // -l shows a link named on the command line, not what it points at.
+      var link = long && asked.charAt(asked.length - 1) !== "/" ? termFind(path, true) : null;
+      var node = link && link.link ? link : termFind(path);
+      if (!node) { return err("ls: cannot access '" + asked + "': No such file or directory\n"); }
+
       if (!node.dir) { return out(long ? termLongEntry(node, asked) + "\n" : asked + "\n"); }
 
       var names = (node.children || []).filter(function (name) {
@@ -4221,7 +4241,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       if (!long) { return out(names.join("  ") + "\n"); }
       var text = "";
       names.forEach(function (name) {
-        var child = termFind(path === "/" ? "/" + name : path + "/" + name);
+        var child = termFind(path === "/" ? "/" + name : path + "/" + name, true);
         if (child) { text += termLongEntry(child, name) + "\n"; }
       });
       return out(text);

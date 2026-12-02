@@ -1196,7 +1196,7 @@ public:
         std::vector<CommandOutcome::FileWrite> writes;
         writes.reserve(files_.size());
         for (const auto& [path, file] : files_) {
-            writes.push_back({path, file.content, file.append});
+            writes.push_back({path, file.content, file.append, {}});
         }
         return writes;
     }

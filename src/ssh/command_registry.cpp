@@ -125,100 +125,264 @@ std::string uid_for(const std::string& username) {
     return "1000";
 }
 
-/// One line of `ls -l`.
-std::string long_entry(const VfsNode& node, const std::string& name) {
-    std::string mode = node.mode;
-    if (mode.empty()) {
-        mode = node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
-    }
-    const std::string links =
-        node.is_directory ? std::to_string(2 + node.children.size()) : std::string("1");
+/// One entry of a listing: the name ls prints and the node behind it, which
+/// is the link itself for a link.
+struct ListedEntry {
+    std::string name;
+    const VfsNode* node;
+};
 
-    std::ostringstream line;
-    line << mode << " " << links << " " << node.owner << " " << node.group << " ";
-
-    std::string size = std::to_string(node.size());
-    while (size.size() < 6) {
-        size.insert(size.begin(), ' ');
+/// 1K blocks a node takes on ext4 with 4K blocks, as `total` adds them: a
+/// directory takes one block, a short link none, a file its size rounded up.
+std::size_t blocks_of(const VfsNode& node) {
+    if (node.is_link()) {
+        return 0;
     }
-    line << size << " " << node.mtime << " " << name;
-    return line.str();
+    return (node.size() + 4095) / 4096 * 4;
+}
+
+/// The size column of `ls -l`. A character device shows its major and minor
+/// numbers there instead; /dev/null, 1 and 3, is the only one in the tree.
+std::string size_column(const VfsNode& node) {
+    if (node.mode.starts_with('c')) {
+        return "1, 3";
+    }
+    return std::to_string(node.size());
+}
+
+/// The lines of `ls -l`, with the columns as wide as their widest entry, as
+/// GNU ls aligns them.
+std::vector<std::string> long_lines(const std::vector<ListedEntry>& entries) {
+    std::size_t links_width = 0;
+    std::size_t owner_width = 0;
+    std::size_t group_width = 0;
+    std::size_t size_width = 0;
+    const auto link_count = [](const VfsNode& node) {
+        std::size_t subdirectories = 0;
+        for (const auto& [name, child] : node.children) {
+            subdirectories += child.is_directory ? 1 : 0;
+        }
+        return node.is_directory ? std::to_string(2 + subdirectories) : std::string("1");
+    };
+    for (const auto& entry : entries) {
+        links_width = std::max(links_width, link_count(*entry.node).size());
+        owner_width = std::max(owner_width, entry.node->owner.size());
+        group_width = std::max(group_width, entry.node->group.size());
+        size_width = std::max(size_width, size_column(*entry.node).size());
+    }
+    const auto pad_left = [](const std::string& text, std::size_t width) {
+        return std::string(width - std::min(width, text.size()), ' ') + text;
+    };
+    const auto pad_right = [](const std::string& text, std::size_t width) {
+        return text + std::string(width - std::min(width, text.size()), ' ');
+    };
+
+    std::vector<std::string> lines;
+    lines.reserve(entries.size());
+    for (const auto& entry : entries) {
+        const VfsNode& node = *entry.node;
+        std::string mode = node.mode;
+        if (mode.empty()) {
+            mode = node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
+        }
+        std::string line =
+            mode + " " + pad_left(link_count(node), links_width) + " " +
+            pad_right(node.owner, owner_width) + " " + pad_right(node.group, group_width) + " " +
+            pad_left(size_column(node), size_width) + " " + node.mtime + " " + entry.name;
+        if (node.is_link()) {
+            line += " -> " + node.link_target;
+        }
+        lines.push_back(std::move(line));
+    }
+    return lines;
+}
+
+/// GNU ls's column layout: the most columns that fit the width, filled down
+/// each column first, each column as wide as its longest name plus two, and
+/// the gaps filled with tabs at every eighth position, then spaces.
+std::string in_columns(const std::vector<std::string>& names, std::size_t width) {
+    constexpr std::size_t kMinColumnWidth = 3;
+    const std::size_t count = names.size();
+    if (count == 0) {
+        return {};
+    }
+    const std::size_t max_columns =
+        std::min(count, std::max<std::size_t>(1, width / kMinColumnWidth));
+
+    // For each candidate number of columns, the width of each column and
+    // whether the line still fits.
+    struct Candidate {
+        bool fits = true;
+        std::size_t line = 0;
+        std::vector<std::size_t> columns;
+    };
+
+    std::vector<Candidate> candidates(max_columns);
+    for (std::size_t i = 0; i < max_columns; ++i) {
+        candidates[i].line = (i + 1) * kMinColumnWidth;
+        candidates[i].columns.assign(i + 1, kMinColumnWidth);
+    }
+    for (std::size_t file = 0; file < count; ++file) {
+        for (std::size_t i = 0; i < max_columns; ++i) {
+            Candidate& candidate = candidates[i];
+            if (!candidate.fits) {
+                continue;
+            }
+            const std::size_t rows = (count + i) / (i + 1);
+            const std::size_t column = file / rows;
+            const std::size_t length = names[file].size() + (column == i ? 0 : 2);
+            if (candidate.columns[column] < length) {
+                candidate.line += length - candidate.columns[column];
+                candidate.columns[column] = length;
+                candidate.fits = candidate.line < width;
+            }
+        }
+    }
+    std::size_t columns = max_columns;
+    while (columns > 1 && !candidates[columns - 1].fits) {
+        --columns;
+    }
+    const auto& widths = candidates[columns - 1].columns;
+    const std::size_t rows = (count + columns - 1) / columns;
+
+    std::string out;
+    for (std::size_t row = 0; row < rows; ++row) {
+        std::size_t column = 0;
+        std::size_t position = 0;
+        std::size_t file = row;
+        while (true) {
+            out += names[file];
+            const std::size_t end = position + names[file].size();
+            const std::size_t next = position + widths[column];
+            file += rows;
+            if (file >= count) {
+                break;
+            }
+            std::size_t from = end;
+            while (from < next) {
+                if (next / 8 > (from + 1) / 8) {
+                    out += '\t';
+                    from += 8 - from % 8;
+                } else {
+                    out += ' ';
+                    ++from;
+                }
+            }
+            position = next;
+            ++column;
+        }
+        out += '\n';
+    }
+    return out;
 }
 
 // --- individual commands --------------------------------------------------
 
 /// The entries of one directory as ls shows them: . and .. first with -a,
-/// hidden names only with -a or -A, each a long line with -l.
-std::vector<std::string> directory_entries(const ShellContext& context,
+/// hidden names only with -a or -A. A link inside is listed as itself.
+std::vector<ListedEntry> directory_entries(const ShellContext& context,
                                            const std::string& path,
                                            const VfsNode& node,
-                                           bool long_format,
                                            bool show_dots,
                                            bool show_hidden) {
-    std::vector<std::string> rendered;
+    std::vector<ListedEntry> entries;
     if (show_dots) {
-        const auto slash = path.find_last_of('/');
-        const VfsNode* parent = context.vfs.find(
-            slash == 0 || slash == std::string::npos ? std::string("/") : path.substr(0, slash));
-        rendered.push_back(long_format ? long_entry(node, ".") : ".");
-        rendered.push_back(long_format ? long_entry(parent != nullptr ? *parent : node, "..")
-                                       : "..");
+        const VfsNode* parent = context.vfs.find(path + "/..");
+        entries.push_back({".", &node});
+        entries.push_back({"..", parent != nullptr ? parent : &node});
     }
     for (const auto& [name, child] : node.children) {
         if (!show_hidden && !name.empty() && name.front() == '.') {
             continue;
         }
-        rendered.push_back(long_format ? long_entry(child, name) : name);
+        entries.push_back({name, &child});
     }
-    return rendered;
+    return entries;
+}
+
+/// The width ls fills: $COLUMNS when it is a number, else the terminal's,
+/// else 80.
+std::size_t listing_width(const ShellContext& context) {
+    if (const auto found = context.env.find("COLUMNS"); found != context.env.end()) {
+        const std::string& text = found->second;
+        std::size_t value = 0;
+        const bool digits =
+            !text.empty() && text.size() <= 6 &&
+            std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+        if (digits) {
+            for (const char c : text) {
+                value = value * 10 + static_cast<std::size_t>(c - '0');
+            }
+        }
+        if (value > 0) {
+            return std::min<std::size_t>(value, 512);
+        }
+    }
+    return context.output_is_terminal ? context.terminal_columns : 80;
 }
 
 CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& argv) {
     const auto targets = operands(argv);
-    const std::string path = context.resolve(targets.empty() ? "." : targets.front());
-
-    const VfsNode* node = context.vfs.find(path);
-    if (node == nullptr) {
-        return fail("ls: cannot access '" + (targets.empty() ? path : targets.front()) +
-                        "': No such file or directory\n",
-                    2);
-    }
+    const std::string operand = targets.empty() ? "." : targets.front();
+    const std::string path = context.resolve(operand);
 
     const bool long_format = has_flag(argv, 'l');
     // -a also lists . and .., -A only the hidden entries.
     const bool show_dots = has_flag(argv, 'a');
     const bool show_hidden = show_dots || has_flag(argv, 'A');
+    const bool directory_itself = has_flag(argv, 'd');
 
-    if (!node->is_directory) {
-        const std::string name = targets.empty() ? path : targets.front();
-        return ok(long_format ? long_entry(*node, name) + "\n" : name + "\n");
+    // A link named on the command line is followed, except by -l and -d,
+    // which show the link itself unless the name ends in a slash.
+    const VfsNode* link = context.vfs.find_link(path);
+    const VfsNode* node = context.vfs.find(path);
+    const bool show_link = link != nullptr && link->is_link() &&
+                           (long_format || directory_itself || node == nullptr) &&
+                           !operand.ends_with('/');
+    if (show_link) {
+        node = link;
+    }
+    if (node == nullptr) {
+        const std::string reason = context.vfs.loops(path) ? "Too many levels of symbolic links"
+                                                           : "No such file or directory";
+        return fail("ls: cannot access '" + operand + "': " + reason + "\n", 2);
     }
 
-    std::ostringstream out;
-    if (long_format) {
-        std::size_t blocks = 0;
-        for (const auto& [name, child] : node->children) {
-            blocks += child.size() / 1024 + 1;
-        }
-        out << "total " << blocks << "\n";
-    }
-
-    const auto rendered =
-        directory_entries(context, path, *node, long_format, show_dots, show_hidden);
-    if (long_format) {
-        for (const auto& line : rendered) {
-            out << line << "\n";
-        }
-    } else if (!context.output_is_terminal || has_flag(argv, '1')) {
-        for (const auto& name : rendered) {
-            out << name << "\n";
-        }
+    std::vector<ListedEntry> entries;
+    const bool listing = node->is_directory && !directory_itself;
+    if (listing) {
+        entries = directory_entries(context, path, *node, show_dots, show_hidden);
     } else {
-        for (std::size_t i = 0; i < rendered.size(); ++i) {
-            out << rendered[i] << (i + 1 == rendered.size() ? "\n" : "  ");
-        }
+        entries.push_back({targets.empty() ? path : operand, node});
     }
-    return ok(out.str());
+
+    std::string out;
+    if (long_format) {
+        if (listing) {
+            std::size_t blocks = 0;
+            for (const auto& entry : entries) {
+                blocks += blocks_of(*entry.node);
+            }
+            out += "total " + std::to_string(blocks) + "\n";
+        }
+        for (const auto& line : long_lines(entries)) {
+            out += line + "\n";
+        }
+        return ok(std::move(out));
+    }
+
+    std::vector<std::string> names;
+    names.reserve(entries.size());
+    for (const auto& entry : entries) {
+        names.push_back(entry.name);
+    }
+    if (has_flag(argv, '1') || (!context.output_is_terminal && !has_flag(argv, 'C'))) {
+        for (const auto& name : names) {
+            out += name + "\n";
+        }
+        return ok(std::move(out));
+    }
+    return ok(in_columns(names, listing_width(context)));
 }
 
 CommandOutcome cmd_cd(ShellContext& context, const std::vector<std::string>& argv) {
@@ -351,9 +515,13 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
             append(context.input);
             continue;
         }
-        const VfsNode* node = context.vfs.find(context.resolve(target));
+        const std::string path = context.resolve(target);
+        const VfsNode* node = context.vfs.find(path);
         if (node == nullptr) {
-            outcome.error += "cat: " + target + ": No such file or directory\n";
+            outcome.error += "cat: " + target + ": " +
+                             (context.vfs.loops(path) ? "Too many levels of symbolic links"
+                                                      : "No such file or directory") +
+                             "\n";
             outcome.status = 1;
             continue;
         }
@@ -493,88 +661,118 @@ CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>
     return ok(out.str());
 }
 
-/// Where each program lives. Ubuntu 22.04 has a merged /usr and puts
-/// /usr/bin before /bin on PATH, so which answers /usr/bin/bash, not /bin/bash.
-const std::vector<std::pair<std::string_view, std::string_view>>& known_programs() {
-    static const std::vector<std::pair<std::string_view, std::string_view>> kKnown = {
-        {"awk", "/usr/bin/awk"},
-        {"base64", "/usr/bin/base64"},
-        {"bash", "/usr/bin/bash"},
-        {"cat", "/usr/bin/cat"},
-        {"chattr", "/usr/bin/chattr"},
-        {"chmod", "/usr/bin/chmod"},
-        {"chown", "/usr/bin/chown"},
-        {"cp", "/usr/bin/cp"},
-        {"crontab", "/usr/bin/crontab"},
-        {"curl", "/usr/bin/curl"},
-        {"cut", "/usr/bin/cut"},
-        {"dash", "/usr/bin/dash"},
-        {"dd", "/usr/bin/dd"},
-        {"df", "/usr/bin/df"},
-        {"docker", "/usr/bin/docker"},
-        {"echo", "/usr/bin/echo"},
-        {"env", "/usr/bin/env"},
-        {"free", "/usr/bin/free"},
-        {"gcc", "/usr/bin/gcc"},
-        {"git", "/usr/bin/git"},
-        {"grep", "/usr/bin/grep"},
-        {"head", "/usr/bin/head"},
-        {"hostname", "/usr/bin/hostname"},
-        {"id", "/usr/bin/id"},
-        {"ifconfig", "/usr/sbin/ifconfig"},
-        {"ip", "/usr/sbin/ip"},
-        {"iptables", "/usr/sbin/iptables"},
-        {"kill", "/usr/bin/kill"},
-        {"ls", "/usr/bin/ls"},
-        {"lsattr", "/usr/bin/lsattr"},
-        {"lscpu", "/usr/bin/lscpu"},
-        {"md5sum", "/usr/bin/md5sum"},
-        {"mkdir", "/usr/bin/mkdir"},
-        {"mv", "/usr/bin/mv"},
-        {"nc", "/usr/bin/nc"},
-        {"netstat", "/usr/bin/netstat"},
-        {"nohup", "/usr/bin/nohup"},
-        {"nproc", "/usr/bin/nproc"},
-        {"passwd", "/usr/bin/passwd"},
-        {"perl", "/usr/bin/perl"},
-        {"ps", "/usr/bin/ps"},
-        {"python3", "/usr/bin/python3"},
-        {"rm", "/usr/bin/rm"},
-        {"scp", "/usr/bin/scp"},
-        {"sed", "/usr/bin/sed"},
-        {"service", "/usr/sbin/service"},
-        {"sh", "/usr/bin/sh"},
-        {"sleep", "/usr/bin/sleep"},
-        {"sort", "/usr/bin/sort"},
-        {"ss", "/usr/bin/ss"},
-        {"ssh", "/usr/bin/ssh"},
-        {"su", "/usr/bin/su"},
-        {"sudo", "/usr/bin/sudo"},
-        {"systemctl", "/usr/bin/systemctl"},
-        {"tail", "/usr/bin/tail"},
-        {"tar", "/usr/bin/tar"},
-        {"top", "/usr/bin/top"},
-        {"touch", "/usr/bin/touch"},
-        {"uname", "/usr/bin/uname"},
-        {"uptime", "/usr/bin/uptime"},
-        {"useradd", "/usr/sbin/useradd"},
-        {"w", "/usr/bin/w"},
-        {"wc", "/usr/bin/wc"},
-        {"wget", "/usr/bin/wget"},
-        {"whoami", "/usr/bin/whoami"},
-        {"xargs", "/usr/bin/xargs"},
+}  // namespace
+
+/// Where each program lives and where its manual page is. Ubuntu 22.04 has
+/// a merged /usr and puts /usr/bin before /bin on PATH, so which answers
+/// /usr/bin/bash, not /bin/bash. config/filesystem.yaml holds a file or link
+/// at each path, and a test keeps the two in step.
+const std::vector<KnownProgram>& known_programs() {
+    static const std::vector<KnownProgram> kKnown = {
+        {"apt", "/usr/bin/apt", "man8/apt.8.gz"},
+        {"apt-get", "/usr/bin/apt-get", "man8/apt-get.8.gz"},
+        {"awk", "/usr/bin/awk", "man1/awk.1.gz"},
+        {"base64", "/usr/bin/base64", "man1/base64.1.gz"},
+        {"basename", "/usr/bin/basename", "man1/basename.1.gz"},
+        {"bash", "/usr/bin/bash", "man1/bash.1.gz"},
+        {"cat", "/usr/bin/cat", "man1/cat.1.gz"},
+        {"chattr", "/usr/bin/chattr", "man1/chattr.1.gz"},
+        {"chmod", "/usr/bin/chmod", "man1/chmod.1.gz"},
+        {"chown", "/usr/bin/chown", "man1/chown.1.gz"},
+        {"cp", "/usr/bin/cp", "man1/cp.1.gz"},
+        {"crontab", "/usr/bin/crontab", "man1/crontab.1.gz"},
+        {"curl", "/usr/bin/curl", "man1/curl.1.gz"},
+        {"cut", "/usr/bin/cut", "man1/cut.1.gz"},
+        {"dash", "/usr/bin/dash", "man1/dash.1.gz"},
+        {"date", "/usr/bin/date", "man1/date.1.gz"},
+        {"dd", "/usr/bin/dd", "man1/dd.1.gz"},
+        {"df", "/usr/bin/df", "man1/df.1.gz"},
+        {"dir", "/usr/bin/dir", "man1/dir.1.gz"},
+        {"dirname", "/usr/bin/dirname", "man1/dirname.1.gz"},
+        {"docker", "/usr/bin/docker", ""},
+        {"echo", "/usr/bin/echo", "man1/echo.1.gz"},
+        {"egrep", "/usr/bin/egrep", "man1/egrep.1.gz"},
+        {"env", "/usr/bin/env", "man1/env.1.gz"},
+        {"expr", "/usr/bin/expr", "man1/expr.1.gz"},
+        {"fgrep", "/usr/bin/fgrep", "man1/fgrep.1.gz"},
+        {"free", "/usr/bin/free", "man1/free.1.gz"},
+        {"gcc", "/usr/bin/gcc", "man1/gcc.1.gz"},
+        {"gcc-11", "/usr/bin/gcc-11", "man1/gcc-11.1.gz"},
+        {"git", "/usr/bin/git", "man1/git.1.gz"},
+        {"grep", "/usr/bin/grep", "man1/grep.1.gz"},
+        {"head", "/usr/bin/head", "man1/head.1.gz"},
+        {"hostname", "/usr/bin/hostname", "man1/hostname.1.gz"},
+        {"htop", "/usr/bin/htop", "man1/htop.1.gz"},
+        {"id", "/usr/bin/id", "man1/id.1.gz"},
+        {"ifconfig", "/usr/sbin/ifconfig", "man8/ifconfig.8.gz"},
+        {"ip", "/usr/sbin/ip", "man8/ip.8.gz"},
+        {"iptables", "/usr/sbin/iptables", "man8/iptables.8.gz"},
+        {"kill", "/usr/bin/kill", "man1/kill.1.gz"},
+        {"ln", "/usr/bin/ln", "man1/ln.1.gz"},
+        {"ls", "/usr/bin/ls", "man1/ls.1.gz"},
+        {"lsattr", "/usr/bin/lsattr", "man1/lsattr.1.gz"},
+        {"lscpu", "/usr/bin/lscpu", "man1/lscpu.1.gz"},
+        {"mawk", "/usr/bin/mawk", "man1/mawk.1.gz"},
+        {"md5sum", "/usr/bin/md5sum", "man1/md5sum.1.gz"},
+        {"mkdir", "/usr/bin/mkdir", "man1/mkdir.1.gz"},
+        {"mv", "/usr/bin/mv", "man1/mv.1.gz"},
+        {"nc", "/usr/bin/nc", "man1/nc.1.gz"},
+        {"nc.openbsd", "/usr/bin/nc.openbsd", "man1/nc.openbsd.1.gz"},
+        {"netstat", "/usr/bin/netstat", "man8/netstat.8.gz"},
+        {"nohup", "/usr/bin/nohup", "man1/nohup.1.gz"},
+        {"nproc", "/usr/bin/nproc", "man1/nproc.1.gz"},
+        {"passwd", "/usr/bin/passwd", "man1/passwd.1.gz"},
+        {"perl", "/usr/bin/perl", "man1/perl.1.gz"},
+        {"printenv", "/usr/bin/printenv", "man1/printenv.1.gz"},
+        {"ps", "/usr/bin/ps", "man1/ps.1.gz"},
+        {"pwd", "/usr/bin/pwd", "man1/pwd.1.gz"},
+        {"python3", "/usr/bin/python3", "man1/python3.1.gz"},
+        {"python3.10", "/usr/bin/python3.10", "man1/python3.10.1.gz"},
+        {"rev", "/usr/bin/rev", "man1/rev.1.gz"},
+        {"rm", "/usr/bin/rm", "man1/rm.1.gz"},
+        {"scp", "/usr/bin/scp", "man1/scp.1.gz"},
+        {"sed", "/usr/bin/sed", "man1/sed.1.gz"},
+        {"seq", "/usr/bin/seq", "man1/seq.1.gz"},
+        {"service", "/usr/sbin/service", "man8/service.8.gz"},
+        {"sh", "/usr/bin/sh", "man1/sh.1.gz"},
+        {"sha256sum", "/usr/bin/sha256sum", "man1/sha256sum.1.gz"},
+        {"sleep", "/usr/bin/sleep", "man1/sleep.1.gz"},
+        {"sort", "/usr/bin/sort", "man1/sort.1.gz"},
+        {"ss", "/usr/bin/ss", "man8/ss.8.gz"},
+        {"ssh", "/usr/bin/ssh", "man1/ssh.1.gz"},
+        {"su", "/usr/bin/su", "man1/su.1.gz"},
+        {"sudo", "/usr/bin/sudo", "man8/sudo.8.gz"},
+        {"systemctl", "/usr/bin/systemctl", "man1/systemctl.1.gz"},
+        {"tail", "/usr/bin/tail", "man1/tail.1.gz"},
+        {"tar", "/usr/bin/tar", "man1/tar.1.gz"},
+        {"tee", "/usr/bin/tee", "man1/tee.1.gz"},
+        {"top", "/usr/bin/top", "man1/top.1.gz"},
+        {"touch", "/usr/bin/touch", "man1/touch.1.gz"},
+        {"tr", "/usr/bin/tr", "man1/tr.1.gz"},
+        {"uname", "/usr/bin/uname", "man1/uname.1.gz"},
+        {"uniq", "/usr/bin/uniq", "man1/uniq.1.gz"},
+        {"uptime", "/usr/bin/uptime", "man1/uptime.1.gz"},
+        {"useradd", "/usr/sbin/useradd", "man8/useradd.8.gz"},
+        {"w", "/usr/bin/w", "man1/w.1.gz"},
+        {"wc", "/usr/bin/wc", "man1/wc.1.gz"},
+        {"wget", "/usr/bin/wget", "man1/wget.1.gz"},
+        {"whereis", "/usr/bin/whereis", "man1/whereis.1.gz"},
+        {"which", "/usr/bin/which", "man1/which.1.gz"},
+        {"who", "/usr/bin/who", "man1/who.1.gz"},
+        {"whoami", "/usr/bin/whoami", "man1/whoami.1.gz"},
+        {"xargs", "/usr/bin/xargs", "man1/xargs.1.gz"},
+        {"yes", "/usr/bin/yes", "man1/yes.1.gz"},
     };
     return kKnown;
 }
 
-std::optional<std::string_view> program_path(std::string_view name) {
+namespace {
+
+const KnownProgram* known_program(std::string_view name) {
     const auto& known = known_programs();
     const auto found = std::find_if(
-        known.begin(), known.end(), [&](const auto& entry) { return entry.first == name; });
-    if (found == known.end()) {
-        return std::nullopt;
-    }
-    return found->second;
+        known.begin(), known.end(), [&](const KnownProgram& entry) { return entry.name == name; });
+    return found == known.end() ? nullptr : &*found;
 }
 
 /// which prints nothing for a program it cannot find and exits 1; whereis
@@ -584,15 +782,18 @@ CommandOutcome cmd_which(ShellContext& /*context*/, const std::vector<std::strin
     std::string out;
     int status = 0;
     for (const auto& target : operands(argv)) {
-        const auto path = program_path(target);
+        const KnownProgram* program = known_program(target);
         if (whereis) {
             out += target + ":";
-            if (path) {
-                out += " " + std::string(*path);
+            if (program != nullptr) {
+                out += " " + std::string(program->path);
+                if (!program->manual.empty()) {
+                    out += " /usr/share/man/" + std::string(program->manual);
+                }
             }
             out += "\n";
-        } else if (path) {
-            out += std::string(*path) + "\n";
+        } else if (program != nullptr) {
+            out += std::string(program->path) + "\n";
         } else {
             status = 1;
         }
@@ -704,52 +905,124 @@ CommandOutcome cmd_lscpu(ShellContext& context, const std::vector<std::string>& 
     return ok(out);
 }
 
-/// chattr +i and chattr -ia are how bots pin their authorized_keys and
-/// unpin someone else's. Root succeeds in silence; anyone else gets the
-/// e2fsprogs refusal. Nothing is stored: lsattr always shows the extent flag.
-CommandOutcome cmd_chattr(ShellContext& context, const std::vector<std::string>& argv) {
-    // As in e2fsprogs: -R, -V and -f are options, -v and -p take a value,
-    // any other word that starts
-    // with -, + or = is a mode such as -ia or +i, and the rest are files.
-    bool has_mode = false;
+/// The flags e2fsprogs 1.46 knows, in the order lsattr prints them.
+constexpr std::string_view kChattrFlags = "suSDiadAcEjItTeCxFNPVm";
+constexpr std::string_view kChattrUsage =
+    "Usage: chattr [-pRVf] [-+=aAcCdDeijPsStTuFx] [-v version] files...\n";
+
+/// What a chattr command line asks for.
+struct ChattrRequest {
+    std::string added;
+    std::string removed;
+    std::optional<std::string> assigned;
     std::vector<std::string> files;
+    /// Set when the line is refused, with the message e2fsprogs prints.
+    std::string error;
+};
+
+/// As in e2fsprogs: -R, -V and -f are options, -v and -p take a value, any
+/// other word that starts with -, + or = is a mode such as -ia or +i, and
+/// the rest are files.
+ChattrRequest parse_chattr(const std::vector<std::string>& argv) {
+    ChattrRequest request;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (word == "-v" || word == "-p") {
             ++i;  // the version or project number
             continue;
         }
-        if (word.size() > 1 && word.front() == '-' &&
-            word.find_first_not_of("RVf", 1) == std::string::npos) {
+        const bool option = word.size() > 1 && word.front() == '-' &&
+                            word.find_first_not_of("RVf", 1) == std::string::npos;
+        if (option) {
             continue;
         }
-        if (!word.empty() && (word.front() == '-' || word.front() == '+' || word.front() == '=')) {
-            has_mode = true;
+        const bool mode = request.files.empty() && !word.empty() &&
+                          (word.front() == '-' || word.front() == '+' || word.front() == '=');
+        if (!mode) {
+            request.files.push_back(word);
             continue;
         }
-        files.push_back(word);
+        const std::string flags = word.substr(1);
+        const auto bad = std::find_if(flags.begin(), flags.end(), [](char flag) {
+            return kChattrFlags.find(flag) == std::string_view::npos;
+        });
+        if (bad != flags.end()) {
+            request.error = "chattr: bad attribute flag " + std::string(1, *bad) + "\n" +
+                            std::string(kChattrUsage);
+            return request;
+        }
+        if (word.front() == '+') {
+            request.added += flags;
+        } else if (word.front() == '-') {
+            request.removed += flags;
+        } else {
+            request.assigned = flags;
+        }
     }
-    if (!has_mode || files.empty()) {
-        return fail("Usage: chattr [-pRVf] [-+=aAcCdDeijPsStTuFx] [-v version] files...\n");
+    const bool no_mode = request.added.empty() && request.removed.empty() && !request.assigned;
+    if (no_mode || request.files.empty()) {
+        request.error = std::string(kChattrUsage);
+    }
+    return request;
+}
+
+/// chattr +i and chattr -ia are how bots pin their authorized_keys and
+/// unpin someone else's. Root changes the flags in silence and the VFS then
+/// enforces i and a; anyone else gets the e2fsprogs refusal.
+CommandOutcome cmd_chattr(ShellContext& context, const std::vector<std::string>& argv) {
+    const ChattrRequest request = parse_chattr(argv);
+    if (!request.error.empty()) {
+        return fail(request.error);
     }
     CommandOutcome outcome;
-    for (const auto& file : files) {
-        const VfsNode* node = context.vfs.find(context.resolve(file));
+    for (const auto& file : request.files) {
+        const std::string path = context.resolve(file);
+        const VfsNode* node = context.vfs.find_link(path);
         if (node == nullptr) {
             outcome.error +=
                 "chattr: No such file or directory while trying to stat " + file + "\n";
             outcome.status = 1;
-        } else if (context.username != "root") {
+            continue;
+        }
+        // A link has no flags of its own, and chattr does not follow it.
+        if (node->is_link()) {
+            outcome.error +=
+                "chattr: Operation not supported while reading flags on " + file + "\n";
+            outcome.status = 1;
+            continue;
+        }
+        if (context.username != "root") {
             outcome.error +=
                 "chattr: Operation not permitted while setting flags on " + file + "\n";
             outcome.status = 1;
+            continue;
         }
+        std::string flags = request.assigned.value_or(node->attributes);
+        for (const char flag : request.added) {
+            if (flags.find(flag) == std::string::npos) {
+                flags += flag;
+            }
+        }
+        std::erase_if(flags,
+                      [&](char flag) { return request.removed.find(flag) != std::string::npos; });
+        (void)context.vfs.set_attributes(path, std::move(flags));
     }
     return outcome;
 }
 
+/// The 22 columns lsattr prints, in e2fsprogs's order, with the extent
+/// flag every ext4 file carries.
+std::string lsattr_flags(const VfsNode& node) {
+    std::string out(kChattrFlags.size(), '-');
+    for (std::size_t i = 0; i < kChattrFlags.size(); ++i) {
+        if (kChattrFlags[i] == 'e' || node.has_attribute(kChattrFlags[i])) {
+            out[i] = kChattrFlags[i];
+        }
+    }
+    return out + " ";
+}
+
 CommandOutcome cmd_lsattr(ShellContext& context, const std::vector<std::string>& argv) {
-    static constexpr std::string_view kFlags = "--------------e------- ";
     const bool directory_itself = has_flag(argv, 'd');
     auto files = operands(argv);
     if (files.empty()) {
@@ -758,22 +1031,41 @@ CommandOutcome cmd_lsattr(ShellContext& context, const std::vector<std::string>&
     CommandOutcome outcome;
     for (const auto& file : files) {
         const std::string path = context.resolve(file);
-        const VfsNode* node = context.vfs.find(path);
+        const VfsNode* node = context.vfs.find_link(path);
         if (node == nullptr) {
             outcome.error +=
                 "lsattr: No such file or directory while trying to stat " + file + "\n";
             outcome.status = 1;
             continue;
         }
+        // e2fsprogs looks at the name with lstat, so a link, even one to a
+        // directory, is a file it cannot read flags from.
+        if (node->is_link()) {
+            outcome.error +=
+                "lsattr: Operation not supported While reading flags on " + file + "\n";
+            outcome.status = 1;
+            continue;
+        }
         if (!node->is_directory || directory_itself) {
-            outcome.output += std::string(kFlags) + file + "\n";
+            outcome.output += lsattr_flags(*node) + file + "\n";
             continue;
         }
         const std::string prefix = file.ends_with('/') ? file : file + "/";
-        for (const auto& name : context.vfs.list(path)) {
-            if (!name.starts_with('.')) {
-                outcome.output.append(kFlags).append(prefix).append(name).append("\n");
+        for (const auto& [name, child] : node->children) {
+            // Hidden names are skipped without -a. A link has no flags to
+            // read, and e2fsprogs says so on standard error.
+            if (name.starts_with('.')) {
+                continue;
             }
+            if (child.is_link()) {
+                outcome.error.append("lsattr: Operation not supported While reading flags on ")
+                    .append(prefix)
+                    .append(name)
+                    .append("\n");
+                outcome.status = 1;
+                continue;
+            }
+            outcome.output.append(lsattr_flags(child)).append(prefix).append(name).append("\n");
         }
     }
     return outcome;
@@ -1004,9 +1296,12 @@ CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& 
             outcome.status = 1;
             continue;
         }
-        if (is_chmod) {
-            (void)context.vfs.set_mode(path,
-                                       apply_mode(node->mode, words.front(), node->is_directory));
+        if (is_chmod && !context.vfs.set_mode(
+                            path, apply_mode(node->mode, words.front(), node->is_directory))) {
+            // chattr +i: the change is refused even to root.
+            outcome.error +=
+                "chmod: changing permissions of '" + words[i] + "': Operation not permitted\n";
+            outcome.status = 1;
         }
     }
     return outcome;
@@ -1018,34 +1313,182 @@ CommandOutcome cmd_rm(ShellContext& context, const std::vector<std::string>& arg
     std::string out;
     int status = 0;
     for (const auto& target : targets) {
-        if (!context.vfs.remove(context.resolve(target)) && !force) {
-            out += "rm: cannot remove '" + target + "': No such file or directory\n";
-            status = 1;
+        switch (context.vfs.remove(context.resolve(target))) {
+            case Vfs::RemoveResult::Ok:
+                break;
+            case Vfs::RemoveResult::NotFound:
+                if (!force) {
+                    out += "rm: cannot remove '" + target + "': No such file or directory\n";
+                    status = 1;
+                }
+                break;
+            case Vfs::RemoveResult::NotPermitted:
+                // chattr +i beats -f, which is the point of setting it.
+                out += "rm: cannot remove '" + target + "': Operation not permitted\n";
+                status = 1;
+                break;
         }
     }
     return status == 0 ? ok(std::move(out)) : fail(std::move(out), status);
+}
+
+/// Why a new entry cannot be made at `path`: its directory is missing or
+/// carries chattr +i, or the session is out of room.
+std::string creation_failure(const ShellContext& context, const std::string& path) {
+    const VfsNode* parent = context.vfs.find(path + "/..");
+    if (parent == nullptr || !parent->is_directory) {
+        return "No such file or directory";
+    }
+    if (parent->has_attribute('i')) {
+        return "Operation not permitted";
+    }
+    return "No space left on device";
+}
+
+/// The last component of a path, as basename gives it.
+std::string last_component(const std::string& path) {
+    const auto end = path.find_last_not_of('/');
+    if (end == std::string::npos) {
+        return "/";
+    }
+    const auto slash = path.find_last_of('/', end);
+    const std::size_t start = slash == std::string::npos ? 0 : slash + 1;
+    return path.substr(start, end - start + 1);
+}
+
+/// What `ln` without -s makes: a copy, written by the interpreter like any
+/// other file a command writes, so the session's byte limit and the write
+/// permission check apply. Ubuntu's protected_hardlinks lets a user link
+/// only files they own.
+CommandOutcome hard_link(const ShellContext& context,
+                         const std::string& target,
+                         const std::string& name,
+                         const std::string& path) {
+    const VfsNode* source = context.vfs.find(context.resolve(target));
+    if (source == nullptr) {
+        return fail("ln: failed to access '" + target + "': No such file or directory\n");
+    }
+    if (source->is_directory) {
+        return fail("ln: " + target + ": hard link not allowed for directory\n");
+    }
+    if (context.username != "root" && source->owner != context.username) {
+        return fail("ln: failed to create hard link '" + name + "' => '" + target +
+                    "': Operation not permitted\n");
+    }
+    CommandOutcome outcome;
+    outcome.writes.push_back({path, source->content, false, source->mode});
+    return outcome;
+}
+
+/// ln -s, which bots use to point .bash_history at /dev/null. A hard link
+/// is a copy here, which looks the same until someone compares inodes.
+CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool symbolic = has_flag(argv, 's');
+    const bool force = has_flag(argv, 'f');
+    const bool no_dereference = has_flag(argv, 'n');
+    const auto words = operands(argv);
+    if (words.empty()) {
+        return fail("ln: missing file operand\nTry 'ln --help' for more information.\n");
+    }
+    const std::string& target = words.front();
+    std::string name = words.size() > 1 ? words[1] : last_component(target);
+    std::string path = context.resolve(name);
+    // Into a directory, the link takes the target's name, unless -n says a
+    // link to a directory is to be replaced rather than entered.
+    const VfsNode* existing_link = context.vfs.find_link(path);
+    const VfsNode* existing = context.vfs.find(path);
+    const bool replace_link =
+        no_dereference && existing_link != nullptr && existing_link->is_link();
+    if (existing != nullptr && existing->is_directory && !replace_link) {
+        name = (name.ends_with('/') ? name : name + "/") + last_component(target);
+        path = context.resolve(name);
+        existing_link = context.vfs.find_link(path);
+    }
+    const std::string kind = symbolic ? "symbolic link" : "hard link";
+    if (symbolic && target.size() > Vfs::kMaxPathLength) {
+        return fail("ln: failed to create " + kind + " '" + name + "': File name too long\n");
+    }
+    // A link where the link itself already is, as `ln -f a a`.
+    const std::string real_name = context.vfs.canonical(path, false).value_or(path);
+    const std::string source = context.resolve(target);
+    if (!symbolic && existing_link != nullptr &&
+        context.vfs.canonical(source, true).value_or(source) ==
+            context.vfs.canonical(path, true).value_or(path)) {
+        return fail("ln: '" + target + "' and '" + name + "' are the same file\n");
+    }
+    if (!may_write(context, real_name)) {
+        return fail("ln: failed to create " + kind + " '" + name + "': Permission denied\n");
+    }
+    if (!symbolic) {
+        CommandOutcome check = hard_link(context, target, name, path);
+        if (check.status != 0) {
+            return check;
+        }
+    }
+    if (existing_link != nullptr) {
+        if (!force) {
+            return fail("ln: failed to create " + kind + " '" + name + "': File exists\n");
+        }
+        if (existing_link->is_directory) {
+            return fail("ln: " + name + ": cannot overwrite directory\n");
+        }
+        if (context.vfs.remove(path) == Vfs::RemoveResult::NotPermitted) {
+            return fail("ln: cannot remove '" + name + "': Operation not permitted\n");
+        }
+    }
+    if (!symbolic) {
+        return hard_link(context, target, name, path);
+    }
+    if (!context.vfs.create_link(path, target)) {
+        return fail("ln: failed to create symbolic link '" + name +
+                    "': " + creation_failure(context, path) + "\n");
+    }
+    return ok();
 }
 
 CommandOutcome cmd_mkdir(ShellContext& context, const std::vector<std::string>& argv) {
     std::string out;
     int status = 0;
     for (const auto& target : operands(argv)) {
-        if (!context.vfs.create_directory(context.resolve(target))) {
-            out += "mkdir: cannot create directory '" + target + "': File exists\n";
-            status = 1;
+        const std::string path = context.resolve(target);
+        if (context.vfs.create_directory(path)) {
+            continue;
         }
+        const std::string reason = context.vfs.find_link(path) != nullptr
+                                       ? std::string("File exists")
+                                       : creation_failure(context, path);
+        out.append("mkdir: cannot create directory '")
+            .append(target)
+            .append("': ")
+            .append(reason)
+            .append("\n");
+        status = 1;
     }
     return status == 0 ? ok(std::move(out)) : fail(std::move(out), status);
 }
 
 CommandOutcome cmd_touch(ShellContext& context, const std::vector<std::string>& argv) {
+    CommandOutcome outcome;
     for (const auto& target : operands(argv)) {
         const std::string path = context.resolve(target);
-        if (!context.vfs.exists(path)) {
-            (void)context.vfs.create_file(path, "");
+        if (const VfsNode* node = context.vfs.find(path); node != nullptr) {
+            // Setting the times is a change the kernel refuses on an
+            // immutable or append-only file.
+            if (node->has_attribute('i') || node->has_attribute('a')) {
+                outcome.error +=
+                    "touch: setting times of '" + target + "': Operation not permitted\n";
+                outcome.status = 1;
+            }
+            continue;
         }
+        if (context.vfs.create_file(path, "")) {
+            continue;
+        }
+        outcome.error +=
+            "touch: cannot touch '" + target + "': " + creation_failure(context, path) + "\n";
+        outcome.status = 1;
     }
-    return ok();
+    return outcome;
 }
 
 CommandOutcome cmd_crontab(ShellContext& context, const std::vector<std::string>& argv) {
@@ -1066,15 +1509,34 @@ CommandOutcome cmd_crontab(ShellContext& context, const std::vector<std::string>
     return ok("crontab: usage error: file name must be specified for replace\n");
 }
 
-CommandOutcome cmd_netstat(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+/// `text` padded with spaces to `width`, or left as it is when longer.
+std::string padded(std::string text, std::size_t width) {
+    if (text.size() < width) {
+        text.append(width - text.size(), ' ');
+    }
+    return text;
+}
+
+/// The attacker's own connection is the one established line, as it is on
+/// a real host.
+CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+    const std::string local = "10.0.3.14:" + std::to_string(context.local_port);
+    const std::string remote = context.client_address + ":" + std::to_string(context.client_port);
     return ok(
         "Active Internet connections (servers and established)\n"
         "Proto Recv-Q Send-Q Local Address           Foreign Address         State\n"
         "tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN\n"
         "tcp        0      0 127.0.0.1:5432          0.0.0.0:*               LISTEN\n"
         "tcp        0      0 127.0.0.1:8000          0.0.0.0:*               LISTEN\n"
-        "tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN\n"
-        "tcp        0    312 10.0.3.14:22            198.51.100.23:51234     ESTABLISHED\n"
+        "tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN\n" +
+        // The port the attacker came in on is listening too.
+        (context.local_port == 22
+             ? std::string()
+             : "tcp        0      0 " +
+                   padded("0.0.0.0:" + std::to_string(context.local_port), 23) +
+                   " 0.0.0.0:*               LISTEN\n") +
+        "tcp        0    312 " + padded(local, 23) + " " + padded(remote, 23) +
+        " ESTABLISHED\n"
         "tcp6       0      0 :::22                   :::*                    LISTEN\n");
 }
 
@@ -1218,13 +1680,18 @@ CommandOutcome cmd_nproc(ShellContext& /*context*/, const std::vector<std::strin
     return ok("2\n");
 }
 
-CommandOutcome cmd_w(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_w(ShellContext& context, const std::vector<std::string>& argv) {
+    // procps cuts FROM at 16 characters.
+    const std::string from = context.client_address.substr(0, 16);
+    if (argv.front() == "who") {
+        return ok(padded(context.username, 8) + " pts/0        2026-11-02 06:30 (" +
+                  context.client_address + ")\n");
+    }
     return ok(
         " 06:31:02 up 5 days,  3:14,  1 user,  load average: 0.08, 0.12, 0.09\n"
         "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n" +
-        context.username +
-        "     pts/0    198.51.100.23    06:30    0.00s  0.03s  0.00s "
-        "-bash\n");
+        padded(context.username.substr(0, 8), 8) + " pts/0    " + padded(from, 16) +
+        " 06:30    0.00s  0.03s  0.00s -bash\n");
 }
 
 struct HeadTailOptions {
@@ -1736,8 +2203,9 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
 CommandOutcome cmd_interpreter(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     // python, perl and friends. Script content is never run, and a quiet exit
     // is what a short script usually looks like from the outside.
-    if (argv.size() > 1 && argv[1] == "--version") {
-        return ok(argv[0] == "python3" ? "Python 3.10.12\n" : "v5.34.0\n");
+    const bool python = argv[0].starts_with("python3");
+    if (argv.size() > 1 && (argv[1] == "--version" || (python && argv[1] == "-V"))) {
+        return ok(python ? "Python 3.10.12\n" : "v5.34.0\n");
     }
     return ok();
 }
@@ -1773,6 +2241,7 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("chmod", cmd_chmod);
     registry.add("chown", cmd_chmod);
     registry.add("rm", cmd_rm);
+    registry.add("ln", cmd_ln);
     registry.add("mkdir", cmd_mkdir);
     registry.add("touch", cmd_touch);
     registry.add("crontab", cmd_crontab);
@@ -1807,7 +2276,8 @@ CommandRegistry CommandRegistry::standard() {
         return cmd_head_tail(context, argv, false);
     });
 
-    for (const char* interpreter : {"python", "python3", "perl", "sh", "bash", "php"}) {
+    for (const char* interpreter :
+         {"python", "python3", "python3.10", "perl", "sh", "bash", "php"}) {
         registry.add(interpreter, cmd_interpreter);
     }
 

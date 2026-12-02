@@ -30,6 +30,7 @@ DEFAULT_GROUP = "root"
 DEFAULT_MTIME = "Nov  2 14:30"
 DIR_MODE = "drwxr-xr-x"
 FILE_MODE = "-rw-r--r--"
+LINK_MODE = "lrwxrwxrwx"
 
 # The page is a web page, not a shell account: a single enormous decoy file
 # would be paid for by every visitor on a phone. Nothing in the fake
@@ -41,9 +42,10 @@ TRUNCATION_NOTE = "\n... truncated for the web terminal ...\n"
 def walk(node: dict[str, Any], path: str, out: dict[str, Any]) -> None:
     """Flatten the YAML tree into {absolute path: entry}."""
     is_dir = node.get("type") == "dir"
+    is_link = node.get("type") == "link"
     entry: dict[str, Any] = {
         "dir": is_dir,
-        "mode": node.get("mode") or (DIR_MODE if is_dir else FILE_MODE),
+        "mode": LINK_MODE if is_link else node.get("mode") or (DIR_MODE if is_dir else FILE_MODE),
         "owner": node.get("owner") or DEFAULT_OWNER,
         "group": node.get("group") or DEFAULT_GROUP,
         "mtime": node.get("mtime") or DEFAULT_MTIME,
@@ -58,11 +60,21 @@ def walk(node: dict[str, Any], path: str, out: dict[str, Any]) -> None:
             walk(child, f"{path}{separator}{name}", out)
         return
 
-    content = node.get("content") or ""
+    if is_link:
+        target = str(node.get("target") or "")
+        entry["link"] = target
+        entry["content"] = ""
+        entry["size"] = len(target.encode("utf-8"))
+        out[path] = entry
+        return
+
+    # A program holds only its ELF header in the daemon. The page has no use
+    # for binary bytes, so it keeps the size and leaves the content empty.
+    content = "" if node.get("elf") else node.get("content") or ""
     if len(content.encode("utf-8")) > MAX_FILE_BYTES:
         content = content[:MAX_FILE_BYTES] + TRUNCATION_NOTE
     entry["content"] = content
-    entry["size"] = len(content.encode("utf-8"))
+    entry["size"] = max(int(node.get("size") or 0), len(content.encode("utf-8")))
     out[path] = entry
 
 

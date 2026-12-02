@@ -274,7 +274,7 @@ std::optional<bool> Interpreter::test_string(std::string_view op, std::string_vi
         return operand.empty();
     }
     if (op == "-t") {
-        return ctx_->interactive && (operand == "0" || operand == "1" || operand == "2");
+        return ctx_->has_terminal() && (operand == "0" || operand == "1" || operand == "2");
     }
     if (op == "-v") {
         return get_var(operand).has_value();
@@ -289,10 +289,9 @@ std::optional<bool> Interpreter::test_string(std::string_view op, std::string_vi
 std::optional<bool> Interpreter::test_special_file(std::string_view op,
                                                    const std::string& path) const {
     if (op == "-L" || op == "-h") {
-        // Ubuntu 22.04 merged /usr: these are symbolic links to usr/.
-        static const std::set<std::string, std::less<>> kLinks = {
-            "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"};
-        return ctx_->persona == Persona::Bash && kLinks.contains(path);
+        // Asked of the link itself, not of what it points at.
+        const VfsNode* node = ctx_->vfs.find_link(path);
+        return node != nullptr && node->is_link();
     }
     if (op == "-c") {
         static const std::set<std::string, std::less<>> kCharacter = {
@@ -310,7 +309,9 @@ std::optional<bool> Interpreter::test_special_file(std::string_view op,
 bool Interpreter::test_file(std::string_view op,
                             const VfsNode& node,
                             const std::string& path) const {
-    const bool denied = ctx_->username != "root" && (path == "/root" || path.starts_with("/root/"));
+    // Asked of where the path leads: a link into /root is still /root.
+    const std::string real = ctx_->vfs.canonical(path, true).value_or(path);
+    const bool denied = is_private(*ctx_, real);
     if (op == "-e" || op == "-a") {
         return true;
     }
@@ -321,13 +322,13 @@ bool Interpreter::test_file(std::string_view op,
         return node.is_directory;
     }
     if (op == "-s") {
-        return node.is_directory || !node.content.empty();
+        return node.size() > 0;
     }
     if (op == "-r") {
         return !denied;
     }
     if (op == "-w") {
-        return !denied && can_write(path);
+        return !denied && can_write(real);
     }
     if (op == "-x") {
         const std::string& mode = node.mode;
@@ -1466,7 +1467,7 @@ int Interpreter::b_cd(Args& argv, Io& io) {
     if (!node->is_directory) {
         return fail("Not a directory");
     }
-    if (ctx_->username != "root" && (path == "/root" || path.starts_with("/root/"))) {
+    if (is_private(*ctx_, ctx_->vfs.canonical(path, true).value_or(path))) {
         return fail("Permission denied");
     }
 
