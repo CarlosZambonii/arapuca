@@ -182,6 +182,7 @@ private:
     bool handle_line(const std::string& line);
     void run_once(const std::string& command);
     std::string read_exec_stdin();
+    [[nodiscard]] ShellContext new_context() const;
     void finish_channel();
     void send(std::string_view text);
 
@@ -203,6 +204,9 @@ private:
     std::string username_;
     std::string client_version_;
     std::optional<core::Geo> geo_;
+    /// Whether the client asked for a pty, and the width it gave.
+    bool pty_ = false;
+    std::size_t columns_ = 80;
 
     std::unique_ptr<Shell> shell_;
     LineEditor editor_;
@@ -500,6 +504,22 @@ bool SshService::Session::wait_for_shell_or_exec() {
             continue;
         }
 
+        if (subtype == SSH_CHANNEL_REQUEST_PTY) {
+            pty_ = true;
+            // Zero means the client did not say; a real ls then uses 80. A
+            // width past a few hundred columns is clamped, because ls's
+            // layout work grows with it.
+            // libssh deprecates the getters of its message API in favour of
+            // channel callbacks, but this loop is built on that API and the
+            // getter still works. Moving the loop to callbacks is a larger
+            // change than reading one number.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+            const int width = ssh_message_channel_request_pty_width(message);
+#pragma GCC diagnostic pop
+            columns_ =
+                width <= 0 ? 80 : std::min<std::size_t>(static_cast<std::size_t>(width), 512);
+        }
         if (subtype == SSH_CHANNEL_REQUEST_PTY || subtype == SSH_CHANNEL_REQUEST_ENV) {
             ssh_message_channel_request_reply_success(message);
             ssh_message_free(message);
@@ -558,14 +578,26 @@ std::string SshService::Session::read_exec_stdin() {
     return data;
 }
 
-void SshService::Session::run_once(const std::string& command) {
+ShellContext SshService::Session::new_context() const {
     ShellContext context;
     context.username = username_;
     context.cwd = context.home();
     context.vfs = *service_.deps_.filesystem;
+    context.terminal_columns = columns_;
+    if (!source_ip_.empty()) {
+        context.client_address = source_ip_;
+        context.client_port = source_port_;
+    }
+    return context;
+}
+
+void SshService::Session::run_once(const std::string& command) {
+    ShellContext context = new_context();
     // An exec request runs `bash -c`: not interactive, so errors carry line
-    // numbers and no "logout" is printed.
+    // numbers and no "logout" is printed. With `ssh -t` its output is still
+    // a terminal.
     context.interactive = false;
+    context.exec_pty = pty_;
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
 
     const std::string input = read_exec_stdin();
@@ -670,10 +702,7 @@ bool SshService::Session::handle_line(const std::string& line) {
 }
 
 void SshService::Session::interactive() {
-    ShellContext context;
-    context.username = username_;
-    context.cwd = context.home();
-    context.vfs = *service_.deps_.filesystem;
+    ShellContext context = new_context();
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
 
     send(

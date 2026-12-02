@@ -144,7 +144,10 @@ TEST(HostFiles, LsPrintsOneNamePerLineOffTheTerminal) {
 TEST(HostFiles, WhichAnswersWithMergedUsrPaths) {
     EXPECT_EQ("/usr/bin/bash\n/usr/bin/sh\n/usr/sbin/ip\n", run("which bash sh ip"));
     EXPECT_EQ("1\n", run("which no-such-tool; echo $?"));
-    EXPECT_EQ("wget: /usr/bin/wget\nno-such-tool:\n0\n", run("whereis wget no-such-tool; echo $?"));
+    EXPECT_EQ("wget: /usr/bin/wget /usr/share/man/man1/wget.1.gz\nno-such-tool:\n0\n",
+              run("whereis wget no-such-tool; echo $?"));
+    EXPECT_EQ("docker: /usr/bin/docker\n", run("whereis docker"));
+    EXPECT_EQ("ip: /usr/sbin/ip /usr/share/man/man8/ip.8.gz\n", run("whereis ip"));
 }
 
 TEST(HostFiles, ChattrSucceedsForRootOnly) {
@@ -159,6 +162,260 @@ TEST(HostFiles, ChattrSucceedsForRootOnly) {
     EXPECT_EQ("--------------e------- /etc/passwd\n", run("lsattr /etc/passwd"));
     EXPECT_EQ("--------------e------- /root/snap\n", run("lsattr /root"));
     EXPECT_EQ("--------------e------- /root\n", run("lsattr -d /root"));
+}
+
+}  // namespace
+
+namespace {
+
+// The tests below cover the items the phase 3 review left open.
+
+TEST(HostFiles, EveryKnownProgramIsAFileOnDisk) {
+    // which and whereis answer from a table, ls and [ -x ] from the
+    // filesystem; a probe that compares them must find the same machine.
+    const auto vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    for (const auto& program : arapuca::ssh::known_programs()) {
+        const auto* node = vfs.find(program.path);
+        ASSERT_NE(nullptr, node) << program.path;
+        EXPECT_FALSE(node->is_directory) << program.path;
+        EXPECT_NE('-', node->mode.at(3)) << program.path;  // x, or s for setuid
+        EXPECT_GT(node->size(), 0U) << program.path;
+    }
+}
+
+TEST(HostFiles, MergedUsrIsMadeOfLinks) {
+    EXPECT_EQ("yes\n",
+              run("[ -L /bin ] && [ -d /bin ] && [ -x /usr/bin/wget ] && "
+                  "[ -x /bin/wget ] && [ -s /bin/ls ] && [ ! -L /usr ] && echo yes"));
+    EXPECT_EQ("lrwxrwxrwx 1 root root 7 Nov  2 14:30 /bin -> usr/bin\n", run("ls -l /bin"));
+    EXPECT_EQ("-rwxr-xr-x 1 root root 503144 Mar 23  2022 /bin/wget\n", run("ls -l /bin/wget"));
+    EXPECT_EQ("lrwxrwxrwx 1 root root 4 Mar 23  2022 /usr/bin/sh -> dash\n",
+              run("ls -l /usr/bin/sh"));
+    EXPECT_EQ("yes\n", run("[ \"$(ls /bin)\" = \"$(ls /usr/bin/)\" ] && echo yes"));
+    EXPECT_EQ("89\n", run("ls /bin/ | wc -l"));
+    // A loader reads the ELF header of a common program to choose which
+    // architecture to fetch: x86-64 here, as uname -m says.
+    EXPECT_EQ("f0VMRgIBAQAAAAAAAAAAAAMAPgA=\n", run("head -c 20 /bin/echo | base64"));
+    // The parent of a link is the parent of its target, as the kernel walks.
+    EXPECT_EQ("bin\n", run("ls /usr/bin/../ | head -1"));
+    EXPECT_EQ("/usr/bin/awk -> /etc/alternatives/awk\n",
+              run("ls -l /usr/bin/awk | awk '{print $9, $10, $11}'"));
+}
+
+TEST(HostFiles, LnPointsHistoryAtDevNull) {
+    EXPECT_EQ("lrwxrwxrwx 1 root root 9 Nov  2 14:30 /root/.bash_history -> /dev/null\n",
+              run("ln -sf /dev/null /root/.bash_history; echo secret >> /root/.bash_history; "
+                  "cat /root/.bash_history; ls -l /root/.bash_history"));
+    EXPECT_EQ("ln: failed to create symbolic link '/root/.bashrc': File exists\n1\n",
+              run("ln -s /dev/null /root/.bashrc 2>&1; echo $?"));
+    // Into a directory the link takes the target's name; removing it leaves
+    // the target alone.
+    EXPECT_EQ(
+        "passwd -> /etc/passwd\nroot:x:0:0:root:/root:/bin/bash\nyes\n",
+        run("cd /tmp && ln -s /etc/passwd . && ls -l | tail -1 | awk '{print $9, $10, $11}' && "
+            "head -1 passwd && rm passwd && [ -f /etc/passwd ] && echo yes"));
+    // A hard link here is a copy with the same content.
+    EXPECT_EQ("srv-web-03\n", run("ln /etc/hostname /tmp/h && cat /tmp/h"));
+}
+
+TEST(HostFiles, LinkLoopsFailAsTheKernelDoes) {
+    EXPECT_EQ(
+        "cat: a: Too many levels of symbolic links\n"
+        "ls: cannot access 'a/': Too many levels of symbolic links\n"
+        "bash: line 1: a: Too many levels of symbolic links\n",
+        run("cd /tmp && ln -s b a && ln -s a b && cat a; ls a/; echo x > a"));
+    EXPECT_EQ("lrwxrwxrwx 1 root root 1 Nov  2 14:30 a -> b\n",
+              run("cd /tmp && ln -s b a && ln -s a b && ls -l a"));
+}
+
+TEST(HostFiles, ChattrFlagsAreKeptAndEnforced) {
+    EXPECT_EQ(
+        "----i---------e------- /root/.ssh/authorized_keys\n"
+        "bash: line 1: /root/.ssh/authorized_keys: Operation not permitted\n"
+        "rm: cannot remove '/root/.ssh/authorized_keys': Operation not permitted\n"
+        "chmod: changing permissions of '/root/.ssh/authorized_keys': Operation not "
+        "permitted\n"
+        "--------------e------- /root/.ssh/authorized_keys\nadded\n",
+        run("{ f=/root/.ssh/authorized_keys; chattr +i $f; lsattr $f; echo k >> $f; rm -f $f; "
+            "chmod 600 $f; chattr -ia $f; lsattr $f; echo added >> $f; tail -1 $f; } 2>&1"));
+    EXPECT_EQ(
+        "-----a--------e------- /tmp/log\n"
+        "bash: line 1: /tmp/log: Operation not permitted\n"
+        "rm: cannot remove '/tmp/log': Operation not permitted\nfirst\nsecond\n",
+        run("{ echo first > /tmp/log; chattr +a /tmp/log; lsattr /tmp/log; echo x > /tmp/log; "
+            "echo second >> /tmp/log; rm /tmp/log; cat /tmp/log; } 2>&1"));
+    EXPECT_EQ("touch: cannot touch '/tmp/locked/new': Operation not permitted\n",
+              run("mkdir /tmp/locked; chattr +i /tmp/locked; touch /tmp/locked/new 2>&1; "
+                  "[ -e /tmp/locked/new ] || true"));
+    EXPECT_EQ(
+        "chattr: bad attribute flag z\n"
+        "Usage: chattr [-pRVf] [-+=aAcCdDeijPsStTuFx] [-v version] files...\n1\n",
+        run("chattr +z /etc/passwd 2>&1; echo $?"));
+}
+
+TEST(HostFiles, ProcSelfIsTheCommandReadingIt) {
+    EXPECT_EQ("cat\n", run("cat /proc/self/comm"));
+    EXPECT_EQ("head\n", run("head -1 /proc/self/comm"));
+    EXPECT_EQ("Name:\tgrep\n", run("grep ^Name /proc/self/status"));
+    EXPECT_EQ("TracerPid:\t0\n", run("grep TracerPid /proc/self/status"));
+    EXPECT_EQ("Uid:\t1000\t1000\t1000\t1000\n", run("grep ^Uid /proc/self/status", "deploy"));
+}
+
+TEST(HostFiles, TheAttackerSeesTheirOwnConnection) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    context.client_address = "::ffff:203.0.113.9";
+    context.client_port = 40000;
+    Shell sh(kRegistry, std::move(context));
+    EXPECT_EQ("tcp        0    312 10.0.3.14:22            203.0.113.9:40000       ESTABLISHED\n",
+              sh.execute("netstat -tnp | grep ESTAB").output);
+    EXPECT_EQ("   4: 0E03000A:0016 097100CB:9C40 01\n",
+              sh.execute("grep ' 01 ' /proc/net/tcp | cut -c1-36").output);
+    EXPECT_EQ("root     pts/0    203.0.113.9      06:30    0.00s  0.03s  0.00s -bash\n",
+              sh.execute("w | tail -1").output);
+    EXPECT_EQ("root     pts/0        2026-11-02 06:30 (203.0.113.9)\n", sh.execute("who").output);
+}
+
+TEST(HostFiles, LsTotalCountsWhatItLists) {
+    // A directory and a 4893 byte file take 4 and 8 blocks, an empty file
+    // none; with -a, . and .. are a directory each.
+    const std::string setup =
+        "mkdir /tmp/t && cd /tmp/t && seq 1200 > f && touch e && mkdir d && "
+        "touch .hidden; ";
+    EXPECT_EQ("total 12\n", run(setup + "ls -l | head -1"));
+    EXPECT_EQ("total 20\n", run(setup + "ls -la | head -1"));
+}
+
+/// An exec with a pty, as `ssh -t host ls` makes, at a given width.
+Shell with_terminal(std::size_t columns) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    context.exec_pty = true;
+    context.terminal_columns = columns;
+    return {kRegistry, std::move(context)};
+}
+
+TEST(HostFiles, LsFillsTheTerminalAsGnuLsDoes) {
+    // Each expected text is GNU ls 9.4's own output for the same names.
+    auto sh = with_terminal(80);
+    EXPECT_EQ(
+        "apt\t  date\t   grep      nc.openbsd  seq\t    tr\n"
+        "apt-get   dd\t   head      netstat\t sh\t    uname\n"
+        "awk\t  df\t   hostname  nohup\t sha256sum  uniq\n"
+        "base64\t  dir\t   htop      nproc\t sleep\t    uptime\n"
+        "basename  dirname  id\t     passwd\t sort\t    w\n"
+        "bash\t  docker   kill      perl\t ss\t    wc\n"
+        "cat\t  echo\t   ln\t     printenv\t ssh\t    wget\n"
+        "chattr\t  egrep    ls\t     ps\t\t su\t    whereis\n"
+        "chmod\t  env\t   lsattr    pwd\t sudo\t    which\n"
+        "chown\t  expr\t   lscpu     python3\t systemctl  which.debianutils\n"
+        "cp\t  fgrep    mawk      python3.10  tail\t    who\n"
+        "crontab   free\t   md5sum    rev\t tar\t    whoami\n"
+        "curl\t  gcc\t   mkdir     rm\t\t tee\t    xargs\n"
+        "cut\t  gcc-11   mv\t     scp\t top\t    yes\n"
+        "dash\t  git\t   nc\t     sed\t touch\n",
+        sh.execute("ls /usr/bin").output);
+    EXPECT_EQ("yes\n", sh.execute("[ -t 1 ] && echo yes").output);
+    EXPECT_EQ("apt\n", sh.execute("ls /usr/bin | head -1").output);
+
+    auto narrow = with_terminal(40);
+    EXPECT_EQ(
+        "bin   etc   lib32   opt   run\ttmp\n"
+        "boot  home  lib64   proc  sbin\tusr\n"
+        "dev   lib   libx32  root  srv\tvar\n",
+        narrow.execute("ls /").output);
+    // $COLUMNS wins over the terminal, as it does for GNU ls.
+    EXPECT_EQ(narrow.execute("ls /").output, with_terminal(200).execute("COLUMNS=40 ls /").output);
+
+    auto exec = make();
+    EXPECT_EQ("", exec.execute("[ -t 1 ] && echo yes").output);
+}
+
+}  // namespace
+
+namespace {
+
+// Findings of the independent review of this change.
+
+TEST(HostFilesReview, LnOntoItselfDoesNotCrash) {
+    EXPECT_EQ("ln: 'a' and 'a' are the same file\nhi\n",
+              run("cd /tmp; echo hi > a; ln -f a a 2>&1; cat a"));
+    EXPECT_EQ("0\n", run("cd /tmp; echo hi > a; ln -s a l; ln -sf l l; echo $?"));
+}
+
+TEST(HostFilesReview, HardLinksCountAgainstTheSessionLimit) {
+    // 32 KiB copied 200 times would be 6.4 MB; the session stops far sooner.
+    const auto out =
+        run("printf '%32768s' x > /tmp/big; i=0; while [ $i -lt 200 ]; do ln /tmp/big /tmp/c$i "
+            "2>/dev/null || break; i=$((i+1)); done; echo $i");
+    EXPECT_LT(std::stoi(out), 200);
+    EXPECT_EQ("-rwxr-xr-x\n", run("ln /usr/bin/ls /tmp/ls2 && ls -l /tmp/ls2 | cut -c1-10"));
+}
+
+TEST(HostFilesReview, LnKeepsToWhatAUserMayWrite) {
+    EXPECT_EQ("ln: failed to create symbolic link '/etc/evil': Permission denied\n",
+              run("ln -s /x /etc/evil 2>&1", "deploy"));
+    EXPECT_EQ("ln: failed to create hard link '/tmp/s' => '/etc/shadow': Operation not permitted\n",
+              run("ln /etc/shadow /tmp/s 2>&1", "deploy"));
+    EXPECT_EQ("ln: failed to create symbolic link 'x': File name too long\n",
+              run("cd /tmp; ln -s $(printf '%5000s' a | tr ' ' a) x 2>&1"));
+}
+
+TEST(HostFilesReview, ALinkIntoRootIsStillRoot) {
+    EXPECT_EQ(
+        "bash: line 1: cd: /tmp/r: Permission denied\nno\n",
+        run("ln -s /root /tmp/r; cd /tmp/r 2>&1; [ -r /tmp/r/.bashrc ] && echo yes || echo no",
+            "deploy"));
+}
+
+TEST(HostFilesReview, GeneratedFilesNeverWriteThroughALink) {
+    // The shell refuses the link in /proc; the VFS refuses it again.
+    EXPECT_EQ("srv-web-03\n",
+              run("rm -f /proc/self/comm; ln -s /etc/hostname /proc/self/comm 2>/dev/null; "
+                  "cat /etc/hostname"));
+    auto vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    ASSERT_EQ(Vfs::RemoveResult::Ok, vfs.remove("/proc/self/comm"));
+    ASSERT_TRUE(vfs.create_link("/proc/self/comm", "/etc/hostname"));
+    vfs.set_generated("/proc/self/comm", "cat\n");
+    EXPECT_EQ("srv-web-03\n", vfs.find("/etc/hostname")->content);
+}
+
+TEST(HostFilesReview, FlagsOnLinksAndLockedDirectories) {
+    EXPECT_EQ("lsattr: Operation not supported While reading flags on /bin/sh\n",
+              run("lsattr /bin/sh 2>&1"));
+    EXPECT_EQ("chattr: Operation not supported while reading flags on /bin/sh\n",
+              run("chattr +i /bin/sh 2>&1"));
+    EXPECT_EQ(
+        "mkdir: cannot create directory '/tmp/l/d': Operation not permitted\n"
+        "ln: failed to create symbolic link '/tmp/l/q': Operation not permitted\n",
+        run("mkdir /tmp/l; chattr +i /tmp/l; mkdir /tmp/l/d 2>&1; ln -s a /tmp/l/q 2>&1"));
+    EXPECT_EQ(
+        "chmod: changing permissions of '/tmp/f': Operation not permitted\n"
+        "touch: setting times of '/tmp/f': Operation not permitted\n",
+        run("touch /tmp/f; chattr +a /tmp/f; chmod 600 /tmp/f 2>&1; touch /tmp/f 2>&1"));
+}
+
+TEST(HostFilesReview, SmallTells) {
+    EXPECT_EQ("crw-rw-rw- 1 root root 1, 3 Nov  2 06:12 /dev/null\n", run("ls -l /dev/null"));
+    EXPECT_EQ("/usr/bin/ln\n/usr/bin/who\n", run("which ln who"));
+    EXPECT_EQ("Python 3.10.12\n", run("python3.10 -V"));
+}
+
+TEST(HostFilesReview, TelnetPortListens) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    context.local_port = 23;
+    Shell sh(kRegistry, std::move(context));
+    EXPECT_EQ(
+        "tcp        0      0 0.0.0.0:23              0.0.0.0:*               LISTEN\n"
+        "tcp        0    312 10.0.3.14:23            198.51.100.23:51234     ESTABLISHED\n",
+        sh.execute("netstat -tn | grep ':23 '").output);
 }
 
 }  // namespace
