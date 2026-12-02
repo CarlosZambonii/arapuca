@@ -9,6 +9,7 @@
 #include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/arithmetic.hpp>
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <optional>
@@ -175,6 +176,9 @@ public:
 
     Int run() {
         if (tokens_.size() == 1) {
+            if (hooks_->posix) {
+                error("syntax error: operand expected", 0);  // dash wants a value
+            }
             return 0;  // an empty expression is zero
         }
         const Int value = comma(true);
@@ -185,6 +189,21 @@ public:
     }
 
 private:
+    /// What dash says for the same fault: a missing operand, a missing colon,
+    /// something left over, or a division by zero.
+    static std::string posix_reason(std::string_view reason) {
+        if (reason == "division by 0") {
+            return "division by zero";
+        }
+        if (reason == "syntax error: operand expected") {
+            return "expecting primary";
+        }
+        if (reason == "`:' expected for conditional expression") {
+            return "expecting ':'";
+        }
+        return "expecting EOF";
+    }
+
     [[noreturn]] void error(std::string_view reason, std::size_t at) const {
         // bash names the rest of the expression from the offending token; at
         // the very end there is none, and it names the last token instead.
@@ -208,7 +227,7 @@ private:
         }
         message += token;
         message += "\")";
-        throw ArithmeticError(message);
+        throw ArithmeticError(message, posix_reason(reason), std::string(text_));
     }
 
     void charge() {
@@ -232,6 +251,10 @@ private:
             return text_.substr(at, 1);
         }
         for (const auto op : kOperators) {
+            // dash has no ** ++ or --: it reads each character on its own.
+            if (hooks_->posix && (op == "**" || op == "++" || op == "--")) {
+                continue;
+            }
             if (text_.substr(at, op.size()) == op) {
                 return op;
             }
@@ -332,10 +355,51 @@ private:
         if (value.empty()) {
             return 0;
         }
+        if (hooks_->posix) {
+            return posix_number(value);
+        }
         if (depth_ + 1 > limits::kMaxArithmeticDepth) {
             throw ArithmeticError(std::string(name) + ": expression recursion level exceeded");
         }
         return evaluate_arithmetic(value, *hooks_, depth_ + 1);
+    }
+
+    /// A hex (0x...), octal (0...) or decimal integer, with nothing after it.
+    static bool posix_digits(std::string_view digits) {
+        const auto all = [](std::string_view text, auto&& accept) {
+            return !text.empty() && std::all_of(text.begin(), text.end(), accept);
+        };
+        if (digits.size() > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
+            return all(digits.substr(2), [](char c) {
+                return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            });
+        }
+        if (digits.starts_with('0')) {
+            return all(digits, [](char c) { return c >= '0' && c <= '7'; });
+        }
+        return all(digits, [](char c) { return is_digit(c); });
+    }
+
+    /// A variable's value in dash: leading blanks, an optional sign, then a
+    /// decimal, octal (0...) or hex (0x...) integer and nothing after it, or
+    /// the error dash gives for anything else.
+    [[nodiscard]] Int posix_number(const std::string& value) const {
+        std::string_view digits = value;
+        while (!digits.empty() &&
+               (digits.front() == ' ' || digits.front() == '\t' || digits.front() == '\n')) {
+            digits.remove_prefix(1);
+        }
+        bool negative = false;
+        if (!digits.empty() && (digits.front() == '-' || digits.front() == '+')) {
+            negative = digits.front() == '-';
+            digits.remove_prefix(1);
+        }
+        if (!posix_digits(digits)) {
+            throw ArithmeticError(
+                "Illegal number: " + value, "Illegal number: " + value, std::string(text_), true);
+        }
+        const Int number = parse_number(digits, 0);
+        return negative ? sub(0, number) : number;
     }
 
     void assign(const std::string& name, Int value, bool live) {
@@ -348,7 +412,7 @@ private:
 
     Int comma(bool live) {
         Int value = assignment(live);
-        while (at_op(",")) {
+        while (at_op(",") && !hooks_->posix) {
             ++pos_;
             value = assignment(live);
         }

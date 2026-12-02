@@ -85,6 +85,12 @@ bool numeric_escape(
         }
         return true;
     }
+    if (style == EscapeStyle::DashEcho && next == '0') {
+        int value = 0;
+        (void)read_digits(text, i, 8, 3, value);
+        out.push_back(static_cast<char>(value & 0xFF));
+        return true;
+    }
     const bool echo = style == EscapeStyle::Echo;
     if (echo ? next == '0' : is_octal(next)) {
         int value = echo ? 0 : next - '0';
@@ -109,11 +115,17 @@ Decoded decode_escapes(std::string_view text, EscapeStyle style) {
             continue;
         }
         const char next = text[++i];
+        if (style == EscapeStyle::DashEcho && (next == 'x' || next == 'E')) {
+            out.push_back('\\');  // dash's echo knows neither
+            out.push_back(next);
+            continue;
+        }
         if (const auto simple = simple_escape(next)) {
             out.push_back(*simple);
             continue;
         }
-        if (next == 'c' && style == EscapeStyle::Echo) {
+        const bool echo = style == EscapeStyle::Echo || style == EscapeStyle::DashEcho;
+        if (next == 'c' && echo) {
             decoded.stop = true;
             return decoded;
         }
@@ -121,7 +133,7 @@ Decoded decode_escapes(std::string_view text, EscapeStyle style) {
             out.push_back(static_cast<char>(text[++i] & 0x1F));
             continue;
         }
-        if ((next == '\'' || next == '"' || next == '?') && style != EscapeStyle::Echo) {
+        if ((next == '\'' || next == '"' || next == '?') && !echo) {
             out.push_back(next);
             continue;
         }

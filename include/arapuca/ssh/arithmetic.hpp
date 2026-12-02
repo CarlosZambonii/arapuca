@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace arapuca::ssh {
 
@@ -25,6 +26,36 @@ namespace arapuca::ssh {
 class ArithmeticError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
+
+    /// For dash, which words its errors differently: the reason in dash's
+    /// words ("division by zero", "expecting primary") and the expression as
+    /// written. When `whole` is set the reason is the full message, as for
+    /// "Illegal number: foo".
+    ArithmeticError(const std::string& message,
+                    std::string posix_reason,
+                    std::string expression,
+                    bool whole = false)
+        : std::runtime_error(message),
+          posix_reason_(std::move(posix_reason)),
+          expression_(std::move(expression)),
+          whole_(whole) {}
+
+    [[nodiscard]] const std::string& posix_reason() const {
+        return posix_reason_;
+    }
+
+    [[nodiscard]] const std::string& expression() const {
+        return expression_;
+    }
+
+    [[nodiscard]] bool whole() const {
+        return whole_;
+    }
+
+private:
+    std::string posix_reason_;
+    std::string expression_;
+    bool whole_ = false;
 };
 
 struct ArithmeticHooks {
@@ -35,6 +66,9 @@ struct ArithmeticHooks {
     /// Spend work units. Returns false when the budget is gone, which aborts
     /// the evaluation.
     std::function<bool(std::size_t)> charge;
+    /// The arithmetic of dash: no **, ++, -- or comma, and a variable must
+    /// hold a number, not an expression.
+    bool posix = false;
 };
 
 [[nodiscard]] std::int64_t evaluate_arithmetic(std::string_view expression,

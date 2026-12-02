@@ -65,7 +65,8 @@ struct PendingHereDoc {
 // NOLINTBEGIN(misc-no-recursion)
 class Lexer {
 public:
-    explicit Lexer(std::string_view source) : source_(source) {}
+    explicit Lexer(std::string_view source, Dialect dialect = Dialect::Bash)
+        : source_(source), dialect_(dialect) {}
 
     /// Produce the next token. Here document bodies registered before a
     /// newline are read when that newline is reached.
@@ -167,7 +168,7 @@ public:
                 --depth;
             }
         }
-        throw SyntaxError("", true);
+        throw SyntaxError("", true, "", "Missing '))'");
     }
 
     void skip_blanks() {
@@ -191,6 +192,11 @@ public:
 private:
     [[nodiscard]] std::string_view match_operator(std::size_t at) const {
         for (const auto op : kOperators) {
+            // dash reads these as two operators each: <<< is << then <.
+            if (dialect_ == Dialect::Dash &&
+                (op == "&>>" || op == "<<<" || op == "&>" || op == "|&")) {
+                continue;
+            }
             if (source_.substr(at, op.size()) == op) {
                 return op;
             }
@@ -243,7 +249,7 @@ private:
     [[nodiscard]] std::size_t skip_single(std::size_t i) const {
         const auto close = source_.find('\'', i + 1);
         if (close == std::string_view::npos) {
-            throw SyntaxError("", true);
+            throw SyntaxError("", true, "", "Unterminated quoted string");
         }
         return close + 1;
     }
@@ -265,7 +271,7 @@ private:
                 ++i;
             }
         }
-        throw SyntaxError("", true);
+        throw SyntaxError("", true, "", "Unterminated quoted string");
     }
 
     [[nodiscard]] std::size_t skip_backtick(std::size_t i) const {
@@ -280,7 +286,7 @@ private:
             }
             ++i;
         }
-        throw SyntaxError("", true);
+        throw SyntaxError("", true, "", "EOF in backquote substitution");
     }
 
     /// $name, ${...}, $(...), $((...)) and $'...'.
@@ -295,10 +301,14 @@ private:
         if (next == '{') {
             return skip_braces(i + 2, depth);
         }
+        if (next == '(' && dialect_ == Dialect::Dash && i + 2 < source_.size() &&
+            source_[i + 2] == '(') {
+            return skip_dash_arithmetic(i + 3, depth);
+        }
         if (next == '(') {
             return skip_command_substitution(i + 2, depth);
         }
-        if (next == '\'') {
+        if (next == '\'' && dialect_ == Dialect::Bash) {
             // ANSI C quoting: backslash escapes the closing quote.
             std::size_t j = i + 2;
             while (j < source_.size()) {
@@ -316,6 +326,33 @@ private:
         return i + 1;
     }
 
+    /// From just past dash's "$((" to just past the "))" that closes it. dash
+    /// never reads it as a command substitution: a bracket left open is
+    /// "Missing '))'", and a lone ")" is part of the expression.
+    [[nodiscard]] std::size_t skip_dash_arithmetic(std::size_t i, std::size_t depth) const {
+        std::size_t open = 0;
+        while (i < source_.size()) {
+            const char character = source_[i];
+            if (character == '(') {
+                if (++open > kMaxParseDepth) {
+                    throw SyntaxError("(", false);
+                }
+                ++i;
+            } else if (character == ')' && open > 0) {
+                --open;
+                ++i;
+            } else if (character == ')' && i + 1 < source_.size() && source_[i + 1] == ')') {
+                return i + 2;
+            } else if (character == '\'' || character == '"' || character == '\\' ||
+                       character == '`' || character == '$') {
+                i = skip_unit(i, depth + 1);
+            } else {
+                ++i;
+            }
+        }
+        throw SyntaxError("", true, "", "Missing '))'");
+    }
+
     [[nodiscard]] std::size_t skip_braces(std::size_t i, std::size_t depth) const {
         while (i < source_.size()) {
             const char character = source_[i];
@@ -329,7 +366,7 @@ private:
                 ++i;
             }
         }
-        throw SyntaxError("", true);
+        throw SyntaxError("", true, "", "Missing '}'");
     }
 
     /// From just past "$(" to just past the matching ")". Quotes and nested
@@ -363,7 +400,7 @@ private:
                 ++i;
             }
         }
-        throw SyntaxError("", true);
+        throw SyntaxError("", true, ")", "");
     }
 
     void read_here_documents() {
@@ -404,6 +441,7 @@ private:
     }
 
     std::string_view source_;
+    Dialect dialect_ = Dialect::Bash;
     std::size_t pos_ = 0;
     std::deque<PendingHereDoc> pending_;
 };
@@ -447,7 +485,7 @@ std::pair<std::string, bool> here_delimiter(std::string_view raw) {
 
 class Parser {
 public:
-    explicit Parser(std::string_view source) : lexer_(source) {
+    Parser(std::string_view source, Dialect dialect) : lexer_(source, dialect), dialect_(dialect) {
         for (std::size_t i = 0; i < source.size(); ++i) {
             if (source[i] == '\n') {
                 newlines_.push_back(i);
@@ -471,8 +509,20 @@ public:
         return list;
     }
 
+    /// The line of the input the lexer has reached, counted from 1.
+    [[nodiscard]] std::size_t current_line() const {
+        const std::size_t at = std::min(lexer_.position(), lexer_.source().size());
+        return 1 +
+               static_cast<std::size_t>(std::lower_bound(newlines_.begin(), newlines_.end(), at) -
+                                        newlines_.begin());
+    }
+
 private:
     using MutableNode = std::shared_ptr<Node>;
+
+    [[nodiscard]] bool dash() const {
+        return dialect_ == Dialect::Dash;
+    }
 
     struct DepthGuard {
         explicit DepthGuard(Parser& parser) : parser_(parser) {
@@ -521,11 +571,13 @@ private:
         return token;
     }
 
-    [[noreturn]] static void fail(const Token& token) {
+    /// Stop at `token`. `expected` names what the grammar wanted there,
+    /// which dash adds to its message.
+    [[noreturn]] static void fail(const Token& token, std::string expected = {}) {
         if (token.type == Token::Type::End) {
-            throw SyntaxError("", true);
+            throw SyntaxError("", true, std::move(expected), "");
         }
-        throw SyntaxError(token.text, false);
+        throw SyntaxError(token.text, false, std::move(expected), "");
     }
 
     bool at_word(std::string_view word) {
@@ -540,7 +592,7 @@ private:
 
     void expect_word(std::string_view word) {
         if (!at_word(word)) {
-            fail(peek());
+            fail(peek(), std::string(word));
         }
         (void)take();
     }
@@ -580,10 +632,13 @@ private:
     }
 
     /// A list that must not be empty, as the body of then, do or { }.
-    MutableNode parse_compound_list() {
+    /// `closer` is the word that would end it: at the end of the input dash
+    /// says it was expecting that word.
+    MutableNode parse_compound_list(std::string_view closer = {}) {
         auto list = parse_list();
         if (list->children.empty()) {
-            fail(peek());
+            const Token& token = peek();
+            fail(token, token.type == Token::Type::End ? std::string(closer) : std::string());
         }
         return list;
     }
@@ -657,7 +712,8 @@ private:
     MutableNode parse_bracketed() {
         const auto source = lexer_.source();
         const std::size_t open = peek().start;
-        if (lookahead_.size() == 1 && open + 1 < source.size() && source[open + 1] == '(') {
+        if (!dash() && lookahead_.size() == 1 && open + 1 < source.size() &&
+            source[open + 1] == '(') {
             // make() peeks, so it comes before the lookahead is dropped: the
             // cursor is then moved past the expression by hand.
             auto node = make(Node::Kind::Arith);
@@ -668,9 +724,9 @@ private:
         }
         (void)take();
         auto node = make(Node::Kind::Subshell);
-        node->body = parse_compound_list();
+        node->body = parse_compound_list(")");
         if (!at_op(")")) {
-            fail(peek());
+            fail(peek(), ")");
         }
         (void)take();
         parse_redirects(*node);
@@ -694,12 +750,12 @@ private:
         if (word == "{") {
             (void)take();
             auto node = make(Node::Kind::Group);
-            node->body = parse_compound_list();
+            node->body = parse_compound_list("}");
             expect_word("}");
             parse_redirects(*node);
             return node;
         }
-        if (word == "function") {
+        if (word == "function" && !dash()) {
             (void)take();
             const Token name = take();
             if (name.type != Token::Type::Word || !is_name(name.text)) {
@@ -754,18 +810,18 @@ private:
     MutableNode parse_if() {
         expect_word("if");
         auto node = make(Node::Kind::If);
-        node->children.push_back(parse_compound_list());
+        node->children.push_back(parse_compound_list("then"));
         expect_word("then");
-        node->children.push_back(parse_compound_list());
+        node->children.push_back(parse_compound_list("fi"));
         while (at_word("elif")) {
             (void)take();
-            node->children.push_back(parse_compound_list());
+            node->children.push_back(parse_compound_list("then"));
             expect_word("then");
-            node->children.push_back(parse_compound_list());
+            node->children.push_back(parse_compound_list("fi"));
         }
         if (at_word("else")) {
             (void)take();
-            node->body = parse_compound_list();
+            node->body = parse_compound_list("fi");
         }
         expect_word("fi");
         parse_redirects(*node);
@@ -775,19 +831,31 @@ private:
     MutableNode parse_loop(bool until) {
         (void)take();
         auto node = make(until ? Node::Kind::Until : Node::Kind::While);
-        node->children.push_back(parse_compound_list());
+        node->children.push_back(parse_compound_list("do"));
         expect_word("do");
-        node->body = parse_compound_list();
+        node->body = parse_compound_list("done");
         expect_word("done");
         parse_redirects(*node);
         return node;
+    }
+
+    /// The name after for, or the error for anything else.
+    Token take_loop_variable() {
+        Token name = take();
+        if (name.type != Token::Type::Word || !is_name(name.text)) {
+            if (dash() && name.type != Token::Type::End) {
+                throw SyntaxError(name.text, false, "", "Bad for loop variable");
+            }
+            fail(name);
+        }
+        return name;
     }
 
     MutableNode parse_for() {
         expect_word("for");
 
         // for (( init; test; step )), bash only.
-        if (lookahead_.empty()) {
+        if (lookahead_.empty() && !dash()) {
             lexer_.skip_blanks();
             const auto source = lexer_.source();
             const auto at = lexer_.position();
@@ -816,10 +884,7 @@ private:
             }
         }
 
-        const Token name = take();
-        if (name.type != Token::Type::Word || !is_name(name.text)) {
-            fail(name);
-        }
+        const Token name = take_loop_variable();
         auto node = make(Node::Kind::For);
         node->name = name.text;
 
@@ -840,7 +905,7 @@ private:
         }
         skip_newlines();
         expect_word("do");
-        node->body = parse_compound_list();
+        node->body = parse_compound_list("done");
         expect_word("done");
         parse_redirects(*node);
         return node;
@@ -866,7 +931,7 @@ private:
             while (true) {
                 const Token pattern = take();
                 if (pattern.type != Token::Type::Word) {
-                    fail(pattern);
+                    fail(pattern, pattern.type == Token::Type::End ? ")" : "");
                 }
                 patterns.push_back(pattern.text);
                 if (at_op("|")) {
@@ -876,7 +941,7 @@ private:
                 break;
             }
             if (!at_op(")")) {
-                fail(peek());
+                fail(peek(), ")");
             }
             (void)take();
             node->patterns.push_back(std::move(patterns));
@@ -916,6 +981,14 @@ private:
         const Token target = take();
         if (target.type != Token::Type::Word) {
             fail(target);
+        }
+
+        // dash checks the descriptor of >& and <& as it parses: a word that
+        // is not a number, a dash or an expansion is an error at once.
+        if (dash() && (op.text == ">&" || op.text == "<&") && target.text != "-" &&
+            target.text.find('$') == std::string::npos &&
+            !std::all_of(target.text.begin(), target.text.end(), is_digit)) {
+            throw SyntaxError(target.text, false, "", "Bad fd number");
         }
 
         Redirect redirect;
@@ -996,7 +1069,7 @@ private:
                 continue;
             }
             end = token.end;
-            if (node->words.empty() && token.text == "[[") {
+            if (node->words.empty() && token.text == "[[" && !dash()) {
                 double_bracket = true;
             }
             node->words.push_back(take().text);
@@ -1010,6 +1083,7 @@ private:
     }
 
     Lexer lexer_;
+    Dialect dialect_ = Dialect::Bash;
     std::deque<Token> lookahead_;
     std::size_t depth_ = 0;
     std::size_t nodes_ = 0;
@@ -1051,20 +1125,63 @@ Assignment split_assignment(std::string_view word) {
     return {std::string(name), std::string(word.substr(equals + 1)), append};
 }
 
-std::size_t skip_unit(std::string_view text, std::size_t at) {
+std::size_t skip_unit(std::string_view text, std::size_t at, Dialect dialect) {
     if (at >= text.size()) {
         return text.size();
     }
-    const Lexer lexer(text);
+    const Lexer lexer(text, dialect);
     return lexer.skip_unit(at, 0);
 }
 
-NodePtr parse(std::string_view source) {
+NodePtr parse(std::string_view source, Dialect dialect) {
     if (source.size() > kMaxScriptBytes) {
         throw SyntaxError("", false);
     }
-    Parser parser(source);
-    return parser.program();
+    Parser parser(source, dialect);
+    try {
+        return parser.program();
+    } catch (SyntaxError& error) {
+        error.set_line(parser.current_line());
+        throw;
+    }
+}
+
+namespace {
+
+/// How dash names a token in a syntax error: reserved words and operators
+/// in quotes, any redirection as "redirection", anything else as "word".
+std::string dash_token_name(const std::string& token) {
+    static constexpr std::array<std::string_view, 27> kQuoted = {
+        "!",  "case", "do",   "done",  "elif",  "else", "esac", "fi", "for",
+        "if", "in",   "then", "until", "while", "{",    "}",    ";",  "&",
+        "&&", "||",   "|",    "(",     ")",     ";;",   "`",    "((", "))"};
+    static constexpr std::array<std::string_view, 9> kRedirections = {
+        "<", ">", ">>", "<&", ">&", "<>", "<<", "<<-", ">|"};
+    if (token == "newline") {
+        return token;
+    }
+    if (std::find(kQuoted.begin(), kQuoted.end(), token) != kQuoted.end()) {
+        return "\"" + token + "\"";
+    }
+    if (std::find(kRedirections.begin(), kRedirections.end(), token) != kRedirections.end()) {
+        return "redirection";
+    }
+    return "word";
+}
+
+}  // namespace
+
+std::string SyntaxError::dash_message() const {
+    if (!reason_.empty()) {
+        return reason_;
+    }
+    std::string message =
+        (incomplete_ || token_.empty() ? std::string("end of file") : dash_token_name(token_)) +
+        " unexpected";
+    if (!expected_.empty()) {
+        message += " (expecting " + dash_token_name(expected_) + ")";
+    }
+    return message;
 }
 
 }  // namespace arapuca::ssh::script

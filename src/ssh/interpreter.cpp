@@ -6,6 +6,7 @@
 #include <arapuca/ssh/interpreter.hpp>
 #include <arapuca/ssh/shell_text.hpp>
 #include <arapuca/util/scoped_counter.hpp>
+#include <arapuca/util/scoped_value.hpp>
 
 #include <algorithm>
 #include <array>
@@ -232,6 +233,12 @@ Interpreter::Interpreter(const CommandRegistry& registry, ShellContext& context,
     : registry_(&registry), ctx_(&context), streams_(&streams) {}
 
 std::string Interpreter::prefix(std::size_t line) const {
+    if (dash()) {
+        // dash names itself by $0, always gives the line, and names the
+        // builtin whose text was running: "sh: 1: eval: ".
+        return shell_name() + ": " + std::to_string(line == 0 ? line_ : line) + ": " +
+               (dash_command_.empty() ? "" : dash_command_ + ": ");
+    }
     if (ctx_->persona == Persona::Busybox) {
         return "-sh: ";
     }
@@ -754,7 +761,7 @@ int Interpreter::run_simple(const Node& node, Io& io) {
     // [[ ]] sees its words unsplit and unglobbed, with the quoting of the
     // right side of == still telling literal from pattern, so it works on
     // the raw words.
-    if (!node.words.empty() && node.words.front() == "[[") {
+    if (!node.words.empty() && node.words.front() == "[[" && !dash()) {
         return with_redirects(
             node.redirects,
             io,
@@ -1035,25 +1042,43 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
         const auto body = function->second.body;  // keep it alive if it redefines itself
         return call_function(*body, std::move(argv), io);
     }
-    if (const auto builtin = builtins().find(name); builtin != builtins().end()) {
+    // dash has none of bash's own builtins, and no program of those names
+    // is installed either.
+    const bool missing = dash() && bash_only(name);
+    if (const auto builtin = builtins().find(name); builtin != builtins().end() && !missing) {
+        // A builtin names itself in its own messages.
+        const util::ScopedValue<std::string> command(dash_command_, std::string());
         return (this->*builtin->second)(argv, io);
     }
     if (name.find('/') != std::string::npos) {
         return run_path(name, std::move(argv), io, line);
     }
-    if (const CommandHandler* handler = registry_->find(name)) {
+    if (const CommandHandler* handler = registry_->find(name); handler != nullptr && !missing) {
         return run_handler(*handler, argv, io, line);
     }
 
     if (streams_->unknown.size() < limits::kMaxUrlsPerLine) {
         streams_->unknown.push_back(name);
     }
-    if (ctx_->persona == Persona::Busybox) {
+    if (ctx_->persona == Persona::Busybox || dash()) {
         err(io, prefix(line) + name + ": not found\n");
     } else {
         err(io, prefix(line) + name + ": command not found\n");
     }
     return 127;
+}
+
+bool Interpreter::bash_only(std::string_view name) {
+    static const std::set<std::string, std::less<>> kBashOnly = {
+        "[[",     "source",  "declare", "typeset",   "let",      "shopt",   "pushd",  "popd",
+        "dirs",   "history", "mapfile", "readarray", "complete", "compgen", "disown", "help",
+        "enable", "caller",  "bind",    "suspend",   "logout",   "builtin", "coproc"};
+    return kBashOnly.contains(name);
+}
+
+void Interpreter::dash_fatal(Io& io, const std::string& message) {
+    err(io, prefix() + message + "\n");
+    throw ExitSignal{2};
 }
 
 /// /proc/self is the process that reads it, so its files are written for
@@ -1253,8 +1278,12 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
     if (kBinDirs.contains(directory) && (node == nullptr || !node->is_directory) &&
         (registry_->find(base) != nullptr || is_builtin(base) ||
          registry_->find(resolved) != nullptr)) {
-        argv.front() = base;
+        // dash takes $0 as typed: "/bin/sh: 1: foo: not found".
+        if (base != "sh" && base != "dash") {
+            argv.front() = base;
+        }
         if (const auto builtin = builtins().find(base); builtin != builtins().end()) {
+            const util::ScopedValue<std::string> command(dash_command_, std::string());
             return (this->*builtin->second)(argv, io);
         }
         if (const CommandHandler* handler = registry_->find(resolved)) {
@@ -1346,6 +1375,35 @@ int Interpreter::call_function(const Node& body, Args argv, Io& io) {
     return status;
 }
 
+int Interpreter::parse_failure(const script::SyntaxError& error,
+                               Io& io,
+                               std::string_view name,
+                               const std::optional<std::string>& arg0) {
+    if (dash()) {
+        // Before any of it runs, so $0 is the one this text will have.
+        const std::string self = arg0 ? *arg0 : shell_name();
+        err(io,
+            self + ": " + std::to_string(error.line()) + ": " + (name == "eval" ? "eval: " : "") +
+                "Syntax error: " + error.dash_message() + "\n");
+        if (name == "eval") {
+            throw ExitSignal{2};  // a syntax error ends a dash script
+        }
+        return 2;
+    }
+    std::string where = ctx_->persona == Persona::Busybox ? "-sh: " : std::string(name) + ": ";
+    if (ctx_->persona == Persona::Bash) {
+        where = (name == "-c" || name == "eval" ? "bash: " + std::string(name) + ": "
+                                                : std::string(name) + ": ") +
+                "line 1: ";
+    }
+    if (error.incomplete()) {
+        err(io, where + "syntax error: unexpected end of file\n");
+    } else {
+        err(io, where + "syntax error near unexpected token `" + error.token() + "'\n");
+    }
+    return 2;
+}
+
 int Interpreter::run_text(std::string_view text,
                           Io& io,
                           std::optional<Args> positional,
@@ -1359,20 +1417,9 @@ int Interpreter::run_text(std::string_view text,
 
     script::NodePtr tree;
     try {
-        tree = script::parse(text);
+        tree = script::parse(text, dialect_);
     } catch (const script::SyntaxError& error) {
-        std::string where = ctx_->persona == Persona::Busybox ? "-sh: " : std::string(name) + ": ";
-        if (ctx_->persona == Persona::Bash) {
-            where = (name == "-c" || name == "eval" ? "bash: " + std::string(name) + ": "
-                                                    : std::string(name) + ": ") +
-                    "line 1: ";
-        }
-        if (error.incomplete()) {
-            err(io, where + "syntax error: unexpected end of file\n");
-        } else {
-            err(io, where + "syntax error near unexpected token `" + error.token() + "'\n");
-        }
-        return 2;
+        return parse_failure(error, io, name, arg0);
     }
 
     ++depth_;
@@ -1415,12 +1462,29 @@ int Interpreter::run_text(std::string_view text,
             throw;
         }
         status = returned.status;
+    } catch (const script::SyntaxError& error) {
+        // A word the parser took that the expander cannot close. It ends
+        // this shell, never the one that started it.
+        if (!subshell) {
+            unwind();
+            throw;
+        }
+        status = expansion_syntax_error(error, io);
     } catch (...) {
         unwind();
         throw;
     }
     unwind();
     return status;
+}
+
+int Interpreter::expansion_syntax_error(const script::SyntaxError& error, Io& io) {
+    if (dash()) {
+        err(io, prefix() + "Syntax error: " + error.dash_message() + "\n");
+    } else {
+        err(io, prefix() + "syntax error near unexpected token `" + error.token() + "'\n");
+    }
+    return 2;
 }
 
 std::string Interpreter::substitute(std::string_view script_text, Io& io) {
@@ -1435,12 +1499,14 @@ std::string Interpreter::substitute(std::string_view script_text, Io& io) {
     Snapshot saved = snapshot();
     ++depth_;
     try {
-        const auto tree = script::parse(script_text);
+        const auto tree = script::parse(script_text, dialect_);
         status = execute(*tree, inner);
     } catch (const script::SyntaxError& error) {
         err(io,
-            prefix() + "command substitution: line 1: syntax error near unexpected token `" +
-                error.token() + "'\n");
+            dash()
+                ? prefix() + "Syntax error: " + error.dash_message() + "\n"
+                : prefix() + "command substitution: line 1: syntax error near unexpected token `" +
+                      error.token() + "'\n");
         status = 2;
     } catch (const ExitSignal& exit) {
         status = exit.status;
@@ -1478,7 +1544,11 @@ std::string Interpreter::option_flags() const {
     if (ctx_->persona == Persona::Busybox) {
         return ctx_->interactive ? "i" : "";
     }
-    std::string flags = ctx_->interactive ? "himBHs" : "hB";
+    // dash running a -c text has no flags of its own to show.
+    std::string flags;
+    if (!dash()) {
+        flags = ctx_->interactive ? "himBHs" : "hB";
+    }
     if (ctx_->errexit) {
         flags += 'e';
     }
@@ -1542,11 +1612,14 @@ std::optional<std::string> Interpreter::special_parameter(std::string_view name)
 }
 
 std::optional<std::string> Interpreter::shell_variable(std::string_view name) const {
-    if (name == "LINENO") {
+    if (name == "LINENO" && !dash()) {  // dash's -c text has none
         return std::to_string(line_);
     }
     if (name == "PPID") {
         return "41122";
+    }
+    if (dash()) {
+        return std::nullopt;  // dash sets none of bash's own variables
     }
     if (name == "UID" || name == "EUID") {
         return ctx_->username == "root" ? "0" : "1000";
@@ -1585,7 +1658,7 @@ std::optional<std::string> Interpreter::get_var(std::string_view name) const {
     if (const auto env = ctx_->env.find(key); env != ctx_->env.end()) {
         return env->second;
     }
-    if (name == "RANDOM") {
+    if (name == "RANDOM" && !dash()) {
         // Every read advances the session's generator, as in bash: two
         // $RANDOM in one line give two numbers from 0 to 32767.
         ctx_->random_state = ctx_->random_state * 1103515245U + 12345U;
@@ -1714,9 +1787,16 @@ std::int64_t Interpreter::arithmetic(std::string_view expression, Io& io) {
         charge(units);
         return true;
     };
+    hooks.posix = dash();
     try {
         return evaluate_arithmetic(expression, hooks);
     } catch (const ArithmeticError& error) {
+        if (dash() && !error.posix_reason().empty()) {
+            dash_fatal(io,
+                       error.whole() ? error.posix_reason()
+                                     : "arithmetic expression: " + error.posix_reason() + ": \"" +
+                                           error.expression() + "\"");
+        }
         err(io, prefix() + error.what() + "\n");
         throw AbortSignal{1};
     }
@@ -1785,7 +1865,8 @@ Interpreter::Args Interpreter::expand_words(const std::vector<std::string>& raw_
     // words before any $ is looked at.
     std::vector<std::string> raw;
     for (const auto& word : raw_words) {
-        if (word.find('{') == std::string::npos || !script::split_assignment(word).name.empty()) {
+        if (word.find('{') == std::string::npos || !script::split_assignment(word).name.empty() ||
+            dash()) {
             raw.push_back(word);
         } else {
             expand_brace_word(word, raw, 0);
@@ -1950,7 +2031,7 @@ std::size_t Interpreter::expand_unquoted_char(
             return end + 1;
         }
         case '"': {
-            const std::size_t end = script::skip_unit(raw, i);
+            const std::size_t end = script::skip_unit(raw, i, dialect_);
             const std::string_view inner = raw.substr(i + 1, end - i - 2);
             // "$@" with no positional parameters is no field at all.
             const bool empty_at = (inner == "$@" || inner == "${@}") && ctx_->positional.empty();
@@ -1991,7 +2072,7 @@ void Interpreter::expand_into(
 
 std::size_t Interpreter::expand_paren(
     std::string_view raw, std::size_t at, Io& io, Builder& out, char kind) {
-    const std::size_t end = script::skip_unit(raw, at);
+    const std::size_t end = script::skip_unit(raw, at, dialect_);
     if (at + 2 < raw.size() && raw[at + 2] == '(' && end >= at + 5 && raw[end - 2] == ')') {
         // $((expression))
         const std::string_view expression = raw.substr(at + 3, end - 2 - (at + 3));
@@ -2037,19 +2118,23 @@ std::size_t Interpreter::expand_dollar(
         }
     }
     if (next == '{') {
-        const std::size_t end = script::skip_unit(raw, at);
+        const std::size_t end = script::skip_unit(raw, at, dialect_);
         expand_braces(raw.substr(at + 2, end - 1 - (at + 2)), io, out, quoted);
         return end;
     }
+    if ((next == '\'' || next == '"') && !quoted && dash()) {
+        out.add("$", 'l');  // dash has neither $'...' nor $"...": the $ is literal
+        return at + 1;
+    }
     if (next == '\'' && !quoted) {
-        const std::size_t end = script::skip_unit(raw, at);
+        const std::size_t end = script::skip_unit(raw, at, dialect_);
         out.add(decode_escapes(raw.substr(at + 2, end - 1 - (at + 2)), EscapeStyle::AnsiC).text,
                 'q');
         out.mark('Z');
         return end;
     }
     if (next == '"' && !quoted) {
-        const std::size_t end = script::skip_unit(raw, at + 1);
+        const std::size_t end = script::skip_unit(raw, at + 1, dialect_);
         expand_into(raw.substr(at + 2, end - at - 3), io, out, true, false);
         out.mark('Z');
         return end;
@@ -2072,7 +2157,7 @@ std::size_t Interpreter::expand_dollar(
 
 std::size_t Interpreter::expand_backtick(
     std::string_view raw, std::size_t at, Io& io, Builder& out, bool quoted) {
-    const std::size_t end = script::skip_unit(raw, at);
+    const std::size_t end = script::skip_unit(raw, at, dialect_);
     std::string inner;
     for (std::size_t i = at + 1; i + 1 < end; ++i) {
         if (raw[i] == '\\' && i + 2 < end &&
@@ -2116,13 +2201,23 @@ void Interpreter::expand_parameter(std::string_view name, Io& io, Builder& out, 
     }
     const auto value = get_var(name);
     if (!value && ctx_->nounset) {
-        err(io, prefix() + std::string(name) + ": unbound variable\n");
-        throw AbortSignal{expansion_failure()};
+        unbound(name, io);
     }
     out.add(value.value_or(""), quoted ? 'q' : 'e');
 }
 
+void Interpreter::unbound(std::string_view name, Io& io) {
+    if (dash()) {
+        dash_fatal(io, std::string(name) + ": parameter not set");
+    }
+    err(io, prefix() + std::string(name) + ": unbound variable\n");
+    throw AbortSignal{expansion_failure()};
+}
+
 void Interpreter::bad_substitution(std::string_view inner, Io& io) {
+    if (dash()) {
+        dash_fatal(io, "Bad substitution");
+    }
     err(io, prefix() + "${" + std::string(inner) + "}: bad substitution\n");
     throw AbortSignal{1};
 }
@@ -2230,6 +2325,11 @@ void Interpreter::brace_default(std::string_view op,
         default:
             if (unset_or_null) {
                 const std::string message = expand_single(word, io);
+                if (dash()) {
+                    const std::string fallback =
+                        op.front() == ':' ? "parameter not set or null" : "parameter not set";
+                    dash_fatal(io, name + ": " + (message.empty() ? fallback : message));
+                }
                 err(io,
                     prefix() + name + ": " +
                         (message.empty() ? std::string("parameter null or not set") : message) +
@@ -2379,11 +2479,11 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
         return;
     }
 
-    // ${!name}: indirection.
+    // ${!name}: indirection, which dash does not have.
     const bool indirect = inner.front() == '!' && inner.size() > 1;
     const std::string_view body = indirect ? inner.substr(1) : inner;
     const std::size_t name_end = parameter_name_end(body);
-    if (name_end == 0) {
+    if (name_end == 0 || (indirect && dash())) {
         bad_substitution(inner, io);
     }
     std::string name(body.substr(0, name_end));
@@ -2400,8 +2500,7 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
 
     if (rest.empty()) {
         if (!value && ctx_->nounset) {
-            err(io, prefix() + name + ": unbound variable\n");
-            throw AbortSignal{expansion_failure()};
+            unbound(name, io);
         }
         out.add(value.value_or(""), kind);
         return;
@@ -2418,15 +2517,23 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
     const std::string current = value.value_or("");
     if (rest.front() == '#' || rest.front() == '%') {
         out.add(trim_pattern(current, rest, io), kind);
-    } else if (rest.front() == '/') {
+    } else if (dash() || !bash_brace_form(current, rest, io, out, kind)) {
+        bad_substitution(inner, io);
+    }
+}
+
+bool Interpreter::bash_brace_form(
+    const std::string& current, std::string_view rest, Io& io, Builder& out, char kind) {
+    if (rest.front() == '/') {
         out.add(replace_pattern(current, rest.substr(1), io), kind);
-    } else if (colon) {
+    } else if (rest.front() == ':') {
         substring(current, rest.substr(1), io, out, kind);
     } else if (const auto changed = change_case(current, rest)) {
         out.add(*changed, kind);
     } else {
-        bad_substitution(inner, io);
+        return false;
     }
+    return true;
 }
 
 namespace {
