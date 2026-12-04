@@ -131,6 +131,12 @@ struct ShellContext {
     [[nodiscard]] std::string home() const;
     /// Resolve a path argument against the working directory.
     [[nodiscard]] std::string resolve(std::string_view path) const;
+    /// The node a path operand names, or null. An empty operand names
+    /// nothing, and one that ends in a slash names a directory only, as the
+    /// kernel resolves them: `cat ''` and `cat file/` both fail.
+    [[nodiscard]] const VfsNode* find(std::string_view operand) const;
+    /// Why find(operand) gave null, as the strerror text GNU tools print.
+    [[nodiscard]] std::string missing_reason(std::string_view operand) const;
 };
 
 /// A program which and whereis know: its name, its path, and its manual
@@ -178,6 +184,9 @@ struct CommandOutcome {
         /// The mode the file gets, as a hard link keeps its source's. Empty
         /// leaves the mode as it is, or the default for a new file.
         std::string mode;
+        /// The size `ls -l` shows, as a copy of a program keeps its
+        /// original's. Zero means the size of the content.
+        std::size_t declared_size = 0;
     };
 
     std::vector<FileWrite> writes;
@@ -195,6 +204,9 @@ public:
     /// expr and the rest. Part of standard(); separate because they live in
     /// their own source file.
     void add_text_tools();
+    /// cp, mv, tar, gcc, git, docker, nc, ssh, scp, passwd, useradd and
+    /// iptables: the programs `which` finds on the host.
+    void add_host_programs();
 
     void add(std::string name, CommandHandler handler);
     [[nodiscard]] const CommandHandler* find(std::string_view name) const;

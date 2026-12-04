@@ -30,6 +30,7 @@ add_executable(arapuca_unit_tests
     unit/test_telnet_shell.cpp
     unit/test_text_tools.cpp
     unit/test_host_files.cpp
+    unit/test_host_programs.cpp
     unit/test_vfs.cpp
     unit/test_redaction.cpp
     unit/test_regex.cpp

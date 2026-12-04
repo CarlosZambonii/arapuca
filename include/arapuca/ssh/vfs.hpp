@@ -100,6 +100,10 @@ public:
                                                        bool follow_last) const;
     /// True when the path cannot be walked because its links loop.
     [[nodiscard]] bool loops(std::string_view absolute_path) const;
+    /// Why find() gave null for a path, as the strerror text a GNU tool
+    /// prints: a loop of links, a file used as a directory on the way, or a
+    /// name that is not there.
+    [[nodiscard]] std::string missing_reason(std::string_view absolute_path) const;
     [[nodiscard]] bool exists(std::string_view absolute_path) const;
     [[nodiscard]] bool is_directory(std::string_view absolute_path) const;
 
@@ -133,6 +137,13 @@ public:
     /// Replace the chattr flags of the node a path names. False when the
     /// path does not exist.
     bool set_attributes(std::string_view absolute_path, std::string attributes);
+    /// Give a file the size `ls -l` shows when its content is only a header,
+    /// as a copy of /usr/bin/ls keeps the size of the original. False when
+    /// the path is not a file or is immutable.
+    bool set_declared_size(std::string_view absolute_path, std::size_t size);
+    /// Change the owner and group `ls -l` shows, as useradd -m gives the new
+    /// home to its user. False when the path does not exist.
+    bool set_owner(std::string_view absolute_path, std::string owner, std::string group);
     bool create_directory(std::string_view absolute_path);
 
     enum class RemoveResult : std::uint8_t {
@@ -143,6 +154,24 @@ public:
 
     /// Remove a file, a link (not what it points at) or a directory tree.
     RemoveResult remove(std::string_view absolute_path);
+
+    enum class RenameResult : std::uint8_t {
+        Ok,
+        NotFound,      ///< the source is not there
+        NoParent,      ///< the destination's directory is not there
+        NotPermitted,  ///< chattr +i or +a on a node or directory involved
+        IsDirectory,   ///< a file onto an existing directory
+        NotDirectory,  ///< a directory onto an existing file
+        NotEmpty,      ///< a directory onto a directory that has entries
+        IntoItself,    ///< a directory into its own subtree
+        Loop,          ///< the links on the way loop
+        TooDeep,       ///< the moved tree would end deeper than kMaxDepth
+    };
+
+    /// Move a node to a new name, as rename(2) does: a link moves itself,
+    /// not its target, and an existing file or empty directory at the
+    /// destination is replaced. No node is created, so no limit is charged.
+    RenameResult rename(std::string_view from, std::string_view to);
 
     /// Make a symbolic link, as `ln -s target path`. The link counts against
     /// kMaxCreatedNodes. False when the path exists, has no parent, the

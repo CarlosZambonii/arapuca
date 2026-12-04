@@ -27,6 +27,32 @@
 
 namespace arapuca::ssh {
 
+namespace {
+
+/// Each tool names a missing file in its own words. The coreutils quote the
+/// name only when it needs quoting; sed, mawk and util-linux rev never do.
+std::string missing_file_error(const ShellContext& context,
+                               std::string_view tool,
+                               const std::string& file) {
+    const std::string reason = context.missing_reason(file);
+    const std::string name(tool);
+    if (tool == "sed") {
+        return "sed: can't read " + file + ": " + reason + "\n";
+    }
+    if (tool == "awk" || tool == "mawk") {
+        return name + ": cannot open \"" + file + "\" (" + reason + ")\n";
+    }
+    if (tool == "rev") {
+        return "rev: cannot open " + file + ": " + reason + "\n";
+    }
+    if (tool == "sort") {
+        return "sort: cannot read: " + shell_quote(file) + ": " + reason + "\n";
+    }
+    return name + ": " + shell_quote(file) + ": " + reason + "\n";
+}
+
+}  // namespace
+
 std::vector<TextSource> gather_sources(const ShellContext& context,
                                        const std::vector<std::string>& files,
                                        std::string_view tool,
@@ -48,16 +74,12 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
             total += context.input.size();
             continue;
         }
-        const std::string path = context.resolve(file);
-        const VfsNode* node = context.vfs.find(path);
+        const VfsNode* node = context.find(file);
         if (node == nullptr) {
-            outcome.error += std::string(tool) + ": " + file + ": " +
-                             (context.vfs.loops(path) ? "Too many levels of symbolic links"
-                                                      : "No such file or directory") +
-                             "\n";
-            outcome.status = 1;
+            outcome.error += missing_file_error(context, tool, file);
+            outcome.status = tool == "sed" || tool == "awk" || tool == "sort" ? 2 : 1;
         } else if (node->is_directory) {
-            outcome.error += std::string(tool) + ": " + file + ": Is a directory\n";
+            outcome.error += std::string(tool) + ": " + shell_quote(file) + ": Is a directory\n";
             outcome.status = 1;
         } else {
             sources.push_back({file, node->content});
@@ -339,7 +361,8 @@ CommandOutcome cmd_wc(ShellContext& context, const std::vector<std::string>& arg
     for (std::size_t i = 0; i < sources.size(); ++i) {
         outcome.output += wc_row(counts[i], columns, width, files.empty() ? "" : sources[i].name);
     }
-    if (sources.size() > 1) {
+    // The total follows two or more operands, the missing ones included.
+    if (sources.size() > 1 || files.size() > 1) {
         outcome.output += wc_row(total, columns, width, "total");
     }
     return outcome;

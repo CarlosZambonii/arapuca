@@ -12,6 +12,7 @@
 #include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/regex.hpp>
 #include <arapuca/ssh/shell.hpp>
+#include <arapuca/ssh/shell_text.hpp>
 
 #include <algorithm>
 #include <array>
@@ -61,11 +62,12 @@ std::vector<std::string> lines_of(std::string_view text) {
     return lines;
 }
 
-/// Arguments that are not option flags.
+/// Arguments that are not option flags. An empty argument is an operand,
+/// as `ls ""` is a request for a file with no name.
 std::vector<std::string> operands(const std::vector<std::string>& argv) {
     std::vector<std::string> out;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if (!argv[i].empty() && argv[i].front() != '-') {
+        if (argv[i].empty() || argv[i].front() != '-') {
             out.push_back(argv[i]);
         }
     }
@@ -321,43 +323,14 @@ std::size_t listing_width(const ShellContext& context) {
     return context.output_is_terminal ? context.terminal_columns : 80;
 }
 
-CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& argv) {
-    const auto targets = operands(argv);
-    const std::string operand = targets.empty() ? "." : targets.front();
-    const std::string path = context.resolve(operand);
-
-    const bool long_format = has_flag(argv, 'l');
-    // -a also lists . and .., -A only the hidden entries.
-    const bool show_dots = has_flag(argv, 'a');
-    const bool show_hidden = show_dots || has_flag(argv, 'A');
-    const bool directory_itself = has_flag(argv, 'd');
-
-    // A link named on the command line is followed, except by -l and -d,
-    // which show the link itself unless the name ends in a slash.
-    const VfsNode* link = context.vfs.find_link(path);
-    const VfsNode* node = context.vfs.find(path);
-    const bool show_link = link != nullptr && link->is_link() &&
-                           (long_format || directory_itself || node == nullptr) &&
-                           !operand.ends_with('/');
-    if (show_link) {
-        node = link;
-    }
-    if (node == nullptr) {
-        const std::string reason = context.vfs.loops(path) ? "Too many levels of symbolic links"
-                                                           : "No such file or directory";
-        return fail("ls: cannot access '" + operand + "': " + reason + "\n", 2);
-    }
-
-    std::vector<ListedEntry> entries;
-    const bool listing = node->is_directory && !directory_itself;
-    if (listing) {
-        entries = directory_entries(context, path, *node, show_dots, show_hidden);
-    } else {
-        entries.push_back({targets.empty() ? path : operand, node});
-    }
-
+/// One block of ls output: the entries of a directory, or the files named
+/// on the command line, in the format the flags ask for.
+std::string render_listing(const ShellContext& context,
+                           const std::vector<std::string>& argv,
+                           const std::vector<ListedEntry>& entries,
+                           bool listing) {
     std::string out;
-    if (long_format) {
+    if (has_flag(argv, 'l')) {
         if (listing) {
             std::size_t blocks = 0;
             for (const auto& entry : entries) {
@@ -368,9 +341,8 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
         for (const auto& line : long_lines(entries)) {
             out += line + "\n";
         }
-        return ok(std::move(out));
+        return out;
     }
-
     std::vector<std::string> names;
     names.reserve(entries.size());
     for (const auto& entry : entries) {
@@ -380,19 +352,96 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
         for (const auto& name : names) {
             out += name + "\n";
         }
-        return ok(std::move(out));
+        return out;
     }
-    return ok(in_columns(names, listing_width(context)));
+    return in_columns(names, listing_width(context));
+}
+
+/// GNU ls with several operands: the errors first, then the files named,
+/// together and sorted, then each directory under its own name.
+CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& argv) {
+    auto targets = operands(argv);
+    const bool implicit = targets.empty();
+    if (implicit) {
+        targets.emplace_back(".");
+    }
+
+    const bool long_format = has_flag(argv, 'l');
+    // -a also lists . and .., -A only the hidden entries.
+    const bool show_dots = has_flag(argv, 'a');
+    const bool show_hidden = show_dots || has_flag(argv, 'A');
+    const bool directory_itself = has_flag(argv, 'd');
+
+    CommandOutcome outcome;
+    std::vector<ListedEntry> files;
+    std::vector<std::pair<std::string, const VfsNode*>> directories;
+    for (const auto& operand : targets) {
+        const std::string path = context.resolve(operand);
+        // A link named on the command line is followed, except by -l and
+        // -d, which show the link itself unless the name ends in a slash.
+        const VfsNode* link = operand.empty() ? nullptr : context.vfs.find_link(path);
+        const VfsNode* node = context.find(operand);
+        const bool show_link = link != nullptr && link->is_link() &&
+                               (long_format || directory_itself || node == nullptr) &&
+                               !operand.ends_with('/');
+        if (show_link) {
+            node = link;
+        }
+        if (node == nullptr) {
+            outcome.error +=
+                "ls: cannot access '" + operand + "': " + context.missing_reason(operand) + "\n";
+            outcome.status = 2;
+            continue;
+        }
+        if (node->is_directory && !directory_itself) {
+            directories.emplace_back(operand, node);
+        } else {
+            files.push_back({implicit ? path : operand, node});
+        }
+    }
+
+    // Errors come in the order of the operands; what was found is sorted.
+    std::sort(files.begin(), files.end(), [](const ListedEntry& a, const ListedEntry& b) {
+        return a.name < b.name;
+    });
+    std::sort(directories.begin(), directories.end());
+    if (!files.empty()) {
+        outcome.output += render_listing(context, argv, files, false);
+    }
+    for (const auto& [operand, node] : directories) {
+        // Output past what a pipe holds is never read, so it is never
+        // built: `ls -l . . . ...` stops here instead of listing a large
+        // directory thousands of times.
+        if (outcome.output.size() >= limits::kMaxPipeBytes) {
+            break;
+        }
+        if (!outcome.output.empty()) {
+            outcome.output += "\n";
+        }
+        if (targets.size() > 1) {
+            outcome.output += operand + ":\n";
+        }
+        const auto entries =
+            directory_entries(context, context.resolve(operand), *node, show_dots, show_hidden);
+        outcome.output += render_listing(context, argv, entries, true);
+    }
+    return outcome;
 }
 
 CommandOutcome cmd_cd(ShellContext& context, const std::vector<std::string>& argv) {
     const auto targets = operands(argv);
     const std::string requested = targets.empty() ? context.home() : targets.front();
+    if (requested.empty()) {
+        return ok();  // bash's cd does nothing with an empty operand
+    }
     const std::string path = requested == "-" ? context.home() : context.resolve(requested);
 
-    const VfsNode* node = context.vfs.find(path);
+    const VfsNode* node = requested == "-" ? context.vfs.find(path) : context.find(requested);
     if (node == nullptr) {
-        return fail("bash: cd: " + requested + ": No such file or directory\n");
+        if (const VfsNode* file = context.vfs.find(path); file != nullptr && !file->is_directory) {
+            return fail("bash: cd: " + requested + ": Not a directory\n");
+        }
+        return fail("bash: cd: " + requested + ": " + context.missing_reason(requested) + "\n");
     }
     if (!node->is_directory) {
         return fail("bash: cd: " + requested + ": Not a directory\n");
@@ -515,18 +564,15 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
             append(context.input);
             continue;
         }
-        const std::string path = context.resolve(target);
-        const VfsNode* node = context.vfs.find(path);
+        const VfsNode* node = context.find(target);
         if (node == nullptr) {
-            outcome.error += "cat: " + target + ": " +
-                             (context.vfs.loops(path) ? "Too many levels of symbolic links"
-                                                      : "No such file or directory") +
-                             "\n";
+            outcome.error +=
+                "cat: " + shell_quote(target) + ": " + context.missing_reason(target) + "\n";
             outcome.status = 1;
             continue;
         }
         if (node->is_directory) {
-            outcome.error += "cat: " + target + ": Is a directory\n";
+            outcome.error += "cat: " + shell_quote(target) + ": Is a directory\n";
             outcome.status = 1;
             continue;
         }
@@ -977,7 +1023,7 @@ CommandOutcome cmd_chattr(ShellContext& context, const std::vector<std::string>&
     CommandOutcome outcome;
     for (const auto& file : request.files) {
         const std::string path = context.resolve(file);
-        const VfsNode* node = context.vfs.find_link(path);
+        const VfsNode* node = file.empty() ? nullptr : context.vfs.find_link(path);
         if (node == nullptr) {
             outcome.error +=
                 "chattr: No such file or directory while trying to stat " + file + "\n";
@@ -1031,7 +1077,7 @@ CommandOutcome cmd_lsattr(ShellContext& context, const std::vector<std::string>&
     CommandOutcome outcome;
     for (const auto& file : files) {
         const std::string path = context.resolve(file);
-        const VfsNode* node = context.vfs.find_link(path);
+        const VfsNode* node = file.empty() ? nullptr : context.vfs.find_link(path);
         if (node == nullptr) {
             outcome.error +=
                 "lsattr: No such file or directory while trying to stat " + file + "\n";
@@ -1313,6 +1359,11 @@ CommandOutcome cmd_rm(ShellContext& context, const std::vector<std::string>& arg
     std::string out;
     int status = 0;
     for (const auto& target : targets) {
+        if (target.empty()) {
+            out += "rm: cannot remove '': No such file or directory\n";
+            status = 1;
+            continue;
+        }
         switch (context.vfs.remove(context.resolve(target))) {
             case Vfs::RemoveResult::Ok:
                 break;
@@ -1376,8 +1427,28 @@ CommandOutcome hard_link(const ShellContext& context,
                     "': Operation not permitted\n");
     }
     CommandOutcome outcome;
-    outcome.writes.push_back({path, source->content, false, source->mode});
+    outcome.writes.push_back({path, source->content, false, source->mode, source->declared_size});
     return outcome;
+}
+
+/// An empty name is a path that cannot exist, so the link has nowhere to
+/// go, and GNU ln says so in its own words.
+std::optional<CommandOutcome> ln_empty_operand(bool symbolic,
+                                               const std::vector<std::string>& words) {
+    const std::string& target = words.front();
+    if (!target.empty() && (words.size() < 2 || !words[1].empty())) {
+        return std::nullopt;
+    }
+    const std::string name = words.size() > 1 ? words[1] : last_component(target);
+    if (symbolic) {
+        return fail("ln: failed to create symbolic link '" + name +
+                    "': No such file or directory\n");
+    }
+    if (target.empty()) {
+        return fail("ln: failed to access '': No such file or directory\n");
+    }
+    return fail("ln: failed to create hard link '" + name + "' => '" + target +
+                "': No such file or directory\n");
 }
 
 /// ln -s, which bots use to point .bash_history at /dev/null. A hard link
@@ -1391,6 +1462,9 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
         return fail("ln: missing file operand\nTry 'ln --help' for more information.\n");
     }
     const std::string& target = words.front();
+    if (auto problem = ln_empty_operand(symbolic, words)) {
+        return std::move(*problem);
+    }
     std::string name = words.size() > 1 ? words[1] : last_component(target);
     std::string path = context.resolve(name);
     // Into a directory, the link takes the target's name, unless -n says a
@@ -1446,17 +1520,82 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
     return ok();
 }
 
+/// Why a directory or link may not be made at `path` even though its parent
+/// is there: /proc and /sys take no new entries, and a user writes only in
+/// their own places. Empty when it may be made.
+std::string denied_reason(const ShellContext& context, const std::string& path) {
+    const std::string real = context.vfs.canonical(path, false).value_or(path);
+    if (may_write(context, real)) {
+        return {};
+    }
+    return real.starts_with("/proc") || real.starts_with("/sys") ? "No such file or directory"
+                                                                 : "Permission denied";
+}
+
+/// mkdir -p: each missing directory on the way is made, and one that is
+/// already there is not an error. On failure, the error names the part of
+/// the operand that failed, as GNU mkdir does: 'f' for `mkdir -p f/b`. The
+/// walk is over the resolved path, which Vfs::kMaxDepth keeps short.
+std::string make_parents(ShellContext& context, const std::string& target) {
+    const std::string path = context.resolve(target);
+    const std::string relative_to = target.starts_with('/') ? "/" : context.cwd + "/";
+    const auto parts = split_path(path);
+    std::string walked;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        walked += '/';
+        walked += parts[i];
+        const bool last = i + 1 == parts.size();
+        const VfsNode* node = context.vfs.find(walked);
+        if (node != nullptr && node->is_directory) {
+            continue;
+        }
+        std::string reason;
+        if (node != nullptr) {
+            reason = last ? "File exists" : "Not a directory";
+        } else if (reason = denied_reason(context, walked);
+                   reason.empty() && !context.vfs.create_directory(walked)) {
+            reason = creation_failure(context, walked);
+        }
+        if (!reason.empty()) {
+            std::string shown = target;
+            if (relative_to == "/") {
+                shown = walked;
+            } else if (walked.starts_with(relative_to)) {
+                shown = walked.substr(relative_to.size());
+            }
+            std::string error = "mkdir: cannot create directory '";
+            error.append(shown).append("': ").append(reason).append("\n");
+            return error;
+        }
+    }
+    return {};
+}
+
 CommandOutcome cmd_mkdir(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool parents = has_flag(argv, 'p') || has_option(argv, "--parents");
     std::string out;
     int status = 0;
     for (const auto& target : operands(argv)) {
         const std::string path = context.resolve(target);
-        if (context.vfs.create_directory(path)) {
+        if (parents && !target.empty()) {
+            if (const std::string error = make_parents(context, target); !error.empty()) {
+                out += error;
+                status = 1;
+            }
             continue;
         }
-        const std::string reason = context.vfs.find_link(path) != nullptr
-                                       ? std::string("File exists")
-                                       : creation_failure(context, path);
+        const std::string denied = target.empty() || context.vfs.find_link(path) != nullptr
+                                       ? std::string()
+                                       : denied_reason(context, path);
+        if (!target.empty() && denied.empty() && context.vfs.create_directory(path)) {
+            continue;
+        }
+        std::string reason = "No such file or directory";  // an empty name is never there
+        if (!target.empty() && context.vfs.find_link(path) != nullptr) {
+            reason = "File exists";
+        } else if (!target.empty()) {
+            reason = denied.empty() ? creation_failure(context, path) : denied;
+        }
         out.append("mkdir: cannot create directory '")
             .append(target)
             .append("': ")
@@ -1470,6 +1609,11 @@ CommandOutcome cmd_mkdir(ShellContext& context, const std::vector<std::string>& 
 CommandOutcome cmd_touch(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
     for (const auto& target : operands(argv)) {
+        if (target.empty()) {
+            outcome.error += "touch: cannot touch '': No such file or directory\n";
+            outcome.status = 1;
+            continue;
+        }
         const std::string path = context.resolve(target);
         if (const VfsNode* node = context.vfs.find(path); node != nullptr) {
             // Setting the times is a change the kernel refuses on an
@@ -1791,10 +1935,10 @@ CommandOutcome cmd_head_tail(ShellContext& context,
         text = context.input;
     } else {
         const std::string& file = options.files.front();
-        const VfsNode* node = context.vfs.find(context.resolve(file));
+        const VfsNode* node = context.find(file);
         if (node == nullptr) {
             return fail(name + ": cannot open '" + file +
-                        "' for reading: No such file or directory\n");
+                        "' for reading: " + context.missing_reason(file) + "\n");
         }
         if (node->is_directory) {
             return fail(name + ": error reading '" + file + "': Is a directory\n");
@@ -2282,6 +2426,7 @@ CommandRegistry CommandRegistry::standard() {
     }
 
     registry.add_text_tools();
+    registry.add_host_programs();
 
     return registry;
 }
