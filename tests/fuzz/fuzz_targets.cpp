@@ -22,6 +22,8 @@
 #include <arapuca/http/request_record.hpp>
 #include <arapuca/ssh/command_line.hpp>
 #include <arapuca/ssh/line_editor.hpp>
+#include <arapuca/ssh/regex.hpp>
+#include <arapuca/ssh/script.hpp>
 #include <arapuca/ssh/shell.hpp>
 #include <arapuca/ssh/vfs.hpp>
 #include <arapuca/telnet/protocol.hpp>
@@ -112,10 +114,77 @@ namespace {
         "    passwd:\n      type: file\n      content: \"x\"\n"
         "tmp:\n  type: dir\n");
 
+    // The first byte picks the persona and whether the shell is interactive,
+    // so one corpus covers the exec path, the terminal and BusyBox ash. The
+    // rest is fed twice: the second time continues any line the first left
+    // open, which exercises the continuation prompt.
+    if (input.empty()) {
+        return;
+    }
+    const auto mode = static_cast<unsigned char>(input.front());
+    input.remove_prefix(1);
+
     arapuca::ssh::ShellContext context;
     context.vfs = kFilesystem;
+    context.interactive = (mode & 1U) != 0;
+    context.persona =
+        (mode & 2U) != 0 ? arapuca::ssh::Persona::Busybox : arapuca::ssh::Persona::Bash;
     arapuca::ssh::Shell shell(kRegistry, context);
+    const auto first = shell.execute(input, (mode & 4U) != 0 ? input : std::string_view());
+    if (first.output.size() > arapuca::ssh::Shell::kMaxOutputBytes ||
+        first.error.size() > arapuca::ssh::Shell::kMaxOutputBytes ||
+        first.urls.size() > arapuca::limits::kMaxUrlsPerLine) {
+        __builtin_trap();
+    }
     (void)shell.execute(input).output.size();
+}
+
+[[maybe_unused]] void fuzz_script(std::string_view input) {
+    // The parser alone: either a tree or a SyntaxError, never anything else,
+    // and the scanner the expander shares must stay inside the text.
+    try {
+        (void)arapuca::ssh::script::parse(input);
+    } catch (const arapuca::ssh::script::SyntaxError&) {  // NOLINT(bugprone-empty-catch)
+    }
+    for (std::size_t i = 0; i < input.size() && i < 64; ++i) {
+        try {
+            if (arapuca::ssh::script::skip_unit(input, i) > input.size()) {
+                __builtin_trap();
+            }
+        } catch (const arapuca::ssh::script::SyntaxError&) {  // NOLINT(bugprone-empty-catch)
+        }
+    }
+}
+
+[[maybe_unused]] void fuzz_regex(std::string_view input) {
+    // First byte: flavour and case. Then the pattern up to the first newline,
+    // and the text after it. A malformed pattern is a RegexError; anything
+    // else, a crash or a match outside the text, is a finding.
+    if (input.empty()) {
+        return;
+    }
+    const auto flags = static_cast<unsigned char>(input.front());
+    input.remove_prefix(1);
+    const auto newline = input.find('\n');
+    const std::string_view pattern = input.substr(0, newline);
+    const std::string_view text =
+        newline == std::string_view::npos ? std::string_view() : input.substr(newline + 1);
+    try {
+        const arapuca::ssh::Regex regex(pattern,
+                                        (flags & 1U) != 0 ? arapuca::ssh::Regex::Flavor::Extended
+                                                          : arapuca::ssh::Regex::Flavor::Basic,
+                                        (flags & 2U) != 0);
+        std::size_t spent = 0;
+        const arapuca::ssh::Charge budget = [&spent](std::size_t units) {
+            spent += units;
+            return spent < 200000;
+        };
+        const auto match = regex.search(text, 0, budget);
+        if (match && (match->begin() > match->end() || match->end() > text.size())) {
+            __builtin_trap();
+        }
+    } catch (const arapuca::ssh::RegexError&) {  // NOLINT(bugprone-empty-catch)
+    }
 }
 
 [[maybe_unused]] void fuzz_telnet_protocol(std::string_view input) {
@@ -158,6 +227,10 @@ void dispatch(const std::uint8_t* data, std::size_t size) {
     fuzz_shell(input);
 #elif ARAPUCA_FUZZ_TARGET == 9
     fuzz_telnet_protocol(input);
+#elif ARAPUCA_FUZZ_TARGET == 10
+    fuzz_script(input);
+#elif ARAPUCA_FUZZ_TARGET == 11
+    fuzz_regex(input);
 #else
 #error "ARAPUCA_FUZZ_TARGET must be set to a target number"
 #endif

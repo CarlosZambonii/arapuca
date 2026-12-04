@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -37,8 +38,25 @@ struct VfsNode {
     /// attacker returning later sees a consistent machine.
     std::string mtime = "Nov  2 14:30";
     std::map<std::string, VfsNode> children;
+    /// The target of a symbolic link, exactly as `ln -s` stored it. Empty for
+    /// anything that is not a link. A link is never a directory itself.
+    std::string link_target;
+    /// The size `ls -l` shows for a program whose content is only its ELF
+    /// header. Zero means the size is the size of the content.
+    std::size_t declared_size = 0;
+    /// The chattr flags set on this node, as letters (for example "ia").
+    /// `i` refuses every change and `a` accepts appends only.
+    std::string attributes;
 
     [[nodiscard]] std::size_t size() const;
+
+    [[nodiscard]] bool is_link() const {
+        return !link_target.empty();
+    }
+
+    [[nodiscard]] bool has_attribute(char flag) const {
+        return attributes.find(flag) != std::string::npos;
+    }
 };
 
 class VfsError : public std::runtime_error {
@@ -65,7 +83,27 @@ public:
     [[nodiscard]] static std::optional<std::string> resolve(std::string_view cwd,
                                                             std::string_view input);
 
+    /// The node at a path, following every symbolic link on the way and at
+    /// the end, as stat(2) does. Null when nothing is there or a link loops.
     [[nodiscard]] const VfsNode* find(std::string_view absolute_path) const;
+    /// The same, except that a link at the end is returned itself, as
+    /// lstat(2) does.
+    [[nodiscard]] const VfsNode* find_link(std::string_view absolute_path) const;
+
+    /// The path with every link replaced by its target, and `.` and `..`
+    /// applied after each replacement, as the kernel walks a path. With
+    /// `follow_last` false a link at the end stays. Nothing when the walk
+    /// passes kMaxLinkHops links (the kernel's ELOOP) or kMaxDepth levels.
+    /// It can never leave the virtual root: an absolute target starts again
+    /// from the virtual /, and `..` at the root stays at the root.
+    [[nodiscard]] std::optional<std::string> canonical(std::string_view absolute_path,
+                                                       bool follow_last) const;
+    /// True when the path cannot be walked because its links loop.
+    [[nodiscard]] bool loops(std::string_view absolute_path) const;
+    /// Why find() gave null for a path, as the strerror text a GNU tool
+    /// prints: a loop of links, a file used as a directory on the way, or a
+    /// name that is not there.
+    [[nodiscard]] std::string missing_reason(std::string_view absolute_path) const;
     [[nodiscard]] bool exists(std::string_view absolute_path) const;
     [[nodiscard]] bool is_directory(std::string_view absolute_path) const;
 
@@ -77,10 +115,81 @@ public:
     /// later in the same session, and the next session starts clean, because
     /// each session holds its own copy of the tree.
     bool create_file(std::string_view absolute_path, std::string content);
+
+    enum class WriteResult : std::uint8_t {
+        Ok,
+        NoParent,      ///< a directory on the way does not exist
+        IsDirectory,   ///< the path names a directory
+        Limit,         ///< a session limit on files or bytes was reached
+        NotPermitted,  ///< chattr +i, or +a and not an append
+        Loop,          ///< the links on the way loop
+    };
+
+    /// Write or append to a file, creating it if needed. This is what a
+    /// shell redirection does. Bounded by kMaxCreatedNodes, by
+    /// limits::kMaxVfsFileBytes per file and by limits::kMaxVfsWrittenBytes
+    /// for the whole session.
+    WriteResult write_file(std::string_view absolute_path, std::string_view content, bool append);
+
+    /// Change the permission string `ls -l` shows, as chmod does. False when
+    /// the path does not exist or is immutable.
+    bool set_mode(std::string_view absolute_path, std::string mode);
+    /// Replace the chattr flags of the node a path names. False when the
+    /// path does not exist.
+    bool set_attributes(std::string_view absolute_path, std::string attributes);
+    /// Give a file the size `ls -l` shows when its content is only a header,
+    /// as a copy of /usr/bin/ls keeps the size of the original. False when
+    /// the path is not a file or is immutable.
+    bool set_declared_size(std::string_view absolute_path, std::size_t size);
+    /// Change the owner and group `ls -l` shows, as useradd -m gives the new
+    /// home to its user. False when the path does not exist.
+    bool set_owner(std::string_view absolute_path, std::string owner, std::string group);
     bool create_directory(std::string_view absolute_path);
-    bool remove(std::string_view absolute_path);
+
+    enum class RemoveResult : std::uint8_t {
+        Ok,
+        NotFound,
+        NotPermitted,  ///< the node or its directory carries chattr +i or +a
+    };
+
+    /// Remove a file, a link (not what it points at) or a directory tree.
+    RemoveResult remove(std::string_view absolute_path);
+
+    enum class RenameResult : std::uint8_t {
+        Ok,
+        NotFound,      ///< the source is not there
+        NoParent,      ///< the destination's directory is not there
+        NotPermitted,  ///< chattr +i or +a on a node or directory involved
+        IsDirectory,   ///< a file onto an existing directory
+        NotDirectory,  ///< a directory onto an existing file
+        NotEmpty,      ///< a directory onto a directory that has entries
+        IntoItself,    ///< a directory into its own subtree
+        Loop,          ///< the links on the way loop
+        TooDeep,       ///< the moved tree would end deeper than kMaxDepth
+    };
+
+    /// Move a node to a new name, as rename(2) does: a link moves itself,
+    /// not its target, and an existing file or empty directory at the
+    /// destination is replaced. No node is created, so no limit is charged.
+    RenameResult rename(std::string_view from, std::string_view to);
+
+    /// Make a symbolic link, as `ln -s target path`. The link counts against
+    /// kMaxCreatedNodes. False when the path exists, has no parent, the
+    /// target is empty or too long, or the limit is reached.
+    bool create_link(std::string_view absolute_path, std::string_view target);
+
+    /// Replace the content of a file the host generates, such as
+    /// /proc/self/comm. Not an attacker write, so it is not counted, and it
+    /// changes nothing when the file does not exist.
+    void set_generated(std::string_view absolute_path, std::string content);
 
     [[nodiscard]] std::size_t node_count() const;
+
+    /// Bytes written by write_file in this session, against
+    /// limits::kMaxVfsWrittenBytes.
+    [[nodiscard]] std::size_t written_bytes() const {
+        return written_bytes_;
+    }
 
     /// Longest path accepted, and deepest nesting resolved. Both bound the
     /// work an attacker can ask for with one command.
@@ -88,6 +197,8 @@ public:
     static constexpr std::size_t kMaxDepth = 64;
     /// Files an attacker may create in one session.
     static constexpr std::size_t kMaxCreatedNodes = 256;
+    /// Links followed in one walk before it fails, as Linux's MAXSYMLINKS.
+    static constexpr std::size_t kMaxLinkHops = 40;
 
 private:
     [[nodiscard]] VfsNode* find_mutable(std::string_view absolute_path);
@@ -95,6 +206,7 @@ private:
 
     VfsNode root_;
     std::size_t created_ = 0;
+    std::size_t written_bytes_ = 0;
 };
 
 /// Split an absolute path into components, dropping empties. Exposed because

@@ -3,6 +3,7 @@
 
 add_executable(arapuca_unit_tests
     unit/test_address_policy.cpp
+    unit/test_arithmetic.cpp
     unit/test_auth_policy.cpp
     unit/test_capture.cpp
     unit/test_capture_budget.cpp
@@ -17,13 +18,23 @@ add_executable(arapuca_unit_tests
     unit/test_ids.cpp
     unit/test_line_editor.cpp
     unit/test_logging.cpp
+    unit/test_interpreter.cpp
     unit/test_mitre_mapper.cpp
+    unit/test_pattern.cpp
+    unit/test_script_parser.cpp
     unit/test_session_classifier.cpp
     unit/test_shell.cpp
+    unit/test_shell_bash_parity.cpp
+    unit/test_shell_dash_parity.cpp
+    unit/test_shell_ash_parity.cpp
     unit/test_telnet_protocol.cpp
     unit/test_telnet_shell.cpp
+    unit/test_text_tools.cpp
+    unit/test_host_files.cpp
+    unit/test_host_programs.cpp
     unit/test_vfs.cpp
     unit/test_redaction.cpp
+    unit/test_regex.cpp
     unit/test_version.cpp)
 
 target_link_libraries(arapuca_unit_tests

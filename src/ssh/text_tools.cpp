@@ -1,0 +1,1453 @@
+// The coreutils that scripts pipe through: seq, wc, cut, tr, sort, uniq,
+// rev, tee, basename, dirname, dd, yes, md5sum, sha256sum, base64 and expr.
+//
+// Each follows GNU coreutils 8.32 on Ubuntu 22.04 closely enough for the
+// output a script reads back: formats, padding, error messages and exit
+// statuses. Every one is bounded: output stops at a pipe's worth, inputs are
+// already bounded by the interpreter, and none loops on its own input.
+
+#include <arapuca/capture/hashing.hpp>
+#include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/regex.hpp>
+#include <arapuca/ssh/shell_text.hpp>
+#include <arapuca/ssh/text_input.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace arapuca::ssh {
+
+namespace {
+
+/// Each tool names a missing file in its own words. The coreutils quote the
+/// name only when it needs quoting; sed, mawk and util-linux rev never do.
+std::string missing_file_error(const ShellContext& context,
+                               std::string_view tool,
+                               const std::string& file) {
+    const std::string reason = context.missing_reason(file);
+    const std::string name(tool);
+    if (tool == "sed") {
+        return "sed: can't read " + file + ": " + reason + "\n";
+    }
+    if (tool == "awk" || tool == "mawk") {
+        return name + ": cannot open \"" + file + "\" (" + reason + ")\n";
+    }
+    if (tool == "rev") {
+        return "rev: cannot open " + file + ": " + reason + "\n";
+    }
+    if (tool == "sort") {
+        return "sort: cannot read: " + shell_quote(file) + ": " + reason + "\n";
+    }
+    return name + ": " + shell_quote(file) + ": " + reason + "\n";
+}
+
+}  // namespace
+
+std::vector<TextSource> gather_sources(const ShellContext& context,
+                                       const std::vector<std::string>& files,
+                                       std::string_view tool,
+                                       CommandOutcome& outcome) {
+    std::vector<TextSource> sources;
+    if (files.empty()) {
+        sources.push_back({"-", context.input});
+    }
+    // The same operand given a thousand times is read a thousand times by
+    // the real tools. Here what all the operands add up to is bounded, so a
+    // repeated operand cannot multiply a large input.
+    std::size_t total = 0;
+    for (const auto& file : files) {
+        if (total > limits::kMaxToolInputBytes) {
+            break;
+        }
+        if (file == "-") {
+            sources.push_back({"-", context.input});
+            total += context.input.size();
+            continue;
+        }
+        const VfsNode* node = context.find(file);
+        if (node == nullptr) {
+            outcome.error += missing_file_error(context, tool, file);
+            outcome.status = tool == "sed" || tool == "awk" || tool == "sort" ? 2 : 1;
+        } else if (node->is_directory) {
+            outcome.error += std::string(tool) + ": " + shell_quote(file) + ": Is a directory\n";
+            outcome.status = 1;
+        } else {
+            sources.push_back({file, node->content});
+            total += node->content.size();
+        }
+    }
+    return sources;
+}
+
+std::vector<std::string_view> split_lines(std::string_view text) {
+    std::vector<std::string_view> lines;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        const auto end = text.find('\n', start);
+        if (end == std::string_view::npos) {
+            lines.push_back(text.substr(start));
+            break;
+        }
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    return lines;
+}
+
+std::string join_lines(const std::vector<std::string>& lines) {
+    std::string out;
+    for (const auto& line : lines) {
+        if (out.size() + line.size() + 1 > limits::kMaxPipeBytes) {
+            break;
+        }
+        out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+namespace {
+
+CommandOutcome usage_error(std::string_view tool, std::string_view message) {
+    CommandOutcome outcome;
+    outcome.error = std::string(tool) + ": " + std::string(message) + "\nTry '" +
+                    std::string(tool) + " --help' for more information.\n";
+    outcome.status = 1;
+    return outcome;
+}
+
+/// Operands that are not options. "--" ends the options.
+std::vector<std::string> operands_of(const std::vector<std::string>& argv) {
+    std::vector<std::string> out;
+    bool options = true;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (options && word == "--") {
+            options = false;
+            continue;
+        }
+        if (options && word.size() > 1 && word[0] == '-') {
+            continue;
+        }
+        out.push_back(word);
+    }
+    return out;
+}
+
+bool has_flag(const std::vector<std::string>& argv, char flag) {
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.size() > 1 && word[0] == '-' && word[1] != '-' &&
+            word.find(flag) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// --- seq ----------------------------------------------------------------------
+
+struct SeqNumber {
+    double value = 0;
+    int decimals = 0;
+};
+
+std::optional<SeqNumber> seq_number(const std::string& text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    char* end = nullptr;
+    errno = 0;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end == nullptr || *end != '\0' || errno == ERANGE || !std::isfinite(value)) {
+        return std::nullopt;
+    }
+    const auto dot = text.find('.');
+    const int decimals = dot == std::string::npos ? 0 : static_cast<int>(text.size() - dot - 1);
+    return SeqNumber{value, std::min(decimals, 20)};
+}
+
+std::string seq_format(double value, int decimals, std::size_t width) {
+    std::string text;
+    if (decimals == 0) {
+        text = std::to_string(std::llround(value));
+    } else {
+        const double scale = std::pow(10.0, decimals);
+        const auto scaled = std::llround(std::fabs(value) * scale);
+        std::string digits = std::to_string(scaled);
+        if (digits.size() <= static_cast<std::size_t>(decimals)) {
+            digits.insert(0, static_cast<std::size_t>(decimals) + 1 - digits.size(), '0');
+        }
+        digits.insert(digits.size() - static_cast<std::size_t>(decimals), ".");
+        text = (value < 0 ? "-" : "") + digits;
+    }
+    if (text.size() < width) {
+        const bool negative = text.starts_with('-');
+        text.insert(negative ? 1 : 0, width - text.size(), '0');
+    }
+    return text;
+}
+
+CommandOutcome cmd_seq(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    std::string separator = "\n";
+    bool equal_width = false;
+    std::vector<std::string> numbers;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-s" && i + 1 < argv.size()) {
+            separator = argv[++i];
+        } else if (word.starts_with("-s") && word.size() > 2) {
+            separator = word.substr(2);
+        } else if (word == "-w" || word == "--equal-width") {
+            equal_width = true;
+        } else {
+            numbers.push_back(word);  // negative numbers too
+        }
+    }
+    if (numbers.empty()) {
+        return usage_error("seq", "missing operand");
+    }
+    if (numbers.size() > 3) {
+        return usage_error("seq", "extra operand '" + numbers[3] + "'");
+    }
+    std::vector<SeqNumber> parsed;
+    for (const auto& number : numbers) {
+        const auto value = seq_number(number);
+        if (!value) {
+            return usage_error("seq", "invalid floating point argument: '" + number + "'");
+        }
+        parsed.push_back(*value);
+    }
+    const SeqNumber first = parsed.size() > 1 ? parsed[0] : SeqNumber{1, 0};
+    const SeqNumber step = parsed.size() == 3 ? parsed[1] : SeqNumber{1, 0};
+    const SeqNumber last = parsed.back();
+    if (step.value == 0) {
+        return usage_error("seq", "invalid Zero increment value: '" + numbers[1] + "'");
+    }
+    const int decimals = std::max(first.decimals, step.decimals);
+    std::size_t width = 0;
+    if (equal_width) {
+        width = std::max(seq_format(first.value, decimals, 0).size(),
+                         seq_format(last.value, decimals, 0).size());
+    }
+
+    CommandOutcome outcome;
+    for (std::size_t n = 0;; ++n) {
+        const double value = first.value + static_cast<double>(n) * step.value;
+        if ((step.value > 0 && value > last.value + 1e-9) ||
+            (step.value < 0 && value < last.value - 1e-9)) {
+            break;
+        }
+        if (n > 0) {
+            outcome.output += separator;
+        }
+        outcome.output += seq_format(value, decimals, width);
+        if (outcome.output.size() >= limits::kMaxPipeBytes) {
+            break;
+        }
+    }
+    if (!outcome.output.empty()) {
+        outcome.output += '\n';
+    }
+    return outcome;
+}
+
+// --- wc -------------------------------------------------------------------------
+
+struct WcCounts {
+    std::size_t lines = 0;
+    std::size_t words = 0;
+    std::size_t bytes = 0;
+    std::size_t longest = 0;
+};
+
+WcCounts count_text(std::string_view text) {
+    WcCounts counts;
+    counts.bytes = text.size();
+    bool in_word = false;
+    std::size_t line_length = 0;
+    for (const char c : text) {
+        const bool space = std::isspace(static_cast<unsigned char>(c)) != 0;
+        if (!space && !in_word) {
+            ++counts.words;
+        }
+        in_word = !space;
+        if (c == '\n') {
+            ++counts.lines;
+            counts.longest = std::max(counts.longest, line_length);
+            line_length = 0;
+        } else {
+            ++line_length;
+        }
+    }
+    counts.longest = std::max(counts.longest, line_length);
+    return counts;
+}
+
+std::string wc_row(const WcCounts& counts,
+                   std::string_view columns,
+                   std::size_t width,
+                   const std::string& name) {
+    std::string row;
+    for (const char column : columns) {
+        std::size_t value = counts.longest;
+        if (column == 'l') {
+            value = counts.lines;
+        } else if (column == 'w') {
+            value = counts.words;
+        } else if (column == 'c' || column == 'm') {
+            value = counts.bytes;
+        }
+        std::string number = std::to_string(value);
+        if (number.size() < width) {
+            number.insert(0, width - number.size(), ' ');
+        }
+        if (!row.empty()) {
+            row += ' ';
+        }
+        row += number;
+    }
+    if (name != "-" && !name.empty()) {
+        row += ' ';
+        row += name;
+    }
+    return row + "\n";
+}
+
+CommandOutcome cmd_wc(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string columns;
+    for (const char flag : std::string_view("lwmcL")) {
+        if (has_flag(argv, flag)) {
+            columns.push_back(flag);
+        }
+    }
+    if (columns.empty()) {
+        columns = "lwc";
+    }
+    CommandOutcome outcome;
+    const auto files = operands_of(argv);
+    const auto sources = gather_sources(context, files, "wc", outcome);
+
+    std::vector<WcCounts> counts;
+    WcCounts total;
+    bool any_stdin = false;
+    for (const auto& source : sources) {
+        counts.push_back(count_text(source.text));
+        total.lines += counts.back().lines;
+        total.words += counts.back().words;
+        total.bytes += counts.back().bytes;
+        total.longest = std::max(total.longest, counts.back().longest);
+        any_stdin = any_stdin || source.name == "-";
+    }
+    // GNU wc pads to the width of the largest file size; standard input has
+    // no size it can know, so it uses 7. A lone count is not padded.
+    std::size_t width = std::max<std::size_t>(1, std::to_string(total.bytes).size());
+    if (any_stdin) {
+        width = 7;
+    }
+    if (columns.size() == 1 && sources.size() == 1) {
+        width = 1;
+    }
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        outcome.output += wc_row(counts[i], columns, width, files.empty() ? "" : sources[i].name);
+    }
+    // The total follows two or more operands, the missing ones included.
+    if (sources.size() > 1 || files.size() > 1) {
+        outcome.output += wc_row(total, columns, width, "total");
+    }
+    return outcome;
+}
+
+// --- cut --------------------------------------------------------------------------
+
+struct Range {
+    std::size_t from = 1;
+    std::size_t to = static_cast<std::size_t>(-1);
+};
+
+std::optional<std::size_t> range_number(std::string_view text) {
+    if (text.empty() || text.size() > 9 ||
+        !std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+        return std::nullopt;
+    }
+    return std::stoul(std::string(text));
+}
+
+/// One item of a cut list: N, N-M, N- or -M.
+std::optional<Range> parse_range(std::string_view item) {
+    Range range;
+    const auto dash = item.find('-');
+    if (dash == std::string_view::npos) {
+        const auto value = range_number(item);
+        if (!value.has_value() || value.value() == 0) {
+            return std::nullopt;
+        }
+        range.from = value.value();
+        range.to = value.value();
+        return range;
+    }
+    const auto low = item.substr(0, dash);
+    const auto high = item.substr(dash + 1);
+    const auto from = range_number(low);
+    const auto to = range_number(high);
+    if ((low.empty() && high.empty()) || (!low.empty() && !from.has_value()) ||
+        (!high.empty() && !to.has_value())) {
+        return std::nullopt;
+    }
+    range.from = from.value_or(1);
+    range.to = to.value_or(range.to);
+    if (range.from == 0) {
+        return std::nullopt;
+    }
+    return range;
+}
+
+/// Ranges sorted and merged, so selected() is a binary search however long
+/// the list was.
+std::vector<Range> merge_ranges(std::vector<Range> ranges) {
+    std::sort(ranges.begin(), ranges.end(), [](const Range& a, const Range& b) {
+        return a.from < b.from;
+    });
+    std::vector<Range> merged;
+    for (const Range& range : ranges) {
+        const bool overlaps =
+            !merged.empty() && (merged.back().to == static_cast<std::size_t>(-1) ||
+                                range.from <= merged.back().to + 1);
+        if (overlaps) {
+            merged.back().to = std::max(merged.back().to, range.to);
+        } else {
+            merged.push_back(range);
+        }
+    }
+    return merged;
+}
+
+std::optional<std::vector<Range>> parse_ranges(std::string_view list) {
+    std::vector<Range> ranges;
+    std::size_t start = 0;
+    while (start <= list.size()) {
+        const auto comma = list.find(',', start);
+        const auto range = parse_range(list.substr(start, comma - start));
+        if (!range.has_value()) {
+            return std::nullopt;
+        }
+        ranges.push_back(range.value());
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return merge_ranges(std::move(ranges));
+}
+
+bool selected(const std::vector<Range>& ranges, std::size_t position) {
+    auto after = std::upper_bound(
+        ranges.begin(), ranges.end(), position, [](std::size_t value, const Range& range) {
+            return value < range.from;
+        });
+    if (after == ranges.begin()) {
+        return false;
+    }
+    return position <= std::prev(after)->to;
+}
+
+std::string cut_fields(std::string_view line, char delimiter, const std::vector<Range>& ranges) {
+    std::string out;
+    std::size_t field = 1;
+    std::size_t start = 0;
+    bool first = true;
+    while (true) {
+        const auto end = line.find(delimiter, start);
+        if (selected(ranges, field)) {
+            if (!first) {
+                out.push_back(delimiter);
+            }
+            out += line.substr(start, end - start);
+            first = false;
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        start = end + 1;
+        ++field;
+    }
+    return out;
+}
+
+struct CutOptions {
+    std::string list;
+    char mode = 0;  ///< f, c or b
+    char delimiter = '\t';
+    bool only_delimited = false;
+    std::vector<std::string> files;
+};
+
+CutOptions parse_cut(const std::vector<std::string>& argv) {
+    CutOptions options;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        const bool takes = word == "-f" || word == "-c" || word == "-b" || word == "-d";
+        const bool attached = word.size() > 2 && word[0] == '-' &&
+                              std::string_view("fcbd").find(word[1]) != std::string_view::npos;
+        if ((takes && i + 1 < argv.size()) || attached) {
+            const std::string value = attached ? word.substr(2) : argv[++i];
+            if (word[1] == 'd') {
+                options.delimiter = value.empty() ? '\0' : value.front();
+            } else {
+                options.mode = word[1];
+                options.list = value;
+            }
+        } else if (word == "-s") {
+            options.only_delimited = true;
+        } else {
+            options.files.push_back(word);
+        }
+    }
+    return options;
+}
+
+/// One line through cut, or nothing when -s drops it.
+std::optional<std::string> cut_line(std::string_view line,
+                                    const CutOptions& options,
+                                    const std::vector<Range>& ranges) {
+    if (options.mode != 'f') {
+        std::string out;
+        for (std::size_t k = 0; k < line.size(); ++k) {
+            if (selected(ranges, k + 1)) {
+                out.push_back(line[k]);
+            }
+        }
+        return out;
+    }
+    if (line.find(options.delimiter) == std::string_view::npos) {
+        if (options.only_delimited) {
+            return std::nullopt;
+        }
+        return std::string(line);
+    }
+    return cut_fields(line, options.delimiter, ranges);
+}
+
+CommandOutcome cmd_cut(ShellContext& context, const std::vector<std::string>& argv) {
+    const CutOptions options = parse_cut(argv);
+    if (options.mode == 0) {
+        return usage_error("cut", "you must specify a list of bytes, characters, or fields");
+    }
+    const auto ranges = parse_ranges(options.list);
+    if (!ranges.has_value()) {
+        return usage_error("cut", "fields and positions are numbered from 1");
+    }
+    CommandOutcome outcome;
+    std::vector<std::string> lines;
+    for (const auto& source : gather_sources(context, options.files, "cut", outcome)) {
+        for (const auto line : split_lines(source.text)) {
+            if (auto cut = cut_line(line, options, ranges.value())) {
+                lines.push_back(std::move(cut.value()));
+            }
+        }
+    }
+    outcome.output = join_lines(lines);
+    return outcome;
+}
+
+// --- tr ---------------------------------------------------------------------------
+
+/// Whether `c` is in the [:name:] class tr names.
+bool tr_class(std::string_view name, unsigned char c) {
+    if (name == "alpha") {
+        return std::isalpha(c) != 0;
+    }
+    if (name == "digit") {
+        return std::isdigit(c) != 0;
+    }
+    if (name == "alnum") {
+        return std::isalnum(c) != 0;
+    }
+    if (name == "upper") {
+        return std::isupper(c) != 0;
+    }
+    if (name == "lower") {
+        return std::islower(c) != 0;
+    }
+    if (name == "space") {
+        return std::isspace(c) != 0;
+    }
+    if (name == "blank") {
+        return c == ' ' || c == '\t';
+    }
+    if (name == "punct") {
+        return std::ispunct(c) != 0;
+    }
+    if (name == "xdigit") {
+        return std::isxdigit(c) != 0;
+    }
+    if (name == "cntrl") {
+        return std::iscntrl(c) != 0;
+    }
+    if (name == "print") {
+        return std::isprint(c) != 0;
+    }
+    return name == "graph" && std::isgraph(c) != 0;
+}
+
+/// Expand a tr set: escapes, ranges and [:classes:].
+std::string expand_set(std::string_view spec) {
+    const std::string text = decode_escapes(spec, EscapeStyle::Printf).text;
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '[' && i + 1 < text.size() && text[i + 1] == ':') {
+            const auto close = text.find(":]", i + 2);
+            if (close != std::string::npos) {
+                const std::string name = text.substr(i + 2, close - i - 2);
+                for (int c = 0; c < 256; ++c) {
+                    if (tr_class(name, static_cast<unsigned char>(c))) {
+                        out.push_back(static_cast<char>(c));
+                    }
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        if (i + 2 < text.size() && text[i + 1] == '-') {
+            const auto low = static_cast<unsigned char>(text[i]);
+            const auto high = static_cast<unsigned char>(text[i + 2]);
+            for (unsigned c = low; c <= high; ++c) {
+                out.push_back(static_cast<char>(c));
+            }
+            i += 2;
+            continue;
+        }
+        out.push_back(text[i]);
+        if (out.size() > limits::kMaxPipeBytes) {
+            break;
+        }
+    }
+    return out;
+}
+
+std::array<bool, 256> membership(const std::string& set, bool complement) {
+    std::array<bool, 256> members{};
+    for (const char c : set) {
+        members.at(static_cast<unsigned char>(c)) = true;
+    }
+    if (complement) {
+        for (auto& member : members) {
+            member = !member;
+        }
+    }
+    return members;
+}
+
+CommandOutcome cmd_tr(ShellContext& context, const std::vector<std::string>& argv) {
+    bool remove = false;
+    bool squeeze = false;
+    bool complement = false;
+    std::vector<std::string> sets;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.size() > 1 && word[0] == '-' &&
+            word.find_first_not_of("dscC", 1) == std::string::npos) {
+            remove = remove || word.find('d') != std::string::npos;
+            squeeze = squeeze || word.find('s') != std::string::npos;
+            complement = complement || word.find_first_of("cC") != std::string::npos;
+        } else {
+            sets.push_back(word);
+        }
+    }
+    if (sets.empty()) {
+        return usage_error("tr", "missing operand");
+    }
+    if (!remove && !squeeze && sets.size() < 2) {
+        return usage_error("tr", "missing operand after '" + sets[0] + "'");
+    }
+    const std::string first = expand_set(sets[0]);
+    const std::string second = sets.size() > 1 ? expand_set(sets[1]) : std::string();
+    const auto in_first = membership(first, complement);
+
+    std::array<char, 256> map{};
+    for (std::size_t c = 0; c < map.size(); ++c) {
+        map.at(c) = static_cast<char>(c);
+    }
+    if (!remove && !second.empty()) {
+        for (std::size_t k = 0; k < first.size(); ++k) {
+            map.at(static_cast<unsigned char>(first[k])) = second[std::min(k, second.size() - 1)];
+        }
+    }
+    const auto squeeze_set = membership(remove || second.empty() ? first : second, false);
+
+    CommandOutcome outcome;
+    char last = '\0';
+    bool have_last = false;
+    for (const char c : context.input) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (remove && in_first.at(byte)) {
+            continue;
+        }
+        const char mapped = remove ? c : map.at(byte);
+        if (squeeze && have_last && mapped == last &&
+            squeeze_set.at(static_cast<unsigned char>(mapped))) {
+            continue;
+        }
+        outcome.output.push_back(mapped);
+        last = mapped;
+        have_last = true;
+    }
+    return outcome;
+}
+
+// --- sort, uniq, rev ----------------------------------------------------------
+
+struct SortOptions {
+    bool reverse = false;
+    bool numeric = false;
+    bool unique = false;
+    bool fold = false;
+    std::size_t key = 0;      ///< 1 based first field, 0 for the whole line
+    std::size_t key_end = 0;  ///< last field of the key, 0 for the end of the line
+    char separator = '\0';
+    std::string output;
+    std::vector<std::string> files;
+};
+
+/// -k2 or -k2,3: the key runs from field 2 to field 3, or to the end of
+/// the line; n and r after a field number apply to the whole sort here.
+void parse_key(const std::string& value, SortOptions& options) {
+    options.key = std::strtoul(value.c_str(), nullptr, 10);
+    const auto comma = value.find(',');
+    options.key_end =
+        comma == std::string::npos ? 0 : std::strtoul(value.substr(comma + 1).c_str(), nullptr, 10);
+    options.numeric = options.numeric || value.find('n') != std::string::npos;
+    options.reverse = options.reverse || value.find('r') != std::string::npos;
+}
+
+SortOptions parse_sort(const std::vector<std::string>& argv) {
+    SortOptions options;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        const bool valued = word == "-k" || word == "-t" || word == "-o";
+        const bool attached = word.size() > 2 && word[0] == '-' &&
+                              (word[1] == 'k' || word[1] == 't' || word[1] == 'o');
+        if ((valued && i + 1 < argv.size()) || attached) {
+            const char which = word[1];
+            const std::string value = attached ? word.substr(2) : argv[++i];
+            if (which == 'k') {
+                parse_key(value, options);
+            } else if (which == 't') {
+                options.separator = value.empty() ? '\0' : value.front();
+            } else {
+                options.output = value;
+            }
+        } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
+            options.reverse = options.reverse || word.find('r') != std::string::npos;
+            options.numeric = options.numeric || word.find_first_of("ngh") != std::string::npos;
+            options.unique = options.unique || word.find('u') != std::string::npos;
+            options.fold = options.fold || word.find('f') != std::string::npos;
+        } else {
+            options.files.push_back(word);
+        }
+    }
+    return options;
+}
+
+/// Where each field of `line` starts. With no separator, fields are split
+/// at runs of blanks and each field includes the blanks before it, as GNU
+/// sort counts them.
+std::vector<std::size_t> field_starts(const std::string& line, char separator) {
+    std::vector<std::size_t> starts = {0};
+    if (separator != '\0') {
+        for (std::size_t at = line.find(separator); at != std::string::npos;
+             at = line.find(separator, at + 1)) {
+            starts.push_back(at + 1);
+        }
+        return starts;
+    }
+    std::size_t at = 0;
+    while (at < line.size()) {
+        while (at < line.size() && (line[at] == ' ' || line[at] == '\t')) {
+            ++at;
+        }
+        while (at < line.size() && line[at] != ' ' && line[at] != '\t') {
+            ++at;
+        }
+        if (at < line.size()) {
+            starts.push_back(at);
+        }
+    }
+    return starts;
+}
+
+std::string sort_key(const std::string& line, const SortOptions& options) {
+    if (options.key == 0) {
+        return line;
+    }
+    const auto starts = field_starts(line, options.separator);
+    if (options.key > starts.size()) {
+        return {};
+    }
+    const std::size_t begin = starts[options.key - 1];
+    std::size_t end = line.size();
+    if (options.key_end != 0 && options.key_end < starts.size()) {
+        end = starts[options.key_end] - (options.separator != '\0' ? 1 : 0);
+    }
+    return line.substr(begin, end - begin);
+}
+
+std::string fold_case(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    return text;
+}
+
+CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& argv) {
+    const SortOptions options = parse_sort(argv);
+    CommandOutcome outcome;
+    std::vector<std::string> lines;
+    for (const auto& source : gather_sources(context, options.files, "sort", outcome)) {
+        for (const auto line : split_lines(source.text)) {
+            lines.emplace_back(line);
+        }
+    }
+    const auto key_of = [&](const std::string& line) {
+        std::string key = sort_key(line, options);
+        return options.fold ? fold_case(std::move(key)) : key;
+    };
+    const auto less = [&](const std::string& a, const std::string& b) {
+        if (options.numeric) {
+            const double x = std::strtod(key_of(a).c_str(), nullptr);
+            const double y = std::strtod(key_of(b).c_str(), nullptr);
+            if (x != y) {
+                return x < y;
+            }
+            return a < b;
+        }
+        const std::string x = key_of(a);
+        const std::string y = key_of(b);
+        return x != y ? x < y : a < b;
+    };
+    std::stable_sort(lines.begin(), lines.end(), less);
+    if (options.reverse) {
+        std::reverse(lines.begin(), lines.end());
+    }
+    if (options.unique) {
+        lines.erase(std::unique(lines.begin(),
+                                lines.end(),
+                                [&](const std::string& a, const std::string& b) {
+                                    return key_of(a) == key_of(b);
+                                }),
+                    lines.end());
+    }
+    std::string text = join_lines(lines);
+    if (!options.output.empty()) {
+        outcome.writes.push_back({context.resolve(options.output), std::move(text), false, {}});
+    } else {
+        outcome.output = std::move(text);
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_uniq(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool count = has_flag(argv, 'c');
+    const bool only_repeated = has_flag(argv, 'd');
+    const bool only_unique = has_flag(argv, 'u');
+    const bool fold = has_flag(argv, 'i');
+    auto files = operands_of(argv);
+    if (files.size() > 1) {
+        files.resize(1);  // a second operand is uniq's output file; not supported
+    }
+    CommandOutcome outcome;
+    std::vector<std::string> lines;
+    std::vector<std::string_view> all;
+    for (const auto& source : gather_sources(context, files, "uniq", outcome)) {
+        for (const auto line : split_lines(source.text)) {
+            all.push_back(line);
+        }
+    }
+    const auto same = [&](std::string_view a, std::string_view b) {
+        return fold ? fold_case(std::string(a)) == fold_case(std::string(b)) : a == b;
+    };
+    for (std::size_t i = 0; i < all.size();) {
+        std::size_t j = i + 1;
+        while (j < all.size() && same(all[i], all[j])) {
+            ++j;
+        }
+        const std::size_t run = j - i;
+        if ((!only_repeated || run > 1) && (!only_unique || run == 1)) {
+            std::string line;
+            if (count) {
+                const std::string number = std::to_string(run);
+                line.assign(number.size() < 7 ? 7 - number.size() : 0, ' ');
+                line += number;
+                line += ' ';
+            }
+            line += all[i];
+            lines.push_back(std::move(line));
+        }
+        i = j;
+    }
+    outcome.output = join_lines(lines);
+    return outcome;
+}
+
+CommandOutcome cmd_rev(ShellContext& context, const std::vector<std::string>& argv) {
+    CommandOutcome outcome;
+    std::vector<std::string> lines;
+    for (const auto& source : gather_sources(context, operands_of(argv), "rev", outcome)) {
+        for (const auto line : split_lines(source.text)) {
+            lines.emplace_back(line.rbegin(), line.rend());
+        }
+    }
+    outcome.output = join_lines(lines);
+    return outcome;
+}
+
+// --- files and names ------------------------------------------------------------
+
+CommandOutcome cmd_tee(ShellContext& context, const std::vector<std::string>& argv) {
+    CommandOutcome outcome;
+    const bool append = has_flag(argv, 'a');
+    outcome.output = context.input;
+    std::set<std::string> seen;
+    for (const auto& file : operands_of(argv)) {
+        const std::string path = context.resolve(file);
+        if (file == "/dev/null" || !seen.insert(path).second) {
+            continue;
+        }
+        if (seen.size() > limits::kMaxToolOutputFiles) {
+            outcome.error += "tee: " + file + ": Too many open files\n";
+            outcome.status = 1;
+            break;
+        }
+        outcome.writes.push_back({path, context.input, append, {}});
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_basename(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    const auto names = operands_of(argv);
+    if (names.empty()) {
+        return usage_error("basename", "missing operand");
+    }
+    const bool multiple = has_flag(argv, 'a');
+    CommandOutcome outcome;
+    const std::size_t count = multiple ? names.size() : 1;
+    for (std::size_t i = 0; i < count; ++i) {
+        std::string name = names[i];
+        while (name.size() > 1 && name.ends_with('/')) {
+            name.pop_back();
+        }
+        const auto slash = name.find_last_of('/');
+        if (slash != std::string::npos && name.size() > 1) {
+            name = name.substr(slash + 1);
+        }
+        if (!multiple && names.size() > 1 && name.ends_with(names[1]) && name != names[1]) {
+            name.resize(name.size() - names[1].size());
+        }
+        outcome.output += name + "\n";
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_dirname(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    const auto names = operands_of(argv);
+    if (names.empty()) {
+        return usage_error("dirname", "missing operand");
+    }
+    CommandOutcome outcome;
+    for (std::string name : names) {
+        while (name.size() > 1 && name.ends_with('/')) {
+            name.pop_back();
+        }
+        const auto slash = name.find_last_of('/');
+        if (slash == std::string::npos) {
+            name = ".";
+        } else {
+            name.resize(slash == 0 ? 1 : slash);
+        }
+        outcome.output += name + "\n";
+    }
+    return outcome;
+}
+
+/// dd if= of= bs= count= skip=: Mirai uses it to read the first bytes of a
+/// file it dropped, and checks the record counts on standard error.
+CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string input_file;
+    std::string output_file;
+    std::size_t block = 512;
+    auto count = static_cast<std::size_t>(-1);
+    std::size_t skip = 0;
+    bool quiet = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        const auto equals = word.find('=');
+        if (equals == std::string::npos) {
+            return usage_error("dd", "unrecognized operand '" + word + "'");
+        }
+        const std::string key = word.substr(0, equals);
+        const std::string value = word.substr(equals + 1);
+        const auto number =
+            std::min<std::size_t>(std::strtoull(value.c_str(), nullptr, 10), limits::kMaxPipeBytes);
+        if (key == "if") {
+            input_file = value;
+        } else if (key == "of") {
+            output_file = value;
+        } else if (key == "bs" || key == "ibs") {
+            block = std::max<std::size_t>(1, number);
+        } else if (key == "count") {
+            count = number;
+        } else if (key == "skip") {
+            skip = number;
+        } else if (key == "status") {
+            quiet = value == "none";
+        }
+    }
+    CommandOutcome outcome;
+    std::string_view data = context.input;
+    if (!input_file.empty()) {
+        const VfsNode* node = context.vfs.find(context.resolve(input_file));
+        if (node == nullptr || node->is_directory) {
+            outcome.error = "dd: failed to open '" + input_file + "': No such file or directory\n";
+            outcome.status = 1;
+            return outcome;
+        }
+        data = node->content;
+    }
+    const std::size_t start = std::min(data.size(), skip * block);
+    const std::size_t wanted = count == static_cast<std::size_t>(-1) ? data.size() : count * block;
+    const std::string_view copied = data.substr(start, std::min(wanted, data.size() - start));
+    if (output_file.empty()) {
+        outcome.output = std::string(copied);
+    } else {
+        outcome.writes.push_back({context.resolve(output_file), std::string(copied), false, {}});
+    }
+    if (!quiet) {
+        const std::size_t full = copied.size() / block;
+        const std::size_t partial = copied.size() % block == 0 ? 0 : 1;
+        const std::string records = std::to_string(full) + "+" + std::to_string(partial);
+        outcome.error = records + " records in\n" + records + " records out\n" +
+                        std::to_string(copied.size()) + " bytes copied, 0.000112 s, " +
+                        std::to_string(copied.size() / 112 + 1) + " kB/s\n";
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_yes(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    std::string line;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (i > 1) {
+            line += ' ';
+        }
+        line += argv[i];
+    }
+    if (line.empty()) {
+        line = "y";
+    }
+    line += '\n';
+    // A real yes runs until its reader goes away; this one stops at what a
+    // pipe holds, which is all a reader such as head ever takes.
+    CommandOutcome outcome;
+    while (outcome.output.size() + line.size() <= limits::kMaxPipeBytes) {
+        outcome.output += line;
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_hashsum(ShellContext& context,
+                           const std::vector<std::string>& argv,
+                           bool sha256) {
+    const std::string tool = sha256 ? "sha256sum" : "md5sum";
+    CommandOutcome outcome;
+    const auto files = operands_of(argv);
+    for (const auto& source : gather_sources(context, files, tool, outcome)) {
+        const std::string digest =
+            sha256 ? capture::sha256_hex(source.text) : capture::md5_hex(source.text);
+        outcome.output += digest + "  " + source.name + "\n";
+    }
+    return outcome;
+}
+
+// --- base64 -----------------------------------------------------------------------
+
+constexpr std::string_view kBase64 =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string base64_encode(std::string_view data, std::size_t wrap) {
+    std::string out;
+    std::size_t column = 0;
+    const auto put = [&](char c) {
+        if (wrap != 0 && column == wrap) {
+            out.push_back('\n');
+            column = 0;
+        }
+        out.push_back(c);
+        ++column;
+    };
+    for (std::size_t i = 0; i < data.size(); i += 3) {
+        const std::size_t left = std::min<std::size_t>(3, data.size() - i);
+        std::uint32_t chunk = 0;
+        for (std::size_t k = 0; k < 3; ++k) {
+            chunk = (chunk << 8U) | (k < left ? static_cast<unsigned char>(data[i + k]) : 0U);
+        }
+        for (std::size_t k = 0; k < 4; ++k) {
+            put(k <= left ? kBase64[(chunk >> (18U - 6U * k)) & 63U] : '=');
+        }
+    }
+    if (!out.empty() && wrap != 0) {
+        out.push_back('\n');
+    }
+    return out;
+}
+
+/// Decode, stopping at the first byte that is not base64. Returns false
+/// when the input was not clean base64, as `base64 -d` reports it.
+bool base64_decode(std::string_view text, bool ignore_garbage, std::string& out) {
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    bool padding = false;
+    std::size_t symbols = 0;
+    for (const char c : text) {
+        if (c == '\n' || c == '\r' ||
+            (ignore_garbage && kBase64.find(c) == std::string_view::npos && c != '=')) {
+            continue;
+        }
+        ++symbols;
+        if (c == '=') {
+            padding = true;
+            continue;
+        }
+        const auto value = kBase64.find(c);
+        if (value == std::string_view::npos || padding) {
+            return false;
+        }
+        buffer = (buffer << 6U) | static_cast<std::uint32_t>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((buffer >> static_cast<unsigned>(bits)) & 0xFFU));
+        }
+    }
+    // Input that stops short of a whole group of four is invalid, as GNU
+    // base64 -d reports it, after printing what it did decode.
+    return symbols % 4 == 0;
+}
+
+CommandOutcome cmd_base64(ShellContext& context, const std::vector<std::string>& argv) {
+    bool decode = false;
+    bool ignore_garbage = false;
+    std::size_t wrap = 76;
+    std::vector<std::string> files;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-d" || word == "--decode" || word == "-D") {
+            decode = true;
+        } else if (word == "-i" || word == "--ignore-garbage") {
+            ignore_garbage = true;
+        } else if (word == "-w" && i + 1 < argv.size()) {
+            wrap = std::strtoul(argv[++i].c_str(), nullptr, 10);
+        } else if (word.starts_with("-w")) {
+            wrap = std::strtoul(word.substr(2).c_str(), nullptr, 10);
+        } else if (word.starts_with("--wrap=")) {
+            wrap = std::strtoul(word.substr(7).c_str(), nullptr, 10);
+        } else {
+            files.push_back(word);
+        }
+    }
+    CommandOutcome outcome;
+    const auto sources = gather_sources(context, files, "base64", outcome);
+    if (sources.empty()) {
+        return outcome;
+    }
+    const std::string_view text = sources.front().text;
+    if (!decode) {
+        outcome.output = base64_encode(text, wrap);
+        return outcome;
+    }
+    if (!base64_decode(text, ignore_garbage, outcome.output)) {
+        outcome.error = "base64: invalid input\n";
+        outcome.status = 1;
+    }
+    return outcome;
+}
+
+// --- expr --------------------------------------------------------------------------
+
+/// expr's grammar, lowest precedence first: | & comparisons + - * / % :
+/// and the keyword functions. Exit status 0 for a non-null, non-zero result,
+/// 1 for null or zero, 2 for bad syntax, 3 for an error such as division by
+/// zero.
+class Expr {
+public:
+    explicit Expr(const std::vector<std::string>& argv) : args_(&argv) {}
+
+    CommandOutcome run() {
+        CommandOutcome outcome;
+        if (args_->size() < 2) {
+            return usage_error("expr", "missing operand");
+        }
+        std::string result;
+        try {
+            result = alternation();
+            if (pos_ != args_->size()) {
+                throw Failure{2, "syntax error: unexpected argument '" + at(pos_) + "'"};
+            }
+        } catch (const Failure& failure) {
+            outcome.error = "expr: " + failure.message + "\n";
+            outcome.status = failure.status;
+            return outcome;
+        }
+        outcome.output = result + "\n";
+        outcome.status = (result.empty() || result == "0") ? 1 : 0;
+        return outcome;
+    }
+
+private:
+    struct Failure {
+        int status = 2;
+        std::string message;
+    };
+
+    [[nodiscard]] const std::string& at(std::size_t i) const {
+        return (*args_)[i];
+    }
+
+    bool accept(std::string_view op) {
+        if (pos_ < args_->size() && at(pos_) == op) {
+            ++pos_;
+            return true;
+        }
+        return false;
+    }
+
+    static bool is_number(const std::string& text) {
+        const std::size_t i = !text.empty() && (text[0] == '-' || text[0] == '+') ? 1 : 0;
+        if (i >= text.size() || text.size() > 19) {
+            return false;
+        }
+        return std::all_of(text.begin() + static_cast<std::ptrdiff_t>(i), text.end(), [](char c) {
+            return c >= '0' && c <= '9';
+        });
+    }
+
+    static std::int64_t number(const std::string& text) {
+        if (!is_number(text)) {
+            throw Failure{2, "non-integer argument"};
+        }
+        return std::strtoll(text.c_str(), nullptr, 10);
+    }
+
+    static bool truthy(const std::string& value) {
+        return !value.empty() && value != "0";
+    }
+
+    // NOLINTBEGIN(misc-no-recursion): bounded by the argument count, which is
+    // bounded by kMaxFields
+    std::string alternation() {
+        std::string left = conjunction();
+        while (accept("|")) {
+            const std::string right = conjunction();
+            if (!truthy(left)) {
+                left = truthy(right) ? right : "0";
+            }
+        }
+        return left;
+    }
+
+    std::string conjunction() {
+        std::string left = comparison();
+        while (accept("&")) {
+            const std::string right = comparison();
+            left = truthy(left) && truthy(right) ? left : "0";
+        }
+        return left;
+    }
+
+    std::string comparison() {
+        std::string left = additive();
+        static constexpr std::array<std::string_view, 6> kOps = {"<", "<=", "=", "==", "!=", ">="};
+        while (pos_ < args_->size()) {
+            const std::string op = at(pos_);
+            if (std::find(kOps.begin(), kOps.end(), op) == kOps.end() && op != ">") {
+                break;
+            }
+            ++pos_;
+            const std::string right = additive();
+            const bool numeric = is_number(left) && is_number(right);
+            int order = left.compare(right);
+            if (numeric) {
+                order = static_cast<int>(number(left) > number(right)) -
+                        static_cast<int>(number(left) < number(right));
+            }
+            bool value = false;
+            if (op == "<") {
+                value = order < 0;
+            } else if (op == "<=") {
+                value = order <= 0;
+            } else if (op == "=" || op == "==") {
+                value = order == 0;
+            } else if (op == "!=") {
+                value = order != 0;
+            } else if (op == ">=") {
+                value = order >= 0;
+            } else {
+                value = order > 0;
+            }
+            left = value ? "1" : "0";
+        }
+        return left;
+    }
+
+    std::string additive() {
+        std::string left = multiplicative();
+        while (pos_ < args_->size() && (at(pos_) == "+" || at(pos_) == "-")) {
+            const bool plus = at(pos_++) == "+";
+            const std::int64_t a = number(left);
+            const std::int64_t b = number(multiplicative());
+            left = std::to_string(plus ? static_cast<std::int64_t>(static_cast<std::uint64_t>(a) +
+                                                                   static_cast<std::uint64_t>(b))
+                                       : static_cast<std::int64_t>(static_cast<std::uint64_t>(a) -
+                                                                   static_cast<std::uint64_t>(b)));
+        }
+        return left;
+    }
+
+    std::string multiplicative() {
+        std::string left = matching();
+        while (pos_ < args_->size() && (at(pos_) == "*" || at(pos_) == "/" || at(pos_) == "%")) {
+            const std::string op = at(pos_++);
+            const std::int64_t a = number(left);
+            const std::int64_t b = number(matching());
+            if (op != "*" && b == 0) {
+                throw Failure{2, "division by zero"};
+            }
+            if (op == "*") {
+                left = std::to_string(static_cast<std::int64_t>(static_cast<std::uint64_t>(a) *
+                                                                static_cast<std::uint64_t>(b)));
+            } else if (a == std::numeric_limits<std::int64_t>::min() && b == -1) {
+                left = op == "/" ? std::to_string(a) : "0";
+            } else {
+                left = std::to_string(op == "/" ? a / b : a % b);
+            }
+        }
+        return left;
+    }
+
+    std::string matching() {
+        std::string left = primary();
+        while (accept(":")) {
+            left = match(left, primary());
+        }
+        return left;
+    }
+
+    std::string primary() {
+        if (pos_ >= args_->size()) {
+            throw Failure{2, "syntax error: missing argument after '" + at(pos_ - 1) + "'"};
+        }
+        std::string word = at(pos_++);
+        if (word == "(") {
+            std::string value = alternation();
+            if (!accept(")")) {
+                throw Failure{2, "syntax error: expecting ')'"};
+            }
+            return value;
+        }
+        if (word == "length") {
+            return std::to_string(primary().size());
+        }
+        if (word == "substr") {
+            const std::string text = primary();
+            const std::int64_t start = number(primary());
+            const std::int64_t length = number(primary());
+            if (start < 1 || length < 1 || static_cast<std::uint64_t>(start) > text.size()) {
+                return {};
+            }
+            return text.substr(static_cast<std::size_t>(start - 1),
+                               static_cast<std::size_t>(length));
+        }
+        if (word == "index") {
+            const std::string text = primary();
+            const std::string chars = primary();
+            const auto found = text.find_first_of(chars);
+            return std::to_string(found == std::string::npos ? 0 : found + 1);
+        }
+        if (word == "match") {
+            const std::string text = primary();
+            return match(text, primary());
+        }
+        if (word == "+" && pos_ < args_->size()) {
+            return at(pos_++);
+        }
+        return word;
+    }
+
+    // NOLINTEND(misc-no-recursion)
+
+    /// STRING : REGEX, anchored at the start: the first group, or the length
+    /// of the match.
+    static std::string match(const std::string& text, const std::string& pattern) {
+        try {
+            const Regex regex("^" + pattern, Regex::Flavor::Basic);
+            const auto found = regex.search(text, 0, nullptr);
+            const bool group = pattern.find("\\(") != std::string::npos;
+            if (!found) {
+                return group ? std::string() : std::string("0");
+            }
+            if (group && found->begin(1) != static_cast<std::size_t>(-1)) {
+                return text.substr(found->begin(1), found->end(1) - found->begin(1));
+            }
+            return group ? std::string() : std::to_string(found->end() - found->begin());
+        } catch (const RegexError& error) {
+            throw Failure{2, error.what()};
+        }
+    }
+
+    const std::vector<std::string>* args_;
+    std::size_t pos_ = 1;
+};
+
+CommandOutcome cmd_expr(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    Expr expr(argv);
+    return expr.run();
+}
+
+}  // namespace
+
+void CommandRegistry::add_text_tools() {
+    add("seq", cmd_seq);
+    add("wc", cmd_wc);
+    add("cut", cmd_cut);
+    add("tr", cmd_tr);
+    add("sort", cmd_sort);
+    add("uniq", cmd_uniq);
+    add("rev", cmd_rev);
+    add("tee", cmd_tee);
+    add("basename", cmd_basename);
+    add("dirname", cmd_dirname);
+    add("dd", cmd_dd);
+    add("yes", cmd_yes);
+    add("expr", cmd_expr);
+    add("base64", cmd_base64);
+    add("sed", cmd_sed);
+    add("awk", cmd_awk);
+    add("gawk", cmd_awk);
+    add("mawk", cmd_awk);
+    add("md5sum", [](ShellContext& context, const std::vector<std::string>& argv) {
+        return cmd_hashsum(context, argv, false);
+    });
+    add("sha256sum", [](ShellContext& context, const std::vector<std::string>& argv) {
+        return cmd_hashsum(context, argv, true);
+    });
+}
+
+}  // namespace arapuca::ssh

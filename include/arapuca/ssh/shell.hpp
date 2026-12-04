@@ -13,12 +13,17 @@
 #pragma once
 
 #include <arapuca/ssh/command_line.hpp>
+#include <arapuca/ssh/script.hpp>
+#include <arapuca/ssh/shell_memory.hpp>
 #include <arapuca/ssh/vfs.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -44,17 +49,122 @@ struct ShellContext {
     Persona persona = Persona::Bash;
     Vfs vfs;
     std::vector<std::string> history;
+    /// Exported variables: what `env` prints and what a command inherits.
     std::map<std::string, std::string> env;
+    /// Shell variables that were never exported.
+    std::map<std::string, std::string> vars;
+    /// $1, $2 and so on.
+    std::vector<std::string> positional;
+
+    /// A function defined in this session: its body, and the size of that
+    /// body in syntax tree nodes, which the session's limit counts.
+    struct Function {
+        std::shared_ptr<const script::Node> body;
+        std::size_t nodes = 0;
+    };
+
+    std::map<std::string, Function> functions;
+    std::map<std::string, std::string> aliases;
+    std::set<std::string> readonly;
     bool exit_requested = false;
     int last_status = 0;
+
+    /// An interactive login shell (the SSH shell request, the Telnet session)
+    /// or a one shot command (the SSH exec request). Error messages and a
+    /// few behaviours differ between the two, and scripts check which.
+    bool interactive = true;
+
+    /// set -e, set -u, set -f and set -x.
+    bool errexit = false;
+    bool nounset = false;
+    bool noglob = false;
+    bool xtrace = false;
+
+    /// $$ and $!. The pid matches the bash line `ps` shows.
+    int pid = 41124;
+    int last_background_pid = 0;
+    int next_pid = 41190;
+
+    /// This session's share of the process wide budget for files written,
+    /// variables and function bodies.
+    MemoryLease memory;
+    /// Bytes held by the values of `env` and `vars` together, kept as a
+    /// running total because the limit is checked on every assignment.
+    std::size_t variable_bytes = 0;
+    /// State of the generator behind $RANDOM.
+    std::uint32_t random_state = 0;
+    /// Interpreter time this session has spent, against
+    /// limits::kMaxSessionShellMillis.
+    std::chrono::nanoseconds shell_time{0};
+
+    /// Standard input of the command now being run: the previous stage of a
+    /// pipeline, a redirected file or a here document. Handlers that read
+    /// stdin, such as cat and grep with no file, read it from here.
+    std::string input;
+    /// Whether the standard output of the command now being run is the
+    /// session's terminal. ls prints columns only then: into a pipe, a file
+    /// or an exec channel without a pty it prints one name per line.
+    bool output_is_terminal = true;
+    /// An exec request that came after a pty request, as `ssh -t host cmd`
+    /// sends. The command is not interactive but its output is a terminal.
+    bool exec_pty = false;
+    /// The width the client gave for its terminal, which ls fills.
+    std::size_t terminal_columns = 80;
+
+    /// The attacker's own address and source port, as netstat, w and
+    /// /proc/net/tcp show them on a real host. The defaults are a
+    /// documentation address, for tests and for a session whose peer could
+    /// not be read.
+    std::string client_address = "198.51.100.23";
+    std::uint16_t client_port = 51234;
+    /// The port the attacker connected to: 22 for SSH, 23 for Telnet.
+    std::uint16_t local_port = 22;
+    /// The name of the command now being run, which /proc/self/comm shows.
+    std::string current_command;
+
+    /// Whether standard input and output are a terminal at all, which
+    /// `[ -t 1 ]` and ls's columns ask.
+    [[nodiscard]] bool has_terminal() const {
+        return interactive || exec_pty;
+    }
 
     [[nodiscard]] std::string home() const;
     /// Resolve a path argument against the working directory.
     [[nodiscard]] std::string resolve(std::string_view path) const;
+    /// The node a path operand names, or null. An empty operand names
+    /// nothing, and one that ends in a slash names a directory only, as the
+    /// kernel resolves them: `cat ''` and `cat file/` both fail.
+    [[nodiscard]] const VfsNode* find(std::string_view operand) const;
+    /// Why find(operand) gave null, as the strerror text GNU tools print.
+    [[nodiscard]] std::string missing_reason(std::string_view operand) const;
 };
 
+/// A program which and whereis know: its name, its path, and its manual
+/// page under /usr/share/man (empty when none is installed).
+struct KnownProgram {
+    std::string_view name;
+    std::string_view path;
+    std::string_view manual;
+};
+
+/// The programs this host has, in name order.
+[[nodiscard]] const std::vector<KnownProgram>& known_programs();
+
+/// Whether the session's user may write `path`, which must be canonical
+/// (no links in it): root anywhere but /proc and /sys, anyone else only in
+/// their home and the world writable directories.
+[[nodiscard]] bool may_write(const ShellContext& context, std::string_view path);
+
+/// Whether the session's user is kept out of `path`, which must be
+/// canonical: /root is closed to everyone but root.
+[[nodiscard]] bool is_private(const ShellContext& context, std::string_view path);
+
 struct CommandOutcome {
+    /// What the command writes to standard output.
     std::string output;
+    /// What it writes to standard error. Kept apart so that 2>/dev/null and
+    /// 2>&1 do what they do on a real system.
+    std::string error;
     int status = 0;
     /// False when no handler claimed the command, which is itself a high
     /// signal event: a command nobody has seen before is worth an alert.
@@ -63,6 +173,23 @@ struct CommandOutcome {
     /// them here rather than re-parsing the line later keeps the knowledge of
     /// which arguments are URLs with the command that defines them.
     std::vector<std::string> urls;
+
+    /// Files the command writes, such as tee's or sed -i's. A handler never
+    /// writes the filesystem itself: the interpreter applies these with the
+    /// same permission check and memory accounting a redirection gets.
+    struct FileWrite {
+        std::string path;  ///< absolute
+        std::string content;
+        bool append = false;
+        /// The mode the file gets, as a hard link keeps its source's. Empty
+        /// leaves the mode as it is, or the default for a new file.
+        std::string mode;
+        /// The size `ls -l` shows, as a copy of a program keeps its
+        /// original's. Zero means the size of the content.
+        std::size_t declared_size = 0;
+    };
+
+    std::vector<FileWrite> writes;
 };
 
 using CommandHandler =
@@ -73,7 +200,17 @@ public:
     /// Every command the fake shell knows.
     [[nodiscard]] static CommandRegistry standard();
 
+    /// Add the text tools: seq, wc, cut, tr, sort, uniq, sed, awk, base64,
+    /// expr and the rest. Part of standard(); separate because they live in
+    /// their own source file.
+    void add_text_tools();
+    /// cp, mv, tar, gcc, git, docker, nc, ssh, scp, passwd, useradd and
+    /// iptables: the programs `which` finds on the host.
+    void add_host_programs();
+
     void add(std::string name, CommandHandler handler);
+    /// Take a command away, for a persona whose host does not have it.
+    void remove(std::string_view name);
     [[nodiscard]] const CommandHandler* find(std::string_view name) const;
     [[nodiscard]] std::vector<std::string> names() const;
 
@@ -90,7 +227,16 @@ public:
     Shell(const CommandRegistry& registry, ShellContext context);
 
     struct Result {
+        /// Standard output, and in an interactive session standard error
+        /// too, interleaved command by command as a terminal shows them.
         std::string output;
+        /// Standard error of a one shot command, sent on the SSH channel's
+        /// stderr stream. Empty for an interactive session.
+        std::string error;
+        /// True when the line opened something it did not close, such as an
+        /// `if` with no `fi`: the shell is waiting for more input and shows
+        /// its continuation prompt.
+        bool needs_more = false;
         /// The parsed line, kept for the transcript and for MITRE mapping.
         std::vector<Segment> segments;
         bool exit_requested = false;
@@ -101,9 +247,11 @@ public:
         int status = 0;
     };
 
-    /// Run one line. Nothing is executed: this dispatches to handlers that
-    /// fabricate output.
-    Result execute(std::string_view line);
+    /// Run one line, or one script for a one shot command. Nothing is
+    /// executed: the interpreter dispatches to handlers that fabricate
+    /// output. `stdin_data` is what the client sent on standard input, for
+    /// `ssh host sh < script`.
+    Result execute(std::string_view line, std::string_view stdin_data = {});
 
     [[nodiscard]] std::string prompt() const;
 
@@ -120,9 +268,27 @@ public:
     /// controls the read side of.
     static constexpr std::size_t kMaxOutputBytes = std::size_t{64} * 1024;
 
+    // Sanitizer builds run the same code five to twenty times slower. The
+    // interpreter's time limits are about the release build on the sensor,
+    // so under a sanitizer they are stretched to match; the work budget
+    // still bounds every loop there.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    static constexpr long kTimeScale = 20;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+    static constexpr long kTimeScale = 20;
+#else
+    static constexpr long kTimeScale = 1;
+#endif
+#else
+    static constexpr long kTimeScale = 1;
+#endif
+
 private:
     const CommandRegistry* registry_;
     ShellContext context_;
+    /// Lines of a command still waiting for its closing keyword or quote.
+    std::string pending_;
 };
 
 /// The error a real bash gives, which is what makes an unknown command look

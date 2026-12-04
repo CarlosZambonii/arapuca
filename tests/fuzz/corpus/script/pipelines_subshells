@@ -1,0 +1,1 @@
+{ echo a; echo b >&2; } 2>&1 | (read v; echo $v) | cat; echo x | sh; (cd /tmp; exit 3); echo $?

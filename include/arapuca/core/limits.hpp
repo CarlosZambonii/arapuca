@@ -34,6 +34,115 @@ inline constexpr std::size_t kMaxCommandsPerSession = 2000;
 inline constexpr std::size_t kMaxSshSessions = 256;
 inline constexpr std::size_t kMaxSshSessionsPerIp = 8;
 
+// --- Shell interpreter -----------------------------------------------------
+//
+// The fake shell parses and interprets a subset of POSIX sh. It never runs a
+// process, but an interpreter on attacker input is still a way to spend CPU
+// and memory, so every dimension of the work is bounded here. When a bound is
+// reached the line stops where it is, the way a real shell stops when it is
+// killed, and nothing past the bound is evaluated.
+//
+// The numbers are sized for the container this runs in: 400 MiB of memory
+// and 0.8 of a CPU, shared by up to 512 concurrent sessions.
+
+/// Longest script accepted in one go: an exec request, or the lines of an
+/// interactive command still waiting for its closing keyword.
+inline constexpr std::size_t kMaxScriptBytes = std::size_t{64} * 1024;
+
+/// Deepest nesting the parser follows: brackets, if inside for inside while,
+/// $( inside $(. The parser is recursive, so this is also its stack bound.
+inline constexpr std::size_t kMaxParseDepth = 48;
+
+/// Recursion inside one arithmetic expression. Each level of brackets costs
+/// four frames of the evaluator, so this allows about thirty levels.
+inline constexpr std::size_t kMaxArithmeticNesting = 128;
+
+/// A variable whose value is itself an expression is evaluated in turn, as
+/// bash does; this bounds the chain.
+inline constexpr std::size_t kMaxArithmeticDepth = 8;
+
+/// Syntax tree nodes one parse may produce. Real bot scripts use a few
+/// hundred; a node is about 300 bytes.
+inline constexpr std::size_t kMaxSyntaxNodes = 5000;
+
+/// Units of work one line may spend: a command run, a loop iteration, a byte
+/// expanded or matched. The real shell would run a `while true` loop forever;
+/// this one stops when the budget is gone.
+inline constexpr std::size_t kMaxShellWork = std::size_t{2} * 1000 * 1000;
+
+/// Wall clock one line may take, and the interpreter time one session may
+/// spend in total. Past the session total each line still gets the minimum,
+/// enough for ordinary commands but not for loops.
+inline constexpr long kMaxShellMillis = 200;
+inline constexpr long kMaxSessionShellMillis = 10000;
+inline constexpr long kMinShellMillis = 5;
+
+/// Nested evaluation: function calls, eval, source, sh -c and command
+/// substitution, all of which re-enter the interpreter.
+inline constexpr std::size_t kMaxCallDepth = 16;
+
+/// Recursion of the tree walk itself, across all of the above. This is the
+/// interpreter's stack bound.
+inline constexpr std::size_t kMaxExecutionDepth = 200;
+
+/// Longest single word after expansion, and the most fields a word or a
+/// command line may expand to.
+inline constexpr std::size_t kMaxExpandedWord = std::size_t{64} * 1024;
+inline constexpr std::size_t kMaxFields = 4096;
+
+/// Shell variables, functions and aliases one session may define, and what
+/// they may hold. Function bodies are counted in syntax tree nodes.
+inline constexpr std::size_t kMaxShellVariables = 512;
+inline constexpr std::size_t kMaxVariableBytes = std::size_t{128} * 1024;
+inline constexpr std::size_t kMaxShellFunctions = 128;
+inline constexpr std::size_t kMaxFunctionNodes = 4000;
+inline constexpr std::size_t kMaxAliases = 64;
+inline constexpr std::size_t kMaxAliasBytes = 1024;
+
+/// Text passed between the stages of a pipeline, or captured by a command
+/// substitution, or held by one here document.
+inline constexpr std::size_t kMaxPipeBytes = std::size_t{64} * 1024;
+
+/// Largest file an attacker may write into the session's fake filesystem, and
+/// the total bytes all such writes may add up to in one session.
+inline constexpr std::size_t kMaxVfsFileBytes = std::size_t{64} * 1024;
+inline constexpr std::size_t kMaxVfsWrittenBytes = std::size_t{512} * 1024;
+
+/// What all sessions together may keep in written files, variables and
+/// function bodies. Past it a write fails with "No space left on device", in
+/// every session, until some end.
+inline constexpr std::size_t kMaxShellMemoryProcess = std::size_t{96} * 1024 * 1024;
+
+/// Interpreter runs at the same time, process wide, and how long a line
+/// waits for a slot. This bounds the memory lines use while they run.
+inline constexpr std::ptrdiff_t kMaxConcurrentShells = 16;
+inline constexpr long kShellSlotWaitMillis = 5000;
+
+/// What one text tool reads across all its operands, so `sort - - - -`
+/// cannot multiply its input, and the files one tool may write.
+inline constexpr std::size_t kMaxToolInputBytes = std::size_t{256} * 1024;
+inline constexpr std::size_t kMaxToolOutputFiles = 16;
+
+/// Bytes one awk program may keep in its variables and arrays together.
+inline constexpr std::size_t kMaxAwkBytes = std::size_t{2} * 1024 * 1024;
+
+/// Commands one xargs may run.
+inline constexpr std::size_t kMaxXargsCalls = 256;
+
+/// Paths one glob may expand to.
+inline constexpr std::size_t kMaxGlobMatches = 1024;
+
+/// How long a one shot SSH command waits for the client's standard input
+/// before it runs: until the client closes stdin, or this long without data.
+/// `ssh host sh < script` sends the script this way; a client with nothing
+/// to send closes stdin at once, so the wait is usually zero.
+inline constexpr long kExecStdinIdleMs = 300;
+inline constexpr long kExecStdinTotalMs = 2000;
+
+/// URLs one line may hand to the capture engine. The capture budget limits
+/// what is fetched; this limits what one loop can queue for it to refuse.
+inline constexpr std::size_t kMaxUrlsPerLine = 64;
+
 // --- Telnet ----------------------------------------------------------------
 
 /// Concurrent Telnet sessions, process wide and per source address.

@@ -12,18 +12,160 @@
 # Every credential below is fabricated and invalid.
 
 root:
+  # Ubuntu 22.04 merged /usr: the old top level directories are links.
   bin:
-    type: dir
+    type: link
+    target: usr/bin
   boot:
     type: dir
   dev:
     type: dir
+    children:
+      "null":
+        type: file
+        mode: "crw-rw-rw-"
+        mtime: "Nov  2 06:12"
   etc:
     type: dir
     children:
+      alternatives:
+        type: dir
+        children:
+          awk: {type: link, target: "/usr/bin/mawk", mtime: "Mar 23  2022"}
+          nc: {type: link, target: "/bin/nc.openbsd", mtime: "Mar 23  2022"}
+          iptables: {type: link, target: "/usr/sbin/iptables-nft", mtime: "Mar 23  2022"}
+          which: {type: link, target: "/usr/bin/which.debianutils", mtime: "Mar 23  2022"}
       hostname:
         type: file
         content: "srv-web-03\n"
+      issue:
+        type: file
+        content: |+
+          Ubuntu 22.04.3 LTS \n \l
+
+      issue.net:
+        type: file
+        content: "Ubuntu 22.04.3 LTS\n"
+      lsb-release:
+        type: file
+        content: |
+          DISTRIB_ID=Ubuntu
+          DISTRIB_RELEASE=22.04
+          DISTRIB_CODENAME=jammy
+          DISTRIB_DESCRIPTION="Ubuntu 22.04.3 LTS"
+      debian_version:
+        type: file
+        content: "bookworm/sid\n"
+      timezone:
+        type: file
+        content: "Etc/UTC\n"
+      machine-id:
+        type: file
+        content: "5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e\n"
+      # What useradd -m copies into a new home.
+      skel:
+        type: dir
+        children:
+          ".bash_logout":
+            type: file
+            content: |
+              # ~/.bash_logout: executed by bash(1) when login shell exits.
+
+              # when leaving the console clear the screen to increase privacy
+
+              if [ "$SHLVL" = 1 ]; then
+                  [ -x /usr/bin/clear_console ] && /usr/bin/clear_console -q
+              fi
+          ".bashrc":
+            type: file
+            content: |
+              # ~/.bashrc: executed by bash(1) for non-login shells.
+              # see /usr/share/doc/bash/examples/startup-files (in the package bash-doc)
+              # for examples
+
+              # If not running interactively, don't do anything
+              [ -z "$PS1" ] && return
+
+              # don't put duplicate lines in the history. See bash(1) for more options
+              # ... or force ignoredups and ignorespace
+              HISTCONTROL=ignoredups:ignorespace
+
+              # append to the history file, don't overwrite it
+              shopt -s histappend
+
+              # for setting history length see HISTSIZE and HISTFILESIZE in bash(1)
+              HISTSIZE=1000
+              HISTFILESIZE=2000
+
+              # check the window size after each command and, if necessary,
+              # update the values of LINES and COLUMNS.
+              shopt -s checkwinsize
+
+              # set a fancy prompt (non-color, unless we know we "want" color)
+              case "$TERM" in
+                  xterm-color) color_prompt=yes;;
+              esac
+
+              PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
+
+              # enable color support of ls and also add handy aliases
+              if [ -x /usr/bin/dircolors ]; then
+                  test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"
+                  alias ls='ls --color=auto'
+                  alias grep='grep --color=auto'
+              fi
+
+              # some more ls aliases
+              alias ll='ls -alF'
+              alias la='ls -A'
+              alias l='ls -CF'
+
+              if [ -f ~/.bash_aliases ]; then
+                  . ~/.bash_aliases
+              fi
+          ".profile":
+            type: file
+            content: |
+              # ~/.profile: executed by Bourne-compatible login shells.
+
+              if [ "$BASH" ]; then
+                if [ -f ~/.bashrc ]; then
+                  . ~/.bashrc
+                fi
+              fi
+
+              mesg n 2> /dev/null || true
+      shells:
+        type: file
+        content: |
+          # /etc/shells: valid login shells
+          /bin/sh
+          /bin/bash
+          /usr/bin/bash
+          /bin/rbash
+          /usr/bin/rbash
+          /usr/bin/sh
+          /bin/dash
+          /usr/bin/dash
+          /usr/bin/tmux
+          /usr/bin/screen
+      group:
+        type: file
+        content: |
+          root:x:0:
+          daemon:x:1:
+          bin:x:2:
+          sys:x:3:
+          adm:x:4:syslog
+          sudo:x:27:deploy,mdias
+          www-data:x:33:
+          shadow:x:42:
+          ssl-cert:x:112:postgres
+          postgres:x:113:
+          docker:x:998:
+          deploy:x:1000:
+          mdias:x:1001:
+          nogroup:x:65534:
       hosts:
         type: file
         content: |
@@ -136,9 +278,19 @@ root:
                 owner: mdias
                 group: mdias
                 mode: "-rw-------"
-                content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyNotRealDoNotUse mdias@laptop\n"
+                content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMHAwdZe7ihHlTT11t14WiQwQ5LujYceo/zLrtSvMpkJ mdias@laptop\n"
   lib:
-    type: dir
+    type: link
+    target: usr/lib
+  lib32:
+    type: link
+    target: usr/lib32
+  lib64:
+    type: link
+    target: usr/lib64
+  libx32:
+    type: link
+    target: usr/libx32
   opt:
     type: dir
     children:
@@ -176,21 +328,171 @@ root:
     children:
       cpuinfo:
         type: file
-        content: |
+        content: |+
           processor	: 0
           vendor_id	: GenuineIntel
           cpu family	: 6
           model		: 85
           model name	: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz
+          stepping	: 7
+          microcode	: 0x5003604
           cpu MHz		: 2500.000
           cache size	: 36608 KB
+          physical id	: 0
+          siblings	: 2
+          core id		: 0
+          cpu cores	: 2
+          apicid		: 0
+          initial apicid	: 0
+          fpu		: yes
+          fpu_exception	: yes
+          cpuid level	: 13
+          wp		: yes
+          flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke
+          bugs		: spectre_v1 spectre_v2 spec_store_bypass swapgs itlb_multihit mmio_stale_data retbleed eibrs_pbrsb gds
+          bogomips	: 5000.00
+          clflush size	: 64
+          cache_alignment	: 64
+          address sizes	: 46 bits physical, 48 bits virtual
+          power management:
+
+          processor	: 1
+          vendor_id	: GenuineIntel
+          cpu family	: 6
+          model		: 85
+          model name	: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz
+          stepping	: 7
+          microcode	: 0x5003604
+          cpu MHz		: 2500.000
+          cache size	: 36608 KB
+          physical id	: 0
+          siblings	: 2
+          core id		: 1
+          cpu cores	: 2
+          apicid		: 1
+          initial apicid	: 1
+          fpu		: yes
+          fpu_exception	: yes
+          cpuid level	: 13
+          wp		: yes
+          flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke
+          bugs		: spectre_v1 spectre_v2 spec_store_bypass swapgs itlb_multihit mmio_stale_data retbleed eibrs_pbrsb gds
+          bogomips	: 5000.00
+          clflush size	: 64
+          cache_alignment	: 64
+          address sizes	: 46 bits physical, 48 bits virtual
+          power management:
+
       meminfo:
         type: file
         content: |
           MemTotal:        4030400 kB
-          MemFree:          812344 kB
-          MemAvailable:    2914208 kB
+          MemFree:          792504 kB
+          MemAvailable:    2574592 kB
+          Buffers:          142316 kB
+          Cached:          1783420 kB
+          SwapCached:            0 kB
+          Active:          1204880 kB
+          Inactive:        1381236 kB
+          Active(anon):     612088 kB
+          Inactive(anon):    60412 kB
+          Active(file):     592792 kB
+          Inactive(file):  1320824 kB
+          Unevictable:       27648 kB
+          Mlocked:           27648 kB
           SwapTotal:             0 kB
+          SwapFree:              0 kB
+          Dirty:               148 kB
+          Writeback:             0 kB
+          AnonPages:        660732 kB
+          Mapped:           286412 kB
+          Shmem:             12544 kB
+          KReclaimable:     163312 kB
+          Slab:             251684 kB
+          SReclaimable:     163312 kB
+          SUnreclaim:        88372 kB
+          KernelStack:        4176 kB
+          PageTables:         9512 kB
+          NFS_Unstable:          0 kB
+          Bounce:                0 kB
+          WritebackTmp:          0 kB
+          CommitLimit:     2015200 kB
+          Committed_AS:    1795228 kB
+          VmallocTotal:   34359738367 kB
+          VmallocUsed:       21864 kB
+          VmallocChunk:          0 kB
+          Percpu:             1536 kB
+          HardwareCorrupted:        0 kB
+          AnonHugePages:         0 kB
+          ShmemHugePages:        0 kB
+          ShmemPmdMapped:        0 kB
+          FileHugePages:         0 kB
+          FilePmdMapped:         0 kB
+          HugePages_Total:        0
+          HugePages_Free:        0
+          HugePages_Rsvd:        0
+          HugePages_Surp:        0
+          Hugepagesize:       2048 kB
+          Hugetlb:               0 kB
+          DirectMap4k:      143208 kB
+          DirectMap2M:     4050944 kB
+          DirectMap1G:     2097152 kB
+      uptime:
+        type: file
+        content: "443642.71 884213.54\n"
+      loadavg:
+        type: file
+        content: "0.08 0.12 0.09 1/187 41190\n"
+      version:
+        type: file
+        content: "Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023\n"
+      cmdline:
+        type: file
+        content: "BOOT_IMAGE=/boot/vmlinuz-5.15.0-91-generic root=UUID=6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5 ro console=tty1 console=ttyS0\n"
+      mounts:
+        type: file
+        content: |
+          sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+          proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+          udev /dev devtmpfs rw,nosuid,relatime,size=1995084k,nr_inodes=498771,mode=755,inode64 0 0
+          devpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000 0 0
+          tmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime,size=403040k,mode=755,inode64 0 0
+          /dev/vda1 / ext4 rw,relatime,discard,errors=remount-ro 0 0
+          tmpfs /dev/shm tmpfs rw,nosuid,nodev,inode64 0 0
+          cgroup2 /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot 0 0
+      "1":
+        type: dir
+        children:
+          comm:
+            type: file
+            content: "systemd\n"
+          cgroup:
+            type: file
+            content: "0::/init.scope\n"
+      self:
+        type: dir
+        children:
+          cgroup:
+            type: file
+            content: "0::/user.slice/user-0.slice/session-1.scope\n"
+          # Written for each command just before it runs, as the process
+          # reading them would see them.
+          comm:
+            type: file
+          status:
+            type: file
+      net:
+        type: dir
+        children:
+          tcp:
+            type: file
+            content: "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode                                                     \n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 18342 1 0000000000000000 100 0 0 10 0                     \n   1: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000   106        0 21877 1 0000000000000000 100 0 0 10 0                     \n   2: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 22410 1 0000000000000000 100 0 0 10 0                     \n   3: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 19021 1 0000000000000000 100 0 0 10 0                     \n   4: 0E03000A:0016 176433C6:C822 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 0000000000000000 20 4 30 10 -1                   \n"
+          route:
+            type: file
+            content: "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \nens3\t00000000\t0103000A\t0003\t0\t0\t100\t00000000\t0\t0\t0                                                                             \nens3\t0003000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0                                                                               \n"
+          dev:
+            type: file
+            content: "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo:48211630  402117    0    0    0     0          0         0 48211630  402117    0    0    0     0       0          0\n  ens3:2914884012 8824119    0    0    0     0          0         0 1884221904 7120043    0    0    0     0       0          0\n"
   root:
     type: dir
     mode: "drwx------"
@@ -203,10 +505,83 @@ root:
           ufw allow 22
           systemctl restart sshd
           exit
+      ".bashrc":
+        type: file
+        content: |
+          # ~/.bashrc: executed by bash(1) for non-login shells.
+          # see /usr/share/doc/bash/examples/startup-files (in the package bash-doc)
+          # for examples
+
+          # If not running interactively, don't do anything
+          [ -z "$PS1" ] && return
+
+          # don't put duplicate lines in the history. See bash(1) for more options
+          # ... or force ignoredups and ignorespace
+          HISTCONTROL=ignoredups:ignorespace
+
+          # append to the history file, don't overwrite it
+          shopt -s histappend
+
+          # for setting history length see HISTSIZE and HISTFILESIZE in bash(1)
+          HISTSIZE=1000
+          HISTFILESIZE=2000
+
+          # check the window size after each command and, if necessary,
+          # update the values of LINES and COLUMNS.
+          shopt -s checkwinsize
+
+          # set a fancy prompt (non-color, unless we know we "want" color)
+          case "$TERM" in
+              xterm-color) color_prompt=yes;;
+          esac
+
+          PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
+
+          # enable color support of ls and also add handy aliases
+          if [ -x /usr/bin/dircolors ]; then
+              test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"
+              alias ls='ls --color=auto'
+              alias grep='grep --color=auto'
+          fi
+
+          # some more ls aliases
+          alias ll='ls -alF'
+          alias la='ls -A'
+          alias l='ls -CF'
+
+          if [ -f ~/.bash_aliases ]; then
+              . ~/.bash_aliases
+          fi
+      ".profile":
+        type: file
+        content: |
+          # ~/.profile: executed by Bourne-compatible login shells.
+
+          if [ "$BASH" ]; then
+            if [ -f ~/.bashrc ]; then
+              . ~/.bashrc
+            fi
+          fi
+
+          mesg n 2> /dev/null || true
+      ".ssh":
+        type: dir
+        mode: "drwx------"
+        children:
+          authorized_keys:
+            type: file
+            mode: "-rw-------"
+            content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOc0f08m6urHccgo4lBR6wkGx9hYJ47sO44sMmjXxj9m ops@bastion\n"
+      ".cache":
+        type: dir
+        mode: "drwx------"
+      snap:
+        type: dir
   run:
     type: dir
   sbin:
-    type: dir
+    type: link
+    target: usr/sbin
   srv:
     type: dir
   tmp:
@@ -215,16 +590,229 @@ root:
   usr:
     type: dir
     children:
+      # The programs the shell knows, with their real sizes. Each file holds
+      # only its ELF header, which is what a loader reads to pick an
+      # architecture. tests/unit/test_host_files.cpp checks this list against
+      # the table which and whereis answer from.
       bin:
         type: dir
+        children:
+          apt: {type: file, mode: "-rwxr-xr-x", size: 18824, elf: true, mtime: "Mar 23  2022"}
+          "apt-get": {type: file, mode: "-rwxr-xr-x", size: 22912, elf: true, mtime: "Mar 23  2022"}
+          awk: {type: link, target: "/etc/alternatives/awk", mtime: "Mar 23  2022"}
+          base64: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          basename: {type: file, mode: "-rwxr-xr-x", size: 35328, elf: true, mtime: "Mar 23  2022"}
+          bash: {type: file, mode: "-rwxr-xr-x", size: 1396520, elf: true, mtime: "Mar 23  2022"}
+          cat: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          chattr: {type: file, mode: "-rwxr-xr-x", size: 14736, elf: true, mtime: "Mar 23  2022"}
+          chmod: {type: file, mode: "-rwxr-xr-x", size: 64448, elf: true, mtime: "Mar 23  2022"}
+          chown: {type: file, mode: "-rwxr-xr-x", size: 72672, elf: true, mtime: "Mar 23  2022"}
+          cp: {type: file, mode: "-rwxr-xr-x", size: 141832, elf: true, mtime: "Mar 23  2022"}
+          crontab: {type: file, mode: "-rwxr-sr-x", group: crontab, size: 47480, elf: true, mtime: "Mar 23  2022"}
+          curl: {type: file, mode: "-rwxr-xr-x", size: 260328, elf: true, mtime: "Mar 23  2022"}
+          cut: {type: file, mode: "-rwxr-xr-x", size: 47480, elf: true, mtime: "Mar 23  2022"}
+          dash: {type: file, mode: "-rwxr-xr-x", size: 125688, elf: true, mtime: "Mar 23  2022"}
+          date: {type: file, mode: "-rwxr-xr-x", size: 104960, elf: true, mtime: "Mar 23  2022"}
+          dd: {type: file, mode: "-rwxr-xr-x", size: 76848, elf: true, mtime: "Mar 23  2022"}
+          df: {type: file, mode: "-rwxr-xr-x", size: 88672, elf: true, mtime: "Mar 23  2022"}
+          dir: {type: file, mode: "-rwxr-xr-x", size: 138208, elf: true, mtime: "Mar 23  2022"}
+          dirname: {type: file, mode: "-rwxr-xr-x", size: 35328, elf: true, mtime: "Mar 23  2022"}
+          docker: {type: file, mode: "-rwxr-xr-x", size: 52883224, elf: true, mtime: "Mar 23  2022"}
+          echo: {type: file, mode: "-rwxr-xr-x", size: 35120, elf: true, mtime: "Mar 23  2022"}
+          egrep: {type: file, mode: "-rwxr-xr-x", size: 28, content: "#!/bin/sh\nexec grep -E \"$@\"\n", mtime: "Mar 23  2022"}
+          env: {type: file, mode: "-rwxr-xr-x", size: 48536, elf: true, mtime: "Mar 23  2022"}
+          expr: {type: file, mode: "-rwxr-xr-x", size: 47360, elf: true, mtime: "Mar 23  2022"}
+          fgrep: {type: file, mode: "-rwxr-xr-x", size: 28, content: "#!/bin/sh\nexec grep -F \"$@\"\n", mtime: "Mar 23  2022"}
+          free: {type: file, mode: "-rwxr-xr-x", size: 22992, elf: true, mtime: "Mar 23  2022"}
+          gcc: {type: link, target: "gcc-11", mtime: "Mar 23  2022"}
+          "gcc-11": {type: file, mode: "-rwxr-xr-x", size: 928584, elf: true, mtime: "Mar 23  2022"}
+          git: {type: file, mode: "-rwxr-xr-x", size: 3958272, elf: true, mtime: "Mar 23  2022"}
+          grep: {type: file, mode: "-rwxr-xr-x", size: 186040, elf: true, mtime: "Mar 23  2022"}
+          head: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
+          hostname: {type: file, mode: "-rwxr-xr-x", size: 22760, elf: true, mtime: "Mar 23  2022"}
+          htop: {type: file, mode: "-rwxr-xr-x", size: 326192, elf: true, mtime: "Mar 23  2022"}
+          id: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          kill: {type: file, mode: "-rwxr-xr-x", size: 30952, elf: true, mtime: "Mar 23  2022"}
+          ln: {type: file, mode: "-rwxr-xr-x", size: 68304, elf: true, mtime: "Mar 23  2022"}
+          ls: {type: file, mode: "-rwxr-xr-x", size: 138208, elf: true, mtime: "Mar 23  2022"}
+          lsattr: {type: file, mode: "-rwxr-xr-x", size: 14736, elf: true, mtime: "Mar 23  2022"}
+          lscpu: {type: file, mode: "-rwxr-xr-x", size: 104200, elf: true, mtime: "Mar 23  2022"}
+          mawk: {type: file, mode: "-rwxr-xr-x", size: 162104, elf: true, mtime: "Mar 23  2022"}
+          md5sum: {type: file, mode: "-rwxr-xr-x", size: 47480, elf: true, mtime: "Mar 23  2022"}
+          mkdir: {type: file, mode: "-rwxr-xr-x", size: 72704, elf: true, mtime: "Mar 23  2022"}
+          mv: {type: file, mode: "-rwxr-xr-x", size: 137544, elf: true, mtime: "Mar 23  2022"}
+          nc: {type: link, target: "/etc/alternatives/nc", mtime: "Mar 23  2022"}
+          "nc.openbsd": {type: file, mode: "-rwxr-xr-x", size: 35048, elf: true, mtime: "Mar 23  2022"}
+          netstat: {type: file, mode: "-rwxr-xr-x", size: 158760, elf: true, mtime: "Mar 23  2022"}
+          nohup: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          nproc: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          passwd: {type: file, mode: "-rwsr-xr-x", size: 59976, elf: true, mtime: "Mar 23  2022"}
+          perl: {type: file, mode: "-rwxr-xr-x", size: 3807808, elf: true, mtime: "Mar 23  2022"}
+          printenv: {type: file, mode: "-rwxr-xr-x", size: 35272, elf: true, mtime: "Mar 23  2022"}
+          ps: {type: file, mode: "-rwxr-xr-x", size: 137688, elf: true, mtime: "Mar 23  2022"}
+          pwd: {type: file, mode: "-rwxr-xr-x", size: 35320, elf: true, mtime: "Mar 23  2022"}
+          python3: {type: link, target: "python3.10", mtime: "Mar 23  2022"}
+          "python3.10": {type: file, mode: "-rwxr-xr-x", size: 5904904, elf: true, mtime: "Mar 23  2022"}
+          rev: {type: file, mode: "-rwxr-xr-x", size: 14728, elf: true, mtime: "Mar 23  2022"}
+          rm: {type: file, mode: "-rwxr-xr-x", size: 59912, elf: true, mtime: "Mar 23  2022"}
+          scp: {type: file, mode: "-rwxr-xr-x", size: 109912, elf: true, mtime: "Mar 23  2022"}
+          sed: {type: file, mode: "-rwxr-xr-x", size: 112880, elf: true, mtime: "Mar 23  2022"}
+          seq: {type: file, mode: "-rwxr-xr-x", size: 47552, elf: true, mtime: "Mar 23  2022"}
+          sh: {type: link, target: "dash", mtime: "Mar 23  2022"}
+          sha256sum: {type: file, mode: "-rwxr-xr-x", size: 55744, elf: true, mtime: "Mar 23  2022"}
+          sleep: {type: file, mode: "-rwxr-xr-x", size: 35336, elf: true, mtime: "Mar 23  2022"}
+          sort: {type: file, mode: "-rwxr-xr-x", size: 104040, elf: true, mtime: "Mar 23  2022"}
+          ss: {type: file, mode: "-rwxr-xr-x", size: 186696, elf: true, mtime: "Mar 23  2022"}
+          ssh: {type: file, mode: "-rwxr-xr-x", size: 841720, elf: true, mtime: "Mar 23  2022"}
+          su: {type: file, mode: "-rwsr-xr-x", size: 55672, elf: true, mtime: "Mar 23  2022"}
+          sudo: {type: file, mode: "-rwsr-xr-x", size: 232416, elf: true, mtime: "Mar 23  2022"}
+          systemctl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
+          tail: {type: file, mode: "-rwxr-xr-x", size: 55752, elf: true, mtime: "Mar 23  2022"}
+          tar: {type: file, mode: "-rwxr-xr-x", size: 487144, elf: true, mtime: "Mar 23  2022"}
+          tee: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          top: {type: file, mode: "-rwxr-xr-x", size: 133552, elf: true, mtime: "Mar 23  2022"}
+          touch: {type: file, mode: "-rwxr-xr-x", size: 96720, elf: true, mtime: "Mar 23  2022"}
+          tr: {type: file, mode: "-rwxr-xr-x", size: 47496, elf: true, mtime: "Mar 23  2022"}
+          uname: {type: file, mode: "-rwxr-xr-x", size: 35208, elf: true, mtime: "Mar 23  2022"}
+          uniq: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
+          uptime: {type: file, mode: "-rwxr-xr-x", size: 14568, elf: true, mtime: "Mar 23  2022"}
+          w: {type: file, mode: "-rwxr-xr-x", size: 27168, elf: true, mtime: "Mar 23  2022"}
+          wc: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
+          wget: {type: file, mode: "-rwxr-xr-x", size: 503144, elf: true, mtime: "Mar 23  2022"}
+          whereis: {type: file, mode: "-rwxr-xr-x", size: 31048, elf: true, mtime: "Mar 23  2022"}
+          which: {type: link, target: "/etc/alternatives/which", mtime: "Mar 23  2022"}
+          "which.debianutils": {type: file, mode: "-rwxr-xr-x", size: 946, content: "#!/bin/sh\n", mtime: "Mar 23  2022"}
+          who: {type: file, mode: "-rwxr-xr-x", size: 55744, elf: true, mtime: "Mar 23  2022"}
+          whoami: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          xargs: {type: file, mode: "-rwxr-xr-x", size: 72408, elf: true, mtime: "Mar 23  2022"}
+          "yes": {type: file, mode: "-rwxr-xr-x", size: 31144, elf: true, mtime: "Mar 23  2022"}
       lib:
+        type: dir
+      lib32:
+        type: dir
+      lib64:
+        type: dir
+      libx32:
         type: dir
       local:
         type: dir
       sbin:
         type: dir
+        children:
+          ifconfig: {type: file, mode: "-rwxr-xr-x", size: 80264, elf: true, mtime: "Mar 23  2022"}
+          ip: {type: file, mode: "-rwxr-xr-x", size: 693904, elf: true, mtime: "Mar 23  2022"}
+          iptables: {type: link, target: "/etc/alternatives/iptables", mtime: "Mar 23  2022"}
+          "iptables-legacy": {type: file, mode: "-rwxr-xr-x", size: 99208, elf: true, mtime: "Mar 23  2022"}
+          "iptables-nft": {type: link, target: "xtables-nft-multi", mtime: "Mar 23  2022"}
+          "xtables-nft-multi": {type: file, mode: "-rwxr-xr-x", size: 228720, elf: true, mtime: "Mar 23  2022"}
+          service: {type: file, mode: "-rwxr-xr-x", size: 9126, content: "#!/bin/sh\n", mtime: "Mar 23  2022"}
+          useradd: {type: file, mode: "-rwxr-xr-x", size: 137736, elf: true, mtime: "Mar 23  2022"}
       share:
         type: dir
+        children:
+          # The manual pages whereis names. Each holds only a gzip header,
+          # what `file` and `zcat | head -c` look at first.
+          man:
+            type: dir
+            children:
+              man1:
+                type: dir
+                children:
+                  "awk.1.gz": {type: file, size: 2693, gzip: true, mtime: "Mar 23  2022"}
+                  "base64.1.gz": {type: file, size: 3871, gzip: true, mtime: "Mar 23  2022"}
+                  "basename.1.gz": {type: file, size: 3378, gzip: true, mtime: "Mar 23  2022"}
+                  "bash.1.gz": {type: file, size: 6060, gzip: true, mtime: "Mar 23  2022"}
+                  "cat.1.gz": {type: file, size: 2286, gzip: true, mtime: "Mar 23  2022"}
+                  "chattr.1.gz": {type: file, size: 2644, gzip: true, mtime: "Mar 23  2022"}
+                  "chmod.1.gz": {type: file, size: 4093, gzip: true, mtime: "Mar 23  2022"}
+                  "chown.1.gz": {type: file, size: 4833, gzip: true, mtime: "Mar 23  2022"}
+                  "cp.1.gz": {type: file, size: 4549, gzip: true, mtime: "Mar 23  2022"}
+                  "crontab.1.gz": {type: file, size: 6307, gzip: true, mtime: "Mar 23  2022"}
+                  "curl.1.gz": {type: file, size: 6948, gzip: true, mtime: "Mar 23  2022"}
+                  "cut.1.gz": {type: file, size: 3026, gzip: true, mtime: "Mar 23  2022"}
+                  "dash.1.gz": {type: file, size: 6134, gzip: true, mtime: "Mar 23  2022"}
+                  "date.1.gz": {type: file, size: 6060, gzip: true, mtime: "Mar 23  2022"}
+                  "dd.1.gz": {type: file, size: 4142, gzip: true, mtime: "Mar 23  2022"}
+                  "df.1.gz": {type: file, size: 4216, gzip: true, mtime: "Mar 23  2022"}
+                  "dir.1.gz": {type: file, size: 2545, gzip: true, mtime: "Mar 23  2022"}
+                  "dirname.1.gz": {type: file, size: 5974, gzip: true, mtime: "Mar 23  2022"}
+                  "echo.1.gz": {type: file, size: 6097, gzip: true, mtime: "Mar 23  2022"}
+                  "egrep.1.gz": {type: file, size: 4389, gzip: true, mtime: "Mar 23  2022"}
+                  "env.1.gz": {type: file, size: 2915, gzip: true, mtime: "Mar 23  2022"}
+                  "expr.1.gz": {type: file, size: 1281, gzip: true, mtime: "Mar 23  2022"}
+                  "fgrep.1.gz": {type: file, size: 4426, gzip: true, mtime: "Mar 23  2022"}
+                  "free.1.gz": {type: file, size: 6208, gzip: true, mtime: "Mar 23  2022"}
+                  "gcc-11.1.gz": {type: file, size: 7170, gzip: true, mtime: "Mar 23  2022"}
+                  "gcc.1.gz": {type: file, size: 1879, gzip: true, mtime: "Mar 23  2022"}
+                  "git.1.gz": {type: file, size: 2730, gzip: true, mtime: "Mar 23  2022"}
+                  "grep.1.gz": {type: file, size: 6652, gzip: true, mtime: "Mar 23  2022"}
+                  "head.1.gz": {type: file, size: 5616, gzip: true, mtime: "Mar 23  2022"}
+                  "hostname.1.gz": {type: file, size: 4673, gzip: true, mtime: "Mar 23  2022"}
+                  "htop.1.gz": {type: file, size: 7133, gzip: true, mtime: "Mar 23  2022"}
+                  "id.1.gz": {type: file, size: 4327, gzip: true, mtime: "Mar 23  2022"}
+                  "kill.1.gz": {type: file, size: 6578, gzip: true, mtime: "Mar 23  2022"}
+                  "ln.1.gz": {type: file, size: 4808, gzip: true, mtime: "Mar 23  2022"}
+                  "ls.1.gz": {type: file, size: 4993, gzip: true, mtime: "Mar 23  2022"}
+                  "lsattr.1.gz": {type: file, size: 3384, gzip: true, mtime: "Mar 23  2022"}
+                  "lscpu.1.gz": {type: file, size: 5129, gzip: true, mtime: "Mar 23  2022"}
+                  "mawk.1.gz": {type: file, size: 6726, gzip: true, mtime: "Mar 23  2022"}
+                  "md5sum.1.gz": {type: file, size: 7053, gzip: true, mtime: "Mar 23  2022"}
+                  "mkdir.1.gz": {type: file, size: 4537, gzip: true, mtime: "Mar 23  2022"}
+                  "mv.1.gz": {type: file, size: 5141, gzip: true, mtime: "Mar 23  2022"}
+                  "nc.1.gz": {type: file, size: 4475, gzip: true, mtime: "Mar 23  2022"}
+                  "nc.openbsd.1.gz": {type: file, size: 3816, gzip: true, mtime: "Mar 23  2022"}
+                  "nohup.1.gz": {type: file, size: 5240, gzip: true, mtime: "Mar 23  2022"}
+                  "nproc.1.gz": {type: file, size: 4944, gzip: true, mtime: "Mar 23  2022"}
+                  "passwd.1.gz": {type: file, size: 3088, gzip: true, mtime: "Mar 23  2022"}
+                  "perl.1.gz": {type: file, size: 6837, gzip: true, mtime: "Mar 23  2022"}
+                  "printenv.1.gz": {type: file, size: 5524, gzip: true, mtime: "Mar 23  2022"}
+                  "ps.1.gz": {type: file, size: 5141, gzip: true, mtime: "Mar 23  2022"}
+                  "pwd.1.gz": {type: file, size: 2989, gzip: true, mtime: "Mar 23  2022"}
+                  "python3.1.gz": {type: file, size: 5567, gzip: true, mtime: "Mar 23  2022"}
+                  "python3.10.1.gz": {type: file, size: 4858, gzip: true, mtime: "Mar 23  2022"}
+                  "rev.1.gz": {type: file, size: 3063, gzip: true, mtime: "Mar 23  2022"}
+                  "rm.1.gz": {type: file, size: 4993, gzip: true, mtime: "Mar 23  2022"}
+                  "scp.1.gz": {type: file, size: 2804, gzip: true, mtime: "Mar 23  2022"}
+                  "sed.1.gz": {type: file, size: 2434, gzip: true, mtime: "Mar 23  2022"}
+                  "seq.1.gz": {type: file, size: 2915, gzip: true, mtime: "Mar 23  2022"}
+                  "sh.1.gz": {type: file, size: 4845, gzip: true, mtime: "Mar 23  2022"}
+                  "sha256sum.1.gz": {type: file, size: 2860, gzip: true, mtime: "Mar 23  2022"}
+                  "sleep.1.gz": {type: file, size: 4611, gzip: true, mtime: "Mar 23  2022"}
+                  "sort.1.gz": {type: file, size: 1614, gzip: true, mtime: "Mar 23  2022"}
+                  "ssh.1.gz": {type: file, size: 3100, gzip: true, mtime: "Mar 23  2022"}
+                  "su.1.gz": {type: file, size: 5326, gzip: true, mtime: "Mar 23  2022"}
+                  "systemctl.1.gz": {type: file, size: 3742, gzip: true, mtime: "Mar 23  2022"}
+                  "tail.1.gz": {type: file, size: 6504, gzip: true, mtime: "Mar 23  2022"}
+                  "tar.1.gz": {type: file, size: 2841, gzip: true, mtime: "Mar 23  2022"}
+                  "tee.1.gz": {type: file, size: 2508, gzip: true, mtime: "Mar 23  2022"}
+                  "top.1.gz": {type: file, size: 3285, gzip: true, mtime: "Mar 23  2022"}
+                  "touch.1.gz": {type: file, size: 4981, gzip: true, mtime: "Mar 23  2022"}
+                  "tr.1.gz": {type: file, size: 5252, gzip: true, mtime: "Mar 23  2022"}
+                  "uname.1.gz": {type: file, size: 4500, gzip: true, mtime: "Mar 23  2022"}
+                  "uniq.1.gz": {type: file, size: 1207, gzip: true, mtime: "Mar 23  2022"}
+                  "uptime.1.gz": {type: file, size: 3162, gzip: true, mtime: "Mar 23  2022"}
+                  "w.1.gz": {type: file, size: 7145, gzip: true, mtime: "Mar 23  2022"}
+                  "wc.1.gz": {type: file, size: 4808, gzip: true, mtime: "Mar 23  2022"}
+                  "wget.1.gz": {type: file, size: 6985, gzip: true, mtime: "Mar 23  2022"}
+                  "whereis.1.gz": {type: file, size: 6825, gzip: true, mtime: "Mar 23  2022"}
+                  "which.1.gz": {type: file, size: 4389, gzip: true, mtime: "Mar 23  2022"}
+                  "who.1.gz": {type: file, size: 3100, gzip: true, mtime: "Mar 23  2022"}
+                  "whoami.1.gz": {type: file, size: 2607, gzip: true, mtime: "Mar 23  2022"}
+                  "xargs.1.gz": {type: file, size: 5055, gzip: true, mtime: "Mar 23  2022"}
+                  "yes.1.gz": {type: file, size: 3211, gzip: true, mtime: "Mar 23  2022"}
+              man8:
+                type: dir
+                children:
+                  "apt-get.8.gz": {type: file, size: 4531, gzip: true, mtime: "Mar 23  2022"}
+                  "apt.8.gz": {type: file, size: 3026, gzip: true, mtime: "Mar 23  2022"}
+                  "ifconfig.8.gz": {type: file, size: 3970, gzip: true, mtime: "Mar 23  2022"}
+                  "ip.8.gz": {type: file, size: 5030, gzip: true, mtime: "Mar 23  2022"}
+                  "iptables.8.gz": {type: file, size: 4525, gzip: true, mtime: "Mar 23  2022"}
+                  "netstat.8.gz": {type: file, size: 1528, gzip: true, mtime: "Mar 23  2022"}
+                  "service.8.gz": {type: file, size: 6862, gzip: true, mtime: "Mar 23  2022"}
+                  "ss.8.gz": {type: file, size: 5511, gzip: true, mtime: "Mar 23  2022"}
+                  "sudo.8.gz": {type: file, size: 1392, gzip: true, mtime: "Mar 23  2022"}
+                  "useradd.8.gz": {type: file, size: 6529, gzip: true, mtime: "Mar 23  2022"}
   var:
     type: dir
     children:

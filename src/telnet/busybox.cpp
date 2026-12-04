@@ -23,16 +23,86 @@ bool is_flag(const std::string& token) {
     return token.size() >= 2 && token[0] == '-';
 }
 
+/// The applets this firmware's BusyBox was built with, in the order
+/// `busybox --list` gives them. Each one answers in the fake shell.
+constexpr std::array<std::string_view, 60> kApplets = {
+    "[",      "[[",     "ash",      "awk",   "basename", "cat",   "chattr",  "chmod",
+    "chown",  "cp",     "crontab",  "cut",   "date",     "dd",    "df",      "dirname",
+    "echo",   "egrep",  "env",      "expr",  "false",    "fgrep", "free",    "ftpget",
+    "grep",   "head",   "hostname", "id",    "ifconfig", "ip",    "kill",    "ln",
+    "ls",     "lsattr", "md5sum",   "mkdir", "mv",       "nc",    "netstat", "printenv",
+    "printf", "ps",     "pwd",      "rm",    "sed",      "seq",   "sh",      "sha256sum",
+    "sleep",  "sort",   "su",       "tail",  "tar",      "tee",   "test",    "tftp",
+    "top",    "touch",  "tr",       "true"};
+constexpr std::array<std::string_view, 9> kMoreApplets = {
+    "uname", "uniq", "uptime", "wc", "wget", "which", "who", "whoami", "yes"};
+
+/// What `busybox` with no applet prints: the banner, the usage, and the
+/// applets wrapped at 80 columns as BusyBox 1.19 wraps them.
+std::string busybox_help() {
+    std::string text =
+        "BusyBox v1.19.4 (2018-11-15 13:19:42 CST) multi-call binary.\n"
+        "Copyright (C) 1998-2011 Erik Andersen, Rob Landley, Denys Vlasenko\n"
+        "and others. Licensed under GPLv2.\n"
+        "See source distribution for full notice.\n"
+        "\n"
+        "Usage: busybox [function] [arguments]...\n"
+        "   or: busybox --list[-full]\n"
+        "   or: function [arguments]...\n"
+        "\n"
+        "\tBusyBox is a multi-call binary that combines many common Unix\n"
+        "\tutilities into a single executable.  Most people will create a\n"
+        "\tlink to busybox for each function they wish to use and BusyBox\n"
+        "\twill act like whatever it was invoked as.\n"
+        "\n"
+        "Currently defined functions:\n";
+    constexpr int kWidth = 80;
+    int column = 0;
+    const auto add = [&](std::string_view name) {
+        const int length = static_cast<int>(name.size()) + 2;
+        if (column >= kWidth - length) {
+            text += ",\n";
+            column = 0;
+        }
+        text += column == 0 ? "\t" : ", ";
+        text += name;
+        column += length;
+    };
+    for (const auto name : kApplets) {
+        add(name);
+    }
+    for (const auto name : kMoreApplets) {
+        add(name);
+    }
+    text += "\n\n";
+    return text;
+}
+
 // The Mirai fingerprint. A bot runs `/bin/busybox <TOKEN>` with a random token
 // and reads the stream back for "<TOKEN>: applet not found", which is how a
 // real BusyBox answers an applet it does not have. Getting this wrong is the
 // single most likely way a bot decides the host is a decoy and leaves.
 CommandOutcome cmd_busybox(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
-    if (argv.size() < 2) {
-        outcome.output =
-            "BusyBox v1.19.4 (2018-11-15 13:19:42 CST) multi-call binary.\n"
-            "Usage: busybox [function [arguments]...]\n";
+    if (argv.size() < 2 || argv[1] == "--help") {
+        outcome.output = busybox_help();  // BusyBox sends its help to stdout
+        return outcome;
+    }
+    if (argv[1] == "--list" || argv[1] == "--list-full") {
+        const bool full = argv[1] == "--list-full";
+        const auto add = [&](std::string_view name) {
+            if (full) {
+                outcome.output += name == "ifconfig" ? "sbin/" : "bin/";
+            }
+            outcome.output += name;
+            outcome.output += '\n';
+        };
+        for (const auto name : kApplets) {
+            add(name);
+        }
+        for (const auto name : kMoreApplets) {
+            add(name);
+        }
         return outcome;
     }
     const std::string& applet = argv[1];
@@ -162,6 +232,22 @@ CommandRegistry busybox_registry() {
     for (const char* escalation : {"enable", "system", "shell", "linuxshell"}) {
         registry.add(escalation, cmd_noop_ok);
     }
+
+    // A camera's firmware has BusyBox and little else: none of Ubuntu's
+    // compilers, interpreters, package tools or service manager. A bot that
+    // probes for them must find them missing, as on the real device. curl
+    // stays, as some firmware ships it, and it is how a download is seen.
+    for (const char* missing : {"apt",          "apt-get",    "bash", "base64",
+                                "dir",          "docker",     "gawk", "gcc",
+                                "gcc-11",       "git",        "htop", "iptables-legacy",
+                                "iptables-nft", "lscpu",      "mawk", "nc.openbsd",
+                                "nproc",        "perl",       "php",  "python",
+                                "python3",      "python3.10", "rev",  "scp",
+                                "service",      "ss",         "ssh",  "sudo",
+                                "systemctl",    "useradd",    "w",    "whereis"}) {
+        registry.remove(missing);
+    }
+    add_applet_words(registry);
 
     return registry;
 }

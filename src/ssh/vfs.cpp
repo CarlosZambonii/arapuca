@@ -1,14 +1,77 @@
+#include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/vfs.hpp>
 
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <array>
 #include <fstream>
+#include <ranges>
 #include <sstream>
 #include <utility>
 
 namespace arapuca::ssh {
 namespace {
+
+/// The first 64 bytes of an x86-64 PIE executable, as Ubuntu 22.04 builds
+/// its programs. Loaders read these bytes from /bin/echo or /bin/ls to choose
+/// which architecture to download, so a program file starts with them.
+std::string elf_header() {
+    static constexpr std::array<unsigned char, 64> kHeader = {
+        0x7f, 'E',  'L',  'F',  0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x03, 0x00, 0x3e, 0x00, 0x01, 0x00, 0x00, 0x00, 0x60, 0x6d,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x28, 0x13, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x40, 0x00, 0x38, 0x00, 0x0d, 0x00, 0x40, 0x00, 0x1f, 0x00, 0x1e, 0x00};
+    std::string out;
+    out.reserve(kHeader.size());
+    for (const unsigned char byte : kHeader) {
+        out.push_back(static_cast<char>(byte));
+    }
+    return out;
+}
+
+/// The first 10 bytes of a gzip member, as gzip -9 writes the manual pages
+/// under /usr/share/man: magic, deflate, no name, no time, maximum
+/// compression, Unix. `file` and `zcat | head` look at these.
+std::string gzip_header() {
+    return {"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03", 10};
+}
+
+/// The type of one entry and what goes with it: the mode, and a file's
+/// content and size or a link's target.
+void load_entry(const YAML::Node& node, VfsNode& target) {
+    const std::string type = node["type"] ? node["type"].as<std::string>() : "file";
+    if (type == "dir" || type == "directory") {
+        target.is_directory = true;
+        target.mode = node["mode"] ? node["mode"].as<std::string>() : "drwxr-xr-x";
+    } else if (type == "file") {
+        target.is_directory = false;
+        target.mode = node["mode"] ? node["mode"].as<std::string>() : "-rw-r--r--";
+        if (node["content"]) {
+            target.content = node["content"].as<std::string>();
+        }
+        if (node["elf"] && node["elf"].as<bool>()) {
+            target.content = elf_header();
+        }
+        if (node["gzip"] && node["gzip"].as<bool>()) {
+            target.content = gzip_header();
+        }
+        if (node["size"]) {
+            target.declared_size = node["size"].as<std::size_t>();
+        }
+    } else if (type == "link") {
+        target.is_directory = false;
+        target.mode = "lrwxrwxrwx";
+        target.link_target = node["target"] ? node["target"].as<std::string>() : std::string();
+        if (target.link_target.empty() || target.link_target.size() > Vfs::kMaxPathLength ||
+            target.link_target.find('\0') != std::string::npos) {
+            throw VfsError("a link needs a target of at most the path length limit");
+        }
+    } else {
+        throw VfsError("unknown filesystem entry type '" + type + "'");
+    }
+}
 
 // Recursion is how a tree is built. The depth argument bounds it, and the
 // bound is checked on the first line.
@@ -21,19 +84,7 @@ void build_tree(const YAML::Node& node, VfsNode& target, std::size_t depth) {
         throw VfsError("every filesystem entry must be a mapping");
     }
 
-    const std::string type = node["type"] ? node["type"].as<std::string>() : "file";
-    if (type == "dir" || type == "directory") {
-        target.is_directory = true;
-        target.mode = node["mode"] ? node["mode"].as<std::string>() : "drwxr-xr-x";
-    } else if (type == "file") {
-        target.is_directory = false;
-        target.mode = node["mode"] ? node["mode"].as<std::string>() : "-rw-r--r--";
-        if (node["content"]) {
-            target.content = node["content"].as<std::string>();
-        }
-    } else {
-        throw VfsError("unknown filesystem entry type '" + type + "'");
-    }
+    load_entry(node, target);
 
     if (node["owner"]) {
         target.owner = node["owner"].as<std::string>();
@@ -97,7 +148,13 @@ bool append_normalized(std::vector<std::string_view>& parts, std::string_view pa
 }  // namespace
 
 std::size_t VfsNode::size() const {
-    return is_directory ? 4096 : content.size();
+    if (is_directory) {
+        return 4096;
+    }
+    if (is_link()) {
+        return link_target.size();
+    }
+    return std::max(declared_size, content.size());
 }
 
 std::vector<std::string_view> split_path(std::string_view path) {
@@ -202,9 +259,24 @@ std::optional<std::string> Vfs::resolve(std::string_view cwd, std::string_view i
     return out;
 }
 
-const VfsNode* Vfs::find(std::string_view absolute_path) const {
-    const VfsNode* node = &root_;
-    for (const auto& component : split_path(absolute_path)) {
+namespace {
+
+/// The entry `name` in a directory node, or null when the node is null, is
+/// not a directory, or has no such entry.
+const VfsNode* child_of(const VfsNode* directory, const std::string& name) {
+    if (directory == nullptr || !directory->is_directory) {
+        return nullptr;
+    }
+    const auto found = directory->children.find(name);
+    return found == directory->children.end() ? nullptr : &found->second;
+}
+
+/// Walk a path that has no links in it, from the root down. A template so
+/// that the same walk serves the const and the mutable lookups.
+template<typename Node>
+Node* walk_from(Node& root, std::string_view link_free_path) {
+    Node* node = &root;
+    for (const auto& component : split_path(link_free_path)) {
         if (!node->is_directory) {
             return nullptr;
         }
@@ -215,42 +287,127 @@ const VfsNode* Vfs::find(std::string_view absolute_path) const {
         node = &child->second;
     }
     return node;
+}
+
+}  // namespace
+
+std::optional<std::string> Vfs::canonical(std::string_view absolute_path, bool follow_last) const {
+    if (absolute_path.size() > kMaxPathLength) {
+        return std::nullopt;
+    }
+    // The components still to walk, the next one last, so that a link's
+    // target is put in front of the rest with a push to the back.
+    std::vector<std::string> pending;
+    const auto push_front = [&pending](std::string_view path) {
+        for (const auto part : split_path(path) | std::views::reverse) {
+            pending.emplace_back(part);
+        }
+    };
+    push_front(absolute_path);
+
+    std::vector<std::string> done;
+    // nodes[i] is the node at done[0..i), or null once the walk has left the
+    // tree (the rest of the path is then kept as text).
+    std::vector<const VfsNode*> nodes{&root_};
+    std::size_t hops = 0;
+    while (!pending.empty()) {
+        std::string name = std::move(pending.back());
+        pending.pop_back();
+        if (name == ".") {
+            continue;
+        }
+        if (name == "..") {
+            // At the root this stays at the root, which is what stops any
+            // walk out of the tree, link or no link.
+            if (!done.empty()) {
+                done.pop_back();
+                nodes.pop_back();
+            }
+            continue;
+        }
+        const VfsNode* child = child_of(nodes.back(), name);
+        if (child != nullptr && child->is_link() && (follow_last || !pending.empty())) {
+            if (++hops > kMaxLinkHops) {
+                return std::nullopt;
+            }
+            if (child->link_target.front() == '/') {
+                done.clear();
+                nodes.resize(1);
+            }
+            push_front(child->link_target);
+            continue;
+        }
+        if (done.size() >= kMaxDepth) {
+            return std::nullopt;
+        }
+        done.push_back(std::move(name));
+        nodes.push_back(child);
+    }
+
+    std::string out;
+    for (const auto& part : done) {
+        out.push_back('/');
+        out.append(part);
+    }
+    return out.empty() ? std::string("/") : out;
+}
+
+bool Vfs::loops(std::string_view absolute_path) const {
+    return absolute_path.size() <= kMaxPathLength && !canonical(absolute_path, true);
+}
+
+std::string Vfs::missing_reason(std::string_view absolute_path) const {
+    if (absolute_path.size() > kMaxPathLength) {
+        return "File name too long";
+    }
+    const auto path = canonical(absolute_path, true);
+    if (!path) {
+        return "Too many levels of symbolic links";
+    }
+    const VfsNode* node = &root_;
+    for (const auto part : split_path(*path)) {
+        if (!node->is_directory) {
+            return "Not a directory";
+        }
+        const auto child = node->children.find(std::string(part));
+        if (child == node->children.end()) {
+            break;
+        }
+        node = &child->second;
+    }
+    return "No such file or directory";
+}
+
+const VfsNode* Vfs::find(std::string_view absolute_path) const {
+    const auto path = canonical(absolute_path, true);
+    return path ? walk_from(root_, *path) : nullptr;
+}
+
+const VfsNode* Vfs::find_link(std::string_view absolute_path) const {
+    const auto path = canonical(absolute_path, false);
+    return path ? walk_from(root_, *path) : nullptr;
 }
 
 VfsNode* Vfs::find_mutable(std::string_view absolute_path) {
-    VfsNode* node = &root_;
-    for (const auto& component : split_path(absolute_path)) {
-        if (!node->is_directory) {
-            return nullptr;
-        }
-        const auto child = node->children.find(std::string(component));
-        if (child == node->children.end()) {
-            return nullptr;
-        }
-        node = &child->second;
-    }
-    return node;
+    const auto path = canonical(absolute_path, true);
+    return path ? walk_from(root_, *path) : nullptr;
 }
 
 VfsNode* Vfs::parent_of(std::string_view absolute_path, std::string& leaf) {
-    const auto parts = split_path(absolute_path);
+    // The directories on the way are followed; the last component is not,
+    // so the caller decides what a link there means.
+    const auto path = canonical(absolute_path, false);
+    if (!path) {
+        return nullptr;
+    }
+    const auto parts = split_path(*path);
     if (parts.empty()) {
         return nullptr;  // the root has no parent
     }
     leaf = std::string(parts.back());
-
-    VfsNode* node = &root_;
-    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
-        if (!node->is_directory) {
-            return nullptr;
-        }
-        const auto child = node->children.find(std::string(parts[i]));
-        if (child == node->children.end()) {
-            return nullptr;
-        }
-        node = &child->second;
-    }
-    return node->is_directory ? node : nullptr;
+    const auto slash = path->find_last_of('/');
+    VfsNode* node = walk_from(root_, std::string_view(*path).substr(0, slash));
+    return node != nullptr && node->is_directory ? node : nullptr;
 }
 
 bool Vfs::exists(std::string_view absolute_path) const {
@@ -279,21 +436,227 @@ bool Vfs::create_file(std::string_view absolute_path, std::string content) {
     if (created_ >= kMaxCreatedNodes) {
         return false;
     }
+    // Through a link at the end, the file created is the link's target.
+    const auto target = canonical(absolute_path, true);
+    if (!target) {
+        return false;
+    }
     std::string leaf;
-    VfsNode* parent = parent_of(absolute_path, leaf);
+    VfsNode* parent = parent_of(*target, leaf);
     if (parent == nullptr || leaf.empty()) {
         return false;
     }
 
+    const bool existed = parent->children.contains(leaf);
+    if (existed
+            ? parent->children[leaf].has_attribute('i') || parent->children[leaf].has_attribute('a')
+            : parent->has_attribute('i')) {
+        return false;
+    }
     VfsNode& node = parent->children[leaf];
     if (node.is_directory) {
         return false;
     }
+    node.declared_size = 0;
     node.is_directory = false;
     node.content = std::move(content);
     if (node.mode.empty()) {
         node.mode = "-rw-r--r--";
     }
+    // Only a new node counts against the limit. Overwriting a file the
+    // attacker already made is not growth, and counting it would let a loop
+    // of `echo x > f` exhaust the session's writes.
+    if (!existed) {
+        ++created_;
+    }
+    return true;
+}
+
+Vfs::WriteResult Vfs::write_file(std::string_view absolute_path,
+                                 std::string_view content,
+                                 bool append) {
+    // Writing through a link writes its target, and creates it when the
+    // target does not exist yet, as open(2) with O_CREAT does.
+    const auto target = canonical(absolute_path, true);
+    if (!target) {
+        return WriteResult::Loop;
+    }
+    std::string leaf;
+    VfsNode* parent = parent_of(*target, leaf);
+    if (parent == nullptr || leaf.empty()) {
+        return WriteResult::NoParent;
+    }
+    const auto found = parent->children.find(leaf);
+    if (found != parent->children.end() && found->second.is_directory) {
+        return WriteResult::IsDirectory;
+    }
+    if (found == parent->children.end()
+            ? parent->has_attribute('i')
+            : found->second.has_attribute('i') || (!append && found->second.has_attribute('a'))) {
+        return WriteResult::NotPermitted;
+    }
+    if (found == parent->children.end() && created_ >= kMaxCreatedNodes) {
+        return WriteResult::Limit;
+    }
+    const std::size_t current = found == parent->children.end() ? 0 : found->second.content.size();
+    const std::size_t final_size = append ? current + content.size() : content.size();
+    if (final_size > limits::kMaxVfsFileBytes ||
+        written_bytes_ + content.size() > limits::kMaxVfsWrittenBytes) {
+        return WriteResult::Limit;
+    }
+
+    if (found == parent->children.end()) {
+        ++created_;
+    }
+    VfsNode& node = parent->children[leaf];
+    if (node.mode.empty()) {
+        node.mode = "-rw-r--r--";
+    }
+    node.declared_size = 0;
+    if (append) {
+        node.content.append(content);
+    } else {
+        node.content.assign(content);
+    }
+    written_bytes_ += content.size();
+    return WriteResult::Ok;
+}
+
+bool Vfs::set_mode(std::string_view absolute_path, std::string mode) {
+    VfsNode* node = find_mutable(absolute_path);
+    // The kernel refuses a mode change on an immutable or append-only node.
+    if (node == nullptr || node->has_attribute('i') || node->has_attribute('a')) {
+        return false;
+    }
+    node->mode = std::move(mode);
+    return true;
+}
+
+bool Vfs::set_attributes(std::string_view absolute_path, std::string attributes) {
+    VfsNode* node = find_mutable(absolute_path);
+    if (node == nullptr) {
+        return false;
+    }
+    node->attributes = std::move(attributes);
+    return true;
+}
+
+namespace {
+
+/// Levels below a node, itself included. The tree is at most kMaxDepth
+/// deep, so the recursion is too.
+// NOLINTNEXTLINE(misc-no-recursion)
+std::size_t height_of(const VfsNode& node) {
+    std::size_t deepest = 0;
+    for (const auto& [name, child] : node.children) {
+        deepest = std::max(deepest, height_of(child));
+    }
+    return deepest + 1;
+}
+
+}  // namespace
+
+bool Vfs::set_declared_size(std::string_view absolute_path, std::size_t size) {
+    VfsNode* node = find_mutable(absolute_path);
+    if (node == nullptr || node->is_directory || node->has_attribute('i')) {
+        return false;
+    }
+    node->declared_size = size;
+    return true;
+}
+
+bool Vfs::set_owner(std::string_view absolute_path, std::string owner, std::string group) {
+    VfsNode* node = find_mutable(absolute_path);
+    if (node == nullptr) {
+        return false;
+    }
+    node->owner = std::move(owner);
+    node->group = std::move(group);
+    return true;
+}
+
+Vfs::RenameResult Vfs::rename(std::string_view from, std::string_view to) {
+    const auto source_path = canonical(from, false);
+    const auto target_path = canonical(to, false);
+    if (!source_path || !target_path) {
+        return RenameResult::Loop;
+    }
+    std::string source_leaf;
+    VfsNode* source_parent = parent_of(*source_path, source_leaf);
+    if (source_parent == nullptr || !source_parent->children.contains(source_leaf)) {
+        return RenameResult::NotFound;
+    }
+    if (*source_path == *target_path) {
+        return RenameResult::Ok;
+    }
+    const VfsNode& source = source_parent->children.at(source_leaf);
+    if (source.is_directory && target_path->starts_with(*source_path + "/")) {
+        return RenameResult::IntoItself;
+    }
+    std::string target_leaf;
+    VfsNode* target_parent = parent_of(*target_path, target_leaf);
+    if (target_parent == nullptr || target_leaf.empty()) {
+        return RenameResult::NoParent;
+    }
+    // The depth bound holds for the whole tree, moved parts included.
+    if (split_path(*target_path).size() - 1 + height_of(source) > kMaxDepth) {
+        return RenameResult::TooDeep;
+    }
+    const auto locked = [](const VfsNode& node) {
+        return node.has_attribute('i') || node.has_attribute('a');
+    };
+    if (locked(*source_parent) || locked(source) || locked(*target_parent)) {
+        return RenameResult::NotPermitted;
+    }
+    if (const auto existing = target_parent->children.find(target_leaf);
+        existing != target_parent->children.end()) {
+        const VfsNode& replaced = existing->second;
+        if (locked(replaced)) {
+            return RenameResult::NotPermitted;
+        }
+        if (replaced.is_directory && !source.is_directory) {
+            return RenameResult::IsDirectory;
+        }
+        if (!replaced.is_directory && source.is_directory) {
+            return RenameResult::NotDirectory;
+        }
+        if (replaced.is_directory && !replaced.children.empty()) {
+            return RenameResult::NotEmpty;
+        }
+        target_parent->children.erase(existing);
+    }
+    // Map nodes keep their addresses when moved, and the target's directory
+    // is not inside the source (checked above), so both parents stay valid.
+    auto handle = source_parent->children.extract(source_leaf);
+    handle.key() = target_leaf;
+    target_parent->children.insert(std::move(handle));
+    return RenameResult::Ok;
+}
+
+void Vfs::set_generated(std::string_view absolute_path, std::string content) {
+    // Never through a link: an attacker who replaces /proc/self/comm with a
+    // link must not get the host to write into the link's target.
+    const auto path = canonical(absolute_path, false);
+    VfsNode* node = path ? walk_from(root_, *path) : nullptr;
+    if (node != nullptr && !node->is_directory && !node->is_link()) {
+        node->content = std::move(content);
+    }
+}
+
+bool Vfs::create_link(std::string_view absolute_path, std::string_view target) {
+    if (created_ >= kMaxCreatedNodes || target.empty() || target.size() > kMaxPathLength ||
+        target.find('\0') != std::string_view::npos) {
+        return false;
+    }
+    std::string leaf;
+    VfsNode* parent = parent_of(absolute_path, leaf);
+    if (parent == nullptr || leaf.empty() || parent->children.contains(leaf) ||
+        parent->has_attribute('i')) {
+        return false;
+    }
+    VfsNode& node = parent->children[leaf];
+    node.mode = "lrwxrwxrwx";
+    node.link_target = std::string(target);
     ++created_;
     return true;
 }
@@ -307,7 +670,7 @@ bool Vfs::create_directory(std::string_view absolute_path) {
     if (parent == nullptr || leaf.empty()) {
         return false;
     }
-    if (parent->children.contains(leaf)) {
+    if (parent->children.contains(leaf) || parent->has_attribute('i')) {
         return false;
     }
 
@@ -318,13 +681,22 @@ bool Vfs::create_directory(std::string_view absolute_path) {
     return true;
 }
 
-bool Vfs::remove(std::string_view absolute_path) {
+Vfs::RemoveResult Vfs::remove(std::string_view absolute_path) {
     std::string leaf;
     VfsNode* parent = parent_of(absolute_path, leaf);
     if (parent == nullptr || leaf.empty()) {
-        return false;
+        return RemoveResult::NotFound;
     }
-    return parent->children.erase(leaf) > 0;
+    const auto found = parent->children.find(leaf);
+    if (found == parent->children.end()) {
+        return RemoveResult::NotFound;
+    }
+    if (parent->has_attribute('i') || parent->has_attribute('a') ||
+        found->second.has_attribute('i') || found->second.has_attribute('a')) {
+        return RemoveResult::NotPermitted;
+    }
+    parent->children.erase(found);
+    return RemoveResult::Ok;
 }
 
 std::size_t Vfs::node_count() const {

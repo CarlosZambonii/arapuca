@@ -74,3 +74,19 @@ def test_the_committed_export_matches_the_filesystem_the_daemon_loads():
     expected = shell_export.build(yaml.safe_load(source.read_text(encoding="utf-8")))
     actual = json.loads(committed.read_text(encoding="utf-8"))
     assert actual == expected
+
+
+def test_links_and_program_sizes_reach_the_page() -> None:
+    tree = {
+        "root": {
+            "bin": {"type": "link", "target": "usr/bin"},
+            "ls": {"type": "file", "mode": "-rwxr-xr-x", "size": 138208, "elf": True},
+        }
+    }
+    files = shell_export.build(tree)["files"]
+    assert files["/bin"]["link"] == "usr/bin"
+    assert files["/bin"]["mode"] == shell_export.LINK_MODE
+    assert files["/bin"]["size"] == len("usr/bin")
+    # The page has no use for the ELF header bytes, only for the size.
+    assert files["/ls"]["content"] == ""
+    assert files["/ls"]["size"] == 138208

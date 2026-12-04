@@ -1,5 +1,14 @@
+#include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/interpreter.hpp>
 #include <arapuca/ssh/shell.hpp>
 
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <optional>
+#include <semaphore>
+#include <string>
 #include <utility>
 
 namespace arapuca::ssh {
@@ -12,8 +21,56 @@ std::string ShellContext::resolve(std::string_view path) const {
     return Vfs::resolve(cwd, path).value_or(cwd);
 }
 
+const VfsNode* ShellContext::find(std::string_view operand) const {
+    if (operand.empty()) {
+        return nullptr;
+    }
+    const VfsNode* node = vfs.find(resolve(operand));
+    if (node != nullptr && !node->is_directory && operand.ends_with('/')) {
+        return nullptr;
+    }
+    return node;
+}
+
+std::string ShellContext::missing_reason(std::string_view operand) const {
+    if (operand.empty()) {
+        return "No such file or directory";
+    }
+    const std::string path = resolve(operand);
+    if (const VfsNode* node = vfs.find(path); node != nullptr && !node->is_directory) {
+        return "Not a directory";  // found, so the operand ended in a slash
+    }
+    return vfs.missing_reason(path);
+}
+
+bool may_write(const ShellContext& context, std::string_view path) {
+    if (path == "/dev/null") {
+        return true;
+    }
+    if (path.starts_with("/proc") || path.starts_with("/sys")) {
+        return false;
+    }
+    if (context.username == "root") {
+        return true;
+    }
+    const std::string home = context.home();
+    const auto under = [&](std::string_view dir) {
+        return path == dir ||
+               (path.starts_with(dir) && path.size() > dir.size() && path[dir.size()] == '/');
+    };
+    return under(home) || under("/tmp") || under("/var/tmp") || under("/dev/shm");
+}
+
+bool is_private(const ShellContext& context, std::string_view path) {
+    return context.username != "root" && (path == "/root" || path.starts_with("/root/"));
+}
+
 void CommandRegistry::add(std::string name, CommandHandler handler) {
     handlers_.insert_or_assign(std::move(name), std::move(handler));
+}
+
+void CommandRegistry::remove(std::string_view name) {
+    handlers_.erase(std::string(name));
 }
 
 const CommandHandler* CommandRegistry::find(std::string_view name) const {
@@ -47,8 +104,94 @@ std::string applet_not_found(std::string_view name) {
     return message;
 }
 
+namespace {
+
+/// `value` as `digits` upper case hex digits, as /proc/net/tcp prints.
+std::string hex(unsigned value, int digits) {
+    static constexpr std::string_view kDigits = "0123456789ABCDEF";
+    std::string out(static_cast<std::size_t>(digits), '0');
+    for (int i = digits - 1; i >= 0; --i) {
+        out[static_cast<std::size_t>(i)] = kDigits[value & 0xFU];
+        value >>= 4U;
+    }
+    return out;
+}
+
+/// An IPv4 address as /proc/net/tcp prints it: the four bytes in network
+/// order read as one little-endian word, so 198.51.100.23 is 176433C6.
+std::optional<std::string> proc_net_address(std::string_view dotted) {
+    std::array<unsigned, 4> bytes{};
+    std::size_t index = 0;
+    std::size_t start = 0;
+    while (start <= dotted.size()) {
+        const auto dot = std::min(dotted.find('.', start), dotted.size());
+        const std::string_view part = dotted.substr(start, dot - start);
+        start = dot + 1;
+        unsigned value = 0;
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), value);
+        if (index == bytes.size() || part.empty() || error != std::errc{} ||
+            end != part.data() + part.size() || value > 255) {
+            return std::nullopt;
+        }
+        bytes.at(index++) = value;
+    }
+    if (index != bytes.size()) {
+        return std::nullopt;
+    }
+    return hex(bytes[3], 2) + hex(bytes[2], 2) + hex(bytes[1], 2) + hex(bytes[0], 2);
+}
+
+/// The attacker's own connection, in the places a real host shows it. An
+/// IPv4 peer reached through an IPv6 socket is written as plain IPv4. A
+/// peer that is not IPv4 at all keeps the default address, because the
+/// host's listing has only IPv4 lines to put it in.
+void show_connection(ShellContext& context) {
+    std::string address = context.client_address;
+    if (address.starts_with("::ffff:")) {
+        address.erase(0, 7);
+    }
+    auto remote = proc_net_address(address);
+    if (!remote) {
+        address = ShellContext{}.client_address;
+        context.client_port = ShellContext{}.client_port;
+        remote = proc_net_address(address);
+    }
+    context.client_address = address;
+    context.vfs.set_generated(
+        "/proc/net/tcp",
+        std::string(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+            "timeout inode                                                     \n"
+            "   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0     "
+            "   "
+            "0 18342 1 0000000000000000 100 0 0 10 0                     \n"
+            "   1: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000   106     "
+            "   "
+            "0 21877 1 0000000000000000 100 0 0 10 0                     \n"
+            "   2: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000     "
+            "   "
+            "0 22410 1 0000000000000000 100 0 0 10 0                     \n"
+            "   3: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0     "
+            "   "
+            "0 19021 1 0000000000000000 100 0 0 10 0                     \n") +
+            "   4: 0E03000A:" + hex(context.local_port, 4) + " " + remote.value_or("") + ":" +
+            hex(context.client_port, 4) +
+            " 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 "
+            "0000000000000000 20 4 30 10 -1                   \n");
+}
+
+}  // namespace
+
 Shell::Shell(const CommandRegistry& registry, ShellContext context)
     : registry_(&registry), context_(std::move(context)) {
+    show_connection(context_);
+    if (context_.random_state == 0) {
+        // Each session draws its own $RANDOM sequence, as each new bash does.
+        const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+        context_.random_state =
+            static_cast<std::uint32_t>(ticks) ^
+            static_cast<std::uint32_t>(static_cast<std::uint64_t>(ticks) >> 32U) ^ 0x9E3779B9U;
+    }
     if (context_.cwd.empty()) {
         context_.cwd = context_.home();
     }
@@ -70,9 +213,23 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
                 {"PWD", context_.cwd}};
         }
     }
+    // The starting environment counts against the session like any variable.
+    context_.variable_bytes = 0;
+    for (const auto& [name, value] : context_.env) {
+        context_.variable_bytes += value.size();
+    }
+    for (const auto& [name, value] : context_.vars) {
+        context_.variable_bytes += value.size();
+    }
 }
 
 std::string Shell::prompt() const {
+    // A command still waiting for its closing keyword or quote gets the
+    // continuation prompt, PS2, in both bash and ash.
+    if (!pending_.empty()) {
+        return "> ";
+    }
+
     const bool is_root = context_.username == "root";
 
     // BusyBox ash shows the working directory and a bare # or $, with none of
@@ -101,9 +258,73 @@ std::string Shell::prompt() const {
     return out;
 }
 
-Shell::Result Shell::execute(std::string_view line) {
+namespace {
+
+/// A slot in the process wide limit on interpreter runs at once.
+class RunSlot {
+public:
+    RunSlot()
+        : acquired_(
+              gate().try_acquire_for(std::chrono::milliseconds{limits::kShellSlotWaitMillis})) {}
+
+    ~RunSlot() {
+        if (acquired_) {
+            gate().release();
+        }
+    }
+
+    RunSlot(const RunSlot&) = delete;
+    RunSlot& operator=(const RunSlot&) = delete;
+    RunSlot(RunSlot&&) = delete;
+    RunSlot& operator=(RunSlot&&) = delete;
+
+    [[nodiscard]] bool acquired() const {
+        return acquired_;
+    }
+
+private:
+    static std::counting_semaphore<limits::kMaxConcurrentShells>& gate() {
+        static std::counting_semaphore<limits::kMaxConcurrentShells> slots(
+            limits::kMaxConcurrentShells);
+        return slots;
+    }
+
+    bool acquired_;
+};
+
+/// The message a shell prints for a script that does not parse. bash names
+/// the token in backquotes, and in a script also the line number and the
+/// line; ash quotes the token in double quotes.
+std::string syntax_message(const script::SyntaxError& error,
+                           std::string_view source,
+                           const ShellContext& context) {
+    if (context.persona == Persona::Busybox) {
+        return "-sh: syntax error: " + error.ash_message() + "\n";
+    }
+    if (context.interactive) {
+        if (error.incomplete()) {
+            return "bash: syntax error: unexpected end of file\n";
+        }
+        return "bash: syntax error near unexpected token `" + error.token() + "'\n";
+    }
+    const auto lines = static_cast<std::size_t>(std::count(source.begin(), source.end(), '\n'));
+    if (error.incomplete()) {
+        return "bash: -c: line " + std::to_string(lines + 1) +
+               ": syntax error: unexpected end of file\n";
+    }
+    const std::string first_line(source.substr(0, source.find('\n')));
+    return "bash: -c: line 1: syntax error near unexpected token `" + error.token() +
+           "'\nbash: -c: line 1: `" + first_line + "'\n";
+}
+
+}  // namespace
+
+Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data) {
     Result result;
 
+    // The transcript and the MITRE mapping keep working on the line as
+    // typed, split the simple way: it is a record of what was sent, not of
+    // what the interpreter made of it.
     const ParsedCommandLine parsed = parse_command_line(line);
     result.segments = parsed.segments;
 
@@ -116,55 +337,74 @@ Shell::Result Shell::execute(std::string_view line) {
         }
     }
 
-    for (const auto& segment : parsed.segments) {
-        if (segment.argv.empty()) {
-            continue;
+    std::string source = pending_.empty() ? std::string(line) : pending_ + "\n" + std::string(line);
+    pending_.clear();
+
+    Interpreter::Streams streams;
+    if (source.size() > limits::kMaxScriptBytes) {
+        streams.err =
+            context_.persona == Persona::Busybox ? "-sh: line too long\n" : "bash: line too long\n";
+        context_.last_status = 2;
+    } else {
+        // Only so many lines are interpreted at once, process wide; the rest
+        // wait their turn, which under a flood looks like a slow server.
+        const RunSlot slot;
+        if (!slot.acquired()) {
+            result.status = context_.last_status;
+            return result;
         }
 
-        // Separator semantics, as far as they are observable. && skips when
-        // the previous command failed, || skips when it succeeded. Getting
-        // this wrong is noticeable: a dropper that chains with && expects the
-        // chain to stop.
-        if (segment.separator == Separator::And && context_.last_status != 0) {
-            continue;
-        }
-        if (segment.separator == Separator::Or && context_.last_status == 0) {
-            continue;
-        }
+        // Each line has a deadline, shortened once the session has spent
+        // its total, so no session can hold the CPU.
+        using std::chrono::milliseconds;
+        const auto spent = std::chrono::duration_cast<milliseconds>(context_.shell_time).count();
+        const long remaining = limits::kMaxSessionShellMillis * Shell::kTimeScale - spent;
+        const long allowed = std::clamp(remaining,
+                                        limits::kMinShellMillis * Shell::kTimeScale,
+                                        limits::kMaxShellMillis * Shell::kTimeScale);
+        const auto started = std::chrono::steady_clock::now();
 
-        const std::string& name = segment.argv.front();
-        const CommandHandler* handler = registry_->find(name);
-
-        CommandOutcome outcome;
-        if (handler == nullptr) {
-            outcome.output = context_.persona == Persona::Busybox ? applet_not_found(name)
-                                                                  : command_not_found(name);
-            outcome.status = 127;
-            outcome.recognized = false;
-            result.unknown_commands.push_back(name);
-        } else {
-            outcome = (*handler)(context_, segment.argv);
-        }
-
-        context_.last_status = outcome.status;
-        result.status = outcome.status;
-
-        for (auto& url : outcome.urls) {
-            result.urls.push_back(std::move(url));
-        }
-
-        if (result.output.size() < kMaxOutputBytes) {
-            const std::size_t room = kMaxOutputBytes - result.output.size();
-            result.output.append(outcome.output, 0, room);
-        }
-
-        if (context_.exit_requested) {
-            break;
+        Interpreter interpreter(*registry_, context_, streams);
+        interpreter.set_deadline(started + milliseconds{allowed});
+        const auto account = [&] {
+            context_.shell_time += std::chrono::steady_clock::now() - started;
+        };
+        try {
+            (void)interpreter.run(source, stdin_data);
+            account();
+        } catch (const script::SyntaxError& error) {
+            account();
+            if (error.incomplete() && context_.interactive) {
+                // Wait for the rest, as a terminal shell does after `if x; then`.
+                pending_ = std::move(source);
+                result.needs_more = true;
+                result.status = context_.last_status;
+                return result;
+            }
+            streams.err += syntax_message(error, source, context_);
+            context_.last_status = 2;
         }
     }
 
-    context_.env["PWD"] = context_.cwd;
+    // Interactive sessions write both streams to the terminal, already
+    // interleaved by the interpreter. A one shot command keeps them apart.
+    if (context_.interactive) {
+        streams.out += streams.err;
+        streams.err.clear();
+    }
+    result.output = std::move(streams.out);
+    if (result.output.size() > kMaxOutputBytes) {
+        result.output.resize(kMaxOutputBytes);
+    }
+    result.error = std::move(streams.err);
+    if (result.error.size() > kMaxOutputBytes) {
+        result.error.resize(kMaxOutputBytes);
+    }
+    result.urls = std::move(streams.urls);
+    result.unknown_commands = std::move(streams.unknown);
+    result.status = context_.last_status;
     result.exit_requested = context_.exit_requested;
+    context_.env["PWD"] = context_.cwd;
     return result;
 }
 

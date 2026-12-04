@@ -36,7 +36,15 @@ To reproduce collection with synthetic data, follow
 ones real brute forcers try, and records every attempt whether it worked or
 not. A session that gets in lands in a fake shell with more than forty
 commands over a fabricated filesystem: a slightly neglected Ubuntu server with
-plausible users, a deployed application and credentials worth stealing.
+plausible users, a deployed application and credentials worth stealing. The
+shell interprets the POSIX sh that bots write to tell a real machine from a
+decoy (variables, `$((...))`, `$(...)`, pipes, redirections, loops, functions,
+here documents) and gives the answers bash gives, checked case by case against
+real bash in the test suite. It does all of this inside the simulation: a
+command name only ever reaches a fabricated handler. The text tools scripts
+pipe through answer as on Ubuntu 22.04: awk (mawk), sed, grep, cut, sort,
+uniq, tr, wc, seq, base64, expr and xargs among them, with regular expressions
+on a linear time engine so a hostile pattern cannot stall the sensor.
 
 **A fake HTTP server** with a generic admin panel at the fifteen paths
 scanners actually request, and decoy files at `/.env`, `/.git/config`,
@@ -108,8 +116,8 @@ tests, and several are enforced structurally rather than by review.
 
 | | Invariant | How it holds |
 |---|---|---|
-| S1 | Attacker input is never executed | No `system`, `exec*`, `popen`, `fork` or `wordexp` anywhere in `src/` or `include/`. A CI check fails the build if one appears |
-| S2 | Every attacker controlled buffer is bounded | All limits in one header, applied before allocation. Fuzzed |
+| S1 | Attacker input is never executed | No `system`, `exec*`, `popen`, `fork` or `wordexp` anywhere in `src/` or `include/`, nor among the daemon's imported symbols. A CI check fails the build if one appears. The shell interpreter evaluates scripts only against fabricated handlers and the in memory filesystem |
+| S2 | Every attacker controlled buffer is bounded | All limits in one header, applied before allocation. The interpreter is bounded in work, wall clock time per line and per session, nesting depth and memory, with a process wide budget and a cap on runs at once. Fuzzed |
 | S3 | Samples are never executable | Written mode `0400`, and the quarantine mount is `noexec` |
 | S4 | Samples are never uploaded | The VirusTotal client has no upload function, and none can be added without changing its interface |
 | S5 | The process is unprivileged | uid 10001, high ports, the host maps 22 and 80 onto them |
@@ -301,7 +309,7 @@ build once reached CI because the local gate only built the debug preset.
 Every change runs through: GCC and Clang on x86_64 and arm64,
 AddressSanitizer and UndefinedBehaviorSanitizer with leak detection,
 ThreadSanitizer, clang-tidy at zero findings with a security oriented
-profile, clang-format, CodeQL with the security extended queries, nine
+profile, clang-format, CodeQL with the security extended queries, eleven
 libFuzzer targets for sixty seconds each, coverage against a floor, `ruff`
 and `mypy --strict` over the Python in `tools/`, a Trivy scan of the
 container image, a check that no process spawning primitive exists, and a
