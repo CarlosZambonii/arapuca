@@ -69,6 +69,10 @@ void CommandRegistry::add(std::string name, CommandHandler handler) {
     handlers_.insert_or_assign(std::move(name), std::move(handler));
 }
 
+void CommandRegistry::remove(std::string_view name) {
+    handlers_.erase(std::string(name));
+}
+
 const CommandHandler* CommandRegistry::find(std::string_view name) const {
     const auto found = handlers_.find(std::string(name));
     return found == handlers_.end() ? nullptr : &found->second;
@@ -295,10 +299,7 @@ std::string syntax_message(const script::SyntaxError& error,
                            std::string_view source,
                            const ShellContext& context) {
     if (context.persona == Persona::Busybox) {
-        if (error.incomplete()) {
-            return "-sh: syntax error: unexpected end of file\n";
-        }
-        return "-sh: syntax error: unexpected \"" + error.token() + "\"\n";
+        return "-sh: syntax error: " + error.ash_message() + "\n";
     }
     if (context.interactive) {
         if (error.incomplete()) {

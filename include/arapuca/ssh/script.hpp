@@ -166,6 +166,10 @@ public:
     /// `"fi" unexpected` or `end of file unexpected (expecting "done")`.
     [[nodiscard]] std::string dash_message() const;
 
+    /// The message BusyBox ash prints after "syntax error: ", such as
+    /// `unexpected "fi"` or `unexpected end of file (expecting "done")`.
+    [[nodiscard]] std::string ash_message() const;
+
 private:
     std::string token_;
     bool incomplete_ = false;
@@ -175,10 +179,13 @@ private:
 };
 
 /// Which shell's grammar to parse. Dash is POSIX sh without the bash
-/// additions: no [[ ]], (( )), function keyword, <<<, &> or |&.
+/// additions: no [[ ]], (( )), function keyword, <<<, &> or |&. Ash is
+/// BusyBox's shell: dash's grammar with [[ ]], the function keyword,
+/// $'...', &> and &>> put back.
 enum class Dialect : std::uint8_t {
     Bash,
     Dash,
+    Ash,
 };
 
 /// Parse a whole script. Throws SyntaxError. Returns a List node, possibly

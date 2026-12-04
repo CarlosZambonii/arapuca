@@ -188,14 +188,15 @@ int Interpreter::b_false(Args& /*argv*/, Io& /*io*/) {
 
 int Interpreter::b_echo(Args& argv, Io& io) {
     bool newline = true;
-    // dash's echo takes only an exact -n and always reads backslashes.
-    bool escapes = dash();
+    // dash's echo takes only an exact -n and always reads backslashes;
+    // ash's echo is bash's.
+    bool escapes = plain_dash();
     std::size_t i = 1;
-    if (dash() && i < argv.size() && argv[i] == "-n") {
+    if (plain_dash() && i < argv.size() && argv[i] == "-n") {
         newline = false;
         ++i;
     }
-    for (; !dash() && i < argv.size(); ++i) {
+    for (; !plain_dash() && i < argv.size(); ++i) {
         const std::string& option = argv[i];
         if (option.size() < 2 || option[0] != '-' ||
             option.find_first_not_of("neE", 1) != std::string::npos) {
@@ -221,7 +222,7 @@ int Interpreter::b_echo(Args& argv, Io& io) {
     }
     if (escapes) {
         const Decoded decoded =
-            decode_escapes(text, dash() ? EscapeStyle::DashEcho : EscapeStyle::Echo);
+            decode_escapes(text, plain_dash() ? EscapeStyle::DashEcho : EscapeStyle::Echo);
         out(io, decoded.text);
         if (decoded.stop) {
             return 0;
@@ -245,6 +246,10 @@ int Interpreter::b_printf(Args& argv, Io& io) {
     if (first < argv.size() && argv[first] == "--") {
         ++first;
     }
+    if (first >= argv.size() && ash()) {
+        err(io, ash_applet_prefix() + "usage: printf FORMAT [ARGUMENT...]\n");
+        return 2;
+    }
     if (first >= argv.size()) {
         err(io, prefix() + "printf: usage: printf [-v var] format [arguments]\n");
         return 2;
@@ -262,6 +267,14 @@ int Interpreter::b_printf(Args& argv, Io& io) {
     const Decoded format = decode_escapes(argv[first], EscapeStyle::Printf);
     PrintfResult result = format_printf(format.text, arguments, budget, limits::kMaxPipeBytes);
     for (const auto& message : result.errors) {
+        // BusyBox: "sh: invalid number 'abc'".
+        const std::string_view invalid = ": invalid number";
+        if (ash() && message.ends_with(invalid)) {
+            err(io,
+                ash_applet_prefix() + "invalid number '" +
+                    message.substr(0, message.size() - invalid.size()) + "'\n");
+            continue;
+        }
         err(io, prefix() + "printf: " + message + "\n");
     }
     if (!target_var.empty()) {
@@ -430,6 +443,7 @@ public:
         std::function<void()> charge;
         /// dash's messages: the word a parse stopped at, not bash's count.
         bool dash = false;
+        bool ash = false;
     };
 
     TestParser(const std::vector<std::string>& args,
@@ -444,8 +458,10 @@ public:
         }
         const bool value = or_expr();
         if (pos_ != end_ && status_ == 0) {
-            hooks_.error(hooks_.dash ? at(last_primary_) + ": unexpected operator\n"
-                                     : std::string("[: too many arguments\n"));
+            // BusyBox's test names the first word it could not use.
+            hooks_.error(hooks_.dash
+                             ? at(hooks_.ash ? pos_ : last_primary_) + ": unexpected operator\n"
+                             : std::string("[: too many arguments\n"));
             status_ = 2;
         }
         status = status_;
@@ -716,11 +732,14 @@ bool Interpreter::test_expression(
     hooks.unary = [this](std::string_view op, std::string_view operand) {
         return test_unary(op, operand);
     };
-    const std::string name = dash() ? args.front() + ": " : std::string();
-    hooks.binary = [this, &io, &status, &name](std::string_view left,
-                                               std::string_view op,
-                                               std::string_view right) -> std::optional<bool> {
-        if (!is_test_binary(op) || (dash() && op == "==")) {
+    // ash's test is BusyBox's applet, which names neither [ nor the line.
+    const std::string lead = ash() ? ash_applet_prefix() : prefix();
+    const std::string name = dash() && !ash() ? args.front() + ": " : std::string();
+    hooks.binary = [this, &io, &status, &name, &lead](
+                       std::string_view left,
+                       std::string_view op,
+                       std::string_view right) -> std::optional<bool> {
+        if (!is_test_binary(op) || (plain_dash() && op == "==")) {
             return std::nullopt;
         }
         if (dash() && status != 0) {
@@ -729,7 +748,11 @@ bool Interpreter::test_expression(
         if (dash() && op.starts_with('-') && op != "-nt" && op != "-ot" && op != "-ef") {
             for (const auto operand : {left, right}) {
                 if (!is_integer(operand)) {
-                    err(io, prefix() + name + "Illegal number: " + std::string(operand) + "\n");
+                    err(io,
+                        lead + name +
+                            (ash() ? std::string(operand) + ": bad number"
+                                   : "Illegal number: " + std::string(operand)) +
+                            "\n");
                     status = 2;
                     return false;
                 }
@@ -737,11 +760,19 @@ bool Interpreter::test_expression(
         }
         return test_binary(left, op, right, io, false, status).value_or(false);
     };
-    hooks.error = [this, &io, &name](const std::string& message) {
-        err(io, prefix() + name + message);
+    hooks.error = [this, &io, &name, &lead](const std::string& message) {
+        const std::string_view unexpected = ": unexpected operator\n";
+        if (ash() && message.ends_with(unexpected)) {
+            err(io,
+                lead + message.substr(0, message.size() - unexpected.size()) +
+                    ": unknown operand\n");
+            return;
+        }
+        err(io, lead + name + message);
     };
     hooks.charge = [this] { charge(1); };
     hooks.dash = dash();
+    hooks.ash = ash();
     TestParser parser(args, begin, end, std::move(hooks));
     int parsed = 0;
     const bool value = parser.run(parsed);
@@ -755,7 +786,11 @@ int Interpreter::b_test(Args& argv, Io& io) {
     std::size_t end = argv.size();
     if (argv.front() == "[") {
         if (argv.back() != "]") {
-            err(io, prefix() + (dash() ? "[: missing ]\n" : "[: missing `]'\n"));
+            if (ash()) {
+                err(io, ash_applet_prefix() + "missing ]\n");
+            } else {
+                err(io, prefix() + (dash() ? "[: missing ]\n" : "[: missing `]'\n"));
+            }
             return 2;
         }
         --end;
@@ -1048,6 +1083,25 @@ std::optional<std::string> dash_set_error(bool dash,
     return std::nullopt;
 }
 
+/// True for a name BusyBox ash takes after set -o.
+bool ash_set_option(std::string_view name) {
+    static constexpr std::array<std::string_view, 14> kNames = {"allexport",
+                                                                "errexit",
+                                                                "noglob",
+                                                                "ignoreeof",
+                                                                "monitor",
+                                                                "noexec",
+                                                                "xtrace",
+                                                                "verbose",
+                                                                "noclobber",
+                                                                "notify",
+                                                                "nounset",
+                                                                "errtrace",
+                                                                "vi",
+                                                                "pipefail"};
+    return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
+}
+
 /// The letters of a set word; in dash, less the ones that change nothing a -c text can see.
 std::string set_letters(bool dash, std::string_view word) {
     std::string flags(word.substr(1));
@@ -1060,6 +1114,33 @@ std::string set_letters(bool dash, std::string_view word) {
 }
 
 }  // namespace
+
+std::optional<int> Interpreter::set_option_name(const std::string& word,
+                                                const std::string& option,
+                                                bool on,
+                                                Io& io) {
+    if (ash() && !ash_set_option(option)) {
+        err(io, builtin_prefix("set") + "illegal option -o " + option + "\n");
+        return 1;
+    }
+    if (const auto illegal = dash_set_error(plain_dash(), word, option)) {
+        dash_fatal(io, *illegal);
+    }
+    // An option dash knows that changes nothing here passes quietly.
+    if (!set_named_option(*ctx_, option, on) && !dash()) {
+        err(io, prefix() + "set: " + option + ": invalid option name\n");
+        return 1;
+    }
+    return std::nullopt;
+}
+
+void Interpreter::refuse_ash_set_letters(const std::string& word, Io& io) {
+    // An unknown letter ends an ash script, as in dash.
+    if (const auto at = word.find_first_not_of("abefmnuvxCEI", 1);
+        ash() && at != std::string::npos) {
+        builtin_fatal(io, "set", "illegal option -" + std::string(1, word[at]));
+    }
+}
 
 int Interpreter::b_set(Args& argv, Io& io) {
     if (argv.size() == 1) {
@@ -1092,18 +1173,13 @@ int Interpreter::b_set(Args& argv, Io& io) {
                 out(io, option_table(*ctx_));
                 return 0;
             }
-            const std::string& option = argv[++i];
-            if (const auto illegal = dash_set_error(dash(), word, option)) {
-                dash_fatal(io, *illegal);
-            }
-            // An option dash knows that changes nothing here passes quietly.
-            if (!set_named_option(*ctx_, option, on) && !dash()) {
-                err(io, prefix() + "set: " + option + ": invalid option name\n");
-                return 1;
+            if (const auto refused = set_option_name(word, argv[++i], on, io)) {
+                return *refused;
             }
             continue;
         }
-        if (const auto illegal = dash_set_error(dash(), word, {})) {
+        refuse_ash_set_letters(word, io);
+        if (const auto illegal = dash_set_error(plain_dash(), word, {})) {
             dash_fatal(io, *illegal);
         }
         if (const auto bad = set_flags(*ctx_, set_letters(dash(), word), on)) {
@@ -1122,7 +1198,7 @@ int Interpreter::b_shift(Args& argv, Io& io) {
     if (argv.size() > 1) {
         if (!is_integer(argv[1]) || to_integer(argv[1]) < 0) {
             if (dash()) {
-                dash_fatal(io, "shift: Illegal number: " + argv[1]);
+                builtin_fatal(io, "shift", "Illegal number: " + argv[1]);
             }
             err(io, prefix() + "shift: " + argv[1] + ": numeric argument required\n");
             return 1;
@@ -1130,7 +1206,7 @@ int Interpreter::b_shift(Args& argv, Io& io) {
         count = static_cast<std::size_t>(to_integer(argv[1]));
     }
     if (count > ctx_->positional.size()) {
-        if (dash()) {
+        if (plain_dash()) {
             dash_fatal(io, "shift: can't shift that many");
         }
         return 1;
@@ -1154,7 +1230,13 @@ int Interpreter::b_unset(Args& argv, Io& io) {
             variables = true;
             continue;
         }
+        if (ash() && !script::is_name(name)) {
+            builtin_fatal(io, "unset", name + ": bad variable name");
+        }
         if (ctx_->readonly.contains(name)) {
+            if (ash()) {
+                builtin_fatal(io, "unset", name + ": is read only");
+            }
             err(io, prefix() + "unset: " + name + ": cannot unset: readonly variable\n");
             status = 1;
             continue;
@@ -1183,6 +1265,9 @@ bool Interpreter::export_one(const std::string& word, bool unexport, Io& io) {
     const auto assignment = script::split_assignment(word);
     const std::string name = assignment.name.empty() ? word : assignment.name;
     if (!script::is_name(name)) {
+        if (ash()) {
+            builtin_fatal(io, "export", word + ": bad variable name");
+        }
         err(io, prefix() + "export: `" + word + "': not a valid identifier\n");
         return false;
     }
@@ -1212,10 +1297,12 @@ int Interpreter::b_export(Args& argv, Io& io) {
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (word == "-n") {
-            if (dash()) {
+            if (plain_dash()) {
                 dash_fatal(io, "export: Illegal option -n");
             }
             unexport = true;
+        } else if (ash() && word.size() > 1 && word[0] == '-' && word != "-p" && word != "--") {
+            builtin_fatal(io, "export", "illegal option " + word.substr(0, 2));
         } else if (word != "-p" && word != "-f" && word != "--") {
             names.push_back(word);
         }
@@ -1257,6 +1344,9 @@ int Interpreter::b_readonly(Args& argv, Io& io) {
         const auto assignment = script::split_assignment(word);
         const std::string name = assignment.name.empty() ? word : assignment.name;
         if (!script::is_name(name)) {
+            if (ash()) {
+                builtin_fatal(io, "readonly", word + ": bad variable name");
+            }
             err(io, prefix() + "readonly: `" + word + "': not a valid identifier\n");
             status = 1;
             continue;
@@ -1319,7 +1409,7 @@ bool Interpreter::declare_one(const std::string& word,
 int Interpreter::b_local(Args& argv, Io& io) {
     if (argv.front() == "local" && function_depth_ == 0) {
         if (dash()) {
-            dash_fatal(io, "local: not in a function");
+            builtin_fatal(io, "local", "not in a function");
         }
         err(io, prefix() + "local: can only be used in a function\n");
         return 1;
@@ -1373,22 +1463,32 @@ std::pair<std::string, bool> Interpreter::read_record(Input& input,
     return {line, count && line.size() >= *count};
 }
 
+std::optional<int> Interpreter::refuse_read_options(const Args& argv, Io& io) {
+    // ash's read also takes -s, -n, -t, -d and -u.
+    const std::string_view letters = ash() ? "prsntdu" : "pr";
+    for (std::size_t i = 1; i < argv.size() && argv[i].starts_with('-') && argv[i] != "-"; ++i) {
+        if (argv[i] == "--") {
+            break;
+        }
+        if (const auto at = argv[i].find_first_not_of(letters, 1); at != std::string::npos) {
+            std::string message = ash() ? builtin_prefix("read") + "illegal option -"
+                                        : prefix() + "read: Illegal option -";
+            message += argv[i][at];
+            message += '\n';
+            err(io, message);
+            return 2;
+        }
+        if (argv[i].find_first_of(ash() ? "pntdu" : "p", 1) == argv[i].size() - 1) {
+            ++i;
+        }
+    }
+    return std::nullopt;
+}
+
 int Interpreter::b_read(Args& argv, Io& io) {
     ReadOptions options;
-    if (dash()) {
-        for (std::size_t i = 1; i < argv.size() && argv[i].starts_with('-') && argv[i] != "-";
-             ++i) {
-            if (argv[i] == "--") {
-                break;
-            }
-            if (const auto at = argv[i].find_first_not_of("pr", 1); at != std::string::npos) {
-                err(io, prefix() + "read: Illegal option -" + argv[i][at] + "\n");
-                return 2;
-            }
-            if (argv[i].find('p') != std::string::npos) {
-                ++i;
-            }
-        }
+    if (const auto refused = dash() ? refuse_read_options(argv, io) : std::nullopt) {
+        return *refused;
     }
     if (const auto error = parse_read(argv, options)) {
         err(io, prefix() + *error);
@@ -1443,12 +1543,32 @@ int Interpreter::b_exec(Args& argv, Io& io) {
     if (argv.size() == 1) {
         return 0;
     }
+    if (ash() && !describe(argv[1])) {
+        // ash names exec in the error, and the failed exec ends a script.
+        err(io, builtin_prefix("exec") + argv[1] + ": not found\n");
+        if (arg0_.empty()) {
+            return 127;
+        }
+        throw ExitSignal{127};
+    }
     Args rest(argv.begin() + 1, argv.end());
     const int status = dispatch(std::move(rest), io, line_);
     throw ExitSignal{status};
 }
 
 int Interpreter::b_source(Args& argv, Io& io) {
+    if (argv.size() < 2 && ash()) {
+        return 2;
+    }
+    if (ash()) {
+        const VfsNode* node = ctx_->vfs.find(ctx_->resolve(argv[1]));
+        if (node == nullptr || node->is_directory) {
+            builtin_fatal(io,
+                          argv.front(),
+                          "can't open '" + argv[1] + "': " +
+                              (node == nullptr ? "No such file or directory" : "Is a directory"));
+        }
+    }
     if (argv.size() < 2) {
         err(io,
             prefix() + argv.front() + ": filename argument required\n" + argv.front() +
@@ -1474,7 +1594,19 @@ int Interpreter::b_source(Args& argv, Io& io) {
 }
 
 int Interpreter::b_return(Args& argv, Io& io) {
+    if (ash() && argv.size() > 1 && !is_integer(argv[1])) {
+        builtin_fatal(io, "return", "Illegal number: " + argv[1]);
+    }
     if (function_depth_ == 0 && source_depth_ == 0) {
+        if (ash()) {
+            // ash ends a script at a return outside any function, and the
+            // login shell lets it pass.
+            if (arg0_.empty()) {
+                return ctx_->last_status;
+            }
+            throw ExitSignal{argv.size() > 1 ? static_cast<int>(to_integer(argv[1]) & 0xFF)
+                                             : ctx_->last_status};
+        }
         err(io, prefix() + "return: can only `return' from a function or sourced script\n");
         return 1;
     }
@@ -1494,10 +1626,16 @@ int Interpreter::b_break(Args& argv, Io& io) {
     std::size_t levels = 1;
     if (argv.size() > 1) {
         if (!is_integer(argv[1]) || to_integer(argv[1]) < 1) {
+            if (ash()) {
+                builtin_fatal(io, "break", "Illegal number: " + argv[1]);
+            }
             err(io, prefix() + "break: " + argv[1] + ": loop count out of range\n");
             return 1;
         }
         levels = static_cast<std::size_t>(std::min<std::int64_t>(to_integer(argv[1]), 1024));
+    }
+    if (loop_depth_ == 0 && ash()) {
+        return 0;
     }
     if (loop_depth_ == 0) {
         err(io, prefix() + "break: only meaningful in a `for', `while', or `until' loop\n");
@@ -1510,10 +1648,16 @@ int Interpreter::b_continue(Args& argv, Io& io) {
     std::size_t levels = 1;
     if (argv.size() > 1) {
         if (!is_integer(argv[1]) || to_integer(argv[1]) < 1) {
+            if (ash()) {
+                builtin_fatal(io, "continue", "Illegal number: " + argv[1]);
+            }
             err(io, prefix() + "continue: " + argv[1] + ": loop count out of range\n");
             return 1;
         }
         levels = static_cast<std::size_t>(std::min<std::int64_t>(to_integer(argv[1]), 1024));
+    }
+    if (loop_depth_ == 0 && ash()) {
+        return 0;
     }
     if (loop_depth_ == 0) {
         err(io, prefix() + "continue: only meaningful in a `for', `while', or `until' loop\n");
@@ -1526,10 +1670,11 @@ int Interpreter::b_exit(Args& argv, Io& io) {
     int status = ctx_->last_status;
     if (argv.size() > 1) {
         if (!is_integer(argv[1]) ||
-            (dash() && argv[1].find_first_not_of("0123456789", argv[1].starts_with('+') ? 1 : 0) !=
-                           std::string::npos)) {
+            (dash() &&
+             argv[1].find_first_not_of("0123456789", argv[1].starts_with('+') && !ash() ? 1 : 0) !=
+                 std::string::npos)) {
             if (dash()) {
-                dash_fatal(io, "exit: Illegal number: " + argv[1]);
+                builtin_fatal(io, "exit", "Illegal number: " + argv[1]);
             }
             err(io, prefix() + "exit: " + argv[1] + ": numeric argument required\n");
             status = 2;
@@ -1563,6 +1708,9 @@ int Interpreter::b_cd(Args& argv, Io& io) {
     bool print = false;
     if (operands.empty()) {
         const auto home = get_var("HOME");
+        if (!home && ash) {
+            return 0;
+        }
         if (!home) {
             err(io, prefix() + "cd: HOME not set\n");
             return 1;
@@ -1586,12 +1734,12 @@ int Interpreter::b_cd(Args& argv, Io& io) {
     const std::string path = ctx_->resolve(target);
     const VfsNode* node = ctx_->vfs.find(path);
     const auto fail = [&](const std::string& reason) {
-        if (dash()) {
-            err(io, prefix() + "cd: can't cd to " + target + "\n");
+        if (ash) {
+            err(io, builtin_prefix("cd") + "can't cd to " + target + ": " + reason + "\n");
             return 2;
         }
-        if (ash) {
-            err(io, prefix() + "cd: can't cd to " + target + ": " + reason + "\n");
+        if (dash()) {
+            err(io, prefix() + "cd: can't cd to " + target + "\n");
             return 2;
         }
         err(io, prefix() + "cd: " + target + ": " + reason + "\n");
@@ -1681,7 +1829,7 @@ int Interpreter::b_type(Args& argv, Io& io) {
                 }
                 continue;
             }
-            const auto description = dash() && bash_only(name) ? std::nullopt : describe(name);
+            const auto description = lacks_builtin(name) ? std::nullopt : describe(name);
             if (!description) {
                 status = type_not_found(name, brief, io);
                 continue;
@@ -1700,7 +1848,7 @@ int Interpreter::command_v(const std::string& name, Io& io, int status) {
     const std::string path = command_path(name);
     if (!path.empty()) {
         out(io, path + "\n");
-    } else if (is_builtin(name) && !(dash() && bash_only(name))) {
+    } else if (is_builtin(name) && !lacks_builtin(name)) {
         out(io, name + "\n");
     } else {
         return dash() ? 127 : 1;
@@ -1741,7 +1889,7 @@ int Interpreter::b_command(Args& argv, Io& io) {
     // command NAME runs NAME skipping shell functions.
     Args rest(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
     const std::string& name = rest.front();
-    const bool missing = dash() && bash_only(name);
+    const bool missing = lacks_builtin(name);
     if (const auto builtin = builtins().find(name); builtin != builtins().end() && !missing) {
         return (this->*builtin->second)(rest, io);
     }
@@ -1769,7 +1917,7 @@ int Interpreter::b_hash(Args& argv, Io& io) {
             continue;
         }
         if (command_path(argv[i]).empty() && !is_builtin(argv[i])) {
-            err(io, prefix() + "hash: " + argv[i] + ": not found\n");
+            err(io, builtin_prefix("hash") + argv[i] + ": not found\n");
             status = 1;
         }
     }
@@ -1801,7 +1949,9 @@ int Interpreter::b_alias(Args& argv, Io& io) {
         if (equals == std::string::npos) {
             const auto alias = ctx_->aliases.find(word);
             if (alias == ctx_->aliases.end()) {
-                err(io, prefix() + "alias: " + word + ": not found\n");
+                err(io,
+                    ash() ? "alias: " + word + " not found\n"
+                          : prefix() + "alias: " + word + ": not found\n");
                 status = 1;
             } else {
                 out(io, lead + word + "='" + alias->second + "'\n");
@@ -1842,7 +1992,9 @@ int Interpreter::b_unalias(Args& argv, Io& io) {
             continue;
         }
         if (ctx_->aliases.erase(argv[i]) == 0) {
-            err(io, prefix() + "unalias: " + argv[i] + ": not found\n");
+            err(io,
+                ash() ? "unalias: " + argv[i] + " not found\n"
+                      : prefix() + "unalias: " + argv[i] + ": not found\n");
             status = 1;
         }
     }
@@ -1915,11 +2067,131 @@ int Interpreter::b_umask(Args& argv, Io& io) {
         out(io, "0022\n");
     } else if (argv[1] == "-S") {
         out(io, "u=rwx,g=rx,o=rx\n");
+    } else if (ash() && argv[1].find_first_not_of("01234567") != std::string::npos) {
+        err(io, builtin_prefix("umask") + "illegal mode: " + argv[1] + "\n");
+        return 2;
     }
     return 0;
 }
 
+namespace {
+
+/// The signal names BusyBox lists for kill -l, numbered from 1.
+constexpr std::array<std::string_view, 31> kSignalNames = {
+    "HUP",  "INT",  "QUIT", "ILL",    "TRAP",   "ABRT",  "BUS",  "FPE",  "KILL", "USR1", "SEGV",
+    "USR2", "PIPE", "ALRM", "TERM",   "STKFLT", "CHLD",  "CONT", "STOP", "TSTP", "TTIN", "TTOU",
+    "URG",  "XCPU", "XFSZ", "VTALRM", "PROF",   "WINCH", "POLL", "PWR",  "SYS"};
+
+/// A signal given by number or name, with or without SIG, as BusyBox
+/// reads it; nothing for one it does not know.
+std::optional<std::size_t> busybox_signal(std::string_view word) {
+    if (!word.empty() &&
+        std::all_of(word.begin(), word.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+        const std::size_t number = word.size() > 2 ? 99 : std::stoul(std::string(word));
+        return number <= kSignalNames.size() ? std::optional<std::size_t>(number) : std::nullopt;
+    }
+    // BusyBox compares names without regard to case: -kill is -KILL.
+    std::string name(word);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    std::string_view upper = name;
+    if (upper.starts_with("SIG")) {
+        upper.remove_prefix(3);
+    }
+    const auto* found = std::find(kSignalNames.begin(), kSignalNames.end(), upper);
+    if (found == kSignalNames.end()) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(found - kSignalNames.begin()) + 1;
+}
+
+}  // namespace
+
+int Interpreter::ash_kill_list(const Args& argv, Io& io) {
+    if (argv.size() == 2) {
+        std::string listing;
+        for (std::size_t n = 0; n < kSignalNames.size(); ++n) {
+            if (n < 9) {
+                listing += ' ';
+            }
+            listing += std::to_string(n + 1);
+            listing += ") ";
+            listing += kSignalNames.at(n);
+            listing += '\n';
+        }
+        out(io, listing);
+        return 0;
+    }
+    for (std::size_t i = 2; i < argv.size(); ++i) {
+        const auto number = busybox_signal(argv[i]);
+        if (!number || *number == 0) {
+            err(io, ash_applet_prefix() + "bad signal name '" + argv[i] + "'\n");
+            return 1;
+        }
+        // A number gives the name, a name the number.
+        const bool by_number = std::isdigit(static_cast<unsigned char>(argv[i][0])) != 0;
+        std::string line =
+            by_number ? std::string(kSignalNames.at(*number - 1)) : std::to_string(*number);
+        line += '\n';
+        out(io, line);
+    }
+    return 0;
+}
+
+int Interpreter::ash_kill(Args& argv, Io& io) {
+    const std::string lead = ash_applet_prefix();
+    if (argv.size() > 1 && argv[1] == "-l") {
+        return ash_kill_list(argv, io);
+    }
+    std::size_t i = 1;
+    if (i < argv.size() && argv[i] == "--") {
+        ++i;
+    } else if (i < argv.size() && argv[i].starts_with('-') && argv[i] != "-") {
+        std::string_view name = std::string_view(argv[i]).substr(1);
+        if (name == "s" && i + 1 < argv.size()) {
+            name = argv[++i];
+        }
+        if (!busybox_signal(name)) {
+            err(io, lead + "bad signal name '" + std::string(name) + "'\n");
+            return 1;
+        }
+        ++i;
+    }
+    if (i >= argv.size()) {
+        err(io, lead + "you need to specify whom to kill\n");
+        return 1;
+    }
+    int status = 0;
+    for (; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.starts_with('%')) {
+            err(io, builtin_prefix("kill") + word + ": no such job\n");
+            return 2;
+        }
+        if (!is_integer(word)) {
+            err(io, std::string(lead).append("invalid number '").append(word).append("'\n"));
+            status = 1;
+            continue;
+        }
+        const std::int64_t pid = to_integer(word);
+        const bool background = pid >= 41190 && pid < ctx_->next_pid;
+        if (!known_pid(pid) && !background && pid != ctx_->pid) {
+            err(io,
+                std::string(lead)
+                    .append("can't kill pid ")
+                    .append(word)
+                    .append(": No such process\n"));
+            status = 1;
+        }
+    }
+    return status;
+}
+
 int Interpreter::b_kill(Args& argv, Io& io) {
+    if (ash()) {
+        return ash_kill(argv, io);
+    }
     if (argv.size() > 1 && argv[1] == "-l") {
         out(io,
             " 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n"
@@ -1967,15 +2239,21 @@ int Interpreter::b_kill(Args& argv, Io& io) {
 
 int Interpreter::b_let(Args& argv, Io& io) {
     if (argv.size() < 2) {
+        if (ash()) {
+            err(io, builtin_prefix("let") + "expression expected\n");
+            return 2;
+        }
         err(io, prefix() + "let: expression expected\n");
         return 1;
     }
     std::int64_t value = 0;
+    // ash names let in an arithmetic error, which then ends only the let.
+    const util::ScopedValue<std::string> command(dash_command_, ash() ? "let" : "");
     for (std::size_t i = 1; i < argv.size(); ++i) {
         try {
             value = arithmetic(argv[i], io);
-        } catch (const AbortSignal&) {
-            return 1;
+        } catch (const AbortSignal& abort) {
+            return ash() ? abort.status : 1;
         }
     }
     return value != 0 ? 0 : 1;

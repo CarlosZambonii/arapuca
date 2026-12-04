@@ -209,6 +209,8 @@ public:
     void add_host_programs();
 
     void add(std::string name, CommandHandler handler);
+    /// Take a command away, for a persona whose host does not have it.
+    void remove(std::string_view name);
     [[nodiscard]] const CommandHandler* find(std::string_view name) const;
     [[nodiscard]] std::vector<std::string> names() const;
 

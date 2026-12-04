@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <deque>
 #include <utility>
 
@@ -193,8 +194,12 @@ private:
     [[nodiscard]] std::string_view match_operator(std::size_t at) const {
         for (const auto op : kOperators) {
             // dash reads these as two operators each: <<< is << then <.
+            // BusyBox ash knows &> and &>> but not the other two.
             if (dialect_ == Dialect::Dash &&
                 (op == "&>>" || op == "<<<" || op == "&>" || op == "|&")) {
+                continue;
+            }
+            if (dialect_ == Dialect::Ash && (op == "<<<" || op == "|&")) {
                 continue;
             }
             if (source_.substr(at, op.size()) == op) {
@@ -301,14 +306,14 @@ private:
         if (next == '{') {
             return skip_braces(i + 2, depth);
         }
-        if (next == '(' && dialect_ == Dialect::Dash && i + 2 < source_.size() &&
+        if (next == '(' && dialect_ != Dialect::Bash && i + 2 < source_.size() &&
             source_[i + 2] == '(') {
             return skip_dash_arithmetic(i + 3, depth);
         }
         if (next == '(') {
             return skip_command_substitution(i + 2, depth);
         }
-        if (next == '\'' && dialect_ == Dialect::Bash) {
+        if (next == '\'' && dialect_ != Dialect::Dash) {
             // ANSI C quoting: backslash escapes the closing quote.
             std::size_t j = i + 2;
             while (j < source_.size()) {
@@ -520,7 +525,14 @@ public:
 private:
     using MutableNode = std::shared_ptr<Node>;
 
+    /// dash or BusyBox ash: POSIX sh without bash's (( )), arrays,
+    /// for (( )) or brace expansion, and with their shorter error words.
     [[nodiscard]] bool dash() const {
+        return dialect_ != Dialect::Bash;
+    }
+
+    /// dash alone: BusyBox ash keeps bash's [[ ]] and function keyword.
+    [[nodiscard]] bool plain_dash() const {
         return dialect_ == Dialect::Dash;
     }
 
@@ -755,7 +767,7 @@ private:
             parse_redirects(*node);
             return node;
         }
-        if (word == "function" && !dash()) {
+        if (word == "function" && !plain_dash()) {
             (void)take();
             const Token name = take();
             if (name.type != Token::Type::Word || !is_name(name.text)) {
@@ -985,7 +997,7 @@ private:
 
         // dash checks the descriptor of >& and <& as it parses: a word that
         // is not a number, a dash or an expansion is an error at once.
-        if (dash() && (op.text == ">&" || op.text == "<&") && target.text != "-" &&
+        if (plain_dash() && (op.text == ">&" || op.text == "<&") && target.text != "-" &&
             target.text.find('$') == std::string::npos &&
             !std::all_of(target.text.begin(), target.text.end(), is_digit)) {
             throw SyntaxError(target.text, false, "", "Bad fd number");
@@ -1063,13 +1075,15 @@ private:
             if (token.type != Token::Type::Word) {
                 break;
             }
-            if (node->words.empty() && !split_assignment(token.text).name.empty()) {
+            // name+=value is bash's; dash and ash take it for a command name.
+            if (const auto assignment = split_assignment(token.text);
+                node->words.empty() && !assignment.name.empty() && !(dash() && assignment.append)) {
                 end = token.end;
                 node->assignments.push_back(take().text);
                 continue;
             }
             end = token.end;
-            if (node->words.empty() && token.text == "[[" && !dash()) {
+            if (node->words.empty() && token.text == "[[" && !plain_dash()) {
                 double_bracket = true;
             }
             node->words.push_back(take().text);
@@ -1178,6 +1192,21 @@ std::string SyntaxError::dash_message() const {
     std::string message =
         (incomplete_ || token_.empty() ? std::string("end of file") : dash_token_name(token_)) +
         " unexpected";
+    if (!expected_.empty()) {
+        message += " (expecting " + dash_token_name(expected_) + ")";
+    }
+    return message;
+}
+
+std::string SyntaxError::ash_message() const {
+    if (!reason_.empty()) {
+        std::string reason = reason_;
+        reason[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(reason[0])));
+        return reason;
+    }
+    std::string message =
+        "unexpected " +
+        (incomplete_ || token_.empty() ? std::string("end of file") : dash_token_name(token_));
     if (!expected_.empty()) {
         message += " (expecting " + dash_token_name(expected_) + ")";
     }
