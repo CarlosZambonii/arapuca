@@ -26,6 +26,7 @@ add_executable(arapuca_unit_tests
     unit/test_shell.cpp
     unit/test_shell_bash_parity.cpp
     unit/test_shell_dash_parity.cpp
+    unit/test_shell_ash_parity.cpp
     unit/test_telnet_protocol.cpp
     unit/test_telnet_shell.cpp
     unit/test_text_tools.cpp

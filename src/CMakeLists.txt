@@ -45,6 +45,7 @@ add_library(arapuca_core
     ssh/ssh_service.cpp
     ssh/vfs.cpp
     telnet/busybox.cpp
+    telnet/busybox_applets.cpp
     telnet/protocol.cpp
     telnet/telnet_service.cpp
     util/redaction.cpp)

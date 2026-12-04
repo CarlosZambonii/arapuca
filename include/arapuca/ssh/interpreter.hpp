@@ -175,6 +175,11 @@ private:
     void trace(const Args& argv, Io& io);
     SavedEnv prefix_assignments(const Node& node, bool keep, Io& io);
     void restore_env(SavedEnv& saved);
+    /// A file a redirection could not open, worded as the shell words it.
+    bool open_failure(RedirectScope& scope,
+                      const std::string& target,
+                      const std::string& reason,
+                      bool reading);
     bool redirect_failure(RedirectScope& scope, const std::string& message);
     bool open_output(RedirectScope& scope,
                      const std::string& target,
@@ -268,6 +273,8 @@ private:
     void glob_step(const Pattern& component, GlobCandidates& candidates);
     Args glob(const std::string& word, const std::string& mask);
     std::int64_t arithmetic(std::string_view expression, Io& io);
+    /// ash's few words for an arithmetic error bash describes at length.
+    [[nodiscard]] static std::string ash_arithmetic_reason(std::string_view message);
 
     // --- variables --------------------------------------------------------
     [[nodiscard]] std::optional<std::string> get_var(std::string_view name) const;
@@ -350,20 +357,64 @@ private:
     int command_v(const std::string& name, Io& io, int status);
     int b_time(Args& argv, Io& io);
     int b_busybox(Args& argv, Io& io);
+    /// kill as BusyBox ash has it: its own signal list and its own words.
+    int ash_kill(Args& argv, Io& io);
+    /// kill -l as BusyBox ash has it.
+    int ash_kill_list(const Args& argv, Io& io);
+    /// set -o name: nothing to go on, or the status set ends with.
+    std::optional<int> set_option_name(const std::string& word,
+                                       const std::string& option,
+                                       bool on,
+                                       Io& io);
+    /// The letters of a set word that ash does not take, which end its script.
+    void refuse_ash_set_letters(const std::string& word, Io& io);
+    /// read's options as dash or ash checks them: the status of a refusal.
+    std::optional<int> refuse_read_options(const Args& argv, Io& io);
 
     // --- helpers ----------------------------------------------------------
     void charge(std::size_t units);
 
+    /// dash or BusyBox ash: the POSIX shells, which share their grammar
+    /// and most of their behaviour.
     [[nodiscard]] bool dash() const {
+        return dialect_ != script::Dialect::Bash;
+    }
+
+    /// BusyBox ash, the shell of the Telnet persona. It words its errors
+    /// its own way and keeps a few bash features dash lacks.
+    [[nodiscard]] bool ash() const {
+        return dialect_ == script::Dialect::Ash;
+    }
+
+    /// dash alone, for what ash does the bash way.
+    [[nodiscard]] bool plain_dash() const {
         return dialect_ == script::Dialect::Dash;
+    }
+
+    /// The start of a builtin's error: "bash: line 1: cd: " in bash,
+    /// "sh: 1: cd: " in dash, "sh: cd: line 0: " in ash.
+    [[nodiscard]] std::string builtin_prefix(std::string_view name) const;
+    /// The line ash puts in its errors, when it puts one.
+    [[nodiscard]] std::string ash_line() const;
+
+    /// The start of an error from a BusyBox applet run inside ash, such as
+    /// test: its name as the shell was started, with no line.
+    [[nodiscard]] std::string ash_applet_prefix() const {
+        return arg0_.empty() ? "-sh: " : "sh: ";
     }
 
     /// A builtin of bash that dash does not have: dash looks for a program
     /// of that name and finds none.
     [[nodiscard]] static bool bash_only(std::string_view name);
+    /// A bash builtin this shell does not have: all of them in dash, most
+    /// of them in ash.
+    [[nodiscard]] bool lacks_builtin(std::string_view name) const;
     /// An error after which dash, not being interactive, exits with status 2:
     /// a bad substitution, an illegal option to a special builtin.
     [[noreturn]] void dash_fatal(Io& io, const std::string& message);
+    /// The same for an error of the builtin `name`, which ash words as
+    /// "sh: name: line 0: message" and dash as "sh: 1: name: message".
+    [[noreturn]] void builtin_fatal(Io& io, std::string_view name, const std::string& message);
 
     /// The status an expansion error ends a line with: 1 at a terminal, 127
     /// in a script, as bash does.
@@ -429,6 +480,12 @@ private:
     std::size_t charges_ = 0;
     /// $0 inside `sh -c` or a script file; empty for the shell itself.
     std::string arg0_;
+    /// True while ash runs a script file rather than -c text: the file's
+    /// name then leads every error, with the line it is on.
+    bool ash_file_ = false;
+    /// ( ) and $( ) bodies being run: an error there ends the subshell,
+    /// never the login shell's line.
+    std::size_t subshells_ = 0;
     /// The language being run: bash, or dash inside `sh` and `dash`, which
     /// is what /bin/sh is on Ubuntu.
     script::Dialect dialect_ = script::Dialect::Bash;

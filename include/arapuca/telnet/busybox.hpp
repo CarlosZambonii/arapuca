@@ -9,7 +9,9 @@
 
 #include <arapuca/ssh/shell.hpp>
 
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace arapuca::telnet {
 
@@ -19,6 +21,15 @@ namespace arapuca::telnet {
 /// `uname`, and the no-op shell escalations the bots try (`enable`, `system`,
 /// `shell`). URLs still reach the capture engine, which is the point.
 [[nodiscard]] ssh::CommandRegistry busybox_registry();
+
+/// An applet's usage text as BusyBox prints it for --help or a bad option,
+/// version line first; nothing for an applet it has no text for.
+[[nodiscard]] std::optional<std::string> busybox_usage(std::string_view applet);
+
+/// Put BusyBox's words on every handler in `registry`: each applet's usage
+/// for an unknown option or missing operands, and its own error forms
+/// ("can't open 'X'") in place of the GNU ones.
+void add_applet_words(ssh::CommandRegistry& registry);
 
 /// The line BusyBox prints when a shell is entered, shown after a successful
 /// login. The version is a real BusyBox release, because the bots match on it.

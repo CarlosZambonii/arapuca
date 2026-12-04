@@ -230,9 +230,48 @@ void Interpreter::Builder::mark(char kind) {
 // --- construction and entry ------------------------------------------------
 
 Interpreter::Interpreter(const CommandRegistry& registry, ShellContext& context, Streams& streams)
-    : registry_(&registry), ctx_(&context), streams_(&streams) {}
+    : registry_(&registry), ctx_(&context), streams_(&streams) {
+    if (ctx_->persona == Persona::Busybox) {
+        dialect_ = script::Dialect::Ash;
+    }
+}
+
+std::string Interpreter::ash_line() const {
+    // The login shell is interactive and names no line. -c text counts
+    // its lines from 0, a script file from 1.
+    if (arg0_.empty()) {
+        return {};
+    }
+    std::size_t line = line_;
+    if (!ash_file_ && line > 0) {
+        --line;
+    }
+    return "line " + std::to_string(line) + ": ";
+}
+
+std::string Interpreter::builtin_prefix(std::string_view name) const {
+    if (!ash()) {
+        return prefix() + std::string(name) + ": ";
+    }
+    std::string out = shell_name() + ": ";
+    if (name != shell_name()) {
+        out += std::string(name) + ": ";
+    }
+    return out + ash_line();
+}
 
 std::string Interpreter::prefix(std::size_t line) const {
+    if (ash()) {
+        // ash names the builtin whose text is running, eval, or the
+        // script file, and then the line; the -c text itself it does not.
+        if (!dash_command_.empty()) {
+            return builtin_prefix(dash_command_);
+        }
+        if (ash_file_) {
+            return builtin_prefix(shell_name());
+        }
+        return shell_name() + ": ";
+    }
     if (dash()) {
         // dash names itself by $0, always gives the line, and names the
         // builtin whose text was running: "sh: 1: eval: ".
@@ -249,7 +288,7 @@ std::string Interpreter::prefix(std::size_t line) const {
 }
 
 int Interpreter::run(std::string_view source, std::string_view stdin_data) {
-    const auto tree = script::parse(source);
+    const auto tree = script::parse(source, dialect_);
 
     Io io;
     io.input = std::make_shared<Input>();
@@ -266,9 +305,13 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
         // an unclosed quote inside (( )). That is an error now, never a
         // request for more input: re-running the line would repeat its side
         // effects.
-        err(io,
-            prefix() + "syntax error near unexpected token `" +
-                (error.incomplete() ? std::string("newline") : error.token()) + "'\n");
+        if (ash()) {
+            err(io, prefix() + "syntax error: " + error.ash_message() + "\n");
+        } else {
+            err(io,
+                prefix() + "syntax error near unexpected token `" +
+                    (error.incomplete() ? std::string("newline") : error.token()) + "'\n");
+        }
         status = 2;
     } catch (const ExitSignal& exit) {
         status = exit.status;
@@ -673,6 +716,7 @@ int Interpreter::run_subshell(const Node& body, Io& io) {
     // A subshell's changes never reach its parent, however it ends: exit,
     // break, return and an abort all restore the parent's state first.
     Snapshot saved = snapshot();
+    const util::ScopedCounter inside(subshells_);
     int status = 0;
     try {
         status = execute(body, io);
@@ -761,7 +805,7 @@ int Interpreter::run_simple(const Node& node, Io& io) {
     // [[ ]] sees its words unsplit and unglobbed, with the quoting of the
     // right side of == still telling literal from pattern, so it works on
     // the raw words.
-    if (!node.words.empty() && node.words.front() == "[[" && !dash()) {
+    if (!node.words.empty() && node.words.front() == "[[" && !plain_dash()) {
         return with_redirects(
             node.redirects,
             io,
@@ -813,6 +857,23 @@ int Interpreter::run_simple(const Node& node, Io& io) {
     return status;
 }
 
+bool Interpreter::open_failure(RedirectScope& scope,
+                               const std::string& target,
+                               const std::string& reason,
+                               bool reading) {
+    if (!ash()) {
+        return redirect_failure(scope, target + ": " + reason);
+    }
+    // ash: "can't create /x/y: nonexistent directory", "can't open /x: no such file".
+    const bool missing = reason == "No such file or directory";
+    if (reading) {
+        return redirect_failure(
+            scope, "can't open " + target + ": " + (missing ? "no such file" : reason));
+    }
+    return redirect_failure(
+        scope, "can't create " + target + ": " + (missing ? "nonexistent directory" : reason));
+}
+
 bool Interpreter::redirect_failure(RedirectScope& scope, const std::string& message) {
     err(*scope.outer, prefix(scope.line) + message + "\n");
     return false;
@@ -849,7 +910,7 @@ bool Interpreter::open_output(RedirectScope& scope,
         return true;
     }
     if (!can_write(path)) {
-        return redirect_failure(scope, target + ": Permission denied");
+        return open_failure(scope, target, "Permission denied", false);
     }
     // The file exists, empty unless appending, before the command writes
     // anything, as open(2) with O_CREAT leaves it.
@@ -857,15 +918,15 @@ bool Interpreter::open_output(RedirectScope& scope,
         case Vfs::WriteResult::Ok:
             break;
         case Vfs::WriteResult::NoParent:
-            return redirect_failure(scope, target + ": No such file or directory");
+            return open_failure(scope, target, "No such file or directory", false);
         case Vfs::WriteResult::IsDirectory:
-            return redirect_failure(scope, target + ": Is a directory");
+            return open_failure(scope, target, "Is a directory", false);
         case Vfs::WriteResult::Limit:
-            return redirect_failure(scope, target + ": No space left on device");
+            return open_failure(scope, target, "No space left on device", false);
         case Vfs::WriteResult::NotPermitted:
-            return redirect_failure(scope, target + ": Operation not permitted");
+            return open_failure(scope, target, "Operation not permitted", false);
         case Vfs::WriteResult::Loop:
-            return redirect_failure(scope, target + ": Too many levels of symbolic links");
+            return open_failure(scope, target, "Too many levels of symbolic links", false);
     }
     auto buffer = std::make_unique<std::string>();
     sink = buffer.get();
@@ -887,9 +948,9 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         if (file == nullptr && redirect.op == Redirect::Op::ReadWrite && can_write(path)) {
             (void)ctx_->vfs.write_file(path, "", true);
         } else if (file == nullptr) {
-            return redirect_failure(scope, target + ": No such file or directory");
+            return open_failure(scope, target, "No such file or directory", true);
         } else if (file->is_directory) {
-            return redirect_failure(scope, target + ": Is a directory");
+            return open_failure(scope, target, "Is a directory", true);
         } else {
             input->data = file->content.substr(0, limits::kMaxPipeBytes);
         }
@@ -1044,7 +1105,7 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     }
     // dash has none of bash's own builtins, and no program of those names
     // is installed either.
-    const bool missing = dash() && bash_only(name);
+    const bool missing = lacks_builtin(name);
     if (const auto builtin = builtins().find(name); builtin != builtins().end() && !missing) {
         // A builtin names itself in its own messages.
         const util::ScopedValue<std::string> command(dash_command_, std::string());
@@ -1053,7 +1114,10 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     if (name.find('/') != std::string::npos) {
         return run_path(name, std::move(argv), io, line);
     }
-    if (const CommandHandler* handler = registry_->find(name); handler != nullptr && !missing) {
+    // The device's own programs stand in ash's registry, such as the enable
+    // of a router's shell; Ubuntu has no program for a bash builtin.
+    if (const CommandHandler* handler = registry_->find(name);
+        handler != nullptr && (!missing || ash())) {
         return run_handler(*handler, argv, io, line);
     }
 
@@ -1068,6 +1132,18 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     return 127;
 }
 
+bool Interpreter::lacks_builtin(std::string_view name) const {
+    if (ash()) {
+        // BusyBox ash has [[, source, let and help; the rest it lacks.
+        static const std::set<std::string, std::less<>> kAshHas = {"[[", "source", "let", "help"};
+        // Nor does the device have sudo, stdbuf or dash, which the fake
+        // shell otherwise answers itself.
+        static const std::set<std::string, std::less<>> kDeviceLacks = {"sudo", "stdbuf", "dash"};
+        return (bash_only(name) && !kAshHas.contains(name)) || kDeviceLacks.contains(name);
+    }
+    return dash() && bash_only(name);
+}
+
 bool Interpreter::bash_only(std::string_view name) {
     static const std::set<std::string, std::less<>> kBashOnly = {
         "[[",     "source",  "declare", "typeset",   "let",      "shopt",   "pushd",  "popd",
@@ -1078,6 +1154,21 @@ bool Interpreter::bash_only(std::string_view name) {
 
 void Interpreter::dash_fatal(Io& io, const std::string& message) {
     err(io, prefix() + message + "\n");
+    if (ash() && arg0_.empty() && subshells_ == 0) {
+        // The login shell is interactive: it drops the line, not the session.
+        throw AbortSignal{2};
+    }
+    throw ExitSignal{2};
+}
+
+void Interpreter::builtin_fatal(Io& io, std::string_view name, const std::string& message) {
+    if (!ash()) {
+        dash_fatal(io, std::string(name) + ": " + message);
+    }
+    err(io, builtin_prefix(name) + message + "\n");
+    if (arg0_.empty() && subshells_ == 0) {
+        throw AbortSignal{2};
+    }
     throw ExitSignal{2};
 }
 
@@ -1254,7 +1345,8 @@ std::string Interpreter::command_path(std::string_view name) const {
                                                              "modprobe",
                                                              "sysctl",
                                                              "ip6tables"};
-    const bool known = registry_->find(name) != nullptr || is_builtin(name);
+    const bool known =
+        registry_->find(name) != nullptr || (is_builtin(name) && !lacks_builtin(name));
     if (!known) {
         return {};
     }
@@ -1384,6 +1476,15 @@ int Interpreter::parse_failure(const script::SyntaxError& error,
                                Io& io,
                                std::string_view name,
                                const std::optional<std::string>& arg0) {
+    if (ash()) {
+        if (name == "eval") {
+            builtin_fatal(io, "eval", "syntax error: " + error.ash_message());
+        }
+        const std::string self = arg0 ? *arg0 : shell_name();
+        const std::string line = name == "-c" ? "" : "line " + std::to_string(error.line()) + ": ";
+        err(io, self + ": " + line + "syntax error: " + error.ash_message() + "\n");
+        return 2;
+    }
     if (dash()) {
         // Before any of it runs, so $0 is the one this text will have.
         const std::string self = arg0 ? *arg0 : shell_name();
@@ -1438,11 +1539,14 @@ int Interpreter::run_text(std::string_view text,
         ctx_->positional = std::move(*positional);
     }
     std::string saved_arg0 = arg0_;
+    const bool saved_file = ash_file_;
     if (arg0) {
         arg0_ = std::move(*arg0);
+        ash_file_ = name != "-c";
     }
     const auto unwind = [&] {
         arg0_ = std::move(saved_arg0);
+        ash_file_ = saved_file;
         if (positional) {
             ctx_->positional = std::move(saved_positional);
         }
@@ -1484,7 +1588,9 @@ int Interpreter::run_text(std::string_view text,
 }
 
 int Interpreter::expansion_syntax_error(const script::SyntaxError& error, Io& io) {
-    if (dash()) {
+    if (ash()) {
+        err(io, prefix() + "syntax error: " + error.ash_message() + "\n");
+    } else if (dash()) {
         err(io, prefix() + "Syntax error: " + error.dash_message() + "\n");
     } else {
         err(io, prefix() + "syntax error near unexpected token `" + error.token() + "'\n");
@@ -1502,16 +1608,19 @@ std::string Interpreter::substitute(std::string_view script_text, Io& io) {
 
     int status = 0;
     Snapshot saved = snapshot();
+    const util::ScopedCounter inside(subshells_);
     ++depth_;
     try {
         const auto tree = script::parse(script_text, dialect_);
         status = execute(*tree, inner);
     } catch (const script::SyntaxError& error) {
-        err(io,
-            dash()
-                ? prefix() + "Syntax error: " + error.dash_message() + "\n"
-                : prefix() + "command substitution: line 1: syntax error near unexpected token `" +
-                      error.token() + "'\n");
+        if (dash()) {
+            (void)expansion_syntax_error(error, io);
+        } else {
+            err(io,
+                prefix() + "command substitution: line 1: syntax error near unexpected token `" +
+                    error.token() + "'\n");
+        }
         status = 2;
     } catch (const ExitSignal& exit) {
         status = exit.status;
@@ -1617,6 +1726,9 @@ std::optional<std::string> Interpreter::special_parameter(std::string_view name)
 }
 
 std::optional<std::string> Interpreter::shell_variable(std::string_view name) const {
+    if (name == "LINENO" && ash()) {  // counted as ash counts the lines of its errors
+        return std::to_string(arg0_.empty() || ash_file_ || line_ == 0 ? line_ : line_ - 1);
+    }
     if (name == "LINENO" && !dash()) {  // dash's -c text has none
         return std::to_string(line_);
     }
@@ -1663,7 +1775,7 @@ std::optional<std::string> Interpreter::get_var(std::string_view name) const {
     if (const auto env = ctx_->env.find(key); env != ctx_->env.end()) {
         return env->second;
     }
-    if (name == "RANDOM" && !dash()) {
+    if (name == "RANDOM" && !plain_dash()) {
         // Every read advances the session's generator, as in bash: two
         // $RANDOM in one line give two numbers from 0 to 32767.
         ctx_->random_state = ctx_->random_state * 1103515245U + 12345U;
@@ -1674,6 +1786,9 @@ std::optional<std::string> Interpreter::get_var(std::string_view name) const {
 
 bool Interpreter::set_var(const std::string& name, std::string value, Io& io) {
     if (ctx_->readonly.contains(name)) {
+        if (ash()) {
+            dash_fatal(io, name + ": is read only");
+        }
         err(io, prefix() + name + ": readonly variable\n");
         return false;
     }
@@ -1782,6 +1897,16 @@ void Interpreter::restore(Snapshot saved) {
 
 // --- expansion -----------------------------------------------------------------
 
+std::string Interpreter::ash_arithmetic_reason(std::string_view message) {
+    if (message.find("division by 0") != std::string_view::npos) {
+        return "divide by zero";
+    }
+    if (message.find("expected for conditional expression") != std::string_view::npos) {
+        return "malformed ?: operator";
+    }
+    return "arithmetic syntax error";
+}
+
 std::int64_t Interpreter::arithmetic(std::string_view expression, Io& io) {
     ArithmeticHooks hooks;
     hooks.get = [this](std::string_view name) { return get_var(name).value_or(""); };
@@ -1792,10 +1917,19 @@ std::int64_t Interpreter::arithmetic(std::string_view expression, Io& io) {
         charge(units);
         return true;
     };
-    hooks.posix = dash();
+    // ash counts the bash way, with ++, ** and the comma, and only words
+    // its errors differently.
+    hooks.posix = plain_dash();
     try {
         return evaluate_arithmetic(expression, hooks);
     } catch (const ArithmeticError& error) {
+        if (ash()) {
+            if (dash_command_ == "let") {
+                err(io, prefix() + ash_arithmetic_reason(error.what()) + "\n");
+                throw AbortSignal{2};
+            }
+            dash_fatal(io, ash_arithmetic_reason(error.what()));
+        }
         if (dash() && !error.posix_reason().empty()) {
             dash_fatal(io,
                        error.whole() ? error.posix_reason()
@@ -2127,8 +2261,9 @@ std::size_t Interpreter::expand_dollar(
         expand_braces(raw.substr(at + 2, end - 1 - (at + 2)), io, out, quoted);
         return end;
     }
-    if ((next == '\'' || next == '"') && !quoted && dash()) {
-        out.add("$", 'l');  // dash has neither $'...' nor $"...": the $ is literal
+    if (!quoted && ((next == '"' && dash()) || (next == '\'' && plain_dash()))) {
+        // dash has neither $'...' nor $"...", ash only the first: the $ is literal.
+        out.add("$", 'l');
         return at + 1;
     }
     if (next == '\'' && !quoted) {
@@ -2220,6 +2355,9 @@ void Interpreter::unbound(std::string_view name, Io& io) {
 }
 
 void Interpreter::bad_substitution(std::string_view inner, Io& io) {
+    if (ash()) {
+        dash_fatal(io, "syntax error: bad substitution");
+    }
     if (dash()) {
         dash_fatal(io, "Bad substitution");
     }
@@ -2522,7 +2660,7 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
     const std::string current = value.value_or("");
     if (rest.front() == '#' || rest.front() == '%') {
         out.add(trim_pattern(current, rest, io), kind);
-    } else if (dash() || !bash_brace_form(current, rest, io, out, kind)) {
+    } else if (plain_dash() || !bash_brace_form(current, rest, io, out, kind)) {
         bad_substitution(inner, io);
     }
 }
@@ -2533,7 +2671,7 @@ bool Interpreter::bash_brace_form(
         out.add(replace_pattern(current, rest.substr(1), io), kind);
     } else if (rest.front() == ':') {
         substring(current, rest.substr(1), io, out, kind);
-    } else if (const auto changed = change_case(current, rest)) {
+    } else if (const auto changed = change_case(current, rest); changed && !ash()) {
         out.add(*changed, kind);
     } else {
         return false;
