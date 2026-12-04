@@ -1340,6 +1340,228 @@ abcd
 )gold",
      R"gold()gold",
      0},
+    {R"gold(ls ''; echo rc=$?)gold",
+     R"gold(rc=2
+)gold",
+     R"gold(ls: cannot access '': No such file or directory
+)gold",
+     0},
+    {R"gold(cat '' 'a b'; echo rc=$?)gold",
+     R"gold(rc=1
+)gold",
+     R"gold(cat: '': No such file or directory
+cat: 'a b': No such file or directory
+)gold",
+     0},
+    {R"gold(rm ''; mkdir ''; touch ''; echo rc=$?)gold",
+     R"gold(rc=1
+)gold",
+     R"gold(rm: cannot remove '': No such file or directory
+mkdir: cannot create directory '': No such file or directory
+touch: cannot touch '': No such file or directory
+)gold",
+     0},
+    {R"gold(cd ''; echo rc=$? ; pwd >/dev/null)gold",
+     R"gold(rc=0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(head ''; echo rc=$?)gold",
+     R"gold(rc=1
+)gold",
+     R"gold(head: cannot open '' for reading: No such file or directory
+)gold",
+     0},
+    {R"gold(cat /etc/hostname/; cat /etc/hostname/x; ls /etc/hostname/; echo rc=$?)gold",
+     R"gold(rc=2
+)gold",
+     R"gold(cat: /etc/hostname/: Not a directory
+cat: /etc/hostname/x: Not a directory
+ls: cannot access '/etc/hostname/': Not a directory
+)gold",
+     0},
+    {R"gold(ln -s /etc/hostname lk; cat lk/; ls lk/; cat lk >/dev/null; echo rc=$?; rm lk)gold",
+     R"gold(rc=0
+)gold",
+     R"gold(cat: lk/: Not a directory
+ls: cannot access 'lk/': Not a directory
+)gold",
+     0},
+    {R"gold(echo hi > a; cp a b; cat b; cp a a; cp a .; echo rc=$?)gold",
+     R"gold(hi
+rc=1
+)gold",
+     R"gold(cp: 'a' and 'a' are the same file
+cp: 'a' and './a' are the same file
+)gold",
+     0},
+    {R"gold(mkdir d; cp d e; echo rc=$?; cp; cp a; cp nofile b; echo rc=$?)gold",
+     R"gold(rc=1
+rc=1
+)gold",
+     R"gold(cp: -r not specified; omitting directory 'd'
+cp: missing file operand
+Try 'cp --help' for more information.
+cp: missing destination file operand after 'a'
+Try 'cp --help' for more information.
+cp: cannot stat 'nofile': No such file or directory
+)gold",
+     0},
+    {R"gold(echo hi > a; mkdir d; cp a d; cp -v a d/; ls d; cp -r d e; ls e)gold",
+     R"gold('a' -> 'd/a'
+a
+a
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(mkdir -p d/x; cp -r d d/x/y; echo rc=$?)gold",
+     R"gold(rc=1
+)gold",
+     R"gold(cp: cannot copy a directory, 'd', into itself, 'd/x/y'
+)gold",
+     0},
+    {R"gold(mv nofile x; echo hi > a; mv a a; mv a b; cat b; ls a; echo rc=$?)gold",
+     R"gold(hi
+rc=2
+)gold",
+     R"gold(mv: cannot stat 'nofile': No such file or directory
+mv: 'a' and 'a' are the same file
+ls: cannot access 'a': No such file or directory
+)gold",
+     0},
+    {R"gold(mkdir -p d/x; mv d d/x; echo rc=$?)gold",
+     R"gold(rc=1
+)gold",
+     R"gold(mv: cannot move 'd' to a subdirectory of itself, 'd/x/d'
+)gold",
+     0},
+    {R"gold(echo a > f; mkdir g; mv g f; mv f g; ls g; echo rc=$?)gold",
+     R"gold(f
+rc=0
+)gold",
+     R"gold(mv: cannot overwrite non-directory 'f' with directory 'g'
+)gold",
+     0},
+    {R"gold(mkdir -p s/t; echo x > s/t/f; mv -v s u; cat u/t/f; ls s; echo rc=$?)gold",
+     R"gold(renamed 's' -> 'u'
+x
+rc=2
+)gold",
+     R"gold(ls: cannot access 's': No such file or directory
+)gold",
+     0},
+    {R"gold(tar; echo rc=$?; tar xf nofile; echo rc=$?)gold",
+     R"gold(rc=2
+rc=2
+)gold",
+     R"gold(tar: You must specify one of the '-Acdtrux', '--delete' or '--test-label' options
+Try 'tar --help' or 'tar --usage' for more information.
+tar: nofile: Cannot open: No such file or directory
+tar: Error is not recoverable: exiting now
+)gold",
+     0},
+    {R"gold(tar xzf nofile; echo rc=$?)gold",
+     R"gold(rc=2
+)gold",
+     R"gold(tar (child): nofile: Cannot open: No such file or directory
+tar (child): Error is not recoverable: exiting now
+tar: Child returned status 2
+tar: Error is not recoverable: exiting now
+)gold",
+     0},
+    {R"gold(: > e; tar xf e; echo rc=$?; echo hi > t; tar xzf t; echo rc=$?; tar xf t; echo rc=$?)gold",
+     R"gold(rc=2
+rc=2
+rc=2
+)gold",
+     R"gold(tar: This does not look like a tar archive
+tar: Exiting with failure status due to previous errors
+
+gzip: stdin: not in gzip format
+tar: Child returned status 1
+tar: Error is not recoverable: exiting now
+tar: This does not look like a tar archive
+tar: Exiting with failure status due to previous errors
+)gold",
+     0},
+    {R"gold(tar cf o.tar; echo rc=$?; tar cf o.tar nofile; echo rc=$?; tar cf o.tar /etc/hostname; echo rc=$?; ls -l o.tar | cut -d' ' -f5)gold",
+     R"gold(rc=2
+rc=2
+rc=0
+10240
+)gold",
+     R"gold(tar: Cowardly refusing to create an empty archive
+Try 'tar --help' or 'tar --usage' for more information.
+tar: nofile: Cannot stat: No such file or directory
+tar: Exiting with failure status due to previous errors
+tar: Removing leading `/' from member names
+)gold",
+     0},
+    {R"gold(mkdir d; echo x > f; mkdir -p f/b d/e/g; ls d/e; echo rc=$?)gold",
+     R"gold(g
+rc=0
+)gold",
+     R"gold(mkdir: cannot create directory 'f': Not a directory
+)gold",
+     0},
+    {R"gold(mkdir d e; touch d/x e/y f g; ls g f d e nofile; echo rc=$?)gold",
+     R"gold(f
+g
+
+d:
+x
+
+e:
+y
+rc=2
+)gold",
+     R"gold(ls: cannot access 'nofile': No such file or directory
+)gold",
+     0},
+    {R"gold(mkdir d; touch f; ls d; ls f d; ls -l f g 2>&1 | wc -l)gold",
+     R"gold(f
+
+d:
+2
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(sed p 'a b'; echo rc=$?; sort 'a b'; echo rc=$?; wc 'a b' nofile; rev 'a b'; echo rc=$?)gold",
+     R"gold(rc=2
+rc=2
+0 0 0 total
+rc=1
+)gold",
+     R"gold(sed: can't read a b: No such file or directory
+sort: cannot read: 'a b': No such file or directory
+wc: 'a b': No such file or directory
+wc: nofile: No such file or directory
+rev: cannot open a b: No such file or directory
+)gold",
+     0},
+    {R"gold(awk 1 'a b'; echo rc=$?; uniq 'a b'; cut -f1 'a b'; echo rc=$?)gold",
+     R"gold(rc=2
+rc=1
+)gold",
+     R"gold(awk: cannot open "a b" (No such file or directory)
+uniq: 'a b': No such file or directory
+cut: 'a b': No such file or directory
+)gold",
+     0},
+    {R"gold(: > f; mkdir -p f; mkdir -p f/x; echo rc=$?)gold",
+     R"gold(rc=1
+)gold",
+     R"gold(mkdir: cannot create directory 'f': File exists
+mkdir: cannot create directory 'f': Not a directory
+)gold",
+     0},
+    {R"gold(ls zz aa; echo rc=$?)gold",
+     R"gold(rc=2
+)gold",
+     R"gold(ls: cannot access 'zz': No such file or directory
+ls: cannot access 'aa': No such file or directory
+)gold",
+     0},
 });
 // clang-format on
 

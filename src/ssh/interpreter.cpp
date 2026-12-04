@@ -1190,6 +1190,9 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
                     if (!write.mode.empty()) {
                         (void)ctx_->vfs.set_mode(target, write.mode);
                     }
+                    if (write.declared_size != 0) {
+                        (void)ctx_->vfs.set_declared_size(target, write.declared_size);
+                    }
                     break;
                 case Vfs::WriteResult::NoParent:
                     problem = "No such file or directory";
@@ -1238,6 +1241,8 @@ std::string Interpreter::command_path(std::string_view name) const {
     static const std::set<std::string, std::less<>> kSbin = {"ifconfig",
                                                              "service",
                                                              "iptables",
+                                                             "iptables-legacy",
+                                                             "iptables-nft",
                                                              "reboot",
                                                              "shutdown",
                                                              "sshd",

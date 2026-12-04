@@ -21,6 +21,28 @@ std::string ShellContext::resolve(std::string_view path) const {
     return Vfs::resolve(cwd, path).value_or(cwd);
 }
 
+const VfsNode* ShellContext::find(std::string_view operand) const {
+    if (operand.empty()) {
+        return nullptr;
+    }
+    const VfsNode* node = vfs.find(resolve(operand));
+    if (node != nullptr && !node->is_directory && operand.ends_with('/')) {
+        return nullptr;
+    }
+    return node;
+}
+
+std::string ShellContext::missing_reason(std::string_view operand) const {
+    if (operand.empty()) {
+        return "No such file or directory";
+    }
+    const std::string path = resolve(operand);
+    if (const VfsNode* node = vfs.find(path); node != nullptr && !node->is_directory) {
+        return "Not a directory";  // found, so the operand ended in a slash
+    }
+    return vfs.missing_reason(path);
+}
+
 bool may_write(const ShellContext& context, std::string_view path) {
     if (path == "/dev/null") {
         return true;

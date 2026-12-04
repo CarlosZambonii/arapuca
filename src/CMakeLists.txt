@@ -30,6 +30,7 @@ add_library(arapuca_core
     ssh/builtins.cpp
     ssh/command_line.cpp
     ssh/command_registry.cpp
+    ssh/host_programs.cpp
     ssh/interpreter.cpp
     ssh/line_editor.cpp
     ssh/pattern.cpp
