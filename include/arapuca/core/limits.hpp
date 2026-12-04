@@ -81,6 +81,11 @@ inline constexpr std::size_t kMaxCapturesPerSession = 8;
 /// per session limit alone does not stop a bot reconnecting in a loop.
 inline constexpr std::size_t kMaxCapturesPerSourcePerHour = 20;
 
+/// URLs all source addresses together may hand to the capture engine in any
+/// hour. The per address limit alone does not stop a botnet that spreads a
+/// relay job across many addresses.
+inline constexpr std::size_t kMaxCapturesPerHour = 100;
+
 /// Sessions and source addresses the capture budget tracks at once. Beyond
 /// this it refuses rather than grow, so the table cannot be used to exhaust
 /// memory.

@@ -7,11 +7,14 @@
 // the honeypot reaching private and metadata addresses, but it does not stop
 // it fetching the public internet on request.
 //
-// Two budgets apply, and a URL must fit both to be queued:
+// Three budgets apply, and a URL must fit all of them to be queued:
 //
 //   * per session: the URLs one connection may hand over in its lifetime;
 //   * per source address: the URLs one address may hand over in any hour, so
-//     a bot that reconnects in a loop does not get a fresh session each time.
+//     a bot that reconnects in a loop does not get a fresh session each time;
+//   * in total: the URLs all addresses together may hand over in any hour, so
+//     a botnet that spreads the work across many addresses still cannot turn
+//     the honeypot into a relay.
 //
 // A refused URL is still recorded in the session transcript. Only the fetch is
 // skipped, and the caller logs the refusal.
@@ -38,12 +41,13 @@ public:
         std::size_t per_session = 8;
         std::size_t per_source_per_hour = 20;
         std::size_t max_entries = 65536;
+        std::size_t total_per_hour = 100;
     };
 
     explicit CaptureBudget(Limits limits);
 
-    /// Returns true and charges both budgets when the URL may be fetched.
-    /// Returns false, and charges nothing, when either budget is spent.
+    /// Returns true and charges every budget when the URL may be fetched.
+    /// Returns false, and charges nothing, when any budget is spent.
     bool admit(const std::string& session_id, const std::string& source_ip, Clock::time_point now);
 
     bool admit(const std::string& session_id, const std::string& source_ip) {
@@ -65,6 +69,9 @@ private:
     std::mutex mutex_;
     std::unordered_map<std::string, SessionUse> per_session_;
     std::unordered_map<std::string, std::deque<Clock::time_point>> per_source_;
+    /// Every admitted URL in the last hour, whatever its source. Never longer
+    /// than total_per_hour, so it is bounded without a separate check.
+    std::deque<Clock::time_point> total_;
 };
 
 }  // namespace arapuca::capture

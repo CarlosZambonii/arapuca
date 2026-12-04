@@ -10,8 +10,11 @@ namespace {
 using arapuca::capture::CaptureBudget;
 using Clock = CaptureBudget::Clock;
 
-CaptureBudget make(std::size_t per_session, std::size_t per_source, std::size_t entries = 64) {
-    return CaptureBudget(CaptureBudget::Limits{per_session, per_source, entries});
+CaptureBudget make(std::size_t per_session,
+                   std::size_t per_source,
+                   std::size_t entries = 64,
+                   std::size_t total = 1000) {
+    return CaptureBudget(CaptureBudget::Limits{per_session, per_source, entries, total});
 }
 
 // The relay case: one session handing over a long list of URLs. Only the
@@ -85,6 +88,37 @@ TEST(CaptureBudget, FullSourceTableDoesNotInvalidateNewSession) {
     EXPECT_TRUE(budget.admit("s1", "198.51.100.2", start));
     EXPECT_TRUE(budget.admit("s2", "198.51.100.3", start + std::chrono::hours(2)));
     EXPECT_TRUE(budget.admit("s2", "198.51.100.3", start + std::chrono::hours(2)));
+}
+
+// A botnet spreading a relay job across many addresses: each address is well
+// inside its own budget, and the total is what stops it.
+TEST(CaptureBudget, ManyAddressesStopAtTheTotal) {
+    auto budget = make(100, 100, 64, 3);
+    const auto now = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.1", now));
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.2", now));
+    EXPECT_TRUE(budget.admit("s3", "198.51.100.3", now));
+    EXPECT_FALSE(budget.admit("s4", "198.51.100.4", now));
+}
+
+TEST(CaptureBudget, TheTotalComesBackAnHourLater) {
+    auto budget = make(100, 100, 64, 2);
+    const auto start = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.1", start));
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.2", start + std::chrono::minutes(30)));
+    EXPECT_FALSE(budget.admit("s3", "198.51.100.3", start + std::chrono::minutes(59)));
+    EXPECT_TRUE(budget.admit("s3", "198.51.100.3", start + std::chrono::hours(1)));
+    EXPECT_FALSE(budget.admit("s4", "198.51.100.4", start + std::chrono::hours(1)));
+}
+
+// A URL refused by the total must not charge the session or the address.
+TEST(CaptureBudget, ARefusalByTheTotalChargesNothing) {
+    auto budget = make(1, 1, 64, 1);
+    const auto start = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.1", start));
+    EXPECT_FALSE(budget.admit("s2", "198.51.100.2", start));
+    // An hour later s2 and its address still have their whole budget.
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.2", start + std::chrono::hours(1)));
 }
 
 }  // namespace
