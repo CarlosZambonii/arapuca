@@ -21,4 +21,7 @@ if(ARAPUCA_COVERAGE)
         -O0
         -g)
     target_link_options(arapuca_coverage INTERFACE --coverage)
+    # -O0 plus counters runs the shell several times slower; Shell::kTimeScale
+    # stretches its time limits for this build as it does for sanitizers.
+    target_compile_definitions(arapuca_coverage INTERFACE ARAPUCA_SLOW_BUILD=1)
 endif()

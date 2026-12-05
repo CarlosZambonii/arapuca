@@ -268,11 +268,11 @@ public:
     /// controls the read side of.
     static constexpr std::size_t kMaxOutputBytes = std::size_t{64} * 1024;
 
-    // Sanitizer builds run the same code five to twenty times slower. The
-    // interpreter's time limits are about the release build on the sensor,
-    // so under a sanitizer they are stretched to match; the work budget
-    // still bounds every loop there.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    // Sanitizer and coverage builds run the same code five to twenty times
+    // slower. The interpreter's time limits are about the release build on
+    // the sensor, so in those builds they are stretched to match; the work
+    // budget still bounds every loop there.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(ARAPUCA_SLOW_BUILD)
     static constexpr long kTimeScale = 20;
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
