@@ -31,12 +31,12 @@ struct OperandRule {
     std::size_t most = static_cast<std::size_t>(-1);
 };
 
-constexpr std::array<OperandRule, 24> kOperands = {{
+constexpr std::array<OperandRule, 25> kOperands = {{
     {"basename", 1, 2}, {"chmod", 2}, {"chown", 2},     {"cp", 2},     {"dirname", 1, 1},
     {"egrep", 1},       {"fgrep", 1}, {"ftpget", 2},    {"grep", 1},   {"hostname", 0, 1},
     {"ln", 1},          {"mkdir", 1}, {"mv", 2},        {"rm", 1},     {"sed", 1},
     {"seq", 1, 3},      {"tftp", 1},  {"touch", 1},     {"tr", 1, 2},  {"uname", 0, 0},
-    {"wget", 1},        {"which", 1}, {"whoami", 0, 0}, {"md5sum", 0},
+    {"wget", 1},        {"which", 1}, {"whoami", 0, 0}, {"md5sum", 0}, {"rmdir", 1},
 }};
 
 /// The words parsed from an applet's usage: the option letters it takes,
@@ -164,6 +164,12 @@ std::optional<ssh::CommandOutcome> check_arguments(std::string_view applet,
         const auto bad = unknown_letter(applet, word, options, i);
         if (bad) {
             return refuse(std::string(applet) + ": invalid option -- '" + *bad + "'\n", 1);
+        }
+        if (i >= argv.size()) {
+            // The last letter takes a value, and no word is left for it.
+            return refuse(
+                std::string(applet) + ": option requires an argument -- '" + word.back() + "'\n",
+                1);
         }
         forced = forced || word.find('f') != std::string::npos;
     }
@@ -326,8 +332,8 @@ std::optional<std::string> busybox_usage(std::string_view applet) {
 void add_applet_words(ssh::CommandRegistry& registry) {
     // Applets that read no options at all, or parse their own: only a lone
     // --help, which BusyBox catches before the applet runs, prints a usage.
-    static constexpr std::array<std::string_view, 5> kOwnArguments = {
-        "ps", "free", "uptime", "top", "who"};
+    static constexpr std::array<std::string_view, 7> kOwnArguments = {
+        "ps", "free", "uptime", "top", "who", "find", "init"};
     for (const auto& name : registry.names()) {
         const ssh::CommandHandler* handler = registry.find(name);
         if (handler == nullptr || name == "busybox" || name == "/bin/busybox") {

@@ -325,6 +325,10 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
     } catch (const AbortSignal& abort) {
         status = abort.status;
     }
+    // A command line run once ends its shell; a login shell ends at exit.
+    if (!ctx_->interactive || ctx_->exit_requested) {
+        status = run_exit_trap(io, status);
+    }
 
     for (auto& [path, buffer] : persistent_) {
         if (account(buffer->size())) {
@@ -717,6 +721,7 @@ int Interpreter::run_subshell(const Node& body, Io& io) {
     // break, return and an abort all restore the parent's state first.
     Snapshot saved = snapshot();
     const util::ScopedCounter inside(subshells_);
+    ctx_->traps.clear();  // a subshell starts with no trap of its own
     int status = 0;
     try {
         status = execute(body, io);
@@ -732,6 +737,7 @@ int Interpreter::run_subshell(const Node& body, Io& io) {
         restore(std::move(saved));
         throw;
     }
+    status = run_exit_trap(io, status);
     restore(std::move(saved));
     return status;
 }
@@ -1614,6 +1620,7 @@ int Interpreter::run_text(std::string_view text,
     std::optional<Snapshot> saved;
     if (subshell) {
         saved = snapshot();
+        ctx_->traps.clear();  // a new shell starts with no trap
     }
     Args saved_positional;
     if (positional) {
@@ -1665,7 +1672,35 @@ int Interpreter::run_text(std::string_view text,
         unwind();
         throw;
     }
+    if (subshell) {
+        status = run_exit_trap(io, status);
+    }
     unwind();
+    return status;
+}
+
+int Interpreter::run_exit_trap(Io& io, int status) {
+    const auto found = ctx_->traps.find(0);
+    if (found == ctx_->traps.end()) {
+        return status;
+    }
+    // The trap runs once: clearing it first stops an exit inside it from
+    // running it again.
+    const std::string command = found->second;
+    ctx_->traps.erase(found);
+    ctx_->last_status = status;
+    try {
+        const auto tree = script::parse(command, dialect_);
+        (void)execute(*tree, io);
+    } catch (const script::SyntaxError&) {  // NOLINT(bugprone-empty-catch)
+    } catch (const ExitSignal& exit) {
+        return exit.status;
+    } catch (const ReturnSignal&) {    // NOLINT(bugprone-empty-catch)
+    } catch (const BreakSignal&) {     // NOLINT(bugprone-empty-catch)
+    } catch (const ContinueSignal&) {  // NOLINT(bugprone-empty-catch)
+    } catch (const AbortSignal& abort) {
+        return abort.status;
+    }
     return status;
 }
 
@@ -1958,6 +1993,7 @@ Interpreter::Snapshot Interpreter::snapshot() {
     saved.noglob = ctx_->noglob;
     saved.xtrace = ctx_->xtrace;
     saved.exit_requested = ctx_->exit_requested;
+    saved.traps = ctx_->traps;
     return saved;
 }
 
@@ -1975,6 +2011,7 @@ void Interpreter::restore(Snapshot saved) {
     ctx_->xtrace = saved.xtrace;
     ctx_->exit_requested = saved.exit_requested;
     recount_variables();
+    ctx_->traps = std::move(saved.traps);
 }
 
 // --- expansion -----------------------------------------------------------------

@@ -1562,6 +1562,175 @@ mkdir: cannot create directory 'f': Not a directory
 ls: cannot access 'aa': No such file or directory
 )gold",
      0},
+    // trap, jobs, fg, bg, wait and getopts, with no job running.
+    {R"gold(jobs -l; jobs -p; echo $?)gold",
+     R"gold(0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap 'echo a' INT; trap 'echo b' TERM; trap -p INT; trap - INT TERM)gold",
+     R"gold(trap -- 'echo a' SIGINT
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap -- x -1; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(bash: line 1: trap: -1: invalid signal specification
+)gold",
+     0},
+    {R"gold(wait -n; echo $?)gold",
+     R"gold(127
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(set -- a b c; OPTIND=9; getopts a v; echo $? $v $OPTIND)gold",
+     R"gold(1 ? 4
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(OPTERR=0; getopts a v -z; echo $? $v)gold",
+     R"gold(0 ?
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap 'echo bye' EXIT; echo hi)gold",
+     R"gold(hi
+bye
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap 'echo bye; exit 3' EXIT; echo hi)gold",
+     R"gold(hi
+bye
+)gold",
+     R"gold()gold",
+     3},
+    {R"gold((trap 'echo sub' EXIT; echo in); echo out)gold",
+     R"gold(in
+sub
+out
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap -l | head -n1)gold",
+     R"gold( 1) SIGHUP	 2) SIGINT	 3) SIGQUIT	 4) SIGILL	 5) SIGTRAP
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(fg; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(bash: line 1: fg: no job control
+)gold",
+     0},
+    {R"gold(fg %1; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(bash: line 1: fg: no job control
+)gold",
+     0},
+    {R"gold(bg; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(bash: line 1: bg: no job control
+)gold",
+     0},
+    {R"gold(jobs; echo $?)gold",
+     R"gold(0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(jobs %1; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(bash: line 1: jobs: %1: no such job
+)gold",
+     0},
+    {R"gold(wait; echo $?)gold",
+     R"gold(0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(wait 123; echo $?)gold",
+     R"gold(127
+)gold",
+     R"gold(bash: line 1: wait: pid 123 is not a child of this shell
+)gold",
+     0},
+    {R"gold(wait %1; echo $?)gold",
+     R"gold(127
+)gold",
+     R"gold(bash: line 1: wait: %1: no such job
+)gold",
+     0},
+    {R"gold(wait x; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(bash: line 1: wait: `x': not a pid or valid job spec
+)gold",
+     0},
+    {R"gold(trap "echo hi" INT TERM; trap; trap - INT TERM)gold",
+     R"gold(trap -- 'echo hi' SIGINT
+trap -- 'echo hi' SIGTERM
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap '' 1; trap "it's" 2; trap; trap - 1 2)gold",
+     R"gold(trap -- '' SIGHUP
+trap -- 'it'\''s' SIGINT
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap x FOO; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(bash: line 1: trap: FOO: invalid signal specification
+)gold",
+     0},
+    {R"gold(trap INT; trap; echo $?)gold",
+     R"gold(0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(getopts; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(getopts: usage: getopts optstring name [arg ...]
+)gold",
+     0},
+    {R"gold(set -- -a -b x -c; while getopts ab: o; do echo "$o ${OPTARG-unset} $OPTIND"; done; echo "end $o $OPTIND")gold",
+     R"gold(a unset 2
+b x 4
+? unset 5
+end ? 5
+)gold",
+     R"gold(bash: illegal option -- c
+)gold",
+     0},
+    {R"gold(set -- -b; getopts ab: o; echo "$? $o ${OPTARG-unset}")gold",
+     R"gold(0 ? unset
+)gold",
+     R"gold(bash: option requires an argument -- b
+)gold",
+     0},
+    {R"gold(set -- -ax; getopts :b o; echo "$? $o ${OPTARG-unset}")gold",
+     R"gold(0 ? a
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(getopts a o -a; echo "$? $o $OPTIND")gold",
+     R"gold(0 a 2
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(set -- -abfoo -- z; while getopts ab: o; do echo "$o ${OPTARG-u} $OPTIND"; done; echo "end $OPTIND")gold",
+     R"gold(a u 1
+b foo 2
+end 3
+)gold",
+     R"gold()gold",
+     0},
 });
 // clang-format on
 

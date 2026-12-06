@@ -441,7 +441,7 @@ TEST(TelnetDevice, LoadavgCountsEveryThreadAndNamesTheLastPid) {
     Shell shell = make_session();
     const std::string pid = run(shell, "echo $$");
     const std::string next = std::to_string(std::stoi(pid) + 1);
-    EXPECT_EQ("1.02 1.04 1.05 1/52 " + next + "\n", run(shell, "cat /proc/loadavg"));
+    EXPECT_EQ("1.02 1.04 1.05 1/53 " + next + "\n", run(shell, "cat /proc/loadavg"));
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/self/status").find("Pid:\t" + next + "\n"));
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/418/status").find("Threads:\t23\n"));
 }
@@ -462,7 +462,7 @@ TEST(TelnetDevice, FreeIsSysinfoInKibAndAgreesWithMeminfo) {
               top.find("  418   409 root     S    38724105.4  4.6 /usr/bin/Sofia\n"));
     EXPECT_TRUE(top.ends_with("\n\n"));
     // Batch mode keeps the whole command line.
-    EXPECT_NE(std::string::npos, top.find("/usr/bin/Sofia 127.0.0.1 9578 4 1\n"));
+    EXPECT_NE(std::string::npos, top.find("/usr/bin/Sofia 127.0.0.1 9578 1\n"));
     EXPECT_EQ(run(shell, "top -b -n1 | head -n3"), run(shell, "top bn1 | head -n3"));
 }
 
@@ -616,3 +616,123 @@ TEST(TelnetDevice, NothingOfTheUbuntuHostLeaksFromTheStatusCommands) {
 }
 
 }  // namespace
+
+TEST(TelnetDevice, FindWalksTheCameraAsBusyboxFindDoes) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "find /etc/init.d"), "/etc/init.d\n/etc/init.d/rcS\n");
+    EXPECT_EQ(run(shell, "find / -name passwd -o -name shadow"), "/etc/passwd\n");
+    EXPECT_EQ(run(shell, "cd /etc && find -name hosts"), "./hosts\n");
+    EXPECT_EQ(run(shell, "find /etc -mindepth 1 -maxdepth 1 -type d"), "/etc/init.d\n");
+    EXPECT_EQ(run(shell, "find /var -depth"), "/var/log\n/var/run\n/var/tmp\n/var\n");
+    EXPECT_EQ(run(shell, "find / \\( -name hosts -o -name TZ \\) -print"), "/etc/TZ\n/etc/hosts\n");
+    // -xdev prints a mount point and stays out of it.
+    const std::string xdev = run(shell, "find / -xdev -type d");
+    EXPECT_NE(xdev.find("\n/usr\n"), std::string::npos);
+    EXPECT_EQ(xdev.find("/usr/bin"), std::string::npos);
+    EXPECT_EQ(run(shell, "find /nope /etc/hosts; echo $?"),
+              "/etc/hosts\nfind: /nope: No such file or directory\n1\n");
+}
+
+TEST(TelnetDevice, FindRefusesWhatItDoesNotKnow) {
+    auto shell = make_session();
+    const std::string unknown = run(shell, "find /tmp -foo; echo $?");
+    EXPECT_TRUE(unknown.starts_with("find: unrecognized: -foo\nBusyBox v1.19.4")) << unknown;
+    EXPECT_TRUE(
+        unknown.ends_with("-delete\t\tDelete current file/directory. Turns on -depth "
+                          "option\n1\n"))
+        << unknown;
+    EXPECT_EQ(run(shell, "find /etc -name; echo $?"), "find: -name requires an argument\n1\n");
+    EXPECT_EQ(run(shell, "find /etc -type q; echo $?"),
+              "find: invalid argument 'q' to '-type'\n1\n");
+    EXPECT_EQ(run(shell, "mkdir /var/zz; touch /var/zz/f; find /var/zz -delete; ls /var"),
+              "log  run  tmp\n");
+}
+
+TEST(TelnetDevice, DuAndRmdirAnswerInBusyboxWords) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "du -sh /usr/bin/Sofia"), "5.4M\t/usr/bin/Sofia\n");
+    EXPECT_EQ(run(shell, "du -a /etc/init.d"), "1\t/etc/init.d/rcS\n1\t/etc/init.d\n");
+    EXPECT_EQ(run(shell, "du nope; echo $?"), "du: nope: No such file or directory\n1\n");
+    EXPECT_EQ(run(shell, "mkdir -p /var/tmp/a/b; rmdir -p /var/tmp/a/b; echo $?; ls /var"),
+              "rmdir: '/var': Device or resource busy\n1\nlog  run\n");
+    EXPECT_EQ(run(shell, "rmdir /nope /etc/passwd /; echo $?"),
+              "rmdir: '/nope': No such file or directory\n"
+              "rmdir: '/etc/passwd': Not a directory\n"
+              "rmdir: '/': Device or resource busy\n1\n");
+    EXPECT_EQ(run(shell, "mkdir /var/x; touch /var/x/f; rmdir /var/x"),
+              "rmdir: '/var/x': Directory not empty\n");
+}
+
+TEST(TelnetDevice, MountReadsAndWritesProcMounts) {
+    auto shell = make_session();
+    const auto listing = lines_of(run(shell, "mount"));
+    ASSERT_FALSE(listing.empty());
+    EXPECT_EQ(listing.front(), "rootfs on / type rootfs (rw)");
+    EXPECT_EQ(run(shell, "mount -t tmpfs"),
+              "tmpfs on /dev type tmpfs (rw,relatime)\n"
+              "tmpfs on /var type tmpfs (rw,relatime,size=8192k)\n");
+    // cramfs stays read only and says nothing.
+    EXPECT_EQ(run(shell, "mount -o remount,rw /; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "mount -t tmpfs tmpfs /mnt; grep ' /mnt ' /proc/mounts"),
+              "tmpfs /mnt tmpfs rw,relatime 0 0\n");
+    EXPECT_EQ(run(shell, "mount /dev/mtdblock5 /mnt; echo $?"),
+              "mount: mounting /dev/mtdblock5 on /mnt failed: Device or resource busy\n255\n");
+    EXPECT_EQ(run(shell, "mount foo; echo $?"), "mount: can't find foo in /etc/fstab\n1\n");
+}
+
+TEST(TelnetDevice, InitAndTelnetdAreTheDaemonsTheyAre) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "init; echo $?"), "init: must be run as PID 1\n1\n");
+    EXPECT_EQ(run(shell, "init -q; echo $?"), "0\n");
+    // Without -F telnetd is a daemon before it binds, and logs to syslog.
+    EXPECT_EQ(run(shell, "telnetd -p 4444 -l /bin/sh; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "telnetd -F; echo $?"), "telnetd: bind: Address already in use\n1\n");
+    EXPECT_EQ(run(shell, "telnetd -F -p 34567; echo $?"),
+              "telnetd: bind: Address already in use\n1\n");
+    EXPECT_EQ(run(shell, "telnetd -F -p x; echo $?"), "telnetd: invalid number 'x'\n1\n");
+}
+
+TEST(TelnetDevice, PsRunsWhatRcSAndInittabStart) {
+    auto shell = make_session();
+    const std::string ps = run(shell, "ps");
+    // inittab respawns a shell on the console, and rcS starts telnetd and
+    // dvrHelper with the arguments it gives them.
+    EXPECT_NE(ps.find("   63 root      1240 S    -sh\n"), std::string::npos) << ps;
+    EXPECT_NE(run(shell,
+                  "grep -c 'dvrHelper /lib/modules /usr/bin/Sofia 127.0.0.1 9578 1 &' "
+                  "/etc/init.d/rcS"),
+              "0\n");
+    EXPECT_EQ(run(shell, "tr '\\0' ' ' </proc/409/cmdline"),
+              "dvrHelper /lib/modules /usr/bin/Sofia 127.0.0.1 9578 1 ");
+    EXPECT_EQ(run(shell, "cut -d' ' -f7 /proc/63/stat"), "52288\n");
+    EXPECT_EQ(run(shell, "grep -c respawn:-/bin/sh /etc/inittab"), "1\n");
+}
+
+TEST(TelnetDevice, ReviewFindingsAnswerAsTheCamera) {
+    auto shell = make_session();
+    // A bot looks for setuid files with a symbolic mode.
+    EXPECT_EQ(run(shell, "find /bin/busybox -perm -u=r,o=x"), "/bin/busybox\n");
+    EXPECT_EQ(run(shell, "find /bin/busybox -perm -u=s; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "find /etc -perm -9; echo $?"), "find: invalid mode: 9\n1\n");
+    EXPECT_EQ(run(shell, "find /etc -maxdepth 0 -perm +0"), "");
+    // Every firmware file dates from its build in 2018: none is new.
+    EXPECT_EQ(run(shell, "find /bin -mmin -5000"), "");
+    EXPECT_EQ(run(shell, "find /bin -mtime -5000 | head -n1"), "/bin\n");
+    EXPECT_NE(run(shell, "ls -l /bin/ls").find("Nov 15  2018 /bin/ls -> busybox"),
+              std::string::npos);
+    EXPECT_EQ(run(shell, "find /etc/init.d !"), "/etc/init.d\n/etc/init.d/rcS\n");
+    EXPECT_EQ(run(shell, "find /etc/init.d -o"), "/etc/init.d\n/etc/init.d/rcS\n");
+    EXPECT_EQ(run(shell, "find /etc \\( -name x; echo $?"), "find: unpaired '('\n1\n");
+    EXPECT_EQ(run(shell, "find /etc -user nobodyx; echo $?"), "find: unknown user nobodyx\n1\n");
+    EXPECT_EQ(run(shell, "find /etc -group nogroupx; echo $?"),
+              "find: unknown group nogroupx\n1\n");
+    EXPECT_EQ(run(shell, "find /etc/TZ -user root -group 0"), "/etc/TZ\n");
+    EXPECT_EQ(run(shell, "mkdir /var/a; rmdir /var/a/.; echo $?; rmdir /var/a/..; echo $?"),
+              "rmdir: '/var/a/.': Invalid argument\n1\n"
+              "rmdir: '/var/a/..': Directory not empty\n1\n");
+    EXPECT_TRUE(run(shell, "du -d; echo $?")
+                    .starts_with("du: option requires an argument -- 'd'\nBusyBox v1.19.4"));
+    EXPECT_EQ(run(shell, "telnetd -F -p 70000; echo $?"),
+              "telnetd: number 70000 is not in 0..65535 range\n1\n");
+    EXPECT_EQ(run(shell, "enable; echo $?"), "-sh: enable: not found\n127\n");
+}

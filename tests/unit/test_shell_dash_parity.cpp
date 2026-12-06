@@ -816,6 +816,142 @@ a='b'
      R"gold()gold",
      0},
 
+    // trap, jobs, fg, bg, wait and getopts, with no job running.
+    {R"gold(trap -- x -1; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(trap: -1: bad trap
+)gold",
+     0},
+    {R"gold(set -- -a; OPTIND=5; getopts a v; echo $? $v $OPTIND)gold",
+     R"gold(0 a 2
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(OPTERR=0; getopts a v -z; echo $? $v)gold",
+     R"gold(0 ?
+)gold",
+     R"gold(Illegal option -z
+)gold",
+     0},
+    {R"gold(trap 'echo bye' EXIT; echo hi)gold",
+     R"gold(hi
+bye
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(fg; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(sh: 1: fg: No current job
+)gold",
+     0},
+    {R"gold(fg %1; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(sh: 1: fg: No such job: %1
+)gold",
+     0},
+    {R"gold(bg; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(sh: 1: bg: No current job
+)gold",
+     0},
+    {R"gold(jobs; echo $?)gold",
+     R"gold(0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(jobs %1; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(sh: 1: jobs: No such job: %1
+)gold",
+     0},
+    {R"gold(wait; echo $?)gold",
+     R"gold(0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(wait 123; echo $?)gold",
+     R"gold(127
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(wait %1; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(sh: 1: wait: No such job: %1
+)gold",
+     0},
+    {R"gold(wait x; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(sh: 1: wait: Illegal number: x
+)gold",
+     0},
+    {R"gold(trap "echo hi" INT TERM; trap; trap - INT TERM)gold",
+     R"gold(trap -- 'echo hi' INT
+trap -- 'echo hi' TERM
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap '' 1; trap "it's" 2; trap; trap - 1 2)gold",
+     R"gold(trap -- '' HUP
+trap -- 'it'"'"'s' INT
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(trap x FOO; echo $?)gold",
+     R"gold(1
+)gold",
+     R"gold(trap: FOO: bad trap
+)gold",
+     0},
+    {R"gold(trap INT; trap; echo $?)gold",
+     R"gold(0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(getopts; echo $?)gold",
+     R"gold(2
+)gold",
+     R"gold(sh: 1: getopts: Usage: getopts optstring var [arg...]
+)gold",
+     0},
+    {R"gold(set -- -a -b x -c; while getopts ab: o; do echo "$o ${OPTARG-unset} $OPTIND"; done; echo "end $o $OPTIND")gold",
+     R"gold(a  2
+b x 4
+? unset 5
+end ? 5
+)gold",
+     R"gold(Illegal option -c
+)gold",
+     0},
+    {R"gold(set -- -b; getopts ab: o; echo "$? $o ${OPTARG-unset}")gold",
+     R"gold(0 ? unset
+)gold",
+     R"gold(No arg for -b option
+)gold",
+     0},
+    {R"gold(set -- -ax; getopts :b o; echo "$? $o ${OPTARG-unset}")gold",
+     R"gold(0 ? a
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(getopts a o -a; echo "$? $o $OPTIND")gold",
+     R"gold(0 a 2
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(set -- -abfoo -- z; while getopts ab: o; do echo "$o ${OPTARG-u} $OPTIND"; done; echo "end $OPTIND")gold",
+     R"gold(a  2
+b foo 2
+end 3
+)gold",
+     R"gold()gold",
+     0},
 });
 // clang-format on
 

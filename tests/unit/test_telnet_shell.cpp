@@ -81,15 +81,15 @@ TEST(BusyboxShell, TftpHostAndFileBecomeACaptureUrl) {
     EXPECT_EQ(result.urls.front(), "tftp://203.0.113.9/mirai.arm");
 }
 
-TEST(BusyboxShell, ShellEscalationsDoNothingAndSucceed) {
+TEST(BusyboxShell, MenuWordsAreNotFound) {
     Shell shell = make_shell();
-    // A bot tries these to drop into a shell; on a device already in one they
-    // produce nothing and let the script carry on.
-    for (const char* command : {"enable", "system", "shell"}) {
+    // A bot sends these to leave a router's menu. The camera has no menu and
+    // no such files: its ash says "not found", and a silent success would be
+    // a tell.
+    for (const char* command : {"enable", "system", "shell", "linuxshell"}) {
         const auto result = shell.execute(command);
-        EXPECT_TRUE(result.output.empty()) << command;
-        EXPECT_EQ(result.status, 0) << command;
-        EXPECT_TRUE(result.unknown_commands.empty()) << command;
+        EXPECT_EQ(result.output, std::string("-sh: ") + command + ": not found\n") << command;
+        EXPECT_EQ(result.status, 127) << command;
     }
 }
 

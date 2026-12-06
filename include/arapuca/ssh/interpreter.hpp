@@ -121,6 +121,7 @@ private:
         bool noglob = false;
         bool xtrace = false;
         bool exit_requested = false;
+        std::map<int, std::string> traps;
     };
 
     /// Expansion output before field splitting: each byte carries how it got
@@ -364,6 +365,28 @@ private:
     int ash_kill(Args& argv, Io& io);
     /// kill -l as BusyBox ash has it.
     int ash_kill_list(const Args& argv, Io& io);
+    // trap, jobs, fg, bg, wait and getopts: a session with no job running,
+    // worded as each shell words it.
+    int b_trap(Args& argv, Io& io);
+    int b_jobs(Args& argv, Io& io);
+    int b_fg(Args& argv, Io& io);
+    int b_wait(Args& argv, Io& io);
+    int b_getopts(Args& argv, Io& io);
+    /// trap with no signal: the traps set, as `trap` prints them.
+    [[nodiscard]] std::string trap_listing(const std::set<int>* only = nullptr) const;
+    /// Runs and clears the EXIT trap as a shell ends; the shell's status.
+    int run_exit_trap(Io& io, int status);
+    /// A job spec that names no job: ash's, dash's or bash's words for it,
+    /// and the status.
+    int no_such_job(std::string_view name, const std::string& spec, Io& io);
+    /// An option ash's and dash's nextopt() does not take: its error and
+    /// status 2.
+    int illegal_option(std::string_view name, const std::string& word, Io& io);
+    /// One step of getopts over `words`, after the shell's own checks.
+    int getopts_step(const std::string& letters,
+                     const std::string& name,
+                     const Args& words,
+                     Io& io);
     /// set -o name: nothing to go on, or the status set ends with.
     std::optional<int> set_option_name(const std::string& word,
                                        const std::string& option,

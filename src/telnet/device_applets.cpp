@@ -1,0 +1,1394 @@
+// The camera's applets that walk its files and its mounts: rmdir, du, find
+// and mount, and the two daemons rcS and inittab start, init and telnetd.
+// The words are BusyBox 1.19.4's, so a bot that runs `find / -name "*.sh"`,
+// `mount -o remount,rw /` or `telnetd -p 4444 -l /bin/sh` reads back what
+// the firmware prints.
+#include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/pattern.hpp>
+#include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace arapuca::telnet {
+
+using ssh::CommandOutcome;
+using ssh::CommandRegistry;
+using ssh::ShellContext;
+using ssh::VfsNode;
+
+namespace {
+
+/// How many files one du or find looks at, at most: the tree is a few
+/// hundred, so this stops only a walk that loops through -follow.
+constexpr std::size_t kMostVisits = 20000;
+
+CommandOutcome outcome_of(std::string out, std::string err, int status) {
+    CommandOutcome outcome;
+    outcome.output = std::move(out);
+    outcome.error = std::move(err);
+    outcome.status = status;
+    return outcome;
+}
+
+/// BusyBox's concat_path_file: one slash between the two, however the
+/// directory ends.
+std::string join_path(std::string_view dir, std::string_view name) {
+    std::string out(dir);
+    if (!out.ends_with('/')) {
+        out += '/';
+    }
+    out += name;
+    return out;
+}
+
+/// POSIX dirname: "a/b" gives "a", "a" gives ".", "/a" gives "/".
+std::string dir_name(std::string_view path) {
+    while (path.size() > 1 && path.ends_with('/')) {
+        path.remove_suffix(1);
+    }
+    const auto slash = path.rfind('/');
+    if (slash == std::string_view::npos) {
+        return ".";
+    }
+    path = path.substr(0, slash);
+    while (path.size() > 1 && path.ends_with('/')) {
+        path.remove_suffix(1);
+    }
+    return path.empty() ? "/" : std::string(path);
+}
+
+std::string_view base_name(std::string_view path) {
+    if (path.size() > 1 && path.ends_with('/')) {
+        path.remove_suffix(1);
+    }
+    const auto slash = path.rfind('/');
+    return slash == std::string_view::npos || path.size() == 1 ? path : path.substr(slash + 1);
+}
+
+std::vector<std::string_view> words_of(std::string_view line) {
+    std::vector<std::string_view> out;
+    std::size_t i = 0;
+    while (i < line.size()) {
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
+            ++i;
+        }
+        const std::size_t start = i;
+        while (i < line.size() && line[i] != ' ' && line[i] != '\t') {
+            ++i;
+        }
+        if (i > start) {
+            out.push_back(line.substr(start, i - start));
+        }
+    }
+    return out;
+}
+
+std::vector<std::string_view> lines_of(std::string_view text) {
+    std::vector<std::string_view> out;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        auto end = text.find('\n', start);
+        if (end == std::string_view::npos) {
+            end = text.size();
+        }
+        out.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    return out;
+}
+
+std::string file_text(const ShellContext& context, std::string_view path) {
+    const VfsNode* node = context.vfs.find(path);
+    return node == nullptr ? std::string() : node->content;
+}
+
+std::string canonical(const ShellContext& context, const std::string& path) {
+    return context.vfs.canonical(path, true).value_or(path);
+}
+
+/// One line of /proc/mounts.
+struct MountEntry {
+    std::string device;
+    std::string dir;
+    std::string type;
+    std::string options;
+};
+
+std::vector<MountEntry> mount_table(const ShellContext& context) {
+    std::vector<MountEntry> out;
+    const std::string text = file_text(context, "/proc/mounts");
+    for (const auto line : lines_of(text)) {
+        const auto words = words_of(line);
+        if (words.size() >= 4) {
+            out.push_back({std::string(words[0]),
+                           std::string(words[1]),
+                           std::string(words[2]),
+                           std::string(words[3])});
+        }
+    }
+    return out;
+}
+
+bool is_mount_point(const ShellContext& context, std::string_view path) {
+    const auto table = mount_table(context);
+    return std::ranges::any_of(table, [&](const MountEntry& entry) { return entry.dir == path; });
+}
+
+/// The file systems whose files the kernel makes up as they are read:
+/// they take no blocks.
+bool is_virtual(std::string_view path) {
+    const auto under = [&](std::string_view dir) {
+        return path == dir ||
+               (path.starts_with(dir) && path.size() > dir.size() && path[dir.size()] == '/');
+    };
+    return under("/proc") || under("/sys");
+}
+
+std::optional<unsigned long long> parse_number(std::string_view text) {
+    unsigned long long value = 0;
+    const auto* end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(text.data(), end, value);
+    if (ec != std::errc() || ptr != end || text.empty()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+/// The value of an option that takes one: the rest of the word, or the
+/// next word. Empty when there is none.
+std::optional<std::string> option_value(const std::vector<std::string>& argv,
+                                        std::size_t& i,
+                                        std::size_t& at) {
+    const std::string& word = argv[i];
+    if (at + 1 < word.size()) {
+        std::string value = word.substr(at + 1);
+        at = word.size();
+        return value;
+    }
+    at = word.size();
+    if (i + 1 < argv.size()) {
+        ++i;
+        return argv[i];
+    }
+    return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// rmdir
+
+/// Why rmdir(2) fails on `path`, as strerror words, or empty when it
+/// removed the directory.
+std::string remove_directory(ShellContext& context, std::string_view operand) {
+    if (operand.empty()) {
+        return "No such file or directory";
+    }
+    // rmdir(2) refuses a path whose last part is "."; ".." is not empty.
+    std::string_view last = operand;
+    while (last.size() > 1 && last.ends_with('/')) {
+        last.remove_suffix(1);
+    }
+    last = last.substr(last.rfind('/') == std::string_view::npos ? 0 : last.rfind('/') + 1);
+    if (last == ".") {
+        return "Invalid argument";
+    }
+    if (last == "..") {
+        return "Directory not empty";
+    }
+    const std::string path = context.resolve(operand);
+    const VfsNode* node = context.vfs.find_link(path);
+    if (node == nullptr) {
+        return context.missing_reason(operand);
+    }
+    if (!node->is_directory || node->is_link()) {
+        return "Not a directory";
+    }
+    const std::string real = canonical(context, path);
+    if (real == "/" || is_mount_point(context, real)) {
+        return "Device or resource busy";
+    }
+    if (!node->children.empty()) {
+        return "Directory not empty";
+    }
+    const std::string parent = canonical(context, dir_name(real));
+    if (!ssh::may_write(context, parent) || ssh::is_private(context, parent)) {
+        return "Permission denied";
+    }
+    if (context.vfs.remove(real) != ssh::Vfs::RemoveResult::Ok) {
+        return "Operation not permitted";
+    }
+    return {};
+}
+
+CommandOutcome cmd_rmdir(ShellContext& context, const std::vector<std::string>& argv) {
+    bool parents = false;
+    std::vector<std::string> operands;
+    bool only_operands = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (!only_operands && argv[i] == "--") {
+            only_operands = true;
+        } else if (!only_operands && argv[i].size() > 1 && argv[i][0] == '-') {
+            parents = true;  // -p is the only option there is
+        } else {
+            operands.push_back(argv[i]);
+        }
+    }
+    std::string err;
+    int status = 0;
+    for (const auto& operand : operands) {
+        std::string path = operand;
+        while (true) {
+            if (const std::string reason = remove_directory(context, path); !reason.empty()) {
+                err += std::format("rmdir: '{}': {}\n", path, reason);
+                status = 1;
+                break;
+            }
+            if (!parents) {
+                break;
+            }
+            path = dir_name(path);
+            if (path == ".") {
+                break;
+            }
+        }
+    }
+    return outcome_of({}, std::move(err), status);
+}
+
+// ---------------------------------------------------------------------------
+// du
+
+struct DuOptions {
+    bool all = false;
+    bool total = false;
+    bool follow = false;
+    /// 0 for -h's suffixes, else the unit in bytes.
+    std::uint64_t unit = 1024;
+    std::size_t max_depth = static_cast<std::size_t>(-1);
+};
+
+struct DuWalk {
+    DuWalk(ShellContext& session, const DuOptions& chosen) : context(session), options(chosen) {}
+
+    ShellContext& context;
+    const DuOptions& options;
+    std::string out;
+    std::string err;
+    int status = 0;
+    std::size_t visited = 0;
+};
+
+/// make_human_readable_str(blocks, 512, unit).
+std::string du_size(std::uint64_t blocks, std::uint64_t unit) {
+    if (blocks == 0) {
+        return "0";
+    }
+    std::uint64_t value = blocks * 512;
+    if (unit != 0) {
+        return std::to_string((value + unit / 2) / unit);
+    }
+    static constexpr std::string_view kUnits = "KMGTPE";
+    std::size_t step = 0;
+    unsigned fraction = 0;
+    bool scaled = false;
+    while (value >= 1024 && step < kUnits.size()) {
+        fraction = static_cast<unsigned>(((value % 1024) * 10 + 512) / 1024);
+        value /= 1024;
+        ++step;
+        scaled = true;
+    }
+    if (fraction >= 10) {
+        ++value;
+        fraction = 0;
+    }
+    if (!scaled) {
+        return std::to_string(value);
+    }
+    return std::format("{}.{}{}", value, fraction, kUnits.at(step - 1));
+}
+
+/// st_blocks of one node: whole KiB of its bytes, none for a directory, a
+/// link or a file the kernel makes up.
+std::uint64_t blocks_of(const VfsNode& node, std::string_view path) {
+    if (node.is_directory || node.is_link() || is_virtual(path)) {
+        return 0;
+    }
+    return (std::uint64_t{node.size()} + 1023) / 1024 * 2;
+}
+
+std::uint64_t du_walk(DuWalk& walk, const std::string& shown, std::size_t depth) {
+    if (++walk.visited > kMostVisits || walk.out.size() > limits::kMaxPipeBytes) {
+        return 0;
+    }
+    const std::string path = walk.context.resolve(shown);
+    const VfsNode* node =
+        walk.options.follow ? walk.context.vfs.find(path) : walk.context.vfs.find_link(path);
+    if (node == nullptr) {
+        walk.err += std::format("du: {}: {}\n", shown, walk.context.missing_reason(shown));
+        walk.status = 1;
+        return 0;
+    }
+    const std::string real = canonical(walk.context, path);
+    std::uint64_t sum = blocks_of(*node, real);
+    if (node->is_directory && !node->is_link()) {
+        if (ssh::is_private(walk.context, real)) {
+            walk.err += std::format("du: can't open '{}': Permission denied\n", shown);
+            walk.status = 1;
+            return sum;
+        }
+        for (const auto& name : walk.context.vfs.list(real)) {
+            sum += du_walk(walk, join_path(shown, name), depth + 1);
+        }
+    } else if (!walk.options.all && depth != 0) {
+        return sum;
+    }
+    if (depth <= walk.options.max_depth) {
+        walk.out += std::format("{}\t{}\n", du_size(sum, walk.options.unit), shown);
+    }
+    return sum;
+}
+
+/// One letter of du's options; false when it ends the word, as -d does.
+bool du_letter(DuOptions& options, char letter) {
+    switch (letter) {
+        case 'a':
+            options.all = true;
+            break;
+        case 'c':
+            options.total = true;
+            break;
+        case 'L':
+        case 'H':
+            options.follow = true;
+            break;
+        case 's':
+            options.max_depth = 0;
+            break;
+        case 'h':
+            options.unit = 0;
+            break;
+        case 'm':
+            options.unit = std::uint64_t{1024} * 1024;
+            break;
+        case 'k':
+            options.unit = 1024;
+            break;
+        default:
+            break;
+    }
+    return letter != 'd';
+}
+
+CommandOutcome cmd_du(ShellContext& context, const std::vector<std::string>& argv) {
+    DuOptions options;
+    std::vector<std::string> operands;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.size() < 2 || word[0] != '-') {
+            operands.push_back(word);
+            continue;
+        }
+        for (std::size_t at = 1; at < word.size(); ++at) {
+            if (du_letter(options, word[at])) {
+                continue;
+            }
+            const auto value = option_value(argv, i, at);
+            const auto depth = value ? parse_number(*value) : std::nullopt;
+            if (!depth) {
+                return outcome_of(
+                    {}, std::format("du: invalid number '{}'\n", value.value_or("")), 1);
+            }
+            options.max_depth = static_cast<std::size_t>(*depth);
+            break;
+        }
+    }
+    if (operands.empty()) {
+        operands.emplace_back(".");
+    }
+    DuWalk walk(context, options);
+    std::uint64_t total = 0;
+    for (const auto& operand : operands) {
+        total += du_walk(walk, operand, 0);
+    }
+    if (options.total) {
+        walk.out += std::format("{}\ttotal\n", du_size(total, options.unit));
+    }
+    return outcome_of(std::move(walk.out), std::move(walk.err), walk.status);
+}
+
+// ---------------------------------------------------------------------------
+// find
+
+/// What makes find stop before it walks: its message, and whether the
+/// usage follows it.
+struct FindError : std::runtime_error {
+    bool usage;
+
+    FindError(const std::string& message, bool show_usage)
+        : std::runtime_error(message), usage(show_usage) {}
+};
+
+enum class Primary : std::uint8_t {
+    True,
+    Name,
+    IName,
+    Path,
+    IPath,
+    Type,
+    Perm,
+    Size,
+    Mtime,
+    User,
+    Group,
+    Links,
+    Print,
+    Print0,
+    Prune,
+    Exec,
+    Delete,
+    Never,
+};
+
+struct FindExpr {
+    enum class Kind : std::uint8_t { Or, And, Not, Leaf };
+    Kind kind = Kind::Leaf;
+    std::vector<FindExpr> parts;
+    Primary primary = Primary::True;
+    std::string argument;
+    char sign = 0;  ///< '+', '-' or 0 for -perm, -size, -mtime, -links
+    std::uint64_t number = 0;
+    bool minutes = false;  ///< -mmin, where -mtime counts days
+};
+
+struct FindOptions {
+    bool follow = false;
+    bool xdev = false;
+    bool depth_first = false;
+    std::size_t max_depth = static_cast<std::size_t>(-1);
+    std::size_t min_depth = 0;
+    /// No action was given, so every match is printed.
+    bool print = true;
+};
+
+/// The primaries that take one argument, and what each becomes.
+constexpr std::array<std::pair<std::string_view, Primary>, 13> kWithArgument = {{
+    {"-name", Primary::Name},
+    {"-iname", Primary::IName},
+    {"-path", Primary::Path},
+    {"-ipath", Primary::IPath},
+    {"-regex", Primary::Never},
+    {"-type", Primary::Type},
+    {"-perm", Primary::Perm},
+    {"-mtime", Primary::Mtime},
+    {"-mmin", Primary::Mtime},
+    {"-newer", Primary::Never},
+    {"-inum", Primary::Never},
+    {"-user", Primary::User},
+    {"-group", Primary::Group},
+}};
+
+FindExpr branch(FindExpr::Kind kind) {
+    FindExpr expr;
+    expr.kind = kind;
+    return expr;
+}
+
+/// bb_parse_mode() from no bits: octal, or symbolic such as u=rwx,g+s.
+std::optional<unsigned> parse_mode(std::string_view text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    if (std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '7'; })) {
+        unsigned value = 0;
+        const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value, 8);
+        if (ec != std::errc() || value > 07777U) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    unsigned mode = 0;
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        unsigned who = 0;
+        for (;
+             at < text.size() && std::string_view("ugoa").find(text[at]) != std::string_view::npos;
+             ++at) {
+            static constexpr std::array<unsigned, 4> kWho = {04700, 02070, 01007, 07777};
+            who |= kWho.at(std::string_view("ugoa").find(text[at]));
+        }
+        if (who == 0) {
+            who = 07777;
+        }
+        if (at == text.size() || std::string_view("+-=").find(text[at]) == std::string_view::npos) {
+            return std::nullopt;
+        }
+        while (at < text.size() &&
+               std::string_view("+-=").find(text[at]) != std::string_view::npos) {
+            const char op = text[at++];
+            unsigned bits = 0;
+            for (; at < text.size() &&
+                   std::string_view("rwxst").find(text[at]) != std::string_view::npos;
+                 ++at) {
+                static constexpr std::array<unsigned, 5> kBits = {0444, 0222, 0111, 06000, 01000};
+                bits |= kBits.at(std::string_view("rwxst").find(text[at]));
+            }
+            bits &= who;
+            if (op == '+') {
+                mode |= bits;
+            } else if (op == '-') {
+                mode &= ~bits;
+            } else {
+                mode = (mode & ~who) | bits;
+            }
+        }
+        if (at == text.size()) {
+            return mode;
+        }
+        if (text[at] != ',') {
+            return std::nullopt;
+        }
+        ++at;
+    }
+    return std::nullopt;
+}
+
+class FindParser {
+public:
+    FindParser(const std::vector<std::string>& words, FindOptions& options)
+        : words_(words), options_(options) {}
+
+    FindExpr parse() {
+        if (at_ == words_.size()) {
+            return {};
+        }
+        FindExpr expr = parse_or();
+        if (at_ != words_.size()) {
+            throw FindError(std::format("unrecognized: {}", words_[at_]), true);
+        }
+        return expr;
+    }
+
+private:
+    const std::vector<std::string>& words_;
+    FindOptions& options_;
+    std::size_t at_ = 0;
+
+    [[nodiscard]] bool next_is(std::string_view word) const {
+        return at_ < words_.size() && words_[at_] == word;
+    }
+
+    FindExpr parse_or() {
+        FindExpr left = parse_and();
+        while (next_is("-o") || next_is("-or")) {
+            ++at_;
+            FindExpr either = branch(FindExpr::Kind::Or);
+            either.parts.push_back(std::move(left));
+            either.parts.push_back(parse_and());
+            left = std::move(either);
+        }
+        return left;
+    }
+
+    FindExpr parse_and() {
+        FindExpr left = parse_unary();
+        while (at_ < words_.size() && !next_is("-o") && !next_is("-or") && !next_is(")")) {
+            if (next_is("-a") || next_is("-and")) {
+                ++at_;
+            }
+            FindExpr both = branch(FindExpr::Kind::And);
+            both.parts.push_back(std::move(left));
+            both.parts.push_back(parse_unary());
+            left = std::move(both);
+        }
+        return left;
+    }
+
+    FindExpr parse_unary() {
+        if (at_ == words_.size()) {
+            return {};  // a trailing ! or -o: BusyBox reads nothing as true
+        }
+        if (next_is("-o") || next_is("-or")) {
+            return {};  // nothing before -o is true too
+        }
+        if (next_is("!") || next_is("-not")) {
+            ++at_;
+            if (at_ == words_.size()) {
+                return {};  // BusyBox drops a trailing !
+            }
+            FindExpr negated = branch(FindExpr::Kind::Not);
+            negated.parts.push_back(parse_unary());
+            return negated;
+        }
+        if (next_is("(")) {
+            ++at_;
+            FindExpr inner = parse_or();
+            if (!next_is(")")) {
+                throw FindError("unpaired '('", false);
+            }
+            ++at_;
+            return inner;
+        }
+        return parse_primary();
+    }
+
+    std::string argument_of(const std::string& word) {
+        if (at_ >= words_.size()) {
+            throw FindError(std::format("{} requires an argument", word), false);
+        }
+        return words_[at_++];
+    }
+
+    std::size_t depth_argument(const std::string& word) {
+        const std::string value = argument_of(word);
+        const auto number = parse_number(value);
+        if (!number) {
+            throw FindError(std::format("invalid number '{}'", value), false);
+        }
+        return static_cast<std::size_t>(*number);
+    }
+
+    /// The options that are written as primaries and are always true.
+    bool parse_option(const std::string& word) {
+        if (word == "-follow") {
+            options_.follow = true;
+        } else if (word == "-xdev") {
+            options_.xdev = true;
+        } else if (word == "-depth") {
+            options_.depth_first = true;
+        } else if (word == "-maxdepth") {
+            options_.max_depth = depth_argument(word);
+        } else if (word == "-mindepth") {
+            options_.min_depth = depth_argument(word);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    FindExpr parse_action(const std::string& word) {
+        FindExpr leaf;
+        if (word == "-print" || word == "-print0") {
+            leaf.primary = word == "-print" ? Primary::Print : Primary::Print0;
+        } else if (word == "-delete") {
+            leaf.primary = Primary::Delete;
+            options_.depth_first = true;
+        } else {
+            leaf.primary = Primary::Exec;
+            std::size_t count = 0;
+            while (at_ < words_.size() && words_[at_] != ";" && words_[at_] != "+") {
+                ++at_;
+                ++count;
+            }
+            if (at_ == words_.size()) {
+                throw FindError("-exec requires an argument", false);
+            }
+            ++at_;
+            if (count == 0) {
+                throw FindError("-exec requires an argument", false);
+            }
+        }
+        options_.print = false;
+        return leaf;
+    }
+
+    FindExpr parse_primary() {
+        const std::string word = words_[at_++];
+        FindExpr leaf;
+        if (parse_option(word)) {
+            return leaf;
+        }
+        if (word == "-print" || word == "-print0" || word == "-delete" || word == "-exec") {
+            return parse_action(word);
+        }
+        if (word == "-prune") {
+            leaf.primary = Primary::Prune;
+            return leaf;
+        }
+        if (word == "-size" || word == "-links") {
+            leaf.primary = word == "-size" ? Primary::Size : Primary::Links;
+            set_number(leaf, argument_of(word), word == "-size");
+            return leaf;
+        }
+        const auto* known = std::ranges::find_if(
+            kWithArgument, [&](const auto& entry) { return entry.first == word; });
+        if (known == kWithArgument.end()) {
+            throw FindError(std::format("unrecognized: {}", word), true);
+        }
+        leaf.primary = known->second;
+        leaf.argument = argument_of(word);
+        check_argument(leaf, word);
+        return leaf;
+    }
+
+    static void check_argument(FindExpr& leaf, const std::string& word) {
+        if (leaf.primary == Primary::Type) {
+            if (leaf.argument.size() != 1 ||
+                std::string_view("bcdpfls").find(leaf.argument[0]) == std::string_view::npos) {
+                throw FindError(std::format("invalid argument '{}' to '{}'", leaf.argument, word),
+                                false);
+            }
+        } else if (leaf.primary == Primary::Mtime) {
+            set_number(leaf, leaf.argument, false);
+            leaf.minutes = word == "-mmin";
+        } else if (leaf.primary == Primary::Perm) {
+            std::string_view text = leaf.argument;
+            if (!text.empty() && (text[0] == '+' || text[0] == '-')) {
+                leaf.sign = text[0];
+                text.remove_prefix(1);
+            }
+            const auto mode = parse_mode(text);
+            if (!mode) {
+                throw FindError(std::format("invalid mode: {}", text), false);
+            }
+            leaf.number = *mode;
+        }
+    }
+
+    /// "+N", "-N" or "N", with -size's unit letter.
+    static void set_number(FindExpr& leaf, std::string_view text, bool with_unit) {
+        const std::string original(text);
+        if (!text.empty() && (text[0] == '+' || text[0] == '-')) {
+            leaf.sign = text[0];
+            text.remove_prefix(1);
+        }
+        std::uint64_t unit = with_unit ? 512 : 1;
+        if (with_unit && !text.empty()) {
+            static constexpr std::array<std::pair<char, std::uint64_t>, 4> kUnits = {
+                {{'b', 512}, {'c', 1}, {'k', 1024}, {'w', 2}}};
+            const auto* suffix = std::ranges::find_if(
+                kUnits, [&](const auto& entry) { return entry.first == text.back(); });
+            if (suffix != kUnits.end()) {
+                unit = suffix->second;
+                text.remove_suffix(1);
+            }
+        }
+        const auto number = parse_number(text);
+        if (!number) {
+            throw FindError(std::format("invalid number '{}'", original), false);
+        }
+        leaf.number = *number * unit;
+    }
+};
+
+/// The mode bits of a node, from the string `ls -l` shows.
+unsigned mode_bits(const VfsNode& node) {
+    std::string mode = node.mode;
+    if (mode.empty()) {
+        mode = node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
+    }
+    unsigned bits = 0;
+    static constexpr std::array<unsigned, 9> kBits = {0400, 0200, 0100, 040, 020, 010, 04, 02, 01};
+    for (std::size_t i = 0; i < kBits.size() && i + 1 < mode.size(); ++i) {
+        const char c = mode[i + 1];
+        if (c != '-' && c != 'S' && c != 'T') {
+            bits |= kBits.at(i);
+        }
+    }
+    if (mode.size() >= 10) {
+        bits |= (mode[3] == 's' || mode[3] == 'S') ? 04000U : 0U;
+        bits |= (mode[6] == 's' || mode[6] == 'S') ? 02000U : 0U;
+        bits |= (mode[9] == 't' || mode[9] == 'T') ? 01000U : 0U;
+    }
+    return bits;
+}
+
+char type_letter(const VfsNode& node) {
+    if (node.is_link()) {
+        return 'l';
+    }
+    if (node.is_directory) {
+        return 'd';
+    }
+    if (!node.mode.empty() && (node.mode[0] == 'c' || node.mode[0] == 'b')) {
+        return node.mode[0];
+    }
+    return 'f';
+}
+
+bool compare(char sign, std::uint64_t value, std::uint64_t wanted) {
+    if (sign == '+') {
+        return value > wanted;
+    }
+    if (sign == '-') {
+        return value < wanted;
+    }
+    return value == wanted;
+}
+
+std::string lower(std::string_view text) {
+    std::string out(text);
+    std::ranges::transform(
+        out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+/// One file the walk reached.
+struct Found {
+    std::string shown;  ///< the path as find prints it
+    std::string real;   ///< where it is in the tree
+    const VfsNode* node = nullptr;
+};
+
+struct FindWalk {
+    FindWalk(ShellContext& session, const FindOptions& chosen, const FindExpr& expression)
+        : context(session), options(chosen), expr(expression) {}
+
+    ShellContext& context;
+    const FindOptions& options;
+    const FindExpr& expr;
+    std::string out;
+    std::string err;
+    int status = 0;
+    std::size_t visited = 0;
+    std::size_t work = 0;
+    bool pruned = false;
+    std::vector<std::string> mounts;
+    std::vector<std::string> doomed;  ///< what -delete removes, deepest first
+};
+
+bool matches(FindWalk& walk, const std::string& pattern, std::string_view text) {
+    const ssh::Charge charge = [&walk](std::size_t n) {
+        walk.work += n;
+        return walk.work < limits::kMaxShellWork;
+    };
+    return ssh::pattern_match(ssh::Pattern::plain(pattern), text, charge);
+}
+
+bool owned_by(std::string_view owner, std::string_view wanted) {
+    return owner == wanted || (owner == "root" && wanted == "0");
+}
+
+bool perm_matches(const FindExpr& leaf, unsigned bits) {
+    const auto wanted = static_cast<unsigned>(leaf.number);
+    bits &= 07777U;
+    if (leaf.sign == '-') {
+        return (bits & wanted) == wanted;
+    }
+    if (leaf.sign == '+') {
+        return (bits & wanted) != 0;
+    }
+    return bits == wanted;
+}
+
+/// Age in days or minutes: a file the session wrote is new, every other
+/// file dates from the firmware's build in 2018.
+std::uint64_t age_of(const VfsNode& node, const FindExpr& leaf) {
+    const bool recent = node.mtime.find(':') != std::string::npos;
+    if (recent) {
+        return 0;
+    }
+    constexpr std::uint64_t kDaysOld = 2943;
+    return leaf.minutes ? kDaysOld * 24 * 60 : kDaysOld;
+}
+
+bool test(FindWalk& walk, const FindExpr& leaf, const Found& found);
+
+bool evaluate(FindWalk& walk, const FindExpr& expr, const Found& found) {
+    switch (expr.kind) {
+        case FindExpr::Kind::Or:
+            return evaluate(walk, expr.parts[0], found) || evaluate(walk, expr.parts[1], found);
+        case FindExpr::Kind::And:
+            return evaluate(walk, expr.parts[0], found) && evaluate(walk, expr.parts[1], found);
+        case FindExpr::Kind::Not:
+            return !evaluate(walk, expr.parts[0], found);
+        case FindExpr::Kind::Leaf:
+            break;
+    }
+    return test(walk, expr, found);
+}
+
+bool test_name(FindWalk& walk, const FindExpr& leaf, const Found& found) {
+    switch (leaf.primary) {
+        case Primary::Name:
+            return matches(walk, leaf.argument, base_name(found.shown));
+        case Primary::IName:
+            return matches(walk, lower(leaf.argument), lower(base_name(found.shown)));
+        case Primary::Path:
+            return matches(walk, leaf.argument, found.shown);
+        default:
+            return matches(walk, lower(leaf.argument), lower(found.shown));
+    }
+}
+
+bool act(FindWalk& walk, const FindExpr& leaf, const Found& found) {
+    switch (leaf.primary) {
+        case Primary::Print:
+            walk.out += found.shown + "\n";
+            return true;
+        case Primary::Print0:
+            walk.out += found.shown;
+            walk.out += '\0';
+            return true;
+        case Primary::Prune:
+            walk.pruned = true;
+            return true;
+        case Primary::Delete:
+            walk.doomed.push_back(found.real);
+            return true;
+        default:
+            return true;  // -exec: the command is not run here
+    }
+}
+
+bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
+    const VfsNode& node = *found.node;
+    switch (leaf.primary) {
+        case Primary::True:
+            return true;
+        case Primary::Never:
+            return false;
+        case Primary::Name:
+        case Primary::IName:
+        case Primary::Path:
+        case Primary::IPath:
+            return test_name(walk, leaf, found);
+        case Primary::Type:
+            return type_letter(node) == leaf.argument[0];
+        case Primary::Perm:
+            return perm_matches(leaf, mode_bits(node));
+        case Primary::Size:
+            return compare(leaf.sign, node.size(), leaf.number);
+        case Primary::Mtime:
+            return compare(leaf.sign, age_of(node, leaf), leaf.number);
+        case Primary::User:
+            return owned_by(node.owner, leaf.argument);
+        case Primary::Group:
+            return owned_by(node.group, leaf.argument);
+        case Primary::Links:
+            return compare(leaf.sign, node.is_directory ? 2 : 1, leaf.number);
+        default:
+            return act(walk, leaf, found);
+    }
+}
+
+void visit(FindWalk& walk, const Found& found, std::size_t depth) {
+    if (depth < walk.options.min_depth) {
+        return;
+    }
+    if (evaluate(walk, walk.expr, found) && walk.options.print) {
+        walk.out += found.shown + "\n";
+    }
+}
+
+bool stop_walking(const FindWalk& walk) {
+    return walk.visited > kMostVisits || walk.out.size() > limits::kMaxPipeBytes;
+}
+
+void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth);
+
+void find_children(FindWalk& walk, const Found& found, std::size_t depth) {
+    if (ssh::is_private(walk.context, found.real)) {
+        walk.err += std::format("find: {}: Permission denied\n", found.shown);
+        walk.status = 1;
+        return;
+    }
+    const bool other_fs = walk.options.xdev && depth > 0 &&
+                          std::ranges::find(walk.mounts, found.real) != walk.mounts.end();
+    if (other_fs || depth >= walk.options.max_depth || depth > ssh::Vfs::kMaxDepth) {
+        return;
+    }
+    for (const auto& name : walk.context.vfs.list(found.real)) {
+        find_walk(walk, join_path(found.shown, name), depth + 1);
+    }
+}
+
+void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth) {
+    if (++walk.visited; stop_walking(walk)) {
+        return;
+    }
+    const std::string path = walk.context.resolve(shown);
+    const bool follow = walk.options.follow || depth == 0;
+    const VfsNode* node = follow ? walk.context.vfs.find(path) : walk.context.vfs.find_link(path);
+    if (node == nullptr) {
+        walk.err += std::format("find: {}: {}\n", shown, walk.context.missing_reason(shown));
+        walk.status = 1;
+        return;
+    }
+    const Found found{shown, canonical(walk.context, path), node};
+    walk.pruned = false;
+    if (!walk.options.depth_first) {
+        visit(walk, found, depth);
+    }
+    const bool descend = node->is_directory && (follow || !node->is_link()) && !walk.pruned;
+    if (descend) {
+        find_children(walk, found, depth);
+    }
+    if (walk.options.depth_first) {
+        visit(walk, found, depth);
+    }
+}
+
+std::string find_usage();
+
+/// Whether `/etc/passwd` or `/etc/group` names `wanted`, or it is a number.
+bool account_known(const ShellContext& context, const char* file, const std::string& wanted) {
+    if (!wanted.empty() &&
+        std::ranges::all_of(wanted, [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        return true;
+    }
+    const VfsNode* table = context.vfs.find(file);
+    if (table == nullptr || table->is_directory) {
+        return false;
+    }
+    std::istringstream in(table->content);
+    for (std::string line; std::getline(in, line);) {
+        if (line.starts_with(wanted + ":")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The first -user or -group whose name no table knows, as find's error.
+std::optional<std::string> unknown_account(const ShellContext& context, const FindExpr& expr) {
+    if (expr.kind != FindExpr::Kind::Leaf) {
+        for (const auto& part : expr.parts) {
+            if (auto found = unknown_account(context, part)) {
+                return found;
+            }
+        }
+        return std::nullopt;
+    }
+    if (expr.primary == Primary::User && !account_known(context, "/etc/passwd", expr.argument)) {
+        return "unknown user " + expr.argument;
+    }
+    if (expr.primary == Primary::Group && !account_known(context, "/etc/group", expr.argument)) {
+        return "unknown group " + expr.argument;
+    }
+    return std::nullopt;
+}
+
+CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& argv) {
+    std::vector<std::string> paths;
+    std::size_t first = 1;
+    while (first < argv.size() && !argv[first].starts_with('-') && argv[first] != "!" &&
+           argv[first] != "(") {
+        paths.push_back(argv[first++]);
+    }
+    if (paths.empty()) {
+        paths.emplace_back(".");
+    }
+    FindOptions options;
+    FindExpr expr;
+    try {
+        const std::vector<std::string> words(argv.begin() + static_cast<std::ptrdiff_t>(first),
+                                             argv.end());
+        expr = FindParser(words, options).parse();
+    } catch (const FindError& error) {
+        std::string err = std::format("find: {}\n", error.what());
+        if (error.usage) {
+            err += find_usage();
+        }
+        return outcome_of({}, std::move(err), 1);
+    }
+    if (const auto unknown = unknown_account(context, expr)) {
+        return outcome_of({}, std::format("find: {}\n", *unknown), 1);
+    }
+    FindWalk walk(context, options, expr);
+    for (const auto& entry : mount_table(context)) {
+        walk.mounts.push_back(entry.dir);
+    }
+    for (const auto& path : paths) {
+        find_walk(walk, path, 0);
+    }
+    for (const auto& doomed : walk.doomed) {
+        if (ssh::may_write(context, canonical(context, dir_name(doomed)))) {
+            (void)context.vfs.remove(doomed);
+        }
+    }
+    return outcome_of(std::move(walk.out), std::move(walk.err), walk.status);
+}
+
+std::string find_usage() {
+    return busybox_usage("find").value_or("");
+}
+
+// ---------------------------------------------------------------------------
+// mount
+
+struct MountOptions {
+    bool all = false;
+    std::string type;
+    std::string options;
+    std::vector<std::string> operands;
+};
+
+/// The kernel's file systems that need no device.
+bool needs_no_device(std::string_view type) {
+    static constexpr std::array<std::string_view, 5> kVirtual = {
+        "tmpfs", "proc", "sysfs", "devpts", "ramfs"};
+    return std::ranges::find(kVirtual, type) != kVirtual.end();
+}
+
+std::optional<std::string> mount_arguments(const std::vector<std::string>& argv,
+                                           MountOptions& options) {
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.size() < 2 || word[0] != '-') {
+            options.operands.push_back(word);
+            continue;
+        }
+        for (std::size_t at = 1; at < word.size(); ++at) {
+            const char letter = word[at];
+            if (letter == 'a') {
+                options.all = true;
+            } else if (letter == 't' || letter == 'o' || letter == 'O') {
+                const auto value = option_value(argv, i, at);
+                if (!value) {
+                    return busybox_usage("mount").value_or("");
+                }
+                if (letter == 't') {
+                    options.type = *value;
+                } else if (letter == 'o') {
+                    options.options += options.options.empty() ? *value : "," + *value;
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::string mount_list(const ShellContext& context, std::string_view type) {
+    std::string out;
+    for (const auto& entry : mount_table(context)) {
+        if (type.empty() || entry.type == type) {
+            out += std::format(
+                "{} on {} type {} ({})\n", entry.device, entry.dir, entry.type, entry.options);
+        }
+    }
+    return out;
+}
+
+/// Why mount(2) refuses DEVICE on DIR, or empty when it mounts.
+std::string mount_failure(const ShellContext& context,
+                          const MountOptions& options,
+                          const std::string& device,
+                          const std::string& dir) {
+    const VfsNode* target = context.find(dir);
+    if (target == nullptr) {
+        return context.missing_reason(dir);
+    }
+    if (!target->is_directory) {
+        return "Not a directory";
+    }
+    if (needs_no_device(options.type)) {
+        return {};
+    }
+    if (!options.type.empty() && options.type != "jffs2" && options.type != "cramfs") {
+        return "No such device";
+    }
+    const VfsNode* source = context.find(device);
+    if (source == nullptr) {
+        return "No such file or directory";
+    }
+    const std::string real = context.vfs.canonical(context.resolve(device), true).value_or(device);
+    const auto table = mount_table(context);
+    if (std::ranges::any_of(table, [&](const auto& entry) { return entry.device == real; })) {
+        return "Device or resource busy";
+    }
+    return source->is_directory ? "Not a block device" : "Invalid argument";
+}
+
+CommandOutcome mount_two(ShellContext& context,
+                         const MountOptions& options,
+                         const std::string& device,
+                         const std::string& dir) {
+    if (options.options.find("remount") != std::string::npos) {
+        const std::string real = canonical(context, context.resolve(dir));
+        if (is_mount_point(context, real)) {
+            return outcome_of({}, {}, 0);  // cramfs stays read only, and says nothing
+        }
+        return outcome_of(
+            {},
+            std::format("mount: mounting {} on {} failed: Invalid argument\n", device, dir),
+            255);
+    }
+    if (const std::string reason = mount_failure(context, options, device, dir); !reason.empty()) {
+        return outcome_of(
+            {}, std::format("mount: mounting {} on {} failed: {}\n", device, dir, reason), 255);
+    }
+    constexpr std::size_t kMostMounts = 24;
+    const auto table = mount_table(context);
+    if (table.size() >= kMostMounts) {
+        return outcome_of(
+            {},
+            std::format("mount: mounting {} on {} failed: Device or resource busy\n", device, dir),
+            255);
+    }
+    std::string mounts = file_text(context, "/proc/mounts");
+    mounts += std::format("{} {} {} {} 0 0\n",
+                          device,
+                          canonical(context, context.resolve(dir)),
+                          options.type,
+                          options.options.empty() ? "rw,relatime" : options.options);
+    context.vfs.add_generated("/proc/mounts", std::move(mounts));
+    return outcome_of({}, {}, 0);
+}
+
+/// `mount X`: X is looked up in /etc/fstab, or in /proc/mounts for a
+/// remount.
+CommandOutcome mount_one(ShellContext& context, const MountOptions& options) {
+    const std::string& operand = options.operands[0];
+    const bool remount = options.options.find("remount") != std::string::npos;
+    const std::string table_name = remount ? "/proc/mounts" : "/etc/fstab";
+    const std::string real = canonical(context, context.resolve(operand));
+    const std::string text = file_text(context, table_name);
+    for (const auto line : lines_of(text)) {
+        const auto words = words_of(line);
+        if (words.size() < 3 || words[0].starts_with('#')) {
+            continue;
+        }
+        if (words[0] == operand || words[1] == operand || words[1] == real) {
+            if (remount || words[2] == "proc" || words[2] == "sysfs") {
+                return outcome_of({}, {}, 0);
+            }
+            return outcome_of({},
+                              std::format("mount: mounting {} on {} failed: Device or resource "
+                                          "busy\n",
+                                          words[0],
+                                          words[1]),
+                              255);
+        }
+    }
+    return outcome_of({}, std::format("mount: can't find {} in {}\n", operand, table_name), 1);
+}
+
+CommandOutcome cmd_mount(ShellContext& context, const std::vector<std::string>& argv) {
+    MountOptions options;
+    if (auto usage = mount_arguments(argv, options)) {
+        return outcome_of({}, std::move(*usage), 1);
+    }
+    if (options.operands.empty() && !options.all) {
+        return outcome_of(mount_list(context, options.type), {}, 0);
+    }
+    if (context.username != "root") {
+        return outcome_of({}, "mount: you must be root\n", 1);
+    }
+    if (options.all) {
+        return outcome_of({}, {}, 0);  // everything in fstab is mounted already
+    }
+    if (options.operands.size() >= 2) {
+        return mount_two(context, options, options.operands[0], options.operands[1]);
+    }
+    return mount_one(context, options);
+}
+
+// ---------------------------------------------------------------------------
+// init and telnetd
+
+CommandOutcome cmd_init(ShellContext& context, const std::vector<std::string>& argv) {
+    if (argv.size() > 1 && argv[1] == "-q") {
+        // kill(1, SIGHUP): init rereads inittab, or EPERM for anyone else.
+        return outcome_of({}, {}, context.username == "root" ? 0 : 255);
+    }
+    return outcome_of({}, "init: must be run as PID 1\n", 1);
+}
+
+/// The TCP ports something listens on, from /proc/net/tcp.
+std::vector<unsigned> listening_ports(const ShellContext& context) {
+    std::vector<unsigned> ports;
+    const std::string text = file_text(context, "/proc/net/tcp");
+    for (const auto line : lines_of(text)) {
+        const auto words = words_of(line);
+        if (words.size() < 4 || words[3] != "0A") {
+            continue;
+        }
+        const auto colon = words[1].find(':');
+        if (colon == std::string_view::npos) {
+            continue;
+        }
+        const std::string_view hex = words[1].substr(colon + 1);
+        unsigned port = 0;
+        (void)std::from_chars(hex.data(), hex.data() + hex.size(), port, 16);
+        ports.push_back(port);
+    }
+    return ports;
+}
+
+struct TelnetdOptions {
+    bool foreground = false;
+    bool inetd = false;
+    std::string port = "23";
+};
+
+void telnetd_letter(TelnetdOptions& options,
+                    const std::vector<std::string>& argv,
+                    std::size_t& i,
+                    std::size_t& at) {
+    const char letter = argv[i][at];
+    if (letter == 'F' || letter == 'w') {
+        options.foreground = true;
+    }
+    if (letter == 'i') {
+        options.inetd = true;
+    }
+    if (std::string_view("flpbw").find(letter) == std::string_view::npos) {
+        return;
+    }
+    const std::string value = option_value(argv, i, at).value_or("");
+    if (letter == 'p') {
+        options.port = value;
+    } else if (letter == 'b' && value.find(':') != std::string::npos) {
+        options.port = value.substr(value.find(':') + 1);
+    }
+}
+
+CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>& argv) {
+    TelnetdOptions options;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i].size() < 2 || argv[i][0] != '-') {
+            continue;
+        }
+        for (std::size_t at = 1; at < argv[i].size(); ++at) {
+            telnetd_letter(options, argv, i, at);
+        }
+    }
+    // Without -F it becomes a daemon before it binds, and logs to syslog:
+    // the shell sees nothing whatever then happens.
+    if (options.inetd || !options.foreground) {
+        return outcome_of({}, {}, 0);
+    }
+    const auto port = parse_number(options.port);
+    if (!port) {
+        return outcome_of({}, std::format("telnetd: invalid number '{}'\n", options.port), 1);
+    }
+    if (*port > 65535) {
+        // xatou16(): a number, but too big for a port.
+        return outcome_of(
+            {}, std::format("telnetd: number {} is not in 0..65535 range\n", options.port), 1);
+    }
+    if (*port < 1024 && context.username != "root") {
+        return outcome_of({}, "telnetd: bind: Permission denied\n", 1);
+    }
+    const auto ports = listening_ports(context);
+    if (std::ranges::find(ports, static_cast<unsigned>(*port)) != ports.end()) {
+        return outcome_of({}, "telnetd: bind: Address already in use\n", 1);
+    }
+    return outcome_of({}, {}, 0);
+}
+
+}  // namespace
+
+void add_device_applets(CommandRegistry& registry) {
+    registry.add("rmdir", cmd_rmdir);
+    registry.add("du", cmd_du);
+    registry.add("find", cmd_find);
+    registry.add("mount", cmd_mount);
+    registry.add("init", cmd_init);
+    registry.add("telnetd", cmd_telnetd);
+}
+
+}  // namespace arapuca::telnet

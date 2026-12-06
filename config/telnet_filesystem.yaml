@@ -17,7 +17,11 @@
 # raw,unix}, and rewrites /proc/uptime and /proc/loadavg before each
 # command. ps, top, free, df, uptime, date, who, ifconfig, ip and netstat
 # read those same files and /proc/meminfo and /proc/mounts below, so a bot
-# that compares them finds one camera.
+# that compares them finds one camera. mount lists /proc/mounts and adds to
+# it, and du and find walk this tree (src/telnet/device_applets.cpp).
+
+# Every entry without a time of its own dates from the firmware build.
+mtime: "Nov 15  2018"
 
 root:
   bin:
@@ -47,12 +51,14 @@ root:
       ls: {type: link, target: "busybox"}
       lsattr: {type: link, target: "busybox"}
       mkdir: {type: link, target: "busybox"}
+      mount: {type: link, target: "busybox"}
       mv: {type: link, target: "busybox"}
       netstat: {type: link, target: "busybox"}
       printenv: {type: link, target: "busybox"}
       ps: {type: link, target: "busybox"}
       pwd: {type: link, target: "busybox"}
       rm: {type: link, target: "busybox"}
+      rmdir: {type: link, target: "busybox"}
       sed: {type: link, target: "busybox"}
       sh: {type: link, target: "busybox"}
       sleep: {type: link, target: "busybox"}
@@ -206,7 +212,7 @@ root:
           Serial		: 0000000000000000
       loadavg:
         type: file
-        content: "1.02 1.04 1.05 1/52 21877\n"
+        content: "1.02 1.04 1.05 1/53 21877\n"
       meminfo:
         type: file
         content: |
@@ -290,6 +296,7 @@ root:
     mtime: "Nov 15  2018"
     children:
       ifconfig: {type: link, target: "../bin/busybox"}
+      init: {type: link, target: "../bin/busybox"}
       ip: {type: link, target: "../bin/busybox"}
   sys:
     type: dir
@@ -313,8 +320,10 @@ root:
           crontab: {type: link, target: "../../bin/busybox"}
           cut: {type: link, target: "../../bin/busybox"}
           dirname: {type: link, target: "../../bin/busybox"}
+          du: {type: link, target: "../../bin/busybox"}
           env: {type: link, target: "../../bin/busybox"}
           expr: {type: link, target: "../../bin/busybox"}
+          find: {type: link, target: "../../bin/busybox"}
           free: {type: link, target: "../../bin/busybox"}
           ftpget: {type: link, target: "../../bin/busybox"}
           head: {type: link, target: "../../bin/busybox"}
@@ -339,7 +348,11 @@ root:
           whoami: {type: link, target: "../../bin/busybox"}
           yes: {type: link, target: "../../bin/busybox"}
       lib: {type: dir}
-      sbin: {type: dir}
+      sbin:
+        type: dir
+        mtime: "Nov 15  2018"
+        children:
+          telnetd: {type: link, target: "../../bin/busybox"}
   var:
     type: dir
     mode: "drwxrwxrwt"

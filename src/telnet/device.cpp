@@ -115,7 +115,7 @@ std::string format_time(std::string_view format,
 // Processes. Linux 3.4 on a uniprocessor ARM926: the kernel's threads,
 // BusyBox init, telnetd, and XiongMai's dvrHelper watchdog with the Sofia
 // DVR program it keeps alive. Sofia runs 23 threads, which is why
-// /proc/loadavg counts 52 tasks where ps lists fewer processes.
+// /proc/loadavg counts 53 tasks where ps lists fewer processes.
 
 struct Process {
     int pid = 0;
@@ -141,6 +141,8 @@ struct Process {
     int nice = 0;
     /// The session's own processes run on pts/0; the daemons have no tty.
     bool on_terminal = false;
+    /// The console's shell runs on ttyAMA0, the SoC's serial port.
+    bool on_console = false;
 };
 
 constexpr Process kernel_thread(int pid,
@@ -217,20 +219,24 @@ const std::vector<Process>& running() {
             // The garbage collector jffs2 starts when rcS mounts /mnt/mtd.
             kernel_thread(45, "jffs2_gcd_mtd5", 10, 212),
             user_process(kTelnetdPid, 1, 1236, "telnetd", "telnetd\0"sv, "/bin/busybox", 180, 240),
-            user_process(
-                409,
-                1,
-                1064,
-                "dvrHelper",
-                "dvrHelper\0/lib/modules\0/usr/bin/Sofia\000127.0.0.1\0009578\0004\0001\0"sv,
-                "/usr/bin/dvrHelper",
-                168,
-                1104),
+            // inittab's ::respawn:-/bin/sh, on the serial console.
+            user_process(63, 1, 1240, "sh", "-sh\0"sv, "/bin/busybox", 224, 241),
+            user_process(409,
+                         1,
+                         1064,
+                         "dvrHelper",
+                         "dvrHelper\0/lib/modules\0/usr/bin/Sofia\000127.0.0.1\0009578\0001\0"sv,
+                         "/usr/bin/dvrHelper",
+                         168,
+                         1104),
             user_process(
                 418, 409, 38724, "Sofia", "/usr/bin/Sofia\0"sv, "/usr/bin/Sofia", 14036, 1131),
         };
         table.back().threads = 23;
         table.back().cpu = 46;
+        for (auto& process : table) {
+            process.on_console = process.pid == 63;
+        }
         return table;
     }();
     return kRunning;
@@ -350,6 +356,14 @@ std::string command_text(const Process& process, int width) {
 // ---------------------------------------------------------------------------
 // The /proc entries of each process, written once when the session starts.
 
+/// tty_nr in /proc/<pid>/stat: pts/0 is 136,0 and ttyAMA0 is 204,64.
+int tty_number(const Process& process) {
+    if (process.on_terminal) {
+        return 34816;
+    }
+    return process.on_console ? 52288 : 0;
+}
+
 std::string stat_line(const Process& process) {
     // The 47 fields of /proc/<pid>/stat on Linux 3.4, in order.
     const bool kernel = process.cmdline.empty();
@@ -361,8 +375,8 @@ std::string stat_line(const Process& process) {
         std::to_string(process.ppid),
         std::to_string(user(static_cast<std::uint64_t>(process.pid))),  // pgrp
         std::to_string(user(static_cast<std::uint64_t>(process.pid))),  // session
-        std::to_string(process.on_terminal ? 34816 : 0),                // tty: pts/0
-        process.on_terminal ? std::to_string(process.pid) : "-1",       // tpgid
+        std::to_string(tty_number(process)),                            // tty
+        tty_number(process) != 0 ? std::to_string(process.pid) : "-1",  // tpgid
         std::to_string(kernel ? 2129984 : 4194560),                     // flags
         std::to_string(user(412)),                                      // minflt
         "0",
