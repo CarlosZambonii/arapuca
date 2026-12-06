@@ -80,10 +80,17 @@ struct ShellContext {
     bool noglob = false;
     bool xtrace = false;
 
-    /// $$ and $!. The pid matches the bash line `ps` shows.
+    /// $$ and $!. The pid matches the bash line `ps` shows. The shell's
+    /// children take pids from first_child_pid on; next_pid is the one the
+    /// command now being run has.
     int pid = 41124;
     int last_background_pid = 0;
+    int first_child_pid = 41190;
     int next_pid = 41190;
+    /// Runs before each command, to rewrite the files a host generates as
+    /// time passes, such as /proc/uptime. Empty for a host whose files hold
+    /// still.
+    std::function<void(ShellContext&)> before_command;
 
     /// This session's share of the process wide budget for files written,
     /// variables and function bodies.
@@ -121,6 +128,8 @@ struct ShellContext {
     std::uint16_t local_port = 22;
     /// The name of the command now being run, which /proc/self/comm shows.
     std::string current_command;
+    /// When the session logged in, which `who` shows.
+    std::chrono::system_clock::time_point login_time = std::chrono::system_clock::now();
 
     /// Whether standard input and output are a terminal at all, which
     /// `[ -t 1 ]` and ls's columns ask.

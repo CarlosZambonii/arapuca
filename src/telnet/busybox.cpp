@@ -1,4 +1,5 @@
 #include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
 
 #include <algorithm>
 #include <array>
@@ -298,6 +299,7 @@ CommandRegistry busybox_registry() {
     registry.add("help", cmd_help);
 
     registry.add("which", cmd_which);
+    add_device_programs(registry);
 
     // The device runs the files in its $PATH. The menu words are the one
     // exception: some firmware takes them at its shell prompt too.

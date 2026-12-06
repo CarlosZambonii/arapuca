@@ -31,13 +31,12 @@ struct OperandRule {
     std::size_t most = static_cast<std::size_t>(-1);
 };
 
-constexpr std::array<OperandRule, 26> kOperands = {{
-    {"basename", 1, 2}, {"chmod", 2}, {"chown", 2},  {"cp", 2},        {"dirname", 1, 1},
-    {"egrep", 1},       {"fgrep", 1}, {"ftpget", 2}, {"grep", 1},      {"hostname", 0, 1},
-    {"ln", 1},          {"mkdir", 1}, {"mv", 2},     {"rm", 1},        {"sed", 1},
-    {"seq", 1, 3},      {"tftp", 1},  {"touch", 1},  {"tr", 1, 2},     {"uname", 0, 0},
-    {"uptime", 0, 0},   {"wget", 1},  {"which", 1},  {"whoami", 0, 0}, {"free", 0, 0},
-    {"md5sum", 0},
+constexpr std::array<OperandRule, 24> kOperands = {{
+    {"basename", 1, 2}, {"chmod", 2}, {"chown", 2},     {"cp", 2},     {"dirname", 1, 1},
+    {"egrep", 1},       {"fgrep", 1}, {"ftpget", 2},    {"grep", 1},   {"hostname", 0, 1},
+    {"ln", 1},          {"mkdir", 1}, {"mv", 2},        {"rm", 1},     {"sed", 1},
+    {"seq", 1, 3},      {"tftp", 1},  {"touch", 1},     {"tr", 1, 2},  {"uname", 0, 0},
+    {"wget", 1},        {"which", 1}, {"whoami", 0, 0}, {"md5sum", 0},
 }};
 
 /// The words parsed from an applet's usage: the option letters it takes,
@@ -325,9 +324,27 @@ std::optional<std::string> busybox_usage(std::string_view applet) {
 }
 
 void add_applet_words(ssh::CommandRegistry& registry) {
+    // Applets that read no options at all, or parse their own: only a lone
+    // --help, which BusyBox catches before the applet runs, prints a usage.
+    static constexpr std::array<std::string_view, 5> kOwnArguments = {
+        "ps", "free", "uptime", "top", "who"};
     for (const auto& name : registry.names()) {
         const ssh::CommandHandler* handler = registry.find(name);
-        if (handler == nullptr || name == "ps" || name == "busybox" || name == "/bin/busybox") {
+        if (handler == nullptr || name == "busybox" || name == "/bin/busybox") {
+            continue;
+        }
+        if (std::ranges::find(kOwnArguments, name) != kOwnArguments.end()) {
+            registry.add(name,
+                         [inner = *handler, name](ssh::ShellContext& context,
+                                                  const std::vector<std::string>& argv) {
+                             if (argv.size() == 2 && argv[1] == "--help") {
+                                 ssh::CommandOutcome outcome;
+                                 outcome.error = busybox_usage(name).value_or("");
+                                 outcome.status = 1;
+                                 return outcome;
+                             }
+                             return inner(context, argv);
+                         });
             continue;
         }
         const auto usage = usage_of(name);

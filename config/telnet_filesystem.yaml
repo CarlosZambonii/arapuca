@@ -11,6 +11,13 @@
 # paths `busybox --list-full` prints; tests/unit/test_telnet_device.cpp
 # fails when the two drift. The shell runs a name only when $PATH finds a
 # file for it here.
+#
+# The running state is not here but in src/telnet/device.cpp: each login
+# adds /proc/<pid> for every process ps lists, /proc/net/{dev,route,udp,
+# raw,unix}, and rewrites /proc/uptime and /proc/loadavg before each
+# command. ps, top, free, df, uptime, date, who, ifconfig, ip and netstat
+# read those same files and /proc/meminfo and /proc/mounts below, so a bot
+# that compares them finds one camera.
 
 root:
   bin:

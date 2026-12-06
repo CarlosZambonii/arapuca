@@ -90,6 +90,15 @@ bool known_pid(std::int64_t pid) {
     return std::find(kPids.begin(), kPids.end(), pid) != kPids.end();
 }
 
+/// Whether `kill` finds a process. The device persona has a directory in
+/// /proc for each of its processes, as Linux does.
+bool process_exists(const ShellContext& context, std::int64_t pid) {
+    if (context.persona == Persona::Busybox) {
+        return pid > 0 && context.vfs.is_directory("/proc/" + std::to_string(pid));
+    }
+    return known_pid(pid);
+}
+
 bool valid_duration(std::string_view text) {
     if (text == "infinity" || text == "inf") {
         return true;
@@ -2175,8 +2184,8 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
             continue;
         }
         const std::int64_t pid = to_integer(word);
-        const bool background = pid >= 41190 && pid < ctx_->next_pid;
-        if (!known_pid(pid) && !background && pid != ctx_->pid) {
+        const bool background = pid >= ctx_->first_child_pid && pid < ctx_->next_pid;
+        if (!process_exists(*ctx_, pid) && !background && pid != ctx_->pid) {
             err(io,
                 std::string(lead)
                     .append("can't kill pid ")
@@ -2222,8 +2231,8 @@ int Interpreter::b_kill(Args& argv, Io& io) {
             continue;
         }
         const std::int64_t pid = to_integer(word);
-        const bool background = pid >= 41190 && pid < ctx_->next_pid;
-        if (!known_pid(pid) && !background && pid != ctx_->pid) {
+        const bool background = pid >= ctx_->first_child_pid && pid < ctx_->next_pid;
+        if (!process_exists(*ctx_, pid) && !background && pid != ctx_->pid) {
             err(io, prefix() + "kill: (" + word + ") - No such process\n");
             status = 1;
         }

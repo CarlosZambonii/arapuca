@@ -704,6 +704,34 @@ void Vfs::set_generated(std::string_view absolute_path, std::string content) {
     }
 }
 
+void Vfs::add_generated(std::string_view absolute_path,
+                        std::string content,
+                        std::string_view link_target) {
+    const auto parts = split_path(absolute_path);
+    if (parts.empty()) {
+        return;
+    }
+    VfsNode* node = &root_;
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+        const auto [entry, added] = node->children.try_emplace(std::string(parts[i]));
+        if (added) {
+            entry->second.is_directory = true;
+            entry->second.mode = "dr-xr-xr-x";
+        }
+        if (!entry->second.is_directory) {
+            return;
+        }
+        node = &entry->second;
+    }
+    VfsNode& leaf = node->children[std::string(parts.back())];
+    if (leaf.is_directory) {
+        return;
+    }
+    leaf.content = std::move(content);
+    leaf.link_target = std::string(link_target);
+    leaf.mode = link_target.empty() ? "-r--r--r--" : "lrwxrwxrwx";
+}
+
 bool Vfs::create_link(std::string_view absolute_path, std::string_view target) {
     if (created_ >= kMaxCreatedNodes || target.empty() || target.size() > kMaxPathLength ||
         target.find('\0') != std::string_view::npos) {

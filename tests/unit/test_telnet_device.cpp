@@ -9,12 +9,18 @@
 #include <arapuca/ssh/shell.hpp>
 #include <arapuca/ssh/vfs.hpp>
 #include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <format>
 #include <initializer_list>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -47,6 +53,21 @@ Shell make() {
     context.client_address = "203.0.113.7";
     context.client_port = 40000;
     context.vfs = device_files();
+    return {registry(), std::move(context)};
+}
+
+/// A Telnet login as the service makes one: the camera's pids, its /proc
+/// entries and its clock.
+Shell make_session() {
+    ShellContext context;
+    context.persona = Persona::Busybox;
+    context.cwd = "/";
+    context.hostname = "LocalHost";
+    context.local_port = 23;
+    context.client_address = "203.0.113.7";
+    context.client_port = 40000;
+    context.vfs = device_files();
+    arapuca::telnet::start_device_session(context);
     return {registry(), std::move(context)};
 }
 
@@ -368,6 +389,230 @@ TEST(TelnetDevice, PasswdHoldsTheFirmwareRootHash) {
     auto shell = make();
     // DES crypt of xc3511, the line every XiongMai firmware ships.
     EXPECT_EQ(run(shell, "cat /etc/passwd"), "root:absxcfbgXtb3o:0:0:root:/:/bin/sh\n");
+}
+
+// --- The running camera: ps, top, free, df, uptime, the network ----------
+
+TEST(TelnetDevice, PsIsBusybox119WithoutOptionsAndShowsTheSession) {
+    Shell shell = make_session();
+    const std::string pid = run(shell, "echo $$");
+    const auto lines = lines_of(run(shell, "ps"));
+    ASSERT_GT(lines.size(), 20U);
+    EXPECT_EQ("  PID USER       VSZ STAT COMMAND", lines.front());
+    EXPECT_EQ("    1 root      1236 S    init", lines[1]);
+    EXPECT_EQ("    2 root         0 SW   [kthreadd]", lines[2]);
+    const std::string shell_pid = pid.substr(0, pid.size() - 1);
+    EXPECT_EQ(std::format("{:5} root      1240 S    -sh", std::stoi(shell_pid)),
+              lines[lines.size() - 2]);
+    EXPECT_EQ(std::format("{:5} root      1236 R    ps", std::stoi(shell_pid) + 1), lines.back());
+}
+
+TEST(TelnetDevice, PsReadsNoOptionsAndCutsAt79Columns) {
+    Shell shell = make_session();
+    const auto lines = lines_of(run(shell, "ps"));
+    EXPECT_LE(std::ranges::max(lines, {}, &std::string::size).size(), 78U);
+    // No options are parsed: ps aux is ps with other arguments on its line.
+    const auto aux = lines_of(run(shell, "ps aux"));
+    ASSERT_EQ(lines.size(), aux.size());
+    EXPECT_TRUE(aux.back().ends_with(" R    ps aux"));
+    EXPECT_NE(std::string::npos, run(shell, "ps").find("/usr/bin/Sofia"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "ps --help").find("This version of ps accepts no options"));
+}
+
+TEST(TelnetDevice, EveryProcessPsShowsHasItsProcDirectory) {
+    Shell shell = make_session();
+    const auto lines = lines_of(run(shell, "ps"));
+    for (std::size_t i = 1; i + 1 < lines.size(); ++i) {
+        const std::string pid = std::to_string(std::stoi(lines[i].substr(0, 5)));
+        const std::string comm = run(shell, "cat /proc/" + pid + "/comm");
+        EXPECT_FALSE(comm.empty()) << pid;
+        EXPECT_EQ(comm.substr(0, comm.size() - 1),
+                  run(shell, "cut -d' ' -f2 /proc/" + pid + "/stat | tr -d '()'")
+                      .substr(0, comm.size() - 1));
+    }
+    EXPECT_EQ("/usr/bin/Sofia\n", run(shell, "ls -l /proc/418/exe | sed 's/.*-> //'"));
+    // kill finds the camera's processes and nothing else.
+    EXPECT_EQ("0\n", run(shell, "kill -0 418; echo $?"));
+    EXPECT_EQ("1\n", run(shell, "kill -0 41124 2>/dev/null; echo $?"));
+}
+
+TEST(TelnetDevice, LoadavgCountsEveryThreadAndNamesTheLastPid) {
+    Shell shell = make_session();
+    const std::string pid = run(shell, "echo $$");
+    const std::string next = std::to_string(std::stoi(pid) + 1);
+    EXPECT_EQ("1.02 1.04 1.05 1/52 " + next + "\n", run(shell, "cat /proc/loadavg"));
+    EXPECT_NE(std::string::npos, run(shell, "cat /proc/self/status").find("Pid:\t" + next + "\n"));
+    EXPECT_NE(std::string::npos, run(shell, "cat /proc/418/status").find("Threads:\t23\n"));
+}
+
+TEST(TelnetDevice, FreeIsSysinfoInKibAndAgreesWithMeminfo) {
+    Shell shell = make_session();
+    const std::string expected =
+        "             total         used         free       shared      buffers\n"
+        "Mem:         36588        32372         4216            0            0\n"
+        "-/+ buffers:              32372         4216\n"
+        "Swap:            0            0            0\n";
+    EXPECT_EQ(expected, run(shell, "free"));
+    EXPECT_EQ(expected, run(shell, "free -m"));  // no options in this build
+    const std::string top = run(shell, "top -b -n1");
+    EXPECT_NE(std::string::npos, top.find("Mem: 32372K used, 4216K free"));
+    // top's own integer steps give Sofia 105.4% of the RAM, not 105.8.
+    EXPECT_NE(std::string::npos,
+              top.find("  418   409 root     S    38724105.4  4.6 /usr/bin/Sofia\n"));
+    EXPECT_TRUE(top.ends_with("\n\n"));
+    // Batch mode keeps the whole command line.
+    EXPECT_NE(std::string::npos, top.find("/usr/bin/Sofia 127.0.0.1 9578 4 1\n"));
+    EXPECT_EQ(run(shell, "top -b -n1 | head -n3"), run(shell, "top bn1 | head -n3"));
+}
+
+/// The lines of a df listing (after its header) whose device and mount
+/// point /proc/mounts does not hold.
+std::vector<std::string> df_lines_not_mounted(Shell& shell, const std::vector<std::string>& lines) {
+    const std::string table = run(shell, "cat /proc/mounts");
+    std::vector<std::string> missing;
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        std::istringstream in(lines[i]);
+        std::string device;
+        std::string dir;
+        std::string ignored;
+        in >> device >> ignored >> ignored >> ignored >> ignored >> dir;
+        std::string entry = device;
+        entry += ' ';
+        entry += dir;
+        entry += ' ';
+        if (table.find(entry) == std::string::npos) {
+            missing.push_back(lines[i]);
+        }
+    }
+    return missing;
+}
+
+TEST(TelnetDevice, DfListsTheMountsThatHaveBlocks) {
+    Shell shell = make_session();
+    const auto lines = lines_of(run(shell, "df"));
+    ASSERT_EQ(8U, lines.size());
+    EXPECT_EQ("Filesystem           1K-blocks      Used Available Use% Mounted on", lines[0]);
+    EXPECT_EQ("/dev/root                 3264      3264         0 100% /", lines[1]);
+    EXPECT_EQ("/dev/mtdblock5             320       236        84  74% /mnt/mtd", lines[4]);
+    // Each one is a line of /proc/mounts; proc, sysfs and devpts have no blocks.
+    EXPECT_EQ(std::vector<std::string>{}, df_lines_not_mounted(shell, lines));
+}
+
+TEST(TelnetDevice, DfFindsTheMountOfAPath) {
+    Shell shell = make_session();
+    EXPECT_EQ("tmpfs                     8.0M      1.0M      7.0M  13% /var\n",
+              lines_of(run(shell, "df -h"))[3] + "\n");
+    EXPECT_EQ("tmpfs                     8192      1056      7136  13% /var\n",
+              run(shell, "df /var/tmp | tail -n1"));
+    EXPECT_EQ("df: /nowhere: can't find mount point\n", run(shell, "df /nowhere 2>&1 >/dev/null"));
+    // statfs follows the link: /tmp is the tmpfs on /var.
+    EXPECT_EQ("tmpfs                     8192      1056      7136  13% /var\n",
+              run(shell, "df /tmp | tail -n1"));
+    EXPECT_TRUE(
+        run(shell, "df -i").starts_with("Filesystem              Inodes      Used Available"));
+}
+
+TEST(TelnetDevice, UptimeAndDateRunOnTheCameraClockInChinaTime) {
+    Shell shell = make_session();
+    const std::regex uptime(
+        R"(^ \d\d:\d\d:\d\d up 5 days,  3:\d\d,  1 users,  load average: 1\.02, 1\.04, 1\.05\n$)");
+    EXPECT_TRUE(std::regex_match(run(shell, "uptime"), uptime)) << run(shell, "uptime");
+    EXPECT_TRUE(std::regex_match(run(shell, "cat /proc/uptime"),
+                                 std::regex(R"(^4453\d\d\.\d\d 4410\d\d\.\d\d\n$)")));
+    EXPECT_TRUE(std::regex_match(
+        run(shell, "date"),
+        std::regex(R"(^[A-Z][a-z]{2} [A-Z][a-z]{2} [ 1-3]\d \d\d:\d\d:\d\d CST 20\d\d\n$)")));
+    const int local = std::stoi(run(shell, "date +%H"));
+    const int utc = std::stoi(run(shell, "date -u +%H"));
+    EXPECT_EQ((utc + 8) % 24, local);
+    EXPECT_EQ("+0800\n", run(shell, "date +%z"));
+    // %s is the real epoch, not one moved by the zone, and no flag before
+    // Z lets the C library name the host's zone.
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+    EXPECT_LE(std::llabs(std::stoll(run(shell, "date +%s")) - now), 5);
+    EXPECT_EQ("CST CST\n", run(shell, "date '+%^Z %#Z'"));
+    EXPECT_EQ("date: invalid date 'xyz'\n", run(shell, "date xyz"));
+}
+
+TEST(TelnetDevice, WhoShowsTheAttackerOnTheTelnetPty) {
+    Shell shell = make_session();
+    EXPECT_TRUE(std::regex_match(
+        run(shell, "who"),
+        std::regex(
+            R"(^root {12}pts/0 {11}00:00   [A-Z][a-z]{2} [ 1-3]\d \d\d:\d\d:\d\d  203\.0\.113\.7:40000\n$)")))
+        << run(shell, "who");
+}
+
+TEST(TelnetDevice, TheNetworkCommandsTellOneStory) {
+    Shell shell = make_session();
+    const std::string ifconfig = run(shell, "ifconfig");
+    EXPECT_TRUE(ifconfig.starts_with("eth0      Link encap:Ethernet  HWaddr "));
+    EXPECT_NE(std::string::npos,
+              ifconfig.find("inet addr:192.168.1.10  Bcast:192.168.1.255  Mask:255.255.255.0\n"));
+    EXPECT_NE(std::string::npos, ifconfig.find("\nlo        Link encap:Local Loopback  \n"));
+    EXPECT_NE(std::string::npos, ifconfig.find("MTU:16436"));  // Linux 3.4's loopback
+    EXPECT_EQ("ifconfig: wlan0: error fetching interface information: Device not found\n",
+              run(shell, "ifconfig wlan0"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "ip addr")
+                  .find("    inet 192.168.1.10/24 brd 192.168.1.255 scope global eth0\n"));
+    EXPECT_EQ("default via 192.168.1.1 dev eth0 \n192.168.1.0/24 dev eth0  src 192.168.1.10 \n",
+              run(shell, "ip route"));
+    const std::string eth0 = run(shell, "ip addr show eth0");
+    EXPECT_TRUE(eth0.starts_with("2: eth0: ")) << eth0;
+    EXPECT_EQ(std::string::npos, eth0.find("lo:"));
+    EXPECT_EQ(std::string::npos, run(shell, "ip -4 addr").find("link/ether"));
+    EXPECT_EQ("ip: can't find device 'wlan0'\n", run(shell, "ip link show wlan0"));
+    EXPECT_EQ("1.1.1.1 via 192.168.1.1 dev eth0  src 192.168.1.10 \n    cache \n",
+              run(shell, "ip route get 1.1.1.1"));
+    // netstat reads /proc/net/tcp: the attacker's own connection, then
+    // with -a every port the camera listens on.
+    EXPECT_NE(std::string::npos,
+              run(shell, "netstat")
+                  .find("tcp        0      0 192.168.1.10:23         "
+                        "203.0.113.7:40000       ESTABLISHED \n"));
+    const std::string all = run(shell, "netstat -an");
+    for (const char* port : {":23 ", ":80 ", ":554 ", ":8899 ", ":34567 "}) {
+        EXPECT_NE(std::string::npos, all.find(std::string("0.0.0.0") + port)) << port;
+    }
+    EXPECT_EQ(std::string::npos, run(shell, "netstat -lnt").find("ESTABLISHED"));
+    EXPECT_NE(std::string::npos, run(shell, "netstat -rn").find("0.0.0.0         192.168.1.1"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/net/route").find("eth0\t00000000\t0101A8C0"));
+    EXPECT_NE(std::string::npos, run(shell, "cat /proc/net/dev").find("  eth0:"));
+}
+
+TEST(TelnetDevice, NothingOfTheUbuntuHostLeaksFromTheStatusCommands) {
+    Shell shell = make_session();
+    for (const char* line : {"ps",
+                             "top -b -n1",
+                             "free",
+                             "df",
+                             "df -h",
+                             "uptime",
+                             "date",
+                             "who",
+                             "ifconfig",
+                             "ip a",
+                             "ip r",
+                             "netstat -an",
+                             "netstat -rn"}) {
+        const std::string out = run(shell, line);
+        for (const char* host : {"ens3",
+                                 "10.0.3.14",
+                                 "systemd",
+                                 "srv-web",
+                                 "postgres",
+                                 "nginx",
+                                 "sshd",
+                                 "UTC 2026",
+                                 "/dev/vda"}) {
+            EXPECT_EQ(std::string::npos, out.find(host)) << line << " shows " << host;
+        }
+    }
 }
 
 }  // namespace
