@@ -1528,6 +1528,103 @@ CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>
     return outcome_of({}, {}, 0);
 }
 
+// ---------------------------------------------------------------------------
+// wget
+
+/// Where a URL goes: its host, the port it names or its scheme's, and the
+/// name wget saves it as.
+struct WgetTarget {
+    std::string host;
+    std::string port;
+    std::string name;
+};
+
+WgetTarget wget_target(const std::string& url) {
+    WgetTarget target;
+    // scheme://host[:port]/path
+    const auto start = url.find("://");
+    const std::string_view rest =
+        std::string_view(url).substr(start == std::string::npos ? 0 : start + 3);
+    const std::string_view authority = rest.substr(0, rest.find('/'));
+    const auto colon = authority.rfind(':');
+    target.host = std::string(authority.substr(0, colon));
+    if (colon != std::string_view::npos) {
+        target.port = std::string(authority.substr(colon + 1));
+    } else if (url.starts_with("https")) {
+        target.port = "443";
+    } else {
+        target.port = "80";
+    }
+    const std::string_view path = rest.substr(authority.size());
+    const auto slash = path.rfind('/');
+    if (slash != std::string_view::npos) {
+        target.name = std::string(path.substr(slash + 1));
+    }
+    if (target.name.empty()) {
+        target.name = "index.html";
+    }
+    return target;
+}
+
+/// BusyBox 1.19's wget on the camera's terminal. The host's wget does the
+/// work (the URLs the capture fetches, the files it leaves); only the words
+/// on stderr are the camera's: a "Connecting to" line and a progress bar
+/// 80 columns wide, with no date and no resolver.
+CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
+                           ShellContext& context,
+                           const std::vector<std::string>& argv) {
+    bool quiet = false;
+    std::string output_name;
+    std::vector<std::string> plain{argv.front(), "-q"};
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-q") {
+            quiet = true;
+        } else if (word == "-O" && i + 1 < argv.size()) {
+            output_name = argv[i + 1];
+        } else if (word.starts_with("-O") && word.size() > 2) {
+            output_name = word.substr(2);
+        }
+        plain.push_back(word);
+    }
+    CommandOutcome outcome = host_wget(context, plain);
+    if (outcome.status != 0 || outcome.urls.empty()) {
+        return outcome;
+    }
+    constexpr std::size_t kLength = 1894;
+    std::string err;
+    for (const auto& url : outcome.urls) {
+        const WgetTarget target = wget_target(url);
+        const bool numeric = !target.host.empty() &&
+                             target.host.find_first_not_of("0123456789.") == std::string::npos;
+        const std::string address = numeric ? target.host : "198.51.100.9";
+        const std::string name = output_name.empty() ? target.name : output_name;
+        if (name != "-") {
+            (void)context.vfs.set_declared_size(context.resolve(name), kLength);
+        }
+        if (quiet) {
+            continue;
+        }
+        std::string shown(base_name(name));
+        shown.resize(20, ' ');
+        err += std::format("Connecting to {} ({}:{})\n", target.host, address, target.port);
+        err +=
+            std::format("{} 100% |{}| {:>5}   0:00:00 ETA\n", shown, std::string(31, '*'), kLength);
+    }
+    outcome.error = err;
+    return outcome;
+}
+
+/// BusyBox crontab changes to its spool before anything else, and the
+/// camera's firmware has none: no cron runs on it.
+CommandOutcome cmd_crontab(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+    return outcome_of(
+        {},
+        "crontab: can't change directory to '/var/spool/cron/crontabs': No such file or "
+        "directory\n",
+        1);
+}
+
 }  // namespace
 
 void add_device_applets(CommandRegistry& registry) {
@@ -1537,6 +1634,14 @@ void add_device_applets(CommandRegistry& registry) {
     registry.add("mount", cmd_mount);
     registry.add("init", cmd_init);
     registry.add("telnetd", cmd_telnetd);
+    registry.add("crontab", cmd_crontab);
+    if (const ssh::CommandHandler* host_wget = registry.find("wget")) {
+        registry.add(
+            "wget",
+            [inner = *host_wget](ShellContext& context, const std::vector<std::string>& argv) {
+                return device_wget(inner, context, argv);
+            });
+    }
 }
 
 }  // namespace arapuca::telnet

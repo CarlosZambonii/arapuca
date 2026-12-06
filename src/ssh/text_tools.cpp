@@ -1035,9 +1035,13 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
         const std::size_t full = copied.size() / block;
         const std::size_t partial = copied.size() % block == 0 ? 0 : 1;
         const std::string records = std::to_string(full) + "+" + std::to_string(partial);
-        outcome.error = records + " records in\n" + records + " records out\n" +
-                        std::to_string(copied.size()) + " bytes copied, 0.000112 s, " +
-                        std::to_string(copied.size() / 112 + 1) + " kB/s\n";
+        outcome.error = records + " records in\n" + records + " records out\n";
+        // BusyBox prints the two record lines only, unless it was built with
+        // FEATURE_DD_THIRD_STATUS_LINE; GNU dd adds the bytes and the speed.
+        if (context.persona != Persona::Busybox) {
+            outcome.error += std::to_string(copied.size()) + " bytes copied, 0.000112 s, " +
+                             std::to_string(copied.size() / 112 + 1) + " kB/s\n";
+        }
     }
     return outcome;
 }

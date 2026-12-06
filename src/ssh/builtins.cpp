@@ -1161,9 +1161,39 @@ void Interpreter::refuse_ash_set_letters(const std::string& word, Io& io) {
     }
 }
 
+std::string Interpreter::dash_variables() const {
+    // dash and ash list their own variables with the environment, and
+    // quote every value.
+    std::map<std::string, std::string> all = ctx_->env;
+    for (const auto& [name, value] : ctx_->vars) {
+        all[name] = value;
+    }
+    std::string prompt = ctx_->username == "root" ? "# " : "$ ";
+    if (ash()) {
+        prompt = "\\w \\$ ";
+    }
+    for (const auto& [name, value] : std::initializer_list<std::pair<std::string, std::string>>{
+             {"IFS", " \t\n"}, {"OPTIND", "1"}, {"PS1", prompt}, {"PS2", "> "}, {"PS4", "+ "}}) {
+        all.try_emplace(name, value);
+    }
+    all["PPID"] = shell_variable("PPID").value_or("1");
+    std::string listing;
+    for (const auto& [name, value] : all) {
+        std::string quoted = "'";
+        for (const char c : value) {
+            quoted += c == '\'' ? std::string("'\"'\"'") : std::string(1, c);
+        }
+        listing += name;
+        listing += '=';
+        listing += quoted;
+        listing += "'\n";
+    }
+    return listing;
+}
+
 int Interpreter::b_set(Args& argv, Io& io) {
     if (argv.size() == 1) {
-        out(io, list_variables(*ctx_));
+        out(io, dash() ? dash_variables() : list_variables(*ctx_));
         return 0;
     }
     const auto set_positional = [&](std::size_t from) {
@@ -2031,6 +2061,39 @@ int Interpreter::b_ulimit(Args& argv, Io& io) {
         }
     }
     if (setting) {
+        return 0;
+    }
+    if (flag.find('a') != std::string::npos && ash()) {
+        // BusyBox 1.19's shell_common.c table, "-%c: %-30s " and the value,
+        // with the camera's limits: 36 MiB of memory and 291 tasks.
+        out(io,
+            "-f: file size (blocks)             unlimited\n"
+            "-t: cpu time (seconds)             unlimited\n"
+            "-d: data seg size (kb)             unlimited\n"
+            "-s: stack size (kb)                8192\n"
+            "-c: core file size (blocks)        0\n"
+            "-m: resident set size (kb)         unlimited\n"
+            "-l: locked memory (kb)             64\n"
+            "-p: processes                      291\n"
+            "-n: file descriptors               1024\n"
+            "-v: address space (kb)             unlimited\n"
+            "-w: locks                          unlimited\n");
+        return 0;
+    }
+    if (flag.find('a') != std::string::npos && dash()) {
+        out(io,
+            "time(seconds)        unlimited\n"
+            "file(blocks)         unlimited\n"
+            "data(kbytes)         unlimited\n"
+            "stack(kbytes)        8192\n"
+            "coredump(blocks)     0\n"
+            "memory(kbytes)       unlimited\n"
+            "locked memory(kbytes) 498572\n"
+            "process              15405\n"
+            "nofiles              1024\n"
+            "vmemory(kbytes)      unlimited\n"
+            "locks                unlimited\n"
+            "rtprio               0\n");
         return 0;
     }
     if (flag.find('a') != std::string::npos) {
