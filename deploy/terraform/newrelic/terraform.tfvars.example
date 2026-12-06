@@ -9,7 +9,7 @@ region     = "US"
 
 # Must match sensor_name in config/arapuca.yaml, or every query returns
 # nothing and the dashboards look broken rather than empty.
-sensor_name = "arapuca"
+sensor_name = "arapuca-sa-saopaulo-1"
 
 # Empty leaves the alert conditions in place without notifications.
 alert_email = ""

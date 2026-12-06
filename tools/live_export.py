@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import sys
@@ -29,7 +30,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from nerdgraph import ApiSettings, run_nrql, settings_from_environment
+from nerdgraph import DEFAULT_SENSOR, ApiSettings, run_nrql, settings_from_environment
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
 
@@ -138,7 +139,8 @@ ISO_NUMERIC = {
 
 QUERIES = {
     "totals": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
-    f"uniqueCount(session_id) AS sessions FROM Log WHERE {SCOPE} SINCE 30 days ago",
+    f"filter(uniqueCount(session_id), WHERE service IN ('ssh', 'telnet')) AS sessions "
+    f"FROM Log WHERE {SCOPE} SINCE 30 days ago",
     "captures": f"SELECT uniqueCount(sha256) AS samples FROM Log WHERE {SCOPE} "
     f"AND event_type = 'capture.download' AND quarantined IS TRUE SINCE 30 days ago",
     "countries": f"SELECT count(*) AS attacks, uniqueCount(src_ip) AS attackers "
@@ -550,9 +552,15 @@ def main() -> int:
         help="Where the sensor itself sits, as 'lat,lon,city,country'. Drawn as the "
         "centre of the attack map. Empty leaves the marker off.",
     )
+    parser.add_argument(
+        "--sensor",
+        default=os.environ.get("ARAPUCA_SENSOR_NAME") or DEFAULT_SENSOR,
+        help="Name of the sensor to query",
+    )
     arguments = parser.parse_args()
 
     api = settings_from_environment()
+    api["sensor"] = arguments.sensor
 
     results = {name: run_nrql(query, **api) for name, query in QUERIES.items()}
 

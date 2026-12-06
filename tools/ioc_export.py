@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import pathlib
 import sys
 from datetime import UTC, date, datetime
@@ -27,11 +28,11 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from live_export import mask
-from nerdgraph import ApiSettings, run_nrql, settings_from_environment
+from nerdgraph import DEFAULT_SENSOR, ApiSettings, run_nrql, settings_from_environment
 
 IPS_QUERY = """
 SELECT count(*) AS events,
-       uniqueCount(session_id) AS sessions,
+       filter(uniqueCount(session_id), WHERE service IN ('ssh', 'telnet')) AS sessions,
        earliest(timestamp) AS first_seen,
        latest(timestamp) AS last_seen,
        latest(geo.country_iso) AS country,
@@ -185,9 +186,15 @@ def main() -> int:
         help="NRQL SINCE window",
     )
     parser.add_argument("--output", default="iocs", help="directory to write into")
+    parser.add_argument(
+        "--sensor",
+        default=os.environ.get("ARAPUCA_SENSOR_NAME") or DEFAULT_SENSOR,
+        help="Name of the sensor to query",
+    )
     arguments = parser.parse_args()
 
     api = settings_from_environment()
+    api["sensor"] = arguments.sensor
 
     ips = collect_ips(arguments.window, api)
     hashes = collect_hashes(arguments.window, api)

@@ -23,7 +23,7 @@ variable "region" {
 variable "sensor_name" {
   description = "Sensor to scope every query to. Matches sensor_name in arapuca.yaml."
   type        = string
-  default     = "arapuca"
+  default     = "arapuca-sa-saopaulo-1"
 }
 
 variable "alert_email" {

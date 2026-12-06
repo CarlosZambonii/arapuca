@@ -1,7 +1,7 @@
 # Indicators of compromise
 
 Generated daily by `.github/workflows/iocs.yml` from this sensor's own
-telemetry. Nothing here comes from a third party feed.
+telemetry over the preceding 24 hours. Nothing here comes from a third party feed.
 
 | File | Contents |
 |------|----------|

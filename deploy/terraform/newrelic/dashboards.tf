@@ -12,7 +12,8 @@
 locals {
   # Repeated in every query. Written once so adding a second sensor later is
   # a variable change rather than an edit to twenty queries.
-  scope = "logtype = 'arapuca' AND sensor = '${var.sensor_name}' AND event_type != 'honeypot.lifecycle'"
+  scope         = "logtype = 'arapuca' AND sensor = '${var.sensor_name}'"
+  traffic_scope = "${local.scope} AND event_type != 'honeypot.lifecycle'"
 }
 
 resource "newrelic_one_dashboard" "overview" {
@@ -32,7 +33,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 2
 
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} SINCE 24 hours ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} SINCE 24 hours ago"
       }
     }
 
@@ -44,7 +45,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 2
 
       nrql_query {
-        query = "SELECT uniqueCount(src_ip) FROM Log WHERE ${local.scope} SINCE 24 hours ago"
+        query = "SELECT uniqueCount(src_ip) FROM Log WHERE ${local.traffic_scope} SINCE 24 hours ago"
       }
     }
 
@@ -58,7 +59,7 @@ resource "newrelic_one_dashboard" "overview" {
       # A successful login is the interesting case: it means a session got
       # into the fake shell, and those are the sessions worth reading.
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} AND event_type = 'ssh.auth_attempt' AND accepted IS TRUE SINCE 24 hours ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt') AND accepted IS TRUE SINCE 24 hours ago"
       }
     }
 
@@ -70,7 +71,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 2
 
       nrql_query {
-        query = "SELECT uniqueCount(sha256) FROM Log WHERE ${local.scope} AND event_type = 'capture.download' AND quarantined IS TRUE SINCE 24 hours ago"
+        query = "SELECT uniqueCount(sha256) FROM Log WHERE ${local.traffic_scope} AND event_type = 'capture.download' AND quarantined IS TRUE SINCE 24 hours ago"
       }
     }
 
@@ -83,7 +84,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} FACET service TIMESERIES 1 hour SINCE 7 days ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} FACET service TIMESERIES 1 hour SINCE 7 days ago"
       }
     }
 
@@ -95,7 +96,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} AND event_type = 'ssh.session_end' FACET classification SINCE 7 days ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.session_end', 'telnet.session_end') FACET classification SINCE 7 days ago"
       }
     }
 
@@ -129,7 +130,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} AND geo.country IS NOT NULL FACET geo.country LIMIT 15 SINCE 7 days ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} AND geo.country IS NOT NULL FACET geo.country LIMIT 15 SINCE 7 days ago"
       }
     }
 
@@ -141,7 +142,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} AND geo.as_org IS NOT NULL FACET geo.as_org LIMIT 15 SINCE 7 days ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} AND geo.as_org IS NOT NULL FACET geo.as_org LIMIT 15 SINCE 7 days ago"
       }
     }
 
@@ -154,7 +155,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.scope} AND event_type IN ('ssh.auth_attempt', 'http.login_attempt') FACET password LIMIT 25 SINCE 7 days ago"
+        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') FACET password LIMIT 25 SINCE 7 days ago"
       }
     }
 
@@ -166,7 +167,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.scope} AND event_type IN ('ssh.auth_attempt', 'http.login_attempt') FACET username LIMIT 25 SINCE 7 days ago"
+        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') FACET username LIMIT 25 SINCE 7 days ago"
       }
     }
 
@@ -178,7 +179,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) AS sessions FROM Log WHERE ${local.scope} AND event_type = 'ssh.auth_attempt' AND accepted IS TRUE FACET username, password LIMIT 25 SINCE 7 days ago"
+        query = "SELECT count(*) AS sessions FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt') AND accepted IS TRUE FACET username, password LIMIT 25 SINCE 7 days ago"
       }
     }
 
@@ -191,7 +192,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) AS seen FROM Log WHERE ${local.scope} AND event_type = 'ssh.command' FACET command LIMIT 30 SINCE 7 days ago"
+        query = "SELECT count(*) AS seen FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.command', 'telnet.command') FACET command LIMIT 30 SINCE 7 days ago"
       }
     }
 
@@ -203,7 +204,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} AND mitre.technique_id IS NOT NULL FACET mitre.technique_id, mitre.technique LIMIT 20 SINCE 7 days ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} AND mitre.technique_id IS NOT NULL FACET mitre.technique_id, mitre.technique LIMIT 20 SINCE 7 days ago"
       }
     }
 
@@ -215,7 +216,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) FROM Log WHERE ${local.scope} AND mitre.tactic IS NOT NULL FACET mitre.tactic SINCE 7 days ago"
+        query = "SELECT count(*) FROM Log WHERE ${local.traffic_scope} AND mitre.tactic IS NOT NULL FACET mitre.tactic SINCE 7 days ago"
       }
     }
 
@@ -227,7 +228,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) AS requests FROM Log WHERE ${local.scope} AND event_type = 'http.request' FACET path LIMIT 30 SINCE 7 days ago"
+        query = "SELECT count(*) AS requests FROM Log WHERE ${local.traffic_scope} AND event_type = 'http.request' FACET path LIMIT 30 SINCE 7 days ago"
       }
     }
 
@@ -241,7 +242,7 @@ resource "newrelic_one_dashboard" "overview" {
       # A decoy hit is high signal: whoever took those credentials will use
       # them somewhere, and that use is visible elsewhere.
       nrql_query {
-        query = "SELECT count(*) AS hits, uniqueCount(src_ip) AS attackers FROM Log WHERE ${local.scope} AND decoy IS NOT NULL FACET decoy SINCE 7 days ago"
+        query = "SELECT count(*) AS hits, uniqueCount(src_ip) AS attackers FROM Log WHERE ${local.traffic_scope} AND decoy IS NOT NULL FACET decoy SINCE 7 days ago"
       }
     }
 
@@ -280,7 +281,7 @@ resource "newrelic_one_dashboard" "overview" {
       # The most interesting failure there is: an attacker aiming the
       # honeypot at a private range or at the cloud metadata service.
       nrql_query {
-        query = "SELECT count(*) AS attempts, latest(url) AS last_url FROM Log WHERE ${local.scope} AND outcome = 'blocked_address' FACET blocked_range, src_ip LIMIT 25 SINCE 30 days ago"
+        query = "SELECT count(*) AS attempts, latest(url) AS last_url FROM Log WHERE ${local.traffic_scope} AND outcome = 'blocked_address' FACET blocked_range, src_ip LIMIT 25 SINCE 30 days ago"
       }
     }
 
@@ -293,7 +294,7 @@ resource "newrelic_one_dashboard" "overview" {
 
       # Port forwarding attempts: someone wanted a proxy, not a shell.
       nrql_query {
-        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.scope} AND event_type = 'ssh.channel_denied' FACET request_type, src_ip LIMIT 25 SINCE 30 days ago"
+        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.traffic_scope} AND event_type = 'ssh.channel_denied' FACET request_type, src_ip LIMIT 25 SINCE 30 days ago"
       }
     }
   }
@@ -315,7 +316,7 @@ resource "newrelic_one_dashboard" "sessions" {
       height = 3
 
       nrql_query {
-        query = "SELECT latest(duration_ms) AS ms, latest(command_count) AS commands, latest(classification) AS kind, latest(username) AS user FROM Log WHERE ${local.scope} AND event_type = 'ssh.session_end' FACET session_id, src_ip LIMIT 30 SINCE 7 days ago"
+        query = "SELECT latest(duration_ms) AS ms, latest(command_count) AS commands, latest(classification) AS kind, latest(username) AS user FROM Log WHERE ${local.scope} AND event_type IN ('ssh.session_end', 'telnet.session_end') FACET session_id, src_ip LIMIT 30 SINCE 7 days ago"
       }
     }
 
@@ -328,7 +329,7 @@ resource "newrelic_one_dashboard" "sessions" {
 
       # The rare ones, and the ones worth reading line by line.
       nrql_query {
-        query = "SELECT latest(command_count) AS commands, latest(classification_reason) AS why, latest(src_ip) AS source FROM Log WHERE ${local.scope} AND event_type = 'ssh.session_end' AND classification = 'likely_human' FACET session_id LIMIT 30 SINCE 30 days ago"
+        query = "SELECT latest(command_count) AS commands, latest(classification_reason) AS why, latest(src_ip) AS source FROM Log WHERE ${local.scope} AND event_type IN ('ssh.session_end', 'telnet.session_end') AND classification = 'likely_human' FACET session_id LIMIT 30 SINCE 30 days ago"
       }
     }
 
@@ -341,7 +342,7 @@ resource "newrelic_one_dashboard" "sessions" {
 
       # Add `AND session_id = '...'` to follow one attacker end to end.
       nrql_query {
-        query = "SELECT timestamp, src_ip, session_id, seq, command, mitre.technique_id FROM Log WHERE ${local.scope} AND event_type = 'ssh.command' LIMIT 100 SINCE 24 hours ago"
+        query = "SELECT timestamp, src_ip, session_id, seq, command, mitre.technique_id FROM Log WHERE ${local.scope} AND event_type IN ('ssh.command', 'telnet.command') LIMIT 100 SINCE 24 hours ago"
       }
     }
 
@@ -354,7 +355,7 @@ resource "newrelic_one_dashboard" "sessions" {
 
       # The signal the classifier reads. A flat line near zero is a script.
       nrql_query {
-        query = "SELECT median(since_prev_ms) FROM Log WHERE ${local.scope} AND event_type = 'ssh.command' AND seq > 1 TIMESERIES 1 hour SINCE 7 days ago"
+        query = "SELECT median(since_prev_ms) FROM Log WHERE ${local.scope} AND event_type IN ('ssh.command', 'telnet.command') AND seq > 1 TIMESERIES 1 hour SINCE 7 days ago"
       }
     }
 
@@ -366,7 +367,7 @@ resource "newrelic_one_dashboard" "sessions" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) AS seen, latest(src_ip) AS source FROM Log WHERE ${local.scope} AND event_type = 'ssh.command' AND unknown IS TRUE FACET command_argv0 LIMIT 30 SINCE 7 days ago"
+        query = "SELECT count(*) AS seen, latest(src_ip) AS source FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.command', 'telnet.command') AND unknown IS TRUE FACET command_argv0 LIMIT 30 SINCE 7 days ago"
       }
     }
 
@@ -380,7 +381,7 @@ resource "newrelic_one_dashboard" "sessions" {
       # Dropped events mean the bus saturated, which means telemetry has a
       # gap. A silent gap would be worse than a noisy one.
       nrql_query {
-        query = "SELECT latest(version) AS version, latest(dropped_events) AS dropped, latest(written_events) AS written, latest(write_failures) AS write_failures FROM Log WHERE ${local.scope} AND event_type = 'honeypot.lifecycle' FACET sensor SINCE 7 days ago"
+        query = "SELECT latest(version) AS version, latest(dropped_events) AS dropped, latest(dropped_capture_jobs) AS capture_dropped, latest(written_events) AS written, latest(write_failures) AS write_failures FROM Log WHERE ${local.scope} AND event_type = 'honeypot.lifecycle' FACET sensor SINCE 7 days ago"
       }
     }
   }

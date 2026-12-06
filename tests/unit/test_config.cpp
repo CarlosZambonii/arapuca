@@ -56,7 +56,7 @@ using arapuca::core::LogLevel;
 
 TEST(ConfigParse, EmptyDocumentYieldsDefaults) {
     const Config config = Config::parse("");
-    EXPECT_EQ("arapuca", config.sensor_name);
+    EXPECT_EQ("arapuca-sa-saopaulo-1", config.sensor_name);
     EXPECT_TRUE(config.ssh.enabled);
     EXPECT_EQ(2222, config.ssh.port);
     EXPECT_EQ(8080, config.http.port);

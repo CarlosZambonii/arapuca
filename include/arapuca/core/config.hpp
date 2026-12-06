@@ -94,7 +94,7 @@ struct LoggingConfig {
 };
 
 struct Config {
-    std::string sensor_name = "arapuca";
+    std::string sensor_name = "arapuca-sa-saopaulo-1";
     EventLogConfig events;
     SshConfig ssh;
     TelnetConfig telnet;

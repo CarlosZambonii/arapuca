@@ -8,13 +8,15 @@ that matters when this runs unattended on a schedule.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 import requests
 
 US_ENDPOINT = "https://api.newrelic.com/graphql"
+DEFAULT_SENSOR = "arapuca-sa-saopaulo-1"
 EU_ENDPOINT = "https://api.eu.newrelic.com/graphql"
 
 _QUERY = """
@@ -44,6 +46,7 @@ class ApiSettings(TypedDict):
     account_id: int
     api_key: str
     region: str
+    sensor: NotRequired[str]
 
 
 def endpoint_for(region: str) -> str:
@@ -57,6 +60,7 @@ def run_nrql(
     api_key: str,
     region: str = "US",
     attempts: int = 3,
+    sensor: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run one NRQL query and return its rows.
 
@@ -64,6 +68,13 @@ def run_nrql(
     with nobody watching and a transient failure should not produce an empty
     feed. A 4xx is not retried: a bad key or a bad query will not fix itself.
     """
+    if sensor is not None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", sensor):
+            raise ValueError("invalid sensor name")
+        scope = "logtype = 'arapuca'"
+        if scope not in nrql:
+            raise ValueError("sensor filtering requires an Arapuca query")
+        nrql = nrql.replace(scope, f"{scope} AND sensor = '{sensor}'", 1)
     payload = {"query": _QUERY, "variables": {"accountId": account_id, "nrql": nrql}}
     headers = {"API-Key": api_key, "Content-Type": "application/json"}
 

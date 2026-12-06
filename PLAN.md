@@ -249,7 +249,7 @@ Common envelope, present in every event:
   "event_type": "ssh.command",
   "timestamp": "2026-11-02T14:31:07.482Z",
   "service": "ssh",
-  "sensor": "arapuca-sa-east-1",
+  "sensor": "arapuca-sa-saopaulo-1",
   "src_ip": "203.0.113.45",
   "src_port": 54122,
   "dst_port": 22,

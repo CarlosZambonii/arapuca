@@ -12,22 +12,22 @@ public address usually means the sensor broke.
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import sys
 from collections import OrderedDict
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from nerdgraph import run_nrql, settings_from_environment
+from nerdgraph import DEFAULT_SENSOR, run_nrql, settings_from_environment
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
-WINDOW = "SINCE 7 days ago"
-PREVIOUS = "SINCE 14 days ago UNTIL 7 days ago"
 
 QUERIES: OrderedDict[str, str] = OrderedDict(
     totals=f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
-    f"uniqueCount(session_id) AS sessions FROM Log WHERE {SCOPE} {{window}}",
+    f"filter(uniqueCount(session_id), WHERE service IN ('ssh', 'telnet')) AS sessions "
+    f"FROM Log WHERE {SCOPE} {{window}}",
     by_service=f"SELECT count(*) FROM Log WHERE {SCOPE} FACET service {{window}}",
     authentication=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND event_type "
     f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
@@ -38,10 +38,11 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"FACET mitre.technique_id, mitre.technique LIMIT 15 {{window}}",
     decoys=f"SELECT count(*) AS hits FROM Log WHERE {SCOPE} AND decoy IS NOT NULL "
     f"FACET decoy LIMIT 15 {{window}}",
-    samples=f"SELECT latest(size_bytes) AS size, "
-    f"latest(vt_popular_label) AS label FROM Log WHERE {SCOPE} AND "
+    samples=f"SELECT latest(size_bytes) AS size FROM Log WHERE {SCOPE} AND "
     f"event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE "
     f"FACET sha256 LIMIT 25 {{window}}",
+    verdicts=f"SELECT latest(vt_popular_label) AS label FROM Log WHERE {SCOPE} "
+    f"AND event_type = 'capture.vt_lookup' FACET sha256 LIMIT MAX {{window}}",
     blocked=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
     f"outcome = 'blocked_address' FACET blocked_range LIMIT 10 {{window}}",
     denied=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
@@ -224,17 +225,32 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default="reports", help="directory to write into")
+    parser.add_argument(
+        "--sensor",
+        default=os.environ.get("ARAPUCA_SENSOR_NAME") or DEFAULT_SENSOR,
+        help="Name of the sensor to query",
+    )
     arguments = parser.parse_args()
 
     api = settings_from_environment()
+    api["sensor"] = arguments.sensor
 
+    today = datetime.now(UTC).date()
+    monday = today - timedelta(days=today.weekday())
+    completed = monday - timedelta(days=7)
+    earlier = completed - timedelta(days=7)
+    window = f"SINCE '{completed.isoformat()}' UNTIL '{monday.isoformat()}'"
+    previous_window = f"SINCE '{earlier.isoformat()}' UNTIL '{completed.isoformat()}'"
     results = {
-        name: run_nrql(query.format(window=WINDOW), **api) for name, query in QUERIES.items()
+        name: run_nrql(query.format(window=window), **api) for name, query in QUERIES.items()
     }
-    previous = {"totals": run_nrql(QUERIES["totals"].format(window=PREVIOUS), **api)}
+    labels = {facet_of(row): row.get("label") for row in results["verdicts"]}
+    for sample in results["samples"]:
+        sample["label"] = labels.get(facet_of(sample))
+    previous = {"totals": run_nrql(QUERIES["totals"].format(window=previous_window), **api)}
 
-    today = date.today()
-    week = f"{today.isocalendar().year}-W{today.isocalendar().week:02d}"
+    completed_week = completed.isocalendar()
+    week = f"{completed_week.year}-W{completed_week.week:02d}"
 
     directory = pathlib.Path(arguments.output)
     directory.mkdir(parents=True, exist_ok=True)
