@@ -168,6 +168,7 @@ TEST_F(QuarantineTest, ArchiveIsAZipAndIsEncrypted) {
     // reason for the password: antivirus on an analyst's machine deletes a
     // bare sample on sight.
     EXPECT_EQ(std::string::npos, content.find("secret payload bytes"));
+    EXPECT_EQ(std::string::npos, content.find("password: infected"));
 }
 
 TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
@@ -182,7 +183,7 @@ TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
     file >> metadata;
     EXPECT_EQ(result.sha256, metadata.at("sha256").get<std::string>());
     EXPECT_EQ("original-name.sh", metadata.at("original_name").get<std::string>());
-    EXPECT_EQ("infected", metadata.at("zip_password").get<std::string>());
+    EXPECT_FALSE(metadata.contains("zip_password"));
 }
 
 // A dropper fetched by a thousand sessions is one file and a counter.

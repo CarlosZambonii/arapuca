@@ -87,7 +87,7 @@ void write_encrypted_zip(const std::filesystem::path& path,
     }
 
     zipCloseFileInZip(archive);
-    zipClose(archive, "captured by arapuca, password: infected");
+    zipClose(archive, nullptr);
 }
 
 Quarantine::Quarantine(QuarantineConfig config) : config_(std::move(config)) {
@@ -201,8 +201,7 @@ StoreResult Quarantine::store(std::string_view data, std::string_view original_n
                                          {"md5", result.md5},
                                          {"original_name", std::string(original_name)},
                                          {"original_bytes", result.original_bytes},
-                                         {"stored_bytes", result.stored_bytes},
-                                         {"zip_password", config_.password}};
+                                         {"stored_bytes", result.stored_bytes}};
         std::ofstream sidecar(target.string() + ".json");
         if (sidecar) {
             sidecar << metadata.dump(2) << "\n";
