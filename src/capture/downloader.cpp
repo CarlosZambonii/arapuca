@@ -156,20 +156,21 @@ DownloadResult Downloader::fetch(const std::string& url) const {
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "Wget/1.21.2");
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 
-    // Certificate verification is off on purpose. The goal is to obtain the
-    // bytes an attacker pointed at, and malware hosting routinely has expired
-    // or self signed certificates. Nothing confidential is sent, so there is
-    // nothing for an interceptor to steal, and a sample delivered by an
-    // interceptor is still a sample worth having.
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &transfer);
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket_callback);
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETDATA, &transfer);
 
-    const CURLcode code = curl_easy_perform(curl);
+    CURLcode code = curl_easy_perform(curl);
+    if (code == CURLE_PEER_FAILED_VERIFICATION) {
+        transfer = Transfer{};
+        transfer.max_bytes = limits_.max_bytes;
+        curl_easy_setopt(curl, CURLOPT_COOKIELIST, "ALL");
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+        result.tls_unverified = true;
+        code = curl_easy_perform(curl);
+    }
 
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.http_status);
     char* effective = nullptr;

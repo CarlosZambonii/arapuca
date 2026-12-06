@@ -1,3 +1,4 @@
+#include <arapuca/capture/capture_engine.hpp>
 #include <arapuca/capture/downloader.hpp>
 #include <arapuca/capture/hashing.hpp>
 #include <arapuca/capture/quarantine.hpp>
@@ -123,6 +124,25 @@ protected:
 
     std::filesystem::path dir_;
 };
+
+TEST_F(QuarantineTest, CaptureStopDrainsAcceptedJobs) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    EXPECT_FALSE(engine.submit({"file:///dev/null", {}, {}}));
+    engine.start();
+    for (int i = 0; i < 8; ++i) {
+        ASSERT_TRUE(engine.submit({"file:///dev/null", {}, {}}));
+    }
+    engine.stop();
+    EXPECT_EQ(8U, engine.processed());
+    EXPECT_EQ(0U, engine.queued());
+    EXPECT_FALSE(engine.submit({"file:///dev/null", {}, {}}));
+}
 
 TEST_F(QuarantineTest, StoresASample) {
     Quarantine quarantine(config());

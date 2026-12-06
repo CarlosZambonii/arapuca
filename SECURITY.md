@@ -50,3 +50,6 @@ changelog is what is on offer.
 
 `main` only. Each release is a tag and a container image on GHCR; fixes land
 on `main` and go out in the next tag rather than being backported.
+
+The current minizip dependency writes ZipCrypto archives. Treat quarantine
+as sensitive storage and restrict access to the host and the quarantine mount.

@@ -5,6 +5,8 @@
 #include <nlohmann/json.hpp>
 
 #include <minizip/zip.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -37,9 +39,17 @@ void write_encrypted_zip(const std::filesystem::path& path,
                          std::string_view entry_name,
                          std::string_view data,
                          const std::string& password) {
+    if (password.empty()) {
+        throw QuarantineError("quarantine archive password must be configured");
+    }
     zipFile archive = zipOpen64(path.string().c_str(), APPEND_STATUS_CREATE);
     if (archive == nullptr) {
         throw QuarantineError("cannot create the quarantine archive " + path.string());
+    }
+
+    if (::chmod(path.c_str(), S_IRUSR) != 0) {
+        zipClose(archive, nullptr);
+        throw QuarantineError("cannot restrict access to the quarantine archive");
     }
 
     const zip_fileinfo info{};
@@ -86,8 +96,11 @@ void write_encrypted_zip(const std::filesystem::path& path,
         }
     }
 
-    zipCloseFileInZip(archive);
-    zipClose(archive, nullptr);
+    const int entry_status = zipCloseFileInZip(archive);
+    const int archive_status = zipClose(archive, nullptr);
+    if (entry_status != ZIP_OK || archive_status != ZIP_OK) {
+        throw QuarantineError("cannot finalize the quarantine archive");
+    }
 }
 
 Quarantine::Quarantine(QuarantineConfig config) : config_(std::move(config)) {
@@ -182,18 +195,27 @@ StoreResult Quarantine::store(std::string_view data, std::string_view original_n
             return result;
         }
 
+        std::string temporary = target.string() + ".tmp.XXXXXX";
+        const int fd = ::mkstemp(temporary.data());
+        if (fd < 0) {
+            result.error = "cannot create a temporary quarantine archive";
+            return result;
+        }
+        ::close(fd);
         try {
             write_encrypted_zip(
-                target, zip_entry_name(result.sha256, original_name), data, config_.password);
+                temporary, zip_entry_name(result.sha256, original_name), data, config_.password);
         } catch (const QuarantineError& error) {
+            std::filesystem::remove(temporary, ec);
             result.error = error.what();
             return result;
         }
-
-        // Read only, owner only. A sample is never executable, and safety
-        // invariant S3 says so structurally rather than by convention.
-        std::filesystem::permissions(
-            target, std::filesystem::perms::owner_read, std::filesystem::perm_options::replace, ec);
+        std::filesystem::rename(temporary, target, ec);
+        if (ec) {
+            result.error = "cannot publish the quarantine archive: " + ec.message();
+            std::filesystem::remove(temporary, ec);
+            return result;
+        }
         result.stored_bytes = std::filesystem::file_size(target, ec);
         result.stored = true;
 
@@ -202,9 +224,17 @@ StoreResult Quarantine::store(std::string_view data, std::string_view original_n
                                          {"original_name", std::string(original_name)},
                                          {"original_bytes", result.original_bytes},
                                          {"stored_bytes", result.stored_bytes}};
-        std::ofstream sidecar(target.string() + ".json");
-        if (sidecar) {
-            sidecar << metadata.dump(2) << "\n";
+        const auto sidecar = target.string() + ".json";
+        const auto staged_sidecar = sidecar + ".tmp";
+        std::ofstream output(staged_sidecar);
+        output << metadata.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+        output.close();
+        if (output) {
+            std::filesystem::rename(staged_sidecar, sidecar, ec);
+        }
+        if (!output || ec) {
+            std::filesystem::remove(staged_sidecar, ec);
+            core::log().warn("could not publish quarantine metadata for {}", result.sha256);
         }
     }
 

@@ -113,7 +113,7 @@ TEST_F(SinkTest, ReopenFollowsTheRotatedPath) {
     const auto rotated = dir_ / "events.jsonl.1";
     std::filesystem::rename(path_, rotated);
 
-    sink.reopen();
+    EXPECT_TRUE(sink.reopen());
     sink.write(make_event("after rotation"));
     sink.flush();
 
@@ -123,6 +123,22 @@ TEST_F(SinkTest, ReopenFollowsTheRotatedPath) {
     const auto lines = read_lines();
     ASSERT_EQ(1U, lines.size());
     EXPECT_EQ("after rotation", nlohmann::json::parse(lines[0]).at("command").get<std::string>());
+}
+
+TEST_F(SinkTest, FailedReopenKeepsWritingToTheRotatedFile) {
+    JsonlFileSink sink(path_);
+    const auto rotated = dir_ / "events.jsonl.1";
+    std::filesystem::rename(path_, rotated);
+    ASSERT_TRUE(std::filesystem::create_directory(path_));
+
+    EXPECT_FALSE(sink.reopen());
+    sink.write(make_event("after failed rotation"));
+    sink.flush();
+
+    std::ifstream input(rotated);
+    std::string line;
+    ASSERT_TRUE(std::getline(input, line));
+    EXPECT_EQ("after failed rotation", nlohmann::json::parse(line).at("command"));
 }
 
 TEST_F(SinkTest, FlushesAutomaticallyAfterTheConfiguredCount) {

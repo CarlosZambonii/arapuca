@@ -63,15 +63,18 @@ CaptureEngine::~CaptureEngine() {
 }
 
 void CaptureEngine::start() {
-    if (running_.exchange(true)) {
+    if (!config_->capture.enabled || running_.exchange(true)) {
         return;
     }
     worker_ = std::thread([this] { worker_loop(); });
 }
 
 void CaptureEngine::stop() {
-    if (!running_.exchange(false)) {
-        return;
+    {
+        const std::lock_guard lock(mutex_);
+        if (!running_.exchange(false)) {
+            return;
+        }
     }
     work_.notify_all();
     if (worker_.joinable()) {
@@ -82,6 +85,9 @@ void CaptureEngine::stop() {
 bool CaptureEngine::submit(CaptureJob job) {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_) {
+            return false;
+        }
         if (queue_.size() >= kQueueCapacity) {
             ++dropped_;
             return false;
@@ -98,15 +104,13 @@ std::size_t CaptureEngine::queued() const {
 }
 
 void CaptureEngine::worker_loop() {
-    while (running_) {
+    for (;;) {
         CaptureJob job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            work_.wait_for(lock, std::chrono::milliseconds{200}, [this] {
-                return !queue_.empty() || !running_;
-            });
+            work_.wait(lock, [this] { return !queue_.empty() || !running_; });
             if (queue_.empty()) {
-                continue;
+                return;
             }
             job = std::move(queue_.front());
             queue_.pop_front();
@@ -115,7 +119,7 @@ void CaptureEngine::worker_loop() {
         try {
             process(job);
         } catch (const std::exception& error) {
-            core::log().warn("capture of {} failed: {}", job.url, error.what());
+            core::log().warn("capture of {} failed: {}", util::redact_url(job.url), error.what());
         }
         ++processed_;
     }
@@ -125,17 +129,21 @@ void CaptureEngine::process(const CaptureJob& job) {
     Event event = Event::make(EventType::CaptureDownload, config_->sensor_name);
     event.session_id = job.session_id;
     event.src_ip = job.source_ip;
-    event.detail["url"] = util::sanitize(job.url, limits::kMaxCaptureUrl).text;
+    event.detail["url"] = util::sanitize(util::redact_url(job.url), limits::kMaxCaptureUrl).text;
     event.mitre = mitre_->match(EventType::CaptureDownload, job.url);
 
     const DownloadResult download = downloader_.fetch(job.url);
     event.detail["outcome"] = std::string(to_string(download.outcome));
     event.detail["http_status"] = download.http_status;
+    if (download.tls_unverified) {
+        event.detail["tls_unverified"] = true;
+    }
     if (!download.content_type.empty()) {
         event.detail["content_type"] = util::sanitize(download.content_type, 256).text;
     }
     if (!download.final_url.empty() && download.final_url != job.url) {
-        event.detail["final_url"] = util::sanitize(download.final_url, limits::kMaxCaptureUrl).text;
+        event.detail["final_url"] =
+            util::sanitize(util::redact_url(download.final_url), limits::kMaxCaptureUrl).text;
     }
 
     if (download.outcome == DownloadOutcome::BlockedAddress) {
@@ -145,7 +153,7 @@ void CaptureEngine::process(const CaptureJob& job) {
         event.detail["blocked_range"] = std::string(to_string(download.blocked));
         event.detail["error"] = download.error;
         (void)bus_->publish(std::move(event));
-        core::log().warn("refused a capture of {}: {}", job.url, download.error);
+        core::log().warn("refused a capture of {}: {}", util::redact_url(job.url), download.error);
         return;
     }
 

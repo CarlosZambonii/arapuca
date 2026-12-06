@@ -1,5 +1,6 @@
 #include <arapuca/capture/virustotal.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/util/redaction.hpp>
 
 #include <curl/curl.h>
 
@@ -119,9 +120,17 @@ void RateLimiter::persist() const {
                                   {"minute_count", minute_count_},
                                   {"day_epoch", day_epoch_},
                                   {"day_count", day_count_}};
-    std::ofstream out(state_file_);
+    const auto temporary = state_file_.string() + ".tmp";
+    std::ofstream out(temporary);
+    out << state.dump() << '\n';
+    out.close();
+    std::error_code error;
     if (out) {
-        out << state.dump() << "\n";
+        std::filesystem::rename(temporary, state_file_, error);
+    }
+    if (!out || error) {
+        core::log().warn("could not persist the VirusTotal rate limit state");
+        std::filesystem::remove(temporary, error);
     }
 }
 
@@ -188,7 +197,8 @@ VtReport parse_file_report(const nlohmann::json& body) {
 
     if (attributes.contains("popular_threat_classification")) {
         const auto& classification = attributes.at("popular_threat_classification");
-        report.popular_label = classification.value("suggested_threat_label", "");
+        report.popular_label =
+            util::sanitize(classification.value("suggested_threat_label", ""), 256).text;
     }
 
     if (attributes.contains("first_submission_date")) {
@@ -249,6 +259,7 @@ VtReport VirusTotalClient::lookup(const std::string& sha256) {
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, config_.timeout_seconds);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "arapuca-honeypot");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_callback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);

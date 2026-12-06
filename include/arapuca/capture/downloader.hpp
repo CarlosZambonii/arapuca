@@ -49,6 +49,7 @@ struct DownloadResult {
     DownloadOutcome outcome = DownloadOutcome::InternalError;
     std::string body;
     long http_status = 0;
+    bool tls_unverified = false;
     std::string content_type;
     std::string final_url;
     /// Set when the outcome is BlockedAddress, so the event can say which

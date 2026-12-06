@@ -29,6 +29,10 @@ TEST(AddressPolicy, CloudMetadataIsRefused) {
 
 // Writing the same address in IPv6 form must not get around the check.
 TEST(AddressPolicy, MappedIpv4FormsAreUnwrapped) {
+    EXPECT_EQ(AddressVerdict::Private, classify_text("::ffff:0:10.0.0.1"));
+    EXPECT_EQ(AddressVerdict::Loopback, classify_text("64:ff9b::127.0.0.1"));
+    EXPECT_EQ(AddressVerdict::Private, classify_text("2002:0a00:0001::"));
+    EXPECT_EQ(AddressVerdict::Private, classify_text("2001:0:0808:0808::f5ff:fffe"));
     EXPECT_EQ(AddressVerdict::LinkLocal, classify_text("::ffff:169.254.169.254"));
     EXPECT_EQ(AddressVerdict::Loopback, classify_text("::ffff:127.0.0.1"));
     EXPECT_EQ(AddressVerdict::Private, classify_text("::ffff:10.0.0.1"));

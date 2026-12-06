@@ -5,7 +5,7 @@
 // logrotate is configured with `create` plus a postrotate signal rather than
 // `copytruncate`, because copytruncate races with an appending writer and can
 // lose or duplicate the tail of the file. On the signal the sink calls
-// reopen(), which closes the old descriptor and opens the path again.
+// reopen(), which opens the path and replaces the old descriptor on success.
 #pragma once
 
 #include <arapuca/core/event.hpp>
@@ -62,7 +62,7 @@ public:
 
     /// Close and reopen the target path. Called after logrotate has moved the
     /// old file aside.
-    void reopen();
+    bool reopen();
 
     [[nodiscard]] const std::filesystem::path& path() const {
         return path_;
@@ -76,7 +76,8 @@ public:
     [[nodiscard]] std::uint64_t write_failures() const;
 
 private:
-    void open_locked();
+    bool open_locked();
+    void flush_locked();
 
     mutable std::mutex mutex_;
     std::filesystem::path path_;

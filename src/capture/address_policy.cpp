@@ -96,20 +96,25 @@ AddressVerdict classify_ipv6(const std::array<std::uint8_t, 16>& bytes) {
                            [](std::uint8_t byte) { return byte == 0; });
     };
 
-    // ::ffff:a.b.c.d and ::a.b.c.d both carry an IPv4 address. Classifying
-    // them as IPv6 would let ::ffff:169.254.169.254 straight through.
-    if (all_zero_until(10) && bytes[10] == 0xFF && bytes[11] == 0xFF) {
-        const std::uint32_t packed = (static_cast<std::uint32_t>(bytes[12]) << 24) |
-                                     (static_cast<std::uint32_t>(bytes[13]) << 16) |
-                                     (static_cast<std::uint32_t>(bytes[14]) << 8) |
-                                     static_cast<std::uint32_t>(bytes[15]);
-        return classify_ipv4(packed);
+    const auto packed_ipv4 = [&bytes](std::size_t offset) {
+        return ipv4(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+    };
+    const bool mapped = all_zero_until(10) && bytes[10] == 0xFF && bytes[11] == 0xFF;
+    const bool translated = all_zero_until(8) && bytes[8] == 0xFF && bytes[9] == 0xFF &&
+                            bytes[10] == 0 && bytes[11] == 0;
+    constexpr std::array<std::uint8_t, 12> nat64{0x00, 0x64, 0xFF, 0x9B};
+    if (mapped || translated || std::equal(nat64.begin(), nat64.end(), bytes.begin())) {
+        return classify_ipv4(packed_ipv4(12));
+    }
+    if (bytes[0] == 0x20 && bytes[1] == 0x02) {
+        return classify_ipv4(packed_ipv4(2));
+    }
+    if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0) {
+        const auto server = classify_ipv4(packed_ipv4(4));
+        return server == AddressVerdict::Allowed ? classify_ipv4(~packed_ipv4(12)) : server;
     }
     if (all_zero_until(12)) {
-        const std::uint32_t packed = (static_cast<std::uint32_t>(bytes[12]) << 24) |
-                                     (static_cast<std::uint32_t>(bytes[13]) << 16) |
-                                     (static_cast<std::uint32_t>(bytes[14]) << 8) |
-                                     static_cast<std::uint32_t>(bytes[15]);
+        const std::uint32_t packed = packed_ipv4(12);
         if (packed == 0) {
             return AddressVerdict::Unspecified;
         }

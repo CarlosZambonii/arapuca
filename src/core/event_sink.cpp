@@ -1,6 +1,8 @@
 #include <arapuca/core/event_sink.hpp>
 #include <arapuca/core/logging.hpp>
 
+#include <unistd.h>
+
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -31,22 +33,20 @@ JsonlFileSink::JsonlFileSink(std::filesystem::path path,
       flush_interval_(flush_interval),
       last_flush_(Clock::now()) {
     const std::lock_guard<std::mutex> lock(mutex_);
-    open_locked();
+    if (!open_locked()) {
+        throw std::runtime_error("cannot open event log: " + path_.string());
+    }
 }
 
 JsonlFileSink::~JsonlFileSink() {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (file_) {
-        if (std::fflush(file_.get()) != 0) {
-            log().error("final flush of the event log failed");
-        }
+        flush_locked();
         file_.reset();
     }
 }
 
-void JsonlFileSink::open_locked() {
-    file_.reset();
-
+bool JsonlFileSink::open_locked() {
     const std::filesystem::path parent = path_.parent_path();
     if (!parent.empty()) {
         std::error_code ec;
@@ -57,10 +57,15 @@ void JsonlFileSink::open_locked() {
     // logrotate `create` never truncate what has already been written. The "e"
     // mode flag closes the descriptor on exec, which matters because this
     // process will later hold attacker data in it.
-    file_.reset(std::fopen(path_.c_str(), "ae"));
-    if (!file_) {
-        throw std::runtime_error("cannot open event log: " + path_.string());
+    decltype(file_) next(std::fopen(path_.c_str(), "ae"));
+    if (!next) {
+        return false;
     }
+    if (file_) {
+        flush_locked();
+    }
+    file_.swap(next);
+    return true;
 }
 
 void JsonlFileSink::write(const Event& event) {
@@ -68,6 +73,7 @@ void JsonlFileSink::write(const Event& event) {
 
     const std::lock_guard<std::mutex> lock(mutex_);
     if (!file_) {
+        ++write_failures_;
         return;
     }
 
@@ -95,32 +101,29 @@ void JsonlFileSink::write(const Event& event) {
 
     const auto now = Clock::now();
     if (since_flush_ >= flush_every_ || now - last_flush_ >= flush_interval_) {
-        if (std::fflush(file_.get()) != 0) {
-            ++write_failures_;
-            log().error("flushing the event log failed");
-        }
-        since_flush_ = 0;
-        last_flush_ = now;
+        flush_locked();
     }
+}
+
+void JsonlFileSink::flush_locked() {
+    if (std::fflush(file_.get()) != 0 || ::fdatasync(::fileno(file_.get())) != 0) {
+        ++write_failures_;
+        log().error("flushing the event log failed");
+    }
+    since_flush_ = 0;
+    last_flush_ = Clock::now();
 }
 
 void JsonlFileSink::flush() {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (file_) {
-        if (std::fflush(file_.get()) != 0) {
-            ++write_failures_;
-            log().error("flushing the event log failed");
-        }
-        since_flush_ = 0;
-        last_flush_ = Clock::now();
+        flush_locked();
     }
 }
 
-void JsonlFileSink::reopen() {
+bool JsonlFileSink::reopen() {
     const std::lock_guard<std::mutex> lock(mutex_);
-    open_locked();
-    since_flush_ = 0;
-    last_flush_ = Clock::now();
+    return open_locked();
 }
 
 std::uint64_t JsonlFileSink::written() const {

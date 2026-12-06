@@ -93,12 +93,14 @@ void writer_loop(arapuca::core::EventBus& bus, arapuca::core::JsonlFileSink& sin
 void publish_lifecycle(arapuca::core::EventBus& bus,
                        const arapuca::core::Config& config,
                        std::string_view phase,
-                       const arapuca::core::JsonlFileSink* sink) {
+                       const arapuca::core::JsonlFileSink* sink,
+                       std::uint64_t capture_drops) {
     auto event =
         arapuca::core::Event::make(arapuca::core::EventType::HoneypotLifecycle, config.sensor_name);
     event.detail = {{"phase", std::string(phase)},
                     {"version", std::string(arapuca::kVersion)},
-                    {"dropped_events", bus.dropped()}};
+                    {"dropped_events", bus.dropped()},
+                    {"dropped_capture_jobs", capture_drops}};
     if (sink != nullptr) {
         event.detail["written_events"] = sink->written();
         event.detail["write_failures"] = sink->write_failures();
@@ -176,17 +178,20 @@ int main(int argc, char** argv) {
             arapuca::limits::kMaxCaptureBudgetEntries,
             arapuca::limits::kMaxCapturesPerHour,
         });
-        const auto admit_capture = [&capture,
-                                    &capture_budget](arapuca::ssh::CaptureRequest request) {
-            if (!capture_budget.admit(request.session_id, request.source_ip)) {
-                arapuca::core::log().info("capture refused for {}: budget spent",
-                                          request.source_ip);
-                return;
-            }
-            (void)capture.submit({std::move(request.url),
-                                  std::move(request.session_id),
-                                  std::move(request.source_ip)});
-        };
+        const auto admit_capture =
+            [&capture, &config, &capture_budget](arapuca::ssh::CaptureRequest request) {
+                if (!config.capture.enabled) {
+                    return;
+                }
+                if (!capture_budget.admit(request.session_id, request.source_ip)) {
+                    arapuca::core::log().info("capture refused for {}: budget spent",
+                                              request.source_ip);
+                    return;
+                }
+                (void)capture.submit({std::move(request.url),
+                                      std::move(request.session_id),
+                                      std::move(request.source_ip)});
+            };
         if (config.capture.enabled) {
             capture.start();
             arapuca::core::log().info("capture engine started, quarantine at {}",
@@ -266,7 +271,7 @@ int main(int argc, char** argv) {
         (void)std::signal(SIGHUP, handle_reopen);
         (void)std::signal(SIGPIPE, SIG_IGN);  // a closed attacker socket is routine
 
-        publish_lifecycle(bus, config, "start", &sink);
+        publish_lifecycle(bus, config, "start", &sink, capture.dropped());
         arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
 
         constexpr auto kHeartbeatInterval = std::chrono::seconds{30};
@@ -275,22 +280,25 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds{250});
             const auto now = std::chrono::steady_clock::now();
             if (now >= next_heartbeat) {
-                publish_lifecycle(bus, config, "heartbeat", &sink);
+                publish_lifecycle(bus, config, "heartbeat", &sink, capture.dropped());
                 next_heartbeat = now + kHeartbeatInterval;
             }
             if (g_reopen.exchange(false)) {
-                sink.reopen();
-                arapuca::core::log().info("reopened the event log after rotation");
+                if (sink.reopen()) {
+                    arapuca::core::log().info("reopened the event log after rotation");
+                } else {
+                    arapuca::core::log().error("could not reopen the event log after rotation");
+                }
             }
         }
 
         arapuca::core::log().info("shutting down");
-        publish_lifecycle(bus, config, "stop", &sink);
 
         http.stop();
         telnet.stop();
         ssh.stop();
         capture.stop();
+        publish_lifecycle(bus, config, "stop", &sink, capture.dropped());
 
         // Run the guard now rather than at scope exit, so everything queued
         // is on disk before the counters below are read. Resetting leaves it
