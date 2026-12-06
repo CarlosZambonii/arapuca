@@ -7,6 +7,7 @@
 #include <arapuca/ssh/pattern.hpp>
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
+#include <arapuca/util/scoped_counter.hpp>
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,8 @@ namespace {
 /// How many files one du or find looks at, at most: the tree is a few
 /// hundred, so this stops only a walk that loops through -follow.
 constexpr std::size_t kMostVisits = 20000;
+/// How deep ( and ! may nest in a find expression.
+constexpr std::size_t kMostNesting = 256;
 
 CommandOutcome outcome_of(std::string out, std::string err, int status) {
     CommandOutcome outcome;
@@ -281,10 +284,10 @@ struct DuOptions {
 };
 
 struct DuWalk {
-    DuWalk(ShellContext& session, const DuOptions& chosen) : context(session), options(chosen) {}
+    DuWalk(ShellContext& session, const DuOptions& chosen) : context(&session), options(&chosen) {}
 
-    ShellContext& context;
-    const DuOptions& options;
+    ShellContext* context;
+    const DuOptions* options;
     std::string out;
     std::string err;
     int status = 0;
@@ -329,37 +332,44 @@ std::uint64_t blocks_of(const VfsNode& node, std::string_view path) {
     return (std::uint64_t{node.size()} + 1023) / 1024 * 2;
 }
 
+// NOLINTBEGIN(misc-no-recursion): one call per directory level, and du stops
+// at Vfs::kMaxDepth levels.
 std::uint64_t du_walk(DuWalk& walk, const std::string& shown, std::size_t depth) {
+    if (depth > ssh::Vfs::kMaxDepth) {
+        return 0;
+    }
     if (++walk.visited > kMostVisits || walk.out.size() > limits::kMaxPipeBytes) {
         return 0;
     }
-    const std::string path = walk.context.resolve(shown);
+    const std::string path = walk.context->resolve(shown);
     const VfsNode* node =
-        walk.options.follow ? walk.context.vfs.find(path) : walk.context.vfs.find_link(path);
+        walk.options->follow ? walk.context->vfs.find(path) : walk.context->vfs.find_link(path);
     if (node == nullptr) {
-        walk.err += std::format("du: {}: {}\n", shown, walk.context.missing_reason(shown));
+        walk.err += std::format("du: {}: {}\n", shown, walk.context->missing_reason(shown));
         walk.status = 1;
         return 0;
     }
-    const std::string real = canonical(walk.context, path);
+    const std::string real = canonical(*walk.context, path);
     std::uint64_t sum = blocks_of(*node, real);
     if (node->is_directory && !node->is_link()) {
-        if (ssh::is_private(walk.context, real)) {
+        if (ssh::is_private(*walk.context, real)) {
             walk.err += std::format("du: can't open '{}': Permission denied\n", shown);
             walk.status = 1;
             return sum;
         }
-        for (const auto& name : walk.context.vfs.list(real)) {
+        for (const auto& name : walk.context->vfs.list(real)) {
             sum += du_walk(walk, join_path(shown, name), depth + 1);
         }
-    } else if (!walk.options.all && depth != 0) {
+    } else if (!walk.options->all && depth != 0) {
         return sum;
     }
-    if (depth <= walk.options.max_depth) {
-        walk.out += std::format("{}\t{}\n", du_size(sum, walk.options.unit), shown);
+    if (depth <= walk.options->max_depth) {
+        walk.out += std::format("{}\t{}\n", du_size(sum, walk.options->unit), shown);
     }
     return sum;
 }
+
+// NOLINTEND(misc-no-recursion)
 
 /// One letter of du's options; false when it ends the word, as -d does.
 bool du_letter(DuOptions& options, char letter) {
@@ -506,6 +516,47 @@ FindExpr branch(FindExpr::Kind kind) {
     return expr;
 }
 
+/// The bits a run of letters from `letters` names, each letter giving the
+/// bits at its place in `bits`; `at` moves past the run.
+template<std::size_t N>
+unsigned letter_bits(std::string_view text,
+                     std::size_t& at,
+                     std::string_view letters,
+                     const std::array<unsigned, N>& bits) {
+    unsigned out = 0;
+    for (; at < text.size() && letters.find(text[at]) != std::string_view::npos; ++at) {
+        out |= bits.at(letters.find(text[at]));
+    }
+    return out;
+}
+
+/// One clause of a symbolic mode, such as u+s or go=rx, applied to `mode`;
+/// nothing when it is not one.
+std::optional<unsigned> apply_clause(std::string_view text, std::size_t& at, unsigned mode) {
+    static constexpr std::array<unsigned, 4> kWho = {04700, 02070, 01007, 07777};
+    static constexpr std::array<unsigned, 5> kBits = {0444, 0222, 0111, 06000, 01000};
+    unsigned who = letter_bits(text, at, "ugoa", kWho);
+    if (who == 0) {
+        who = 07777;
+    }
+    constexpr std::string_view kOps = "+-=";
+    if (at == text.size() || kOps.find(text[at]) == std::string_view::npos) {
+        return std::nullopt;
+    }
+    while (at < text.size() && kOps.find(text[at]) != std::string_view::npos) {
+        const char op = text[at++];
+        const unsigned bits = letter_bits(text, at, "rwxst", kBits) & who;
+        if (op == '+') {
+            mode |= bits;
+        } else if (op == '-') {
+            mode &= ~bits;
+        } else {
+            mode = (mode & ~who) | bits;
+        }
+    }
+    return mode;
+}
+
 /// bb_parse_mode() from no bits: octal, or symbolic such as u=rwx,g+s.
 std::optional<unsigned> parse_mode(std::string_view text) {
     if (text.empty()) {
@@ -521,39 +572,12 @@ std::optional<unsigned> parse_mode(std::string_view text) {
     }
     unsigned mode = 0;
     std::size_t at = 0;
-    while (at <= text.size()) {
-        unsigned who = 0;
-        for (;
-             at < text.size() && std::string_view("ugoa").find(text[at]) != std::string_view::npos;
-             ++at) {
-            static constexpr std::array<unsigned, 4> kWho = {04700, 02070, 01007, 07777};
-            who |= kWho.at(std::string_view("ugoa").find(text[at]));
-        }
-        if (who == 0) {
-            who = 07777;
-        }
-        if (at == text.size() || std::string_view("+-=").find(text[at]) == std::string_view::npos) {
+    while (true) {
+        const auto applied = apply_clause(text, at, mode);
+        if (!applied) {
             return std::nullopt;
         }
-        while (at < text.size() &&
-               std::string_view("+-=").find(text[at]) != std::string_view::npos) {
-            const char op = text[at++];
-            unsigned bits = 0;
-            for (; at < text.size() &&
-                   std::string_view("rwxst").find(text[at]) != std::string_view::npos;
-                 ++at) {
-                static constexpr std::array<unsigned, 5> kBits = {0444, 0222, 0111, 06000, 01000};
-                bits |= kBits.at(std::string_view("rwxst").find(text[at]));
-            }
-            bits &= who;
-            if (op == '+') {
-                mode |= bits;
-            } else if (op == '-') {
-                mode &= ~bits;
-            } else {
-                mode = (mode & ~who) | bits;
-            }
-        }
+        mode = *applied;
         if (at == text.size()) {
             return mode;
         }
@@ -562,34 +586,36 @@ std::optional<unsigned> parse_mode(std::string_view text) {
         }
         ++at;
     }
-    return std::nullopt;
 }
 
 class FindParser {
 public:
     FindParser(const std::vector<std::string>& words, FindOptions& options)
-        : words_(words), options_(options) {}
+        : words_(&words), options_(&options) {}
 
     FindExpr parse() {
-        if (at_ == words_.size()) {
+        if (at_ == words_->size()) {
             return {};
         }
         FindExpr expr = parse_or();
-        if (at_ != words_.size()) {
-            throw FindError(std::format("unrecognized: {}", words_[at_]), true);
+        if (at_ != words_->size()) {
+            throw FindError(std::format("unrecognized: {}", (*words_)[at_]), true);
         }
         return expr;
     }
 
 private:
-    const std::vector<std::string>& words_;
-    FindOptions& options_;
+    const std::vector<std::string>* words_;
+    FindOptions* options_;
     std::size_t at_ = 0;
+    std::size_t nesting_ = 0;
 
     [[nodiscard]] bool next_is(std::string_view word) const {
-        return at_ < words_.size() && words_[at_] == word;
+        return at_ < words_->size() && (*words_)[at_] == word;
     }
 
+    // NOLINTBEGIN(misc-no-recursion): each ( and ! goes one level deeper, and
+    // parse_unary stops at kMostNesting levels.
     FindExpr parse_or() {
         FindExpr left = parse_and();
         while (next_is("-o") || next_is("-or")) {
@@ -604,7 +630,7 @@ private:
 
     FindExpr parse_and() {
         FindExpr left = parse_unary();
-        while (at_ < words_.size() && !next_is("-o") && !next_is("-or") && !next_is(")")) {
+        while (at_ < words_->size() && !next_is("-o") && !next_is("-or") && !next_is(")")) {
             if (next_is("-a") || next_is("-and")) {
                 ++at_;
             }
@@ -617,7 +643,11 @@ private:
     }
 
     FindExpr parse_unary() {
-        if (at_ == words_.size()) {
+        const util::ScopedCounter nested(nesting_);
+        if (nesting_ > kMostNesting) {
+            throw FindError("expression nests too deeply", false);
+        }
+        if (at_ == words_->size()) {
             return {};  // a trailing ! or -o: BusyBox reads nothing as true
         }
         if (next_is("-o") || next_is("-or")) {
@@ -625,7 +655,7 @@ private:
         }
         if (next_is("!") || next_is("-not")) {
             ++at_;
-            if (at_ == words_.size()) {
+            if (at_ == words_->size()) {
                 return {};  // BusyBox drops a trailing !
             }
             FindExpr negated = branch(FindExpr::Kind::Not);
@@ -644,11 +674,13 @@ private:
         return parse_primary();
     }
 
+    // NOLINTEND(misc-no-recursion)
+
     std::string argument_of(const std::string& word) {
-        if (at_ >= words_.size()) {
+        if (at_ >= words_->size()) {
             throw FindError(std::format("{} requires an argument", word), false);
         }
-        return words_[at_++];
+        return (*words_)[at_++];
     }
 
     std::size_t depth_argument(const std::string& word) {
@@ -663,15 +695,15 @@ private:
     /// The options that are written as primaries and are always true.
     bool parse_option(const std::string& word) {
         if (word == "-follow") {
-            options_.follow = true;
+            options_->follow = true;
         } else if (word == "-xdev") {
-            options_.xdev = true;
+            options_->xdev = true;
         } else if (word == "-depth") {
-            options_.depth_first = true;
+            options_->depth_first = true;
         } else if (word == "-maxdepth") {
-            options_.max_depth = depth_argument(word);
+            options_->max_depth = depth_argument(word);
         } else if (word == "-mindepth") {
-            options_.min_depth = depth_argument(word);
+            options_->min_depth = depth_argument(word);
         } else {
             return false;
         }
@@ -684,15 +716,15 @@ private:
             leaf.primary = word == "-print" ? Primary::Print : Primary::Print0;
         } else if (word == "-delete") {
             leaf.primary = Primary::Delete;
-            options_.depth_first = true;
+            options_->depth_first = true;
         } else {
             leaf.primary = Primary::Exec;
             std::size_t count = 0;
-            while (at_ < words_.size() && words_[at_] != ";" && words_[at_] != "+") {
+            while (at_ < words_->size() && (*words_)[at_] != ";" && (*words_)[at_] != "+") {
                 ++at_;
                 ++count;
             }
-            if (at_ == words_.size()) {
+            if (at_ == words_->size()) {
                 throw FindError("-exec requires an argument", false);
             }
             ++at_;
@@ -700,12 +732,12 @@ private:
                 throw FindError("-exec requires an argument", false);
             }
         }
-        options_.print = false;
+        options_->print = false;
         return leaf;
     }
 
     FindExpr parse_primary() {
-        const std::string word = words_[at_++];
+        const std::string word = (*words_)[at_++];
         FindExpr leaf;
         if (parse_option(word)) {
             return leaf;
@@ -844,11 +876,11 @@ struct Found {
 
 struct FindWalk {
     FindWalk(ShellContext& session, const FindOptions& chosen, const FindExpr& expression)
-        : context(session), options(chosen), expr(expression) {}
+        : context(&session), options(&chosen), expr(&expression) {}
 
-    ShellContext& context;
-    const FindOptions& options;
-    const FindExpr& expr;
+    ShellContext* context;
+    const FindOptions* options;
+    const FindExpr* expr;
     std::string out;
     std::string err;
     int status = 0;
@@ -896,6 +928,8 @@ std::uint64_t age_of(const VfsNode& node, const FindExpr& leaf) {
 
 bool test(FindWalk& walk, const FindExpr& leaf, const Found& found);
 
+// NOLINTBEGIN(misc-no-recursion): as deep as the expression, which the
+// parser limits to kMostNesting.
 bool evaluate(FindWalk& walk, const FindExpr& expr, const Found& found) {
     switch (expr.kind) {
         case FindExpr::Kind::Or:
@@ -909,6 +943,8 @@ bool evaluate(FindWalk& walk, const FindExpr& expr, const Found& found) {
     }
     return test(walk, expr, found);
 }
+
+// NOLINTEND(misc-no-recursion)
 
 bool test_name(FindWalk& walk, const FindExpr& leaf, const Found& found) {
     switch (leaf.primary) {
@@ -975,10 +1011,10 @@ bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
 }
 
 void visit(FindWalk& walk, const Found& found, std::size_t depth) {
-    if (depth < walk.options.min_depth) {
+    if (depth < walk.options->min_depth) {
         return;
     }
-    if (evaluate(walk, walk.expr, found) && walk.options.print) {
+    if (evaluate(walk, *walk.expr, found) && walk.options->print) {
         walk.out += found.shown + "\n";
     }
 }
@@ -987,20 +1023,22 @@ bool stop_walking(const FindWalk& walk) {
     return walk.visited > kMostVisits || walk.out.size() > limits::kMaxPipeBytes;
 }
 
+// NOLINTBEGIN(misc-no-recursion): one call per directory level, and the walk
+// stops at Vfs::kMaxDepth levels.
 void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth);
 
 void find_children(FindWalk& walk, const Found& found, std::size_t depth) {
-    if (ssh::is_private(walk.context, found.real)) {
+    if (ssh::is_private(*walk.context, found.real)) {
         walk.err += std::format("find: {}: Permission denied\n", found.shown);
         walk.status = 1;
         return;
     }
-    const bool other_fs = walk.options.xdev && depth > 0 &&
+    const bool other_fs = walk.options->xdev && depth > 0 &&
                           std::ranges::find(walk.mounts, found.real) != walk.mounts.end();
-    if (other_fs || depth >= walk.options.max_depth || depth > ssh::Vfs::kMaxDepth) {
+    if (other_fs || depth >= walk.options->max_depth || depth > ssh::Vfs::kMaxDepth) {
         return;
     }
-    for (const auto& name : walk.context.vfs.list(found.real)) {
+    for (const auto& name : walk.context->vfs.list(found.real)) {
         find_walk(walk, join_path(found.shown, name), depth + 1);
     }
 }
@@ -1009,27 +1047,29 @@ void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth) {
     if (++walk.visited; stop_walking(walk)) {
         return;
     }
-    const std::string path = walk.context.resolve(shown);
-    const bool follow = walk.options.follow || depth == 0;
-    const VfsNode* node = follow ? walk.context.vfs.find(path) : walk.context.vfs.find_link(path);
+    const std::string path = walk.context->resolve(shown);
+    const bool follow = walk.options->follow || depth == 0;
+    const VfsNode* node = follow ? walk.context->vfs.find(path) : walk.context->vfs.find_link(path);
     if (node == nullptr) {
-        walk.err += std::format("find: {}: {}\n", shown, walk.context.missing_reason(shown));
+        walk.err += std::format("find: {}: {}\n", shown, walk.context->missing_reason(shown));
         walk.status = 1;
         return;
     }
-    const Found found{shown, canonical(walk.context, path), node};
+    const Found found{shown, canonical(*walk.context, path), node};
     walk.pruned = false;
-    if (!walk.options.depth_first) {
+    if (!walk.options->depth_first) {
         visit(walk, found, depth);
     }
     const bool descend = node->is_directory && (follow || !node->is_link()) && !walk.pruned;
     if (descend) {
         find_children(walk, found, depth);
     }
-    if (walk.options.depth_first) {
+    if (walk.options->depth_first) {
         visit(walk, found, depth);
     }
 }
+
+// NOLINTEND(misc-no-recursion)
 
 std::string find_usage();
 
@@ -1053,6 +1093,7 @@ bool account_known(const ShellContext& context, const char* file, const std::str
 }
 
 /// The first -user or -group whose name no table knows, as find's error.
+// NOLINTBEGIN(misc-no-recursion): as deep as the expression (kMostNesting).
 std::optional<std::string> unknown_account(const ShellContext& context, const FindExpr& expr) {
     if (expr.kind != FindExpr::Kind::Leaf) {
         for (const auto& part : expr.parts) {
@@ -1070,6 +1111,8 @@ std::optional<std::string> unknown_account(const ShellContext& context, const Fi
     }
     return std::nullopt;
 }
+
+// NOLINTEND(misc-no-recursion)
 
 CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& argv) {
     std::vector<std::string> paths;
