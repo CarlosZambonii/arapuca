@@ -1,7 +1,7 @@
 // Generated from BusyBox applet --help texts. The text after the version
 // line of each applet's usage, as `applet --help` prints it.
 // NOLINTBEGIN
-constexpr std::array<std::pair<std::string_view, std::string_view>, 52> kUsage = {{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 53> kUsage = {{
     {"awk", R"BB(
 Usage: awk [OPTIONS] [AWK_PROGRAM] [FILE]...
 
@@ -154,7 +154,7 @@ Copy a file with converting and formatting
 N may be suffixed by c (1), w (2), b (512), kB (1000), k (1024), MB, M, GB, G
 )BB"},
     {"df", R"BB(
-Usage: df [-PkmhTai] [-B SIZE] [-t TYPE] [FILESYSTEM]...
+Usage: df [-Pkmhai] [-B SIZE] [FILESYSTEM]...
 
 Print filesystem usage statistics
 
@@ -162,8 +162,6 @@ Print filesystem usage statistics
 	-k	1024-byte blocks (default)
 	-m	1M-byte blocks
 	-h	Human readable (e.g. 1K 243M 2G)
-	-T	Print filesystem type
-	-t TYPE	Print only mounts of this type
 	-a	Show all filesystems
 	-i	Inodes
 	-B SIZE	Blocksize
@@ -224,9 +222,9 @@ of characters matched or 0.
 No help available
 )BB"},
     {"free", R"BB(
-Usage: free [-bkmgh]
+Usage: free 
 
-Display free and used memory
+Display the amount of free and used system memory
 )BB"},
     {"ftpget", R"BB(
 Usage: ftpget [OPTIONS] HOST [LOCAL_FILE] REMOTE_FILE
@@ -442,12 +440,11 @@ Display networking information
 	-n	Don't resolve names
 )BB"},
     {"ps", R"BB(
-Usage: ps [-o COL1,COL2=HEADER] [-T]
+Usage: ps 
 
 Show list of processes
 
-	-o COL1,COL2=HEADER	Select columns for display
-	-T			Show threads
+This version of ps accepts no options
 )BB"},
     {"rm", R"BB(
 Usage: rm [-irf] FILE...
@@ -578,21 +575,20 @@ Transfer a file from/to tftp server
 	-b SIZE	Transfer blocks in bytes
 )BB"},
     {"top", R"BB(
-Usage: top [-bH] [-n COUNT] [-d SECONDS]
+Usage: top [-b] [-nCOUNT] [-dSECONDS]
 
-Show a view of process activity in real time.
+Provide a view of process activity in real time.
 Read the status of all processes from /proc each SECONDS
-and show a screenful of them.
+and display a screenful of them.
 Keys:
 	N/M/P/T: sort by pid/mem/cpu/time
 	R: reverse sort
-	H: toggle threads
 	Q,^C: exit
+
 Options:
 	-b	Batch mode
 	-n N	Exit after N iterations
-	-d SEC	Delay between updates
-	-H	Show threads
+	-d N	Delay between updates
 )BB"},
     {"touch", R"BB(
 Usage: touch [-cham] [-d DATE] [-t DATE] [-r FILE] FILE...
@@ -645,8 +641,15 @@ Discard duplicate lines
 	-s N	Skip first N chars (after any skipped fields)
 	-w N	Compare N characters in line
 )BB"},
+    {"who", R"BB(
+Usage: who [-a]
+
+Show who is logged on
+
+	-a	Show all
+)BB"},
     {"uptime", R"BB(
-Usage: uptime
+Usage: uptime 
 
 Display the time since the last boot
 )BB"},

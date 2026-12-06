@@ -1,0 +1,1691 @@
+// The camera's processes and status programs. The formats are BusyBox
+// 1.19.4's, built without DESKTOP, the way the XiongMai firmware ships it:
+// ps takes no options and prints four columns, free has its
+// "-/+ buffers:" line, and every number comes from the same table or the
+// same /proc file another command reads.
+#include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <ctime>
+#include <exception>
+#include <format>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace arapuca::telnet {
+
+using ssh::CommandOutcome;
+using ssh::CommandRegistry;
+using ssh::ShellContext;
+using namespace std::string_view_literals;
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Time. The camera has been up for five days when the sensor starts, and
+// that clock runs on from there, the same for every session, so two logins
+// an hour apart see an uptime an hour apart.
+
+using SteadyClock = std::chrono::steady_clock;
+
+constexpr double kUptimeAtStart = 445312.54;
+constexpr double kIdleAtStart = 441023.18;
+/// The firmware's /etc/TZ is CST-8: China Standard Time, eight hours ahead.
+constexpr std::chrono::hours kZoneOffset{8};
+
+double seconds_running() {
+    static const SteadyClock::time_point kStart = SteadyClock::now();
+    return std::chrono::duration<double>(SteadyClock::now() - kStart).count();
+}
+
+double device_uptime() {
+    return kUptimeAtStart + seconds_running();
+}
+
+/// A broken down time, in the camera's zone or in UTC.
+std::tm broken_down(std::chrono::system_clock::time_point when, bool utc) {
+    const auto shifted = utc ? when : when + kZoneOffset;
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(shifted);
+    std::tm out{};
+    (void)gmtime_r(&seconds, &out);
+    return out;
+}
+
+/// strftime with the zone the camera has: %Z is CST and %z is +0800.
+std::string format_time(std::string_view format,
+                        std::chrono::system_clock::time_point when,
+                        bool utc) {
+    // %Z, %z and %s are written here: the tm handed to strftime is already
+    // moved to the camera's zone, so the C library would get all three
+    // wrong. Flags and a width may stand between the % and the letter.
+    const std::time_t epoch = std::chrono::system_clock::to_time_t(when);
+    std::string pattern;
+    for (std::size_t i = 0; i < format.size(); ++i) {
+        if (format[i] != '%') {
+            pattern += format[i];
+            continue;
+        }
+        std::size_t j = i + 1;
+        while (j < format.size() &&
+               std::string_view("_-0^#EO").find(format[j]) != std::string_view::npos) {
+            ++j;
+        }
+        while (j < format.size() && format[j] >= '0' && format[j] <= '9') {
+            ++j;
+        }
+        if (j >= format.size()) {
+            pattern += format.substr(i);
+            break;
+        }
+        const char letter = format[j];
+        if (letter == 'Z') {
+            pattern += utc ? "UTC" : "CST";
+        } else if (letter == 'z') {
+            pattern += utc ? "+0000" : "+0800";
+        } else if (letter == 's') {
+            pattern += std::to_string(epoch);
+        } else {
+            pattern += format.substr(i, j - i + 1);
+        }
+        i = j;
+    }
+    const std::tm parts = broken_down(when, utc);
+    std::array<char, 512> buffer{};
+    // The pattern is the attacker's `date +FORMAT`. strftime only reads it
+    // and writes at most the buffer's size, so a format string from outside
+    // is safe here, which is what the warning cannot know.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+    const std::size_t length = std::strftime(buffer.data(), buffer.size(), pattern.c_str(), &parts);
+#pragma GCC diagnostic pop
+    return {buffer.data(), length};
+}
+
+// ---------------------------------------------------------------------------
+// Processes. Linux 3.4 on a uniprocessor ARM926: the kernel's threads,
+// BusyBox init, telnetd, and XiongMai's dvrHelper watchdog with the Sofia
+// DVR program it keeps alive. Sofia runs 23 threads, which is why
+// /proc/loadavg counts 52 tasks where ps lists fewer processes.
+
+struct Process {
+    int pid = 0;
+    int ppid = 0;
+    /// Three characters, as BusyBox builds them: the state, W for a process
+    /// with no memory of its own (a kernel thread), and < or N for its nice.
+    std::string_view state;
+    /// Virtual size in KiB.
+    unsigned vsz = 0;
+    std::string_view comm;
+    /// The arguments separated by NUL bytes. Empty for a kernel thread.
+    std::string_view cmdline;
+    /// Where /proc/<pid>/exe points. Empty for a kernel thread.
+    std::string_view exe;
+    int threads = 1;
+    /// Tenths of a percent of the CPU, as top shows them.
+    unsigned cpu = 0;
+    /// Resident size in KiB.
+    unsigned rss = 0;
+    /// When it started, in clock ticks after boot (HZ is 100).
+    std::uint64_t start = 0;
+    /// Its nice value: -20 for the kernel's high priority workers.
+    int nice = 0;
+    /// The session's own processes run on pts/0; the daemons have no tty.
+    bool on_terminal = false;
+};
+
+constexpr Process kernel_thread(int pid,
+                                std::string_view comm,
+                                int nice = 0,
+                                std::uint64_t start = 0) {
+    Process process;
+    process.pid = pid;
+    process.ppid = pid == 2 ? 0 : 2;
+    process.state = "SW ";
+    if (nice < 0) {
+        process.state = "SW<";
+    } else if (nice > 0) {
+        process.state = "SWN";
+    }
+    process.comm = comm;
+    process.start = start;
+    process.nice = nice;
+    return process;
+}
+
+constexpr Process user_process(int pid,
+                               int ppid,
+                               unsigned vsz,
+                               std::string_view comm,
+                               std::string_view cmdline,
+                               std::string_view exe,
+                               unsigned rss,
+                               std::uint64_t start) {
+    Process process;
+    process.pid = pid;
+    process.ppid = ppid;
+    process.state = "S  ";
+    process.vsz = vsz;
+    process.comm = comm;
+    process.cmdline = cmdline;
+    process.exe = exe;
+    process.rss = rss;
+    process.start = start;
+    return process;
+}
+
+constexpr int kTelnetdPid = 61;
+
+/// What runs on the camera besides the attacker's own shell and command.
+const std::vector<Process>& running() {
+    static const std::vector<Process> kRunning = [] {
+        std::vector<Process> table = {
+            // BusyBox init overwrites its argv with "init".
+            user_process(1, 0, 1236, "init", "init\0"sv, "/bin/busybox", 212, 1),
+            kernel_thread(2, "kthreadd"),
+            kernel_thread(3, "ksoftirqd/0"),
+            kernel_thread(4, "kworker/0:0"),
+            kernel_thread(5, "kworker/u:0"),
+            kernel_thread(6, "khelper", -20),
+            kernel_thread(7, "sync_supers"),
+            kernel_thread(8, "bdi-default"),
+            kernel_thread(9, "kblockd", -20),
+            kernel_thread(10, "khubd"),
+            kernel_thread(11, "rpciod", -20),
+            kernel_thread(12, "kworker/0:1"),
+            kernel_thread(13, "kswapd0"),
+            kernel_thread(14, "fsnotify_mark"),
+            kernel_thread(15, "nfsiod", -20),
+            kernel_thread(16, "crypto", -20),
+            kernel_thread(17, "mtdblock0", 0, 31),
+            kernel_thread(18, "mtdblock1", 0, 31),
+            kernel_thread(19, "mtdblock2", 0, 31),
+            kernel_thread(20, "mtdblock3", 0, 31),
+            kernel_thread(21, "mtdblock4", 0, 31),
+            kernel_thread(22, "mtdblock5", 0, 31),
+            kernel_thread(23, "kworker/u:1", 0, 33),
+            kernel_thread(24, "deferwq", -20, 33),
+            // The garbage collector jffs2 starts when rcS mounts /mnt/mtd.
+            kernel_thread(45, "jffs2_gcd_mtd5", 10, 212),
+            user_process(kTelnetdPid, 1, 1236, "telnetd", "telnetd\0"sv, "/bin/busybox", 180, 240),
+            user_process(
+                409,
+                1,
+                1064,
+                "dvrHelper",
+                "dvrHelper\0/lib/modules\0/usr/bin/Sofia\000127.0.0.1\0009578\0004\0001\0"sv,
+                "/usr/bin/dvrHelper",
+                168,
+                1104),
+            user_process(
+                418, 409, 38724, "Sofia", "/usr/bin/Sofia\0"sv, "/usr/bin/Sofia", 14036, 1131),
+        };
+        table.back().threads = 23;
+        table.back().cpu = 46;
+        return table;
+    }();
+    return kRunning;
+}
+
+/// Tasks /proc/loadavg counts: every thread, the session's two included.
+int task_count() {
+    int tasks = 2;
+    for (const auto& process : running()) {
+        tasks += process.threads;
+    }
+    return tasks;
+}
+
+std::string basename_of(std::string_view path) {
+    const auto slash = path.find_last_of('/');
+    return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
+}
+
+/// The comm the kernel keeps for a program: its file name, at most 15
+/// characters.
+std::string comm_of(std::string_view program) {
+    std::string comm = basename_of(program);
+    comm.resize(std::min<std::size_t>(comm.size(), 15));
+    return comm;
+}
+
+/// The session's own processes: the login shell telnetd started, and the
+/// command now running in it. The table's views of the command's name and
+/// line point into the two strings here, so the caller keeps this alive
+/// while it reads the table.
+struct SessionProcesses {
+    SessionProcesses() = default;
+    SessionProcesses(const SessionProcesses&) = delete;
+    SessionProcesses& operator=(const SessionProcesses&) = delete;
+    SessionProcesses(SessionProcesses&&) = delete;
+    SessionProcesses& operator=(SessionProcesses&&) = delete;
+    ~SessionProcesses() = default;
+    std::string command_comm;
+    std::string command_line;
+    std::vector<Process> table;
+};
+
+void with_session(SessionProcesses& out,
+                  const ShellContext& context,
+                  const std::vector<std::string>& argv,
+                  unsigned command_vsz) {
+    out.command_comm = comm_of(argv.empty() ? std::string("sh") : argv.front());
+    out.command_line.clear();
+    for (const auto& word : argv) {
+        out.command_line += word;
+        out.command_line += '\0';
+    }
+    out.table = running();
+    const auto start = static_cast<std::uint64_t>(device_uptime() * 100.0);
+    Process shell =
+        user_process(context.pid, kTelnetdPid, 1240, "sh", "-sh\0"sv, "/bin/busybox", 296, start);
+    shell.on_terminal = true;
+    out.table.push_back(shell);
+    Process command = user_process(context.next_pid,
+                                   context.pid,
+                                   command_vsz,
+                                   out.command_comm,
+                                   out.command_line,
+                                   "/bin/busybox",
+                                   220,
+                                   start);
+    command.state = "R  ";
+    command.cpu = 9;
+    command.on_terminal = true;
+    out.table.push_back(command);
+    // procfs lists pids in order, and ps and top read them that way.
+    std::ranges::sort(out.table, {}, &Process::pid);
+}
+
+std::string user_of(const ShellContext& context, const Process& process) {
+    if (!process.on_terminal || context.username == "root") {
+        return "root";
+    }
+    // BusyBox asks getpwuid(); a login /etc/passwd does not name shows as
+    // its number.
+    const ssh::VfsNode* passwd = context.vfs.find("/etc/passwd");
+    if (passwd != nullptr && !passwd->is_directory) {
+        std::istringstream in(passwd->content);
+        for (std::string line; std::getline(in, line);) {
+            if (line.starts_with(context.username + ":")) {
+                return context.username;
+            }
+        }
+    }
+    return "1000";
+}
+
+/// What BusyBox's read_cmdline() gives for a process in `width` columns:
+/// the arguments with spaces for the NULs, or the comm in brackets for a
+/// kernel thread.
+std::string command_text(const Process& process, int width) {
+    if (width <= 1) {
+        return {};
+    }
+    const auto room = static_cast<std::size_t>(width - 1);
+    std::string text;
+    if (process.cmdline.empty()) {
+        text = std::format("[{}]", process.comm);
+    } else {
+        text = std::string(process.cmdline.substr(0, room));
+        while (!text.empty() && text.back() == '\0') {
+            text.pop_back();
+        }
+        std::ranges::replace_if(
+            text, [](char c) { return static_cast<unsigned char>(c) < ' '; }, ' ');
+    }
+    text.resize(std::min(text.size(), room));
+    return text;
+}
+
+// ---------------------------------------------------------------------------
+// The /proc entries of each process, written once when the session starts.
+
+std::string stat_line(const Process& process) {
+    // The 47 fields of /proc/<pid>/stat on Linux 3.4, in order.
+    const bool kernel = process.cmdline.empty();
+    const auto user = [kernel](std::uint64_t value) { return kernel ? 0 : value; };
+    const std::uint64_t utime = process.cpu * 37ULL;
+    const std::uint64_t stime = process.cpu * 12ULL;
+    const std::array<std::string, 45> fields = {
+        std::string(1, process.state[0]),
+        std::to_string(process.ppid),
+        std::to_string(user(static_cast<std::uint64_t>(process.pid))),  // pgrp
+        std::to_string(user(static_cast<std::uint64_t>(process.pid))),  // session
+        std::to_string(process.on_terminal ? 34816 : 0),                // tty: pts/0
+        process.on_terminal ? std::to_string(process.pid) : "-1",       // tpgid
+        std::to_string(kernel ? 2129984 : 4194560),                     // flags
+        std::to_string(user(412)),                                      // minflt
+        "0",
+        std::to_string(user(3)),  // majflt
+        "0",
+        std::to_string(utime),
+        std::to_string(stime),
+        "0",
+        "0",
+        std::to_string(20 + process.nice),  // priority
+        std::to_string(process.nice),
+        std::to_string(process.threads),
+        "0",
+        std::to_string(process.start),
+        std::to_string(static_cast<std::uint64_t>(process.vsz) * 1024),
+        std::to_string(process.rss / 4),       // pages
+        kernel ? "0" : "4294967295",           // rsslim
+        kernel ? "0" : "32768",                // startcode
+        kernel ? "0" : "884484",               // endcode
+        kernel ? "0" : "3200253744",           // startstack
+        "0",                                   // kstkesp
+        "0",                                   // kstkeip
+        "0",                                   // signal
+        "0",                                   // blocked
+        kernel ? "2147483647" : "0",           // sigignore
+        kernel ? "0" : "16386",                // sigcatch
+        kernel ? "3221357320" : "3221357124",  // wchan
+        "0",
+        "0",
+        "17",                     // exit_signal
+        "0",                      // processor
+        "0",                      // rt_priority
+        "0",                      // policy
+        "0",                      // delayacct_blkio_ticks
+        "0",                      // guest_time
+        "0",                      // cguest_time
+        kernel ? "0" : "917504",  // start_data
+        kernel ? "0" : "921600",  // end_data
+        kernel ? "0" : "950272",  // start_brk
+    };
+    std::string line = std::format("{} ({})", process.pid, process.comm);
+    for (const auto& field : fields) {
+        line += ' ';
+        line += field;
+    }
+    return line + "\n";
+}
+
+std::string status_text(const Process& process, std::string_view user_id) {
+    const bool kernel = process.cmdline.empty();
+    const char state = process.state[0];
+    const std::string_view state_name = state == 'R' ? "R (running)" : "S (sleeping)";
+    std::string text = std::format(
+        "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nTracerPid:\t0\n"
+        "Uid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nFDSize:\t{}\nGroups:\t\n",
+        process.comm,
+        state_name,
+        process.pid,
+        process.pid,
+        process.ppid,
+        user_id,
+        user_id,
+        user_id,
+        user_id,
+        user_id,
+        user_id,
+        user_id,
+        user_id,
+        kernel ? 32 : 64);
+    if (!kernel) {
+        text += std::format(
+            "VmPeak:\t{:8} kB\nVmSize:\t{:8} kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\n"
+            "VmHWM:\t{:8} kB\nVmRSS:\t{:8} kB\nVmData:\t{:8} kB\nVmStk:\t     136 kB\n"
+            "VmExe:\t{:8} kB\nVmLib:\t{:8} kB\nVmPTE:\t{:8} kB\nVmSwap:\t       0 kB\n",
+            process.vsz,
+            process.vsz,
+            process.rss,
+            process.rss,
+            process.vsz / 4,
+            process.comm == "Sofia" ? 5484 : 832,
+            process.comm == "Sofia" ? 9420 : 160,
+            process.comm == "Sofia" ? 44 : 8);
+    }
+    const std::string_view caps = user_id == "0" ? "0000000fffffffff" : "0000000000000000";
+    text += std::format(
+        "Threads:\t{}\nSigQ:\t0/287\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\n"
+        "SigBlk:\t0000000000000000\nSigIgn:\t{}\nSigCgt:\t{}\nCapInh:\t0000000000000000\n"
+        "CapPrm:\t{}\nCapEff:\t{}\nCapBnd:\t0000000fffffffff\nCpus_allowed:\t1\n"
+        "Cpus_allowed_list:\t0\nvoluntary_ctxt_switches:\t{}\n"
+        "nonvoluntary_ctxt_switches:\t{}\n",
+        process.threads,
+        kernel ? "ffffffffffffffff" : "0000000000000000",
+        kernel ? "0000000000000000" : "0000000000004002",
+        caps,
+        caps,
+        1200 + process.pid * 7,
+        process.pid % 97);
+    return text;
+}
+
+void add_process_files(ssh::Vfs& vfs, const Process& process, std::string_view user_id) {
+    const std::string dir = "/proc/" + std::to_string(process.pid);
+    vfs.add_generated(dir + "/cmdline", std::string(process.cmdline));
+    vfs.add_generated(dir + "/comm", std::string(process.comm) + "\n");
+    vfs.add_generated(dir + "/stat", stat_line(process));
+    vfs.add_generated(dir + "/status", status_text(process, user_id));
+    if (!process.exe.empty()) {
+        vfs.add_generated(dir + "/exe", {}, process.exe);
+        vfs.add_generated(dir + "/cwd", {}, "/");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The network, as ifconfig, ip, netstat and /proc/net give it.
+
+struct Interface {
+    std::string_view name;
+    std::uint64_t rx_packets = 0;
+    std::uint64_t rx_bytes = 0;
+    std::uint64_t rx_dropped = 0;
+    std::uint64_t tx_packets = 0;
+    std::uint64_t tx_bytes = 0;
+};
+
+constexpr std::string_view kMac = "00:12:12:5A:8C:4E";
+
+/// The counters move as the camera streams, so two looks a minute apart
+/// differ.
+std::array<Interface, 2> interfaces() {
+    const auto seconds = static_cast<std::uint64_t>(seconds_running());
+    // An unsigned long on a 32 bit ARM: the counters wrap at 4 GiB.
+    const auto wrap = [](std::uint64_t value) { return value & 0xFFFFFFFFULL; };
+    return {{
+        {"lo",
+         1834 + seconds / 60,
+         139832 + (seconds / 60) * 76,
+         0,
+         1834 + seconds / 60,
+         139832 + (seconds / 60) * 76},
+        {"eth0",
+         wrap(3826103 + seconds * 9),
+         wrap(412839241 + seconds * 1104),
+         1240,
+         wrap(5128842 + seconds * 14),
+         wrap(3940218823 + seconds * 17520)},
+    }};
+}
+
+/// ifconfig's "(393.7 MiB)": a plain shift, the decimal truncated.
+std::string bytes_scaled(std::uint64_t bytes) {
+    static constexpr std::array<std::string_view, 5> kUnits = {"", "Ki", "Mi", "Gi", "Ti"};
+    std::uint64_t whole = bytes;
+    unsigned tenth = 0;
+    std::size_t unit = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (whole >= 1024) {
+            tenth = static_cast<unsigned>(((whole & 1023U) * 10) / 1024);
+            whole /= 1024;
+            ++unit;
+        }
+    }
+    return std::format("{}.{} {}B", whole, tenth, kUnits.at(unit));
+}
+
+std::string proc_net_dev() {
+    std::string text =
+        "Inter-|   Receive                                                |  Transmit\n"
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets "
+        "errs drop fifo colls carrier compressed\n";
+    for (const auto& iface : interfaces()) {
+        text += std::format(
+            "{:>6}:{:8} {:7} {:4} {:4} {:4} {:5} {:10} {:9} {:8} {:7} {:4} {:4} {:4} {:5} {:7} "
+            "{:10}\n",
+            iface.name,
+            iface.rx_bytes,
+            iface.rx_packets,
+            0,
+            iface.rx_dropped,
+            0,
+            0,
+            0,
+            iface.name == "eth0" ? 21311 : 0,
+            iface.tx_bytes,
+            iface.tx_packets,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0);
+    }
+    return text;
+}
+
+/// A line of /proc/net/route, udp or raw, padded to 127 columns as the
+/// kernel pads it.
+std::string route_line(std::string text) {
+    text.resize(127, ' ');
+    return text + "\n";
+}
+
+std::string unix_line(std::string_view text) {
+    return std::string(text) + "\n";
+}
+
+void add_network_files(ssh::Vfs& vfs) {
+    vfs.add_generated("/proc/net/dev", proc_net_dev());
+    vfs.add_generated(
+        "/proc/net/route",
+        route_line("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\t"
+                   "Window\tIRTT") +
+            route_line("eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0") +
+            route_line("eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0"));
+    // Sofia answers the XiongMai search tool on 34569 and ONVIF discovery
+    // on 3702. The slot is the port's bucket in a 256 entry hash, and the
+    // kernel pads every line to 127 columns.
+    const std::string socket_header =
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+        "timeout inode ref pointer drops";
+    vfs.add_generated(
+        "/proc/net/udp",
+        route_line(socket_header) +
+            route_line("    9: 00000000:8709 00000000:0000 07 00000000:00000000 00:00000000 "
+                       "00000000     0        0 1194 2 c2e19800 0") +
+            route_line("  118: 00000000:0E76 00000000:0000 07 00000000:00000000 00:00000000 "
+                       "00000000     0        0 1197 2 c2e19a00 0"));
+    vfs.add_generated("/proc/net/raw", route_line(socket_header));
+    // A socket with no address has no path column at all. Sofia's control
+    // socket is in the abstract namespace, so no file stands for it.
+    vfs.add_generated(
+        "/proc/net/unix",
+        unix_line("Num       RefCount Protocol Flags    Type St Inode Path") +
+            unix_line("c2f0c3c0: 00000002 00000000 00010000 0001 01  1171 @sofia_ctl") +
+            unix_line("c2f0c1e0: 00000003 00000000 00000000 0001 03  1176") +
+            unix_line("c2f0c000: 00000003 00000000 00000000 0001 03  1175"));
+}
+
+// ---------------------------------------------------------------------------
+// The files that move with the clock, rewritten before each command.
+
+std::string load_average_text(const ShellContext& context) {
+    return std::format("1.02 1.04 1.05 1/{} {}\n", task_count(), context.next_pid);
+}
+
+void refresh_clock_files(ShellContext& context) {
+    const double uptime = device_uptime();
+    const double idle = kIdleAtStart + seconds_running() * 0.88;
+    context.vfs.set_generated("/proc/uptime", std::format("{:.2f} {:.2f}\n", uptime, idle));
+    context.vfs.set_generated("/proc/loadavg", load_average_text(context));
+    context.vfs.set_generated("/proc/net/dev", proc_net_dev());
+}
+
+// ---------------------------------------------------------------------------
+// The commands.
+
+/// A decimal number at the start of `text`, or `fallback`.
+int number(std::string_view text, int fallback) {
+    int value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end != text.data() ? value : fallback;
+}
+
+CommandOutcome ok(std::string text) {
+    CommandOutcome outcome;
+    outcome.output = std::move(text);
+    return outcome;
+}
+
+std::string file_text(const ShellContext& context, std::string_view path) {
+    const ssh::VfsNode* node = context.vfs.find(path);
+    return node == nullptr || node->is_directory ? std::string() : node->content;
+}
+
+std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+/// A value from /proc/meminfo, in KiB, or 0.
+std::uint64_t meminfo(const ShellContext& context, std::string_view key) {
+    for (const auto& line : lines_of(file_text(context, "/proc/meminfo"))) {
+        if (line.starts_with(key) && line.size() > key.size() && line[key.size()] == ':') {
+            std::istringstream in(line.substr(key.size() + 1));
+            std::uint64_t value = 0;
+            in >> value;
+            return value;
+        }
+    }
+    return 0;
+}
+
+// ps: BusyBox without DESKTOP parses no options at all, so `ps aux` and
+// `ps -ef` print the same four columns as `ps`, cut at 79 columns.
+CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& argv) {
+    SessionProcesses session;
+    with_session(session, context, argv, 1236);
+    std::string out = "  PID USER       VSZ STAT COMMAND\n";
+    for (const auto& process : session.table) {
+        const std::string user = user_of(context, process);
+        const std::string lead =
+            std::format("{:5} {:<8.8} {:>5} {}  ", process.pid, user, process.vsz, process.state);
+        out += lead;
+        out += command_text(process, 79 - static_cast<int>(lead.size()));
+        out += '\n';
+    }
+    return ok(std::move(out));
+}
+
+// top: one screen, as the first frame BusyBox draws, then out as if q were
+// pressed. Sorted by CPU, as top starts.
+struct TopOptions {
+    bool batch = false;
+    int frames = 1;
+};
+
+CommandOutcome refusal(std::string message) {
+    CommandOutcome refused;
+    refused.error = std::move(message);
+    refused.status = 1;
+    return refused;
+}
+
+/// One argument of top's: options in a word, the first word even without
+/// its dash (getopt32 with "-", so `top bn1` is `top -b -n1`). A value may
+/// follow its letter or be the next word.
+std::optional<CommandOutcome> top_word(const std::vector<std::string>& argv,
+                                       std::size_t& i,
+                                       TopOptions& options) {
+    const std::string& word = argv[i];
+    const std::size_t first = word.starts_with('-') ? 1 : 0;
+    for (std::size_t j = first; j < word.size(); ++j) {
+        const char letter = word[j];
+        if (letter == 'b') {
+            options.batch = true;
+            continue;
+        }
+        if (letter != 'n' && letter != 'd') {
+            return refusal(std::format("top: invalid option -- '{}'\n", letter) +
+                           busybox_usage("top").value_or(""));
+        }
+        std::string value = word.substr(j + 1);
+        if (value.empty() && i + 1 < argv.size()) {
+            value = argv[++i];
+        }
+        const int parsed = number(value, -1);
+        if (parsed < 0 || std::to_string(parsed) != value) {
+            return refusal("top: invalid number '" + value + "'\n");
+        }
+        if (letter == 'n') {
+            options.frames = std::clamp(parsed, 1, 10);  // more would only repeat
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+/// top's integer steps for %VSZ: a scale and a shift kept in 32 bits,
+/// which round a little differently from a plain division.
+struct VszScale {
+    unsigned scale = 0;
+    unsigned shift = 21;
+    unsigned half = 0;
+};
+
+VszScale vsz_scale(std::uint64_t total) {
+    VszScale out;
+    out.scale = total == 0 ? 0 : static_cast<unsigned>((1000ULL << 21U) / total);
+    while (out.scale >= 512) {
+        out.scale /= 4;
+        out.shift -= 2;
+    }
+    out.half = (1U << out.shift) / 20;
+    return out;
+}
+
+/// fmt_100percent_8: " N.N% " with the tens digit or a space.
+std::string percent_cell(unsigned tenths) {
+    const unsigned whole = tenths / 10;
+    return std::format(
+        " {}{}.{}% ", whole >= 10 ? std::to_string(whole / 10) : " ", whole % 10, tenths % 10);
+}
+
+std::string top_row(const ShellContext& context,
+                    const Process& process,
+                    const VszScale& vsz,
+                    int width) {
+    const unsigned share = (process.vsz * vsz.scale + vsz.half) >> vsz.shift;
+    std::string line = std::format("\n{:5}{:6} {:<8.8} {}{:7}{:3}.{}{:3}.{} ",
+                                   process.pid,
+                                   process.ppid,
+                                   user_of(context, process),
+                                   process.state,
+                                   process.vsz,
+                                   share / 10,
+                                   share % 10,
+                                   process.cpu / 10,
+                                   process.cpu % 10);
+    line += command_text(process, width - static_cast<int>(line.size()));
+    return line;
+}
+
+// top: the first frames BusyBox draws, then out as if q were pressed.
+// Sorted by CPU, then memory, as top starts.
+CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& argv) {
+    TopOptions options;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const bool has_options =
+            (argv[i].size() >= 2 && argv[i][0] == '-') || (i == 1 && !argv[i].empty());
+        if (!has_options) {
+            continue;
+        }
+        if (auto refused = top_word(argv, i, options)) {
+            return std::move(*refused);
+        }
+    }
+    SessionProcesses session;
+    with_session(session, context, argv, 1240);
+    std::vector<Process> table = session.table;
+    std::ranges::stable_sort(table, [](const Process& a, const Process& b) {
+        return a.cpu != b.cpu ? a.cpu > b.cpu : a.vsz > b.vsz;
+    });
+
+    const std::uint64_t total = meminfo(context, "MemTotal");
+    const std::uint64_t free_kib = meminfo(context, "MemFree");
+    const VszScale vsz = vsz_scale(total);
+    const std::string cpu_line = "CPU:" + percent_cell(46) + "usr" + percent_cell(61) + "sys" +
+                                 percent_cell(0) + "nic" + percent_cell(884) + "idle" +
+                                 percent_cell(0) + "io" + percent_cell(0) + "irq" +
+                                 percent_cell(9) + "sirq";
+    // A 79 column terminal, or in batch mode the whole line buffer.
+    const int width = options.batch ? 1024 : 81;
+    const std::string_view header = "  PID  PPID USER     STAT   VSZ %VSZ %CPU COMMAND";
+    std::string load = load_average_text(context);
+    load.pop_back();
+    std::string screen;
+    for (int frame = 0; frame < options.frames; ++frame) {
+        screen += options.batch ? "" : "\033[H\033[J";
+        screen += std::format("Mem: {}K used, {}K free, {}K shrd, {}K buff, {}K cached\n",
+                              total - free_kib,
+                              free_kib,
+                              0,
+                              meminfo(context, "Buffers"),
+                              meminfo(context, "Cached"));
+        screen += cpu_line;
+        screen += "\nLoad average: ";
+        screen += load;
+        screen += "\n";
+        screen += options.batch ? std::string(header) : "\033[7m" + std::string(header) + "\033[0m";
+        // A 24 line terminal less the four header lines; batch mode shows all.
+        const std::size_t shown =
+            options.batch ? table.size() : std::min<std::size_t>(table.size(), 20);
+        for (std::size_t i = 0; i < shown; ++i) {
+            screen += top_row(context, table[i], vsz, width);
+        }
+        screen += options.batch ? "\n" : "\r";
+    }
+    screen += "\n";
+    return ok(std::move(screen));
+}
+
+// free: sysinfo() in KiB, with the "-/+ buffers:" line and no cached
+// column, and no options at all: `free -m` still prints KiB.
+CommandOutcome cmd_free(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+    const std::uint64_t total = meminfo(context, "MemTotal");
+    const std::uint64_t free_kib = meminfo(context, "MemFree");
+    const std::uint64_t buffers = meminfo(context, "Buffers");
+    const std::uint64_t swap_total = meminfo(context, "SwapTotal");
+    const std::uint64_t swap_free = meminfo(context, "SwapFree");
+    std::string out = std::format(
+        "     {:>13}{:>13}{:>13}{:>13}{:>13}\n", "total", "used", "free", "shared", "buffers");
+    out += std::format(
+        "Mem: {:13}{:13}{:13}{:13}{:13}\n", total, total - free_kib, free_kib, 0, buffers);
+    out += std::format(
+        "-/+ buffers:      {:13}{:13}\n", total - free_kib - buffers, free_kib + buffers);
+    out += std::format("Swap:{:13}{:13}{:13}\n", swap_total, swap_total - swap_free, swap_free);
+    return ok(std::move(out));
+}
+
+/// What statfs() gives for each mount point, in KiB. cramfs is always
+/// full; tmpfs on /dev is half the RAM, as its default size is.
+/// The inodes are statfs's f_files and f_ffree: cramfs counts its files and
+/// has none free, tmpfs allows half the RAM's pages, jffs2 reports none.
+struct FsUsage {
+    std::string_view dir;
+    std::uint64_t blocks = 0;
+    std::uint64_t used = 0;
+    std::uint64_t available = 0;
+    std::uint64_t inodes = 0;
+    std::uint64_t inodes_free = 0;
+};
+
+constexpr std::array<FsUsage, 7> kUsage = {{
+    {"/", 3264, 3264, 0, 412, 0},
+    {"/dev", 18292, 0, 18292, 4573, 4401},
+    {"/var", 8192, 1056, 7136, 4573, 4550},
+    {"/mnt/mtd", 320, 236, 84, 0, 0},
+    {"/usr", 2432, 2432, 0, 268, 0},
+    {"/mnt/web", 1088, 1088, 0, 96, 0},
+    {"/mnt/custom", 112, 112, 0, 9, 0},
+}};
+
+FsUsage usage_of(std::string_view dir) {
+    for (const auto& usage : kUsage) {
+        if (usage.dir == dir) {
+            return usage;
+        }
+    }
+    return FsUsage{dir};
+}
+
+/// BusyBox's make_human_readable_str(): with a unit, the value in that
+/// unit rounded; without one, scaled by 1024 with one decimal.
+std::string human(std::uint64_t bytes, std::uint64_t unit, bool fraction = true) {
+    if (bytes == 0) {
+        return "0";
+    }
+    if (unit != 0) {
+        return std::to_string((bytes + unit / 2) / unit);
+    }
+    static constexpr std::array<char, 7> kSuffix = {'\0', 'K', 'M', 'G', 'T', 'P', 'E'};
+    std::size_t scale = 0;
+    unsigned tenth = 0;
+    std::uint64_t value = bytes;
+    while (value >= 1024 && scale + 1 < kSuffix.size()) {
+        tenth = static_cast<unsigned>(((value % 1024) * 10 + 512) / 1024);
+        value /= 1024;
+        ++scale;
+    }
+    if (tenth >= 10) {
+        ++value;
+        tenth = 0;
+    }
+    if (!fraction) {
+        if (tenth >= 5) {
+            ++value;
+        }
+        return std::to_string(value) +
+               (scale == 0 ? std::string() : std::string(1, kSuffix.at(scale)));
+    }
+    if (scale == 0) {
+        return std::to_string(value);
+    }
+    return std::format("{}.{}{}", value, tenth, kSuffix.at(scale));
+}
+
+struct Mount {
+    std::string device;
+    std::string dir;
+};
+
+std::vector<Mount> mounts(const ShellContext& context) {
+    std::vector<Mount> out;
+    for (const auto& line : lines_of(file_text(context, "/proc/mounts"))) {
+        std::istringstream in(line);
+        Mount mount;
+        if (in >> mount.device >> mount.dir) {
+            out.push_back(std::move(mount));
+        }
+    }
+    return out;
+}
+
+struct DfOptions {
+    std::uint64_t unit = 1024;
+    bool posix = false;
+    bool all = false;
+    bool inodes = false;
+    std::vector<std::string> operands;
+};
+
+void df_letter(DfOptions& options, char letter) {
+    switch (letter) {
+        case 'h':
+            options.unit = 0;
+            break;
+        case 'm':
+            options.unit = 1024ULL * 1024ULL;
+            break;
+        case 'k':
+            options.unit = 1024;
+            break;
+        case 'P':
+            options.posix = true;
+            break;
+        case 'a':
+            options.all = true;
+            break;
+        case 'i':
+            options.inodes = true;
+            break;
+        default:
+            break;
+    }
+}
+
+DfOptions df_options(const std::vector<std::string>& argv) {
+    DfOptions options;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.size() < 2 || word[0] != '-') {
+            options.operands.push_back(word);
+            continue;
+        }
+        for (std::size_t j = 1; j < word.size(); ++j) {
+            if (word[j] != 'B') {
+                df_letter(options, word[j]);
+                continue;
+            }
+            std::string value = word.substr(j + 1);
+            if (value.empty() && i + 1 < argv.size()) {
+                value = argv[++i];
+            }
+            const int size = number(value, 1024);
+            options.unit = size > 0 ? static_cast<std::uint64_t>(size) : 1024;
+            break;
+        }
+    }
+    return options;
+}
+
+std::string df_header(DfOptions& options) {
+    std::string units = options.unit == 0
+                            ? std::string("     Size")
+                            : human(options.unit, options.posix ? 1 : 0, false) + "-blocks";
+    if (options.inodes) {
+        // Counts, not bytes: a block size of 1, still scaled under -h.
+        units = "   Inodes";
+        options.unit = options.unit == 0 ? 0 : 1;
+    }
+    return std::format("Filesystem           {:<15}Used Available {} Mounted on\n",
+                       units,
+                       options.posix ? "Capacity" : "Use%");
+}
+
+std::string df_line(const Mount& mount, const DfOptions& options) {
+    if (mount.device == "rootfs") {
+        return {};  // BusyBox skips it, as GNU df does
+    }
+    FsUsage usage = usage_of(mount.dir);
+    const std::uint64_t scale = options.inodes ? 1 : 1024;
+    if (options.inodes) {
+        usage.blocks = usage.inodes;
+        usage.used = usage.inodes - usage.inodes_free;
+        usage.available = usage.inodes_free;
+    }
+    const std::uint64_t whole = usage.used + usage.available;
+    const std::uint64_t percent = whole == 0 ? 0 : (usage.used * 100 + whole / 2) / whole;
+    std::string device = mount.device;
+    if (device.size() > 20) {
+        device += "\n" + std::string(20, ' ');
+    } else {
+        device.resize(20, ' ');
+    }
+    return std::format("{} {:>9} {:>9} {:>9} {:3}% {}\n",
+                       device,
+                       human(usage.blocks * scale, options.unit),
+                       human(usage.used * scale, options.unit),
+                       human(usage.available * scale, options.unit),
+                       percent,
+                       mount.dir);
+}
+
+/// The mount a path is on: the longest mount point that holds it.
+const Mount* mount_of(const std::vector<Mount>& table, const std::string& path) {
+    const Mount* best = nullptr;
+    for (const auto& mount : table) {
+        const bool inside =
+            mount.dir == "/" || path == mount.dir || path.starts_with(mount.dir + "/");
+        if (inside && (best == nullptr || mount.dir.size() >= best->dir.size())) {
+            best = &mount;
+        }
+    }
+    return best;
+}
+
+CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& argv) {
+    DfOptions options = df_options(argv);
+    CommandOutcome outcome;
+    outcome.output = df_header(options);
+    const auto table = mounts(context);
+    if (options.operands.empty()) {
+        for (const auto& mount : table) {
+            if (usage_of(mount.dir).blocks > 0 || options.all) {
+                outcome.output += df_line(mount, options);
+            }
+        }
+    }
+    for (const auto& operand : options.operands) {
+        // statfs() follows links: df /tmp is the tmpfs on /var.
+        const auto resolved = ssh::Vfs::resolve(context.cwd, operand);
+        const auto path = resolved && context.vfs.find(*resolved) != nullptr
+                              ? context.vfs.canonical(*resolved, true)
+                              : std::nullopt;
+        if (!path) {
+            outcome.error += "df: " + operand + ": can't find mount point\n";
+            outcome.status = 1;
+            continue;
+        }
+        if (const Mount* mount = mount_of(table, *path)) {
+            outcome.output += df_line(*mount, options);
+        }
+    }
+    return outcome;
+}
+
+/// " 22:31:02 up 5 days,  3:41,  1 users,  load average: ...", with the
+/// plural BusyBox 1.19 always uses for the users.
+CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+    const auto up = static_cast<unsigned>(device_uptime());
+    const std::tm now = broken_down(std::chrono::system_clock::now(), false);
+    std::string out = std::format(" {:02}:{:02}:{:02} up ", now.tm_hour, now.tm_min, now.tm_sec);
+    const unsigned days = up / 86400;
+    if (days != 0) {
+        out += std::format("{} day{}, ", days, days != 1 ? "s" : "");
+    }
+    const unsigned minutes = up / 60;
+    const unsigned hours = (minutes / 60) % 24;
+    out += hours != 0 ? std::format("{:2}:{:02}", hours, minutes % 60)
+                      : std::format("{} min", minutes % 60);
+    out += ",  1 users,  load average: 1.02, 1.04, 1.05\n";
+    return ok(std::move(out));
+}
+
+/// The format `date -I[SPEC]` uses, or nothing for a SPEC BusyBox refuses.
+std::optional<std::string> iso_format(std::string_view spec) {
+    if (spec.empty() || spec == "date") {
+        return "%Y-%m-%d";
+    }
+    if (spec == "hours") {
+        return "%Y-%m-%dT%H%z";
+    }
+    if (spec == "minutes") {
+        return "%Y-%m-%dT%H:%M%z";
+    }
+    if (spec == "seconds") {
+        return "%Y-%m-%dT%H:%M:%S%z";
+    }
+    return std::nullopt;
+}
+
+bool time_like(std::string_view word) {
+    return std::ranges::all_of(
+        word, [](char c) { return (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '-'; });
+}
+
+CommandOutcome cmd_date(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    bool utc = false;
+    bool iso = false;
+    std::string format = "%a %b %e %H:%M:%S %Z %Y";
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.starts_with('+')) {
+            format = word.substr(1);
+        } else if (word == "-u") {
+            utc = true;
+        } else if (word == "-R") {
+            format = "%a, %d %b %Y %H:%M:%S %z";
+        } else if (word.starts_with("-I")) {
+            const auto chosen = iso_format(std::string_view(word).substr(2));
+            if (!chosen) {
+                return refusal(busybox_usage("date").value_or(""));
+            }
+            iso = true;
+            format = *chosen;
+        } else if (!word.starts_with('-') && !time_like(word)) {
+            // A time to set: root may, and date then prints the clock. A
+            // word that is no time is refused.
+            return refusal("date: invalid date '" + word + "'\n");
+        }
+    }
+    if (iso && utc && format.ends_with("%z")) {
+        format.replace(format.size() - 2, 2, "%Z");  // BusyBox names UTC by name
+    }
+    return ok(format_time(format, std::chrono::system_clock::now(), utc) + "\n");
+}
+
+// who: the one utmp entry, this session's, on the pty telnetd gave it.
+CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& argv) {
+    bool header = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        CommandOutcome refused;
+        refused.status = 1;
+        if (word.size() < 2 || word[0] != '-') {
+            refused.error = busybox_usage("who").value_or("");  // who takes no operands
+            return refused;
+        }
+        for (const char letter : std::string_view(word).substr(1)) {
+            if (letter == 'H') {
+                header = true;
+            } else if (letter != 'a') {
+                refused.error = std::format("who: invalid option -- '{}'\n", letter) +
+                                busybox_usage("who").value_or("");
+                return refused;
+            }
+        }
+    }
+    std::string out;
+    if (header) {
+        out += "USER\t\tTTY\t\tIDLE\tTIME\t\t HOST\n";
+    }
+    // telnetd writes the peer as address:port into utmp, and login keeps it.
+    const std::string when = format_time("%b %e %H:%M:%S ", context.login_time, false);
+    out += std::format("{:<15} {:<15} {:<7} {:<16.16} {}:{}\n",
+                       context.username.substr(0, 32),
+                       "pts/0",
+                       "00:00",
+                       when,
+                       context.client_address,
+                       context.client_port);
+    return ok(std::move(out));
+}
+
+std::string ifconfig_block(const Interface& iface) {
+    const bool loopback = iface.name == "lo";
+    std::string out = loopback
+                          ? std::string(
+                                "lo        Link encap:Local Loopback  \n"
+                                "          inet addr:127.0.0.1  Mask:255.0.0.0\n"
+                                "          UP LOOPBACK RUNNING  MTU:16436  Metric:1\n")
+                          : std::format(
+                                "eth0      Link encap:Ethernet  HWaddr {}  \n"
+                                "          inet addr:192.168.1.10  Bcast:192.168.1.255  "
+                                "Mask:255.255.255.0\n"
+                                "          UP BROADCAST RUNNING MULTICAST  MTU:1500  Metric:1\n",
+                                kMac);
+    out += std::format(
+        "          RX packets:{} errors:0 dropped:{} overruns:0 frame:0\n"
+        "          TX packets:{} errors:0 dropped:0 overruns:0 carrier:0\n"
+        "          collisions:0 txqueuelen:{} \n"
+        "          RX bytes:{} ({})  TX bytes:{} ({})\n",
+        iface.rx_packets,
+        iface.rx_dropped,
+        iface.tx_packets,
+        loopback ? 0 : 1000,
+        iface.rx_bytes,
+        bytes_scaled(iface.rx_bytes),
+        iface.tx_bytes,
+        bytes_scaled(iface.tx_bytes));
+    out += "\n";
+    return out;
+}
+
+CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string>& argv) {
+    const auto all = interfaces();
+    std::vector<std::string> operands;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] != "-a") {
+            operands.push_back(argv[i]);
+        }
+    }
+    if (operands.empty()) {
+        // ifconfig keeps its interfaces sorted by name: eth0, then lo.
+        return ok(ifconfig_block(all[1]) + ifconfig_block(all[0]));
+    }
+    const auto* const found = std::ranges::find(all, operands.front(), &Interface::name);
+    if (found == all.end()) {
+        CommandOutcome outcome;
+        outcome.error = "ifconfig: " + operands.front() +
+                        ": error fetching interface information: Device not found\n";
+        outcome.status = 1;
+        return outcome;
+    }
+    if (operands.size() == 1) {
+        return ok(ifconfig_block(*found));
+    }
+    // Setting an address or a flag: root may, and nothing prints.
+    if (context.username != "root") {
+        CommandOutcome outcome;
+        outcome.error = "ifconfig: SIOCSIFFLAGS: Operation not permitted\n";
+        outcome.status = 1;
+        return outcome;
+    }
+    return ok({});
+}
+
+bool is_show(std::string_view word) {
+    return word == "show" || word == "list" || word == "lst" || word == "sh" || word == "ls" ||
+           word == "s" || word == "l";
+}
+
+struct Link {
+    std::string_view name;
+    std::string link;
+    std::string_view inet;
+};
+
+std::array<Link, 2> ip_links() {
+    std::string mac(kMac);
+    std::ranges::transform(mac, mac.begin(), [](char c) {
+        return c >= 'A' && c <= 'F' ? static_cast<char>(c - 'A' + 'a') : c;
+    });
+    return {{
+        {"lo",
+         "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 16436 qdisc noqueue state UNKNOWN \n"
+         "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n",
+         "    inet 127.0.0.1/8 scope host lo\n"},
+        {"eth0",
+         "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen "
+         "1000\n    link/ether " +
+             mac + " brd ff:ff:ff:ff:ff:ff\n",
+         "    inet 192.168.1.10/24 brd 192.168.1.255 scope global eth0\n"},
+    }};
+}
+
+/// `ip addr` and `ip link`: every device, or the one `ip addr show eth0`
+/// or `ip addr show dev eth0` names.
+CommandOutcome ip_show_links(const std::vector<std::string>& rest, bool address, bool inet_only) {
+    std::string device;
+    for (std::size_t k = 1; k < rest.size(); ++k) {
+        if (rest[k] == "dev" && k + 1 < rest.size()) {
+            device = rest[++k];
+        } else if (!is_show(rest[k]) && rest[k] != "up") {
+            device = rest[k];
+        }
+    }
+    const auto links = ip_links();
+    if (!device.empty() && std::ranges::find(links, device, &Link::name) == links.end()) {
+        return refusal("ip: can't find device '" + device + "'\n");
+    }
+    std::string out;
+    for (const auto& entry : links) {
+        if (!device.empty() && entry.name != device) {
+            continue;
+        }
+        // With a family set, the link/ line goes: BusyBox prints it only
+        // for no family or the link family.
+        out += inet_only && address ? entry.link.substr(0, entry.link.find('\n') + 1) : entry.link;
+        if (address) {
+            out += entry.inet;
+        }
+    }
+    return ok(std::move(out));
+}
+
+std::optional<std::string> dotted_quad(const std::string& text) {
+    std::array<unsigned, 4> parts{};
+    std::size_t start = 0;
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+        const std::size_t end = k + 1 < parts.size() ? text.find('.', start) : text.size();
+        if (end == std::string::npos) {
+            return std::nullopt;
+        }
+        const std::string_view piece = std::string_view(text).substr(start, end - start);
+        const int value = number(piece, -1);
+        if (value < 0 || value > 255 || std::to_string(value) != piece) {
+            return std::nullopt;
+        }
+        parts.at(k) = static_cast<unsigned>(value);
+        start = end + 1;
+    }
+    return std::format("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
+}
+
+CommandOutcome ip_route(const std::vector<std::string>& rest) {
+    const std::string action = rest.empty() ? std::string("show") : rest.front();
+    if (action == "get" && rest.size() >= 2) {
+        const auto target = dotted_quad(rest[1]);
+        if (!target) {
+            return refusal("ip: an inet prefix is expected rather than \"" + rest[1] + "\"\n");
+        }
+        const bool local = target->starts_with("192.168.1.");
+        return ok(*target + (local ? std::string() : std::string(" via 192.168.1.1")) +
+                  " dev eth0  src 192.168.1.10 \n    cache \n");
+    }
+    if (!is_show(action)) {
+        return ok({});  // add, del: root may, and nothing prints
+    }
+    return ok(
+        "default via 192.168.1.1 dev eth0 \n"
+        "192.168.1.0/24 dev eth0  src 192.168.1.10 \n");
+}
+
+CommandOutcome cmd_ip(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    bool inet_only = false;
+    std::size_t i = 1;
+    for (; i < argv.size() && argv[i].starts_with('-'); ++i) {
+        if (argv[i] == "-4") {
+            inet_only = true;
+        } else if ((argv[i] == "-f" || argv[i] == "-family") && i + 1 < argv.size()) {
+            inet_only = argv[++i] == "inet";
+        }
+    }
+    if (i >= argv.size()) {
+        return refusal(busybox_usage("ip").value_or(""));
+    }
+    const std::string& object = argv[i];
+    const std::vector<std::string> rest(argv.begin() + static_cast<std::ptrdiff_t>(i) + 1,
+                                        argv.end());
+    const bool address = std::string_view("address").starts_with(object);
+    if (address || std::string_view("link").starts_with(object)) {
+        if (!rest.empty() && !is_show(rest.front())) {
+            return ok({});  // add, del, set: root may, and nothing prints
+        }
+        return ip_show_links(rest, address, inet_only);
+    }
+    if (std::string_view("route").starts_with(object)) {
+        return ip_route(rest);
+    }
+    return refusal(busybox_usage("ip").value_or(""));
+}
+
+// netstat reads the same /proc/net files a bot can cat, and prints them as
+// BusyBox 1.19 does: numeric, 23 columns per address, connected sockets
+// unless -l or -a, and the UNIX sockets after the Internet ones.
+std::string dotted(std::string_view hex_address) {
+    unsigned long value = 0;
+    try {
+        value = std::stoul(std::string(hex_address), nullptr, 16);
+    } catch (const std::exception&) {
+        return "0.0.0.0";
+    }
+    return std::format("{}.{}.{}.{}",
+                       value & 0xFFU,
+                       (value >> 8U) & 0xFFU,
+                       (value >> 16U) & 0xFFU,
+                       (value >> 24U) & 0xFFU);
+}
+
+unsigned long hex_value(std::string_view text) {
+    try {
+        return std::stoul(std::string(text), nullptr, 16);
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
+struct InetSocket {
+    std::string local;
+    std::string remote;
+    unsigned long state = 0;
+    unsigned long send_queue = 0;
+    unsigned long receive_queue = 0;
+    bool connected = false;
+};
+
+std::optional<InetSocket> parse_inet(const std::string& line, std::string_view protocol) {
+    std::istringstream in(line);
+    std::string slot;
+    std::string local;
+    std::string remote;
+    std::string state;
+    std::string queues;
+    if (!(in >> slot >> local >> remote >> state >> queues)) {
+        return std::nullopt;
+    }
+    const auto local_colon = local.find(':');
+    const auto remote_colon = remote.find(':');
+    const auto queue_colon = queues.find(':');
+    if (local_colon == std::string::npos || remote_colon == std::string::npos ||
+        queue_colon == std::string::npos) {
+        return std::nullopt;
+    }
+    InetSocket socket;
+    socket.local = dotted(local.substr(0, local_colon)) + ":" +
+                   std::to_string(hex_value(local.substr(local_colon + 1)));
+    const unsigned long remote_port = hex_value(remote.substr(remote_colon + 1));
+    socket.remote = dotted(remote.substr(0, remote_colon)) + ":" +
+                    (remote_port == 0 ? std::string("*") : std::to_string(remote_port));
+    socket.state = hex_value(state);
+    socket.send_queue = hex_value(queues.substr(0, queue_colon));
+    socket.receive_queue = hex_value(queues.substr(queue_colon + 1));
+    // tcp counts a socket as connected by its remote port, udp and raw by
+    // its remote address.
+    socket.connected =
+        protocol == "tcp" ? remote_port != 0 : hex_value(remote.substr(0, remote_colon)) != 0;
+    return socket;
+}
+
+struct NetstatOptions {
+    bool listening = false;
+    bool connected = true;
+    bool route = false;
+    bool numeric = false;
+    std::string protocols;
+};
+
+NetstatOptions netstat_options(const std::vector<std::string>& argv) {
+    NetstatOptions options;
+    bool only_listening = false;
+    bool all = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (!argv[i].starts_with('-')) {
+            continue;
+        }
+        for (const char letter : std::string_view(argv[i]).substr(1)) {
+            switch (letter) {
+                case 'l':
+                    only_listening = true;
+                    break;
+                case 'a':
+                    all = true;
+                    break;
+                case 'r':
+                    options.route = true;
+                    break;
+                case 'n':
+                    options.numeric = true;
+                    break;
+                case 't':
+                case 'u':
+                case 'w':
+                case 'x':
+                    options.protocols += letter;
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+    options.listening = only_listening || all;
+    options.connected = all || !only_listening;
+    if (options.protocols.empty()) {
+        options.protocols = "tuwx";
+    }
+    return options;
+}
+
+std::string_view netstat_scope(const NetstatOptions& options) {
+    if (options.listening && options.connected) {
+        return "(servers and established)";
+    }
+    return options.listening ? "(only servers)" : "(w/o servers)";
+}
+
+std::string inet_state(std::string_view proto, unsigned long state) {
+    static constexpr std::array<std::string_view, 12> kStates = {"",
+                                                                 "ESTABLISHED",
+                                                                 "SYN_SENT",
+                                                                 "SYN_RECV",
+                                                                 "FIN_WAIT1",
+                                                                 "FIN_WAIT2",
+                                                                 "TIME_WAIT",
+                                                                 "CLOSE",
+                                                                 "CLOSE_WAIT",
+                                                                 "LAST_ACK",
+                                                                 "LISTEN",
+                                                                 "CLOSING"};
+    if (proto == "tcp") {
+        return state < kStates.size() ? std::string(kStates.at(state)) : std::string();
+    }
+    if (proto == "udp") {
+        if (state == 1) {
+            return "ESTABLISHED";
+        }
+        return state == 7 ? "" : "UNKNOWN";
+    }
+    return std::to_string(state);
+}
+
+std::string inet_rows(const ShellContext& context,
+                      const NetstatOptions& options,
+                      std::string_view file,
+                      std::string_view proto) {
+    std::string out;
+    const auto lines = lines_of(file_text(context, file));
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        const auto socket = parse_inet(lines[i], proto);
+        if (!socket || (socket->connected ? !options.connected : !options.listening)) {
+            continue;
+        }
+        out += std::format("{}   {:6} {:6} {:<23} {:<23} {:<12}\n",
+                           proto,
+                           socket->receive_queue,
+                           socket->send_queue,
+                           socket->local,
+                           socket->remote,
+                           inet_state(proto, socket->state));
+    }
+    return out;
+}
+
+std::string_view unix_type(unsigned long type) {
+    if (type == 1) {
+        return "STREAM";
+    }
+    return type == 2 ? "DGRAM" : "SEQPACKET";
+}
+
+std::string_view unix_state(unsigned long state, bool accepting) {
+    if (state == 1) {
+        return accepting ? "LISTENING" : "";
+    }
+    return state == 3 ? "CONNECTED" : "UNKNOWN";
+}
+
+/// A line of /proc/net/unix as netstat prints it, or nothing when the
+/// options leave it out.
+std::string unix_row(const std::string& line, const NetstatOptions& options) {
+    std::istringstream in(line);
+    std::string num;
+    std::string refcount;
+    std::string protocol;
+    std::string flags;
+    std::string type;
+    std::string state;
+    std::string inode;
+    if (!(in >> num >> refcount >> protocol >> flags >> type >> state >> inode)) {
+        return {};
+    }
+    std::string path;
+    std::getline(in >> std::ws, path);
+    const bool accepting = (hex_value(flags) & 0x10000U) != 0;
+    const unsigned long socket_state = hex_value(state);
+    const bool listening = socket_state == 1 && accepting;
+    if (listening ? !options.listening : !options.connected) {
+        return {};
+    }
+    return std::format("{:<5} {:<6} {:<11} {:<10} {:<13} {:6} {}\n",
+                       "unix",
+                       hex_value(refcount),
+                       accepting ? "[ ACC ]" : "[ ]",
+                       unix_type(hex_value(type)),
+                       unix_state(socket_state, accepting),
+                       number(inode, 0),
+                       path);
+}
+
+std::string netstat_routes(bool numeric) {
+    return std::format(
+        "Kernel IP routing table\n"
+        "Destination     Gateway         Genmask         Flags   MSS Window  irtt Iface\n"
+        "{:<15.15} 192.168.1.1     0.0.0.0         UG        0 0          0 eth0\n"
+        "192.168.1.0     {:<15.15} 255.255.255.0   U         0 0          0 eth0\n",
+        numeric ? "0.0.0.0" : "default",
+        numeric ? "0.0.0.0" : "*");
+}
+
+CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& argv) {
+    const NetstatOptions options = netstat_options(argv);
+    if (options.route) {
+        return ok(netstat_routes(options.numeric));
+    }
+    const std::string& protocols = options.protocols;
+    std::string out;
+    if (protocols.find_first_of("tuw") != std::string::npos) {
+        out += std::format(
+            "Active Internet connections {}\nProto Recv-Q Send-Q {:<23} {:<23} State       \n",
+            netstat_scope(options),
+            "Local Address",
+            "Foreign Address");
+    }
+    if (protocols.find('t') != std::string::npos) {
+        out += inet_rows(context, options, "/proc/net/tcp", "tcp");
+    }
+    if (protocols.find('u') != std::string::npos) {
+        out += inet_rows(context, options, "/proc/net/udp", "udp");
+    }
+    if (protocols.find('w') != std::string::npos) {
+        out += inet_rows(context, options, "/proc/net/raw", "raw");
+    }
+    if (protocols.find('x') != std::string::npos) {
+        out += std::format(
+            "Active UNIX domain sockets {}\n"
+            "Proto RefCnt Flags       Type       State         I-Node Path\n",
+            netstat_scope(options));
+        const auto lines = lines_of(file_text(context, "/proc/net/unix"));
+        for (std::size_t i = 1; i < lines.size(); ++i) {
+            out += unix_row(lines[i], options);
+        }
+    }
+    return ok(std::move(out));
+}
+
+/// The shell's pid: the camera has forked a few thousand times in its
+/// five days, a few more each minute and one more for each login, and
+/// wraps past 32767 as Linux does.
+int shell_pid() {
+    static std::atomic<unsigned> sessions{0};
+    const unsigned index = sessions.fetch_add(1) % 32467U;
+    const auto minutes = static_cast<unsigned>(seconds_running() / 60.0) % 32467U;
+    // The shell and its first child, pid + 1, never take a daemon's pid,
+    // and pid + 1 stays at or under pid_max, 32767.
+    int pid = 300 + static_cast<int>((21576U + minutes * 2U + index * 3U) % 32467U);
+    const auto taken = [](int candidate) {
+        return std::ranges::any_of(running(), [&](const Process& p) { return p.pid == candidate; });
+    };
+    while (taken(pid) || taken(pid + 1)) {
+        pid += 2;
+    }
+    return pid;
+}
+
+}  // namespace
+
+void start_device_session(ShellContext& context) {
+    context.pid = shell_pid();
+    context.first_child_pid = context.pid + 1;
+    context.next_pid = context.pid + 1;
+    const std::string_view user_id = context.username == "root" ? "0" : "1000";
+    for (const auto& process : running()) {
+        add_process_files(context.vfs, process, "0");
+    }
+    Process shell = user_process(context.pid,
+                                 kTelnetdPid,
+                                 1240,
+                                 "sh",
+                                 "-sh\0"sv,
+                                 "/bin/busybox",
+                                 296,
+                                 static_cast<std::uint64_t>(device_uptime() * 100.0));
+    shell.on_terminal = true;
+    add_process_files(context.vfs, shell, user_id);
+    add_network_files(context.vfs);
+    context.before_command = refresh_clock_files;
+    refresh_clock_files(context);
+}
+
+void add_device_programs(CommandRegistry& registry) {
+    registry.add("ps", cmd_ps);
+    registry.add("top", cmd_top);
+    registry.add("free", cmd_free);
+    registry.add("df", cmd_df);
+    registry.add("uptime", cmd_uptime);
+    registry.add("date", cmd_date);
+    registry.add("who", cmd_who);
+    registry.add("ifconfig", cmd_ifconfig);
+    registry.add("ip", cmd_ip);
+    registry.add("netstat", cmd_netstat);
+}
+
+}  // namespace arapuca::telnet

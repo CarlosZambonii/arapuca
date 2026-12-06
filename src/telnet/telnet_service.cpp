@@ -5,6 +5,7 @@
 #include <arapuca/core/logging.hpp>
 #include <arapuca/enrich/session_classifier.hpp>
 #include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
 #include <arapuca/telnet/protocol.hpp>
 #include <arapuca/telnet/telnet_service.hpp>
 #include <arapuca/util/redaction.hpp>
@@ -315,6 +316,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
         context.client_port = source_port_;
     }
     context.local_port = 23;
+    start_device_session(context);
     shell_ = std::make_unique<ssh::Shell>(*service_.deps_.registry, std::move(context));
 
     send(busybox_shell_banner());

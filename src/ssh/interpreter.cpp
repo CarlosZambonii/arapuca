@@ -1199,6 +1199,9 @@ void Interpreter::builtin_fatal(Io& io, std::string_view name, const std::string
 /// /proc/self is the process that reads it, so its files are written for
 /// each command just before it runs: `cat /proc/self/comm` answers cat.
 void Interpreter::refresh_proc_self(std::string_view program) {
+    if (ctx_->before_command) {
+        ctx_->before_command(*ctx_);
+    }
     std::string comm(basename_of(program));
     comm.resize(std::min<std::size_t>(comm.size(), 15));  // TASK_COMM_LEN less the NUL
     if (ctx_->current_command == comm) {

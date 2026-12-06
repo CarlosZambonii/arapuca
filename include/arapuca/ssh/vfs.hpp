@@ -182,6 +182,14 @@ public:
     /// /proc/self/comm. Not an attacker write, so it is not counted, and it
     /// changes nothing when the file does not exist.
     void set_generated(std::string_view absolute_path, std::string content);
+    /// Put a file the host generates into the tree, with the directories on
+    /// the way, as the kernel shows /proc/<pid> for each process. A non-empty
+    /// `link_target` makes a link instead, as /proc/<pid>/exe. Not an
+    /// attacker write, so no limit counts it. Nothing changes when a node on
+    /// the way is not a directory, or the last one is a directory already.
+    void add_generated(std::string_view absolute_path,
+                       std::string content,
+                       std::string_view link_target = {});
 
     [[nodiscard]] std::size_t node_count() const;
 
