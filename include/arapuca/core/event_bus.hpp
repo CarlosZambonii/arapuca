@@ -31,7 +31,7 @@ public:
 
     /// Enqueue an event. Returns false when the queue is full or closed, in
     /// which case the event is dropped and the drop counter is incremented.
-    /// Never blocks: a session thread must not be slowed by the writer.
+    /// Authentication and capture events wait for space when necessary.
     bool publish(Event event);
 
     /// Wait for up to `timeout` and move at most `max_events` into `out`.
@@ -56,7 +56,13 @@ public:
 private:
     mutable std::mutex mutex_;
     std::condition_variable not_empty_;
-    std::deque<Event> queue_;
+    struct QueuedEvent {
+        Event event;
+        std::size_t bytes;
+    };
+    std::condition_variable not_full_;
+    std::deque<QueuedEvent> queue_;
+    std::size_t queued_bytes_ = 0;
     std::size_t capacity_;
     std::uint64_t dropped_ = 0;
     bool closed_ = false;

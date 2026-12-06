@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 
 namespace arapuca::http {
@@ -128,7 +130,59 @@ const std::vector<std::string>& HttpService::login_paths() {
 
 class HttpService::Impl {
 public:
-    httplib::Server server;
+    class LimitedServer final : public httplib::Server {
+    public:
+        LimitedServer() {
+            set_pre_routing_handler([this](const httplib::Request& request,
+                                           httplib::Response& response) {
+                if (allow_request(request.remote_addr)) {
+                    return HandlerResponse::Unhandled;
+                }
+                response.status = 429;
+                response.set_header("Connection", "close");
+                return HandlerResponse::Handled;
+            });
+        }
+
+    private:
+        using Clock = std::chrono::steady_clock;
+
+        struct Bucket {
+            double tokens = 60;
+            Clock::time_point updated;
+        };
+
+        bool allow_request(const std::string& address) {
+            const auto now = Clock::now();
+            const std::lock_guard lock(mutex_);
+            auto bucket = buckets_.find(address);
+            if (bucket == buckets_.end()) {
+                if (buckets_.size() >= 4096) {
+                    std::erase_if(buckets_, [now](const auto& entry) {
+                        return now - entry.second.updated >= std::chrono::minutes(1);
+                    });
+                    if (buckets_.size() >= 4096) {
+                        return false;
+                    }
+                }
+                bucket = buckets_.emplace(address, Bucket{60, now}).first;
+            }
+            auto& state = bucket->second;
+            const std::chrono::duration<double> elapsed = now - state.updated;
+            state.tokens = std::min(60.0, state.tokens + elapsed.count());
+            state.updated = now;
+            if (state.tokens < 1) {
+                return false;
+            }
+            --state.tokens;
+            return true;
+        }
+
+        std::mutex mutex_;
+        std::unordered_map<std::string, Bucket> buckets_;
+    };
+
+    LimitedServer server;
 };
 
 namespace {
@@ -136,6 +190,10 @@ namespace {
 /// Tuning that bounds what one connection can ask of the process. Applied
 /// before any handler is registered, so it covers every route.
 void apply_transport_limits(httplib::Server& server) {
+    server.new_task_queue = [] {
+        return new httplib::ThreadPool(
+            8, 8, 64);
+    };
     server.set_payload_max_length(limits::kMaxHttpBodyRead);
     server.set_read_timeout(10, 0);
     server.set_write_timeout(10, 0);

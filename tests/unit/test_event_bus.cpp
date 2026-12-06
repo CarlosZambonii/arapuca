@@ -44,6 +44,21 @@ TEST(EventBus, RefusesWhenFullAndCountsTheDrop) {
     EXPECT_EQ(2U, bus.dropped());
 }
 
+TEST(EventBus, CaptureDisplacesHttpAtTheByteLimit) {
+    EventBus bus(10);
+    auto http = Event::make(EventType::HttpRequest, "arapuca-test");
+    http.detail["body"] = std::string(17U * 1024 * 1024, 'a');
+    auto capture = Event::make(EventType::CaptureDownload, "arapuca-test");
+    capture.detail["body"] = std::string(17U * 1024 * 1024, 'b');
+    ASSERT_TRUE(bus.publish(std::move(http)));
+    ASSERT_TRUE(bus.publish(std::move(capture)));
+    EXPECT_EQ(1U, bus.dropped());
+
+    std::vector<Event> out;
+    ASSERT_EQ(1U, bus.consume(out, 10, 10ms));
+    EXPECT_EQ(EventType::CaptureDownload, out.front().type);
+}
+
 TEST(EventBus, ZeroCapacityIsClampedNotFatal) {
     EventBus bus(0);
     EXPECT_EQ(1U, bus.capacity());

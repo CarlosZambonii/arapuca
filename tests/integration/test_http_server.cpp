@@ -196,6 +196,20 @@ TEST(HttpServer, UnknownPathGetsAPlausible404) {
     EXPECT_FALSE(requests.front().detail.contains("decoy"));
 }
 
+TEST(HttpServer, LimitsRequestsFromOneAddress) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    for (int i = 0; i < 60; ++i) {
+        const auto response = client.Get("/nothing/here");
+        ASSERT_TRUE(response);
+        ASSERT_EQ(404, response->status);
+    }
+
+    const auto response = client.Get("/nothing/here");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(429, response->status);
+}
+
 // The catch all has to record as much as a decoy hit does. Which file a
 // scanner asks for is the signal, whether or not we have one to give it.
 TEST(HttpServer, EverythingIsRecordedIncludingMisses) {
