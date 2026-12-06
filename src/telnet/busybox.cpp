@@ -156,7 +156,7 @@ CommandOutcome cmd_tftp(ShellContext& context, const std::vector<std::string>& a
     if (!host.empty() && !remote.empty()) {
         const std::string url = "tftp://" + host + "/" + remote;
         outcome.urls.push_back(url);
-        (void)context.vfs.create_file(context.resolve(basename_of(remote)), "");
+        (void)context.create_file(context.resolve(basename_of(remote)), "");
     }
     return outcome;
 }
@@ -174,7 +174,7 @@ CommandOutcome cmd_ftpget(ShellContext& context, const std::vector<std::string>&
         const std::string& host = operands[0];
         const std::string& remote = operands.size() >= 3 ? operands[2] : operands[1];
         outcome.urls.push_back("ftp://" + host + "/" + remote);
-        (void)context.vfs.create_file(context.resolve(basename_of(operands[1])), "");
+        (void)context.create_file(context.resolve(basename_of(operands[1])), "");
     }
     return outcome;
 }

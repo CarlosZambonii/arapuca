@@ -90,20 +90,28 @@ struct ShellContext {
     bool nounset = false;
     bool noglob = false;
     bool xtrace = false;
+    bool pipefail = false;
+    bool nullglob = false;
+    bool dotglob = false;
+    unsigned file_mask = 0022;
+    std::map<char, std::string> resource_limits;
 
     /// $$ and $!. The pid matches the bash line `ps` shows. The shell's
     /// children take pids from first_child_pid on; next_pid is the one the
     /// command now being run has.
     int pid = 41124;
     int last_background_pid = 0;
+    bool background_disowned = false;
     int first_child_pid = 41190;
     int next_pid = 41190;
+    int command_pid = 0;
 
     /// A program the session started that keeps running after its command
     /// returned, such as a telnetd on a new port: ps lists it and its port
     /// listens.
     struct Daemon {
         int pid = 0;
+        unsigned port = 0;
         std::string comm;
         std::string cmdline;  ///< arguments separated by NUL bytes
     };
@@ -161,6 +169,7 @@ struct ShellContext {
 
     [[nodiscard]] std::string home() const;
     /// Resolve a path argument against the working directory.
+    bool create_file(std::string_view path, std::string content);
     [[nodiscard]] std::string resolve(std::string_view path) const;
     /// The node a path operand names, or null. An empty operand names
     /// nothing, and one that ends in a slash names a directory only, as the
@@ -218,6 +227,7 @@ struct CommandOutcome {
         /// The size `ls -l` shows, as a copy of a program keeps its
         /// original's. Zero means the size of the content.
         std::size_t declared_size = 0;
+        std::string hardlink_source{};
     };
 
     std::vector<FileWrite> writes;

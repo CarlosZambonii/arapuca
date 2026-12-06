@@ -32,6 +32,35 @@ std::string run(Shell& sh, const std::string& line) {
     return sh.execute(line).output;
 }
 
+TEST(Shell, PipefailReportsTheFailedStage) {
+    auto sh = shell();
+    EXPECT_EQ("1 1 0\n", run(sh, "set -o pipefail; false | true; echo $? ${PIPESTATUS[*]}"));
+}
+
+TEST(Shell, StoresShellOptionsAndLimits) {
+    auto sh = shell();
+    EXPECT_EQ("0077\n64\n0\n",
+              run(sh,
+                  "umask 077; umask; ulimit -n 64; ulimit -n; "
+                  "shopt -s nullglob; shopt -q nullglob; echo $?"));
+}
+
+TEST(Shell, ComparesVirtualModificationTimesAndInodes) {
+    auto sh = shell();
+    EXPECT_EQ("yes\n",
+              run(sh,
+                  "touch a; touch b; ln b c; "
+                  "test b -nt a && test a -ot b && test b -ef c && echo yes"));
+}
+
+TEST(Shell, GrepUsesPatternFilesAndShowsContext) {
+    auto sh = shell();
+    EXPECT_EQ("1-a\n2:b\n3-c\n",
+              run(sh,
+                  "echo b > patterns; "
+                  "printf 'a\\nb\\nc\\n' | grep -n -C1 -f patterns"));
+}
+
 // --- prompt ---------------------------------------------------------------
 
 TEST(Shell, RootPromptUsesHash) {

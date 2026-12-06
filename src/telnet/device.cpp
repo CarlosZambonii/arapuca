@@ -296,14 +296,15 @@ void with_session(SessionProcesses& out,
         user_process(context.pid, kTelnetdPid, 1240, "sh", "-sh\0"sv, "/bin/busybox", 296, start);
     shell.on_terminal = true;
     out.table.push_back(shell);
-    Process command = user_process(context.next_pid,
-                                   context.pid,
-                                   command_vsz,
-                                   out.command_comm,
-                                   out.command_line,
-                                   "/bin/busybox",
-                                   220,
-                                   start);
+    Process command =
+        user_process(context.command_pid != 0 ? context.command_pid : context.next_pid,
+                     context.pid,
+                     command_vsz,
+                     out.command_comm,
+                     out.command_line,
+                     "/bin/busybox",
+                     220,
+                     start);
     command.state = "R  ";
     command.cpu = 9;
     command.on_terminal = true;
@@ -623,7 +624,9 @@ void add_network_files(ssh::Vfs& vfs) {
 // The files that move with the clock, rewritten before each command.
 
 std::string load_average_text(const ShellContext& context) {
-    return std::format("1.02 1.04 1.05 1/{} {}\n", task_count(), context.next_pid);
+    return std::format("1.02 1.04 1.05 1/{} {}\n",
+                       task_count(),
+                       context.command_pid != 0 ? context.command_pid : context.next_pid);
 }
 
 void refresh_clock_files(ShellContext& context) {
@@ -1698,6 +1701,31 @@ void start_device_session(ShellContext& context) {
     refresh_clock_files(context);
 }
 
+void add_device_command(ShellContext& context, const std::vector<std::string>& argv) {
+    SessionProcesses session;
+    with_session(session, context, argv, 1236);
+    const auto command = std::ranges::find(session.table, context.command_pid, &Process::pid);
+    if (command != session.table.end()) {
+        add_process_files(context.vfs, *command, context.username == "root" ? "0" : "1000");
+    }
+}
+
+namespace {
+
+void set_tcp_listeners(ShellContext& context, const std::vector<std::string>& lines) {
+    std::string rebuilt = lines.front() + "\n";
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        std::string line = lines[i];
+        const auto colon = line.find(':');
+        line = std::format("{:>4}", i - 1) + line.substr(colon);
+        line.resize(149, ' ');
+        rebuilt += line + "\n";
+    }
+    context.vfs.set_generated("/proc/net/tcp", rebuilt);
+}
+
+}  // namespace
+
 bool start_device_daemon(ShellContext& context,
                          const std::vector<std::string>& argv,
                          unsigned port) {
@@ -1707,8 +1735,8 @@ bool start_device_daemon(ShellContext& context,
     }
     // The daemon is the command's child: it forks, and the parent exits.
     ShellContext::Daemon daemon;
-    daemon.pid = context.next_pid + 1;
-    context.next_pid += 2;
+    daemon.pid = context.next_pid++;
+    daemon.port = port;
     daemon.comm = comm_of(argv.front());
     for (const auto& word : argv) {
         daemon.cmdline += word;
@@ -1763,15 +1791,7 @@ bool start_device_daemon(ShellContext& context,
         port,
         1200 + context.daemons.size());
     lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(at), std::move(added));
-    std::string rebuilt = lines.front() + "\n";
-    for (std::size_t i = 1; i < lines.size(); ++i) {
-        std::string line = lines[i];
-        const auto colon = line.find(':');
-        line = std::format("{:>4}", i - 1) + line.substr(colon);
-        line.resize(149, ' ');
-        rebuilt += line + "\n";
-    }
-    context.vfs.set_generated("/proc/net/tcp", rebuilt);
+    set_tcp_listeners(context, lines);
     return true;
 }
 
@@ -1786,6 +1806,29 @@ void add_device_programs(CommandRegistry& registry) {
     registry.add("ifconfig", cmd_ifconfig);
     registry.add("ip", cmd_ip);
     registry.add("netstat", cmd_netstat);
+}
+
+bool stop_device_daemon(ShellContext& context, std::int64_t pid) {
+    const auto daemon = std::ranges::find(context.daemons, pid, &ShellContext::Daemon::pid);
+    if (daemon == context.daemons.end()) {
+        return false;
+    }
+    const auto listener = std::format("00000000:{:04X} 00000000:0000 0A ", daemon->port);
+    context.daemons.erase(daemon);
+    context.vfs.remove_generated("/proc/" + std::to_string(pid));
+    if (const auto* table = context.vfs.find("/proc/net/tcp")) {
+        std::istringstream input(table->content);
+        std::vector<std::string> lines;
+        for (std::string line; std::getline(input, line);) {
+            if (line.find(listener) == std::string::npos) {
+                lines.push_back(std::move(line));
+            }
+        }
+        if (!lines.empty()) {
+            set_tcp_listeners(context, lines);
+        }
+    }
+    return true;
 }
 
 }  // namespace arapuca::telnet

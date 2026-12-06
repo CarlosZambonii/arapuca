@@ -18,6 +18,8 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <ctime>
+#include <format>
 #include <iomanip>
 #include <memory>
 #include <optional>
@@ -145,16 +147,27 @@ std::size_t blocks_of(const VfsNode& node) {
 
 /// The size column of `ls -l`. A character device shows its major and minor
 /// numbers there instead; /dev/null, 1 and 3, is the only one in the tree.
-std::string size_column(const VfsNode& node) {
+std::string size_column(const VfsNode& node, bool human) {
     if (node.mode.starts_with('c')) {
         return "1, 3";
     }
-    return std::to_string(node.size());
+    if (!human || node.size() < 1024) {
+        return std::to_string(node.size());
+    }
+    double size = static_cast<double>(node.size());
+    std::size_t power = 0;
+    constexpr std::string_view units = " KMGTPE";
+    while (size >= 1024 && power + 1 < units.size()) {
+        size /= 1024;
+        ++power;
+    }
+    return size < 10 ? std::format("{:.1f}{}", size, units[power])
+                     : std::format("{:.0f}{}", size, units[power]);
 }
 
 /// The lines of `ls -l`, with the columns as wide as their widest entry, as
 /// GNU ls aligns them.
-std::vector<std::string> long_lines(const std::vector<ListedEntry>& entries) {
+std::vector<std::string> long_lines(const std::vector<ListedEntry>& entries, bool human) {
     std::size_t links_width = 0;
     std::size_t owner_width = 0;
     std::size_t group_width = 0;
@@ -170,7 +183,7 @@ std::vector<std::string> long_lines(const std::vector<ListedEntry>& entries) {
         links_width = std::max(links_width, link_count(*entry.node).size());
         owner_width = std::max(owner_width, entry.node->owner.size());
         group_width = std::max(group_width, entry.node->group.size());
-        size_width = std::max(size_width, size_column(*entry.node).size());
+        size_width = std::max(size_width, size_column(*entry.node, human).size());
     }
     const auto pad_left = [](const std::string& text, std::size_t width) {
         return std::string(width - std::min(width, text.size()), ' ') + text;
@@ -190,7 +203,7 @@ std::vector<std::string> long_lines(const std::vector<ListedEntry>& entries) {
         std::string line =
             mode + " " + pad_left(link_count(node), links_width) + " " +
             pad_right(node.owner, owner_width) + " " + pad_right(node.group, group_width) + " " +
-            pad_left(size_column(node), size_width) + " " + node.mtime + " " + entry.name;
+            pad_left(size_column(node, human), size_width) + " " + node.mtime + " " + entry.name;
         if (node.is_link()) {
             line += " -> " + node.link_target;
         }
@@ -338,7 +351,7 @@ std::string render_listing(const ShellContext& context,
             }
             out += "total " + std::to_string(blocks) + "\n";
         }
-        for (const auto& line : long_lines(entries)) {
+        for (const auto& line : long_lines(entries, has_flag(argv, 'h'))) {
             out += line + "\n";
         }
         return out;
@@ -400,30 +413,55 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
         }
     }
 
-    // Errors come in the order of the operands; what was found is sorted.
-    std::sort(files.begin(), files.end(), [](const ListedEntry& a, const ListedEntry& b) {
-        return a.name < b.name;
+    const bool by_size = has_flag(argv, 'S');
+    const bool by_time = has_flag(argv, 't');
+    const bool reverse = has_flag(argv, 'r');
+    const bool recursive = !directory_itself && has_flag(argv, 'R');
+    const auto less = [&](const ListedEntry& a, const ListedEntry& b) {
+        const auto order = [&](const ListedEntry& first, const ListedEntry& second) {
+            if (by_size && first.node->size() != second.node->size()) {
+                return first.node->size() > second.node->size();
+            }
+            if (by_time && first.node->mtime_order != second.node->mtime_order) {
+                return first.node->mtime_order > second.node->mtime_order;
+            }
+            return first.name < second.name;
+        };
+        return reverse ? order(b, a) : order(a, b);
+    };
+    std::sort(files.begin(), files.end(), less);
+    std::sort(directories.begin(), directories.end(), [&](const auto& a, const auto& b) {
+        return less({a.first, a.second}, {b.first, b.second});
     });
-    std::sort(directories.begin(), directories.end());
+    std::reverse(directories.begin(), directories.end());
     if (!files.empty()) {
         outcome.output += render_listing(context, argv, files, false);
     }
-    for (const auto& [operand, node] : directories) {
-        // Output past what a pipe holds is never read, so it is never
-        // built: `ls -l . . . ...` stops here instead of listing a large
-        // directory thousands of times.
-        if (outcome.output.size() >= limits::kMaxPipeBytes) {
-            break;
-        }
+    std::size_t visited = 0;
+    while (!directories.empty() && outcome.output.size() < limits::kMaxPipeBytes &&
+           visited++ < limits::kMaxGlobMatches) {
+        auto [operand, node] = std::move(directories.back());
+        directories.pop_back();
         if (!outcome.output.empty()) {
             outcome.output += "\n";
         }
-        if (targets.size() > 1) {
+        if (recursive || targets.size() > 1) {
             outcome.output += operand + ":\n";
         }
-        const auto entries =
+        auto entries =
             directory_entries(context, context.resolve(operand), *node, show_dots, show_hidden);
+        if (by_size || by_time || reverse) {
+            std::sort(entries.begin(), entries.end(), less);
+        }
         outcome.output += render_listing(context, argv, entries, true);
+        if (recursive) {
+            for (auto entry = entries.rbegin(); entry != entries.rend(); ++entry) {
+                if (entry->node->is_directory && entry->name != "." && entry->name != "..") {
+                    directories.emplace_back(
+                        operand + (operand.ends_with('/') ? "" : "/") + entry->name, entry->node);
+                }
+            }
+        }
     }
     return outcome;
 }
@@ -1162,7 +1200,7 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
     const bool to_stdout = output_name == "-";
     const std::string name = output_name.empty() ? basename_of(url) : output_name;
     if (!to_stdout) {
-        (void)context.vfs.create_file(context.resolve(name), "");
+        (void)context.create_file(context.resolve(name), "");
     }
 
     if (quiet) {
@@ -1206,7 +1244,7 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
     // than printing something invented.
     if (has_flag(argv, 'O') || has_flag(argv, 'o')) {
         const std::string name = basename_of(url);
-        (void)context.vfs.create_file(context.resolve(name), "");
+        (void)context.create_file(context.resolve(name), "");
         if (!has_flag(argv, 's')) {
             outcome.error =
                 "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  "
@@ -1427,7 +1465,13 @@ CommandOutcome hard_link(const ShellContext& context,
                     "': Operation not permitted\n");
     }
     CommandOutcome outcome;
-    outcome.writes.push_back({path, source->content, false, source->mode, source->declared_size});
+    outcome.writes.push_back(
+        {path,
+         source->content,
+         false,
+         source->mode,
+         source->declared_size,
+         context.vfs.canonical(context.resolve(target), true).value_or(context.resolve(target))});
     return outcome;
 }
 
@@ -1622,10 +1666,12 @@ CommandOutcome cmd_touch(ShellContext& context, const std::vector<std::string>& 
                 outcome.error +=
                     "touch: setting times of '" + target + "': Operation not permitted\n";
                 outcome.status = 1;
+            } else if (may_write(context, context.vfs.canonical(path, true).value_or(path))) {
+                context.vfs.touch(context.vfs.canonical(path, true).value_or(path));
             }
             continue;
         }
-        if (context.vfs.create_file(path, "")) {
+        if (context.create_file(path, "")) {
             continue;
         }
         outcome.error +=
@@ -1816,8 +1862,21 @@ CommandOutcome cmd_hostname(ShellContext& context, const std::vector<std::string
     return ok(context.hostname + "\n");
 }
 
-CommandOutcome cmd_date(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
-    return ok("Mon Nov  2 06:31:02 UTC 2026\n");
+CommandOutcome cmd_date(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    std::string format = "%a %b %e %T UTC %Y";
+    for (const auto& word : argv) {
+        if (word.starts_with('+')) {
+            format = word.substr(1);
+        }
+    }
+    const auto now = std::time(nullptr);
+    std::tm utc{};
+    if (::gmtime_r(&now, &utc) == nullptr) {
+        return fail("date: cannot read the clock\n");
+    }
+    std::ostringstream output;
+    output << std::put_time(&utc, format.c_str()) << '\n';
+    return ok(output.str());
 }
 
 CommandOutcome cmd_nproc(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
@@ -1930,22 +1989,43 @@ CommandOutcome cmd_head_tail(ShellContext& context,
         return fail(*error);
     }
 
-    std::string text;
-    if (options.files.empty() || (options.files.size() == 1 && options.files.front() == "-")) {
-        text = context.input;
-    } else {
-        const std::string& file = options.files.front();
-        const VfsNode* node = context.find(file);
-        if (node == nullptr) {
-            return fail(name + ": cannot open '" + file +
-                        "' for reading: " + context.missing_reason(file) + "\n");
-        }
-        if (node->is_directory) {
-            return fail(name + ": error reading '" + file + "': Is a directory\n");
-        }
-        text = node->content;
+    if (options.files.empty()) {
+        return ok(select_head_tail(context.input, from_start, options));
     }
-    return ok(select_head_tail(text, from_start, options));
+
+    CommandOutcome outcome;
+    bool shown_header = false;
+    for (const auto& file : options.files) {
+        const std::string* text = &context.input;
+        if (file != "-") {
+            const VfsNode* node = context.find(file);
+            if (node == nullptr) {
+                outcome.error += name + ": cannot open '" + file +
+                                 "' for reading: " + context.missing_reason(file) + "\n";
+                outcome.status = 1;
+                continue;
+            }
+            if (node->is_directory) {
+                outcome.error += name + ": error reading '" + file + "': Is a directory\n";
+                outcome.status = 1;
+                continue;
+            }
+            text = &node->content;
+        }
+        if (options.files.size() > 1) {
+            if (shown_header) {
+                outcome.output += '\n';
+            }
+            outcome.output += "==> " + (file == "-" ? "standard input" : file) + " <==\n";
+            shown_header = true;
+        }
+        outcome.output += select_head_tail(*text, from_start, options);
+        if (outcome.output.size() >= limits::kMaxPipeBytes) {
+            outcome.output.resize(limits::kMaxPipeBytes);
+            break;
+        }
+    }
+    return outcome;
 }
 
 struct GrepOptions {
@@ -1961,6 +2041,11 @@ struct GrepOptions {
     bool fixed = false;
     bool word = false;
     bool whole_line = false;
+    bool recursive = false;
+    bool pattern_specified = false;
+    std::size_t before = 0;
+    std::size_t after = 0;
+    std::string argument_error;
     std::size_t max_count = std::string::npos;
     /// -m was given something that is not a number.
     bool bad_max_count = false;
@@ -2004,6 +2089,10 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
             case 'w':
                 options.word = true;
                 break;
+            case 'r':
+            case 'R':
+                options.recursive = true;
+                break;
             case 'x':
                 options.whole_line = true;
                 break;
@@ -2031,23 +2120,62 @@ void set_max_count(GrepOptions& options, std::string_view value) {
     options.max_count = count.value_or(std::string::npos);
 }
 
-GrepOptions parse_grep(const std::vector<std::string>& argv) {
+GrepOptions parse_grep(const ShellContext& context, const std::vector<std::string>& argv) {
     GrepOptions options;
     options.extended = argv.front() == "egrep";
     options.fixed = argv.front() == "fgrep";
+    bool parse_options = true;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if (word == "-e" && i + 1 < argv.size()) {
+        if (parse_options && word == "--") {
+            parse_options = false;
+        } else if (parse_options && word == "-f" && i + 1 < argv.size()) {
+            options.pattern_specified = true;
+            const auto& file = argv[++i];
+            const auto* node = file == "-" ? nullptr : context.find(file);
+            if (file != "-" && (node == nullptr || node->is_directory)) {
+                options.argument_error =
+                    "grep: " + file + ": " + context.missing_reason(file) + "\n";
+                break;
+            }
+            auto patterns = lines_of(node == nullptr ? context.input : node->content);
+            const auto slots =
+                limits::kMaxFields - std::min(options.patterns.size(), limits::kMaxFields);
+            if (patterns.size() > slots) {
+                options.argument_error = "grep: too many patterns\n";
+                break;
+            }
+            std::move(patterns.begin(), patterns.end(), std::back_inserter(options.patterns));
+        } else if (parse_options && word.size() >= 2 && word[0] == '-' &&
+                   std::string_view("ABC").find(word[1]) != std::string_view::npos) {
+            const auto value = word.size() > 2       ? std::string_view(word).substr(2)
+                               : i + 1 < argv.size() ? std::string_view(argv[++i])
+                                                     : std::string_view{};
+            const auto count = grep_count(value);
+            if (!count) {
+                options.argument_error = "grep: invalid context length\n";
+                break;
+            }
+            if (word[1] != 'A') {
+                options.before = *count;
+            }
+            if (word[1] != 'B') {
+                options.after = *count;
+            }
+        } else if (parse_options && word == "-e" && i + 1 < argv.size()) {
+            options.pattern_specified = true;
             options.patterns.push_back(argv[++i]);
-        } else if ((word == "-m" || word == "--max-count") && i + 1 < argv.size()) {
+        } else if (parse_options && (word == "-m" || word == "--max-count") &&
+                   i + 1 < argv.size()) {
             set_max_count(options, argv[++i]);
-        } else if (word.starts_with("--max-count=")) {
+        } else if (parse_options && word.starts_with("--max-count=")) {
             set_max_count(options, std::string_view(word).substr(12));
-        } else if (word.size() > 2 && word.starts_with("-m")) {
+        } else if (parse_options && word.size() > 2 && word.starts_with("-m")) {
             set_max_count(options, std::string_view(word).substr(2));
-        } else if (word.size() > 1 && word[0] == '-' && word != "-") {
+        } else if (parse_options && word.size() > 1 && word[0] == '-' && word != "-") {
             grep_flags(std::string_view(word).substr(1), options);
-        } else if (options.patterns.empty()) {
+        } else if (!options.pattern_specified) {
+            options.pattern_specified = true;
             options.patterns.push_back(word);
         } else {
             options.files.push_back(word);
@@ -2157,22 +2285,42 @@ std::vector<std::pair<std::string, std::string_view>> grep_sources(const ShellCo
                                                                    const GrepOptions& options,
                                                                    CommandOutcome& outcome) {
     std::vector<std::pair<std::string, std::string_view>> sources;
-    if (options.files.empty()) {
-        sources.emplace_back("(standard input)", context.input);
+    auto files = options.files;
+    if (files.empty()) {
+        files.push_back(options.recursive ? "." : "-");
     }
-    for (const auto& file : options.files) {
+    std::size_t visited = 0;
+    for (const auto& file : files) {
         if (file == "-") {
             sources.emplace_back("(standard input)", context.input);
             continue;
         }
-        const VfsNode* node = context.vfs.find(context.resolve(file));
+        const VfsNode* node = context.find(file);
         if (node == nullptr) {
             outcome.error += "grep: " + file + ": No such file or directory\n";
             outcome.status = 2;
-        } else if (node->is_directory) {
+        } else if (!node->is_directory) {
+            sources.emplace_back(file, node->content);
+        } else if (!options.recursive) {
             outcome.error += "grep: " + file + ": Is a directory\n";
         } else {
-            sources.emplace_back(file, node->content);
+            std::vector<std::pair<std::string, const VfsNode*>> pending{{file, node}};
+            while (!pending.empty() && visited++ < limits::kMaxGlobMatches) {
+                auto [path, entry] = std::move(pending.back());
+                pending.pop_back();
+                if (entry->is_directory) {
+                    for (auto child = entry->children.rbegin(); child != entry->children.rend();
+                         ++child) {
+                        if (!child->second.is_link()) {
+                            pending.emplace_back(
+                                path + (path.ends_with('/') ? "" : "/") + child->first,
+                                &child->second);
+                        }
+                    }
+                } else {
+                    sources.emplace_back(std::move(path), entry->content);
+                }
+            }
         }
     }
     return sources;
@@ -2198,9 +2346,12 @@ public:
     bool search(const std::string& name, std::string_view content, bool many, std::string& out) {
         const bool silent = options_.quiet || options_.count_only || options_.names_only;
         std::size_t count = 0;
-        std::size_t number = 0;
-        for (const auto& line : lines_of(content)) {
-            ++number;
+        const auto lines = lines_of(content);
+        const bool with_context =
+            !silent && !options_.only_matching && (options_.before != 0 || options_.after != 0);
+        std::vector<bool> selected(with_context ? lines.size() : 0);
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const auto& line = lines[i];
             if (!charge(1 + line.size() / 64) || count >= options_.max_count ||
                 out.size() >= limits::kMaxPipeBytes) {
                 break;
@@ -2213,12 +2364,33 @@ public:
             if (silent) {
                 continue;
             }
-            if (options_.only_matching && !options_.invert) {
+            if (with_context) {
+                selected[i] = true;
+            } else if (options_.only_matching && !options_.invert) {
                 for (const auto& [begin, end] : hits) {
-                    write_line(name, number, many, line.substr(begin, end - begin), out);
+                    write_line(name, i + 1, many, line.substr(begin, end - begin), out);
                 }
             } else {
-                write_line(name, number, many, line, out);
+                write_line(name, i + 1, many, line, out);
+            }
+        }
+        if (with_context) {
+            std::size_t next = 0;
+            bool started = false;
+            for (std::size_t i = 0; i < lines.size() && out.size() < limits::kMaxPipeBytes; ++i) {
+                if (!selected[i]) {
+                    continue;
+                }
+                const auto begin = i - std::min(i, options_.before);
+                const auto end = i + 1 + std::min(lines.size() - i - 1, options_.after);
+                if (started && begin > next) {
+                    out += "--\n";
+                }
+                started = true;
+                next = std::max(begin, next);
+                for (; next < end && out.size() < limits::kMaxPipeBytes; ++next) {
+                    write_line(name, next + 1, many, lines[next], out, selected[next] ? ':' : '-');
+                }
             }
         }
         if (options_.count_only) {
@@ -2292,14 +2464,15 @@ private:
                     std::size_t number,
                     bool many,
                     const std::string& text,
-                    std::string& out) const {
+                    std::string& out,
+                    char separator = ':') const {
         if (many) {
             out += name;
-            out += ':';
+            out += separator;
         }
         if (options_.numbers) {
             out += std::to_string(number);
-            out += ':';
+            out += separator;
         }
         out += text;
         out += '\n';
@@ -2311,12 +2484,15 @@ private:
 };
 
 CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& argv) {
-    GrepRun run(parse_grep(argv));
+    GrepRun run(parse_grep(context, argv));
     const GrepOptions& options = run.options();
     if (options.bad_max_count) {
         return fail("grep: invalid max count\n", 2);
     }
-    if (options.patterns.empty()) {
+    if (!options.argument_error.empty()) {
+        return fail(options.argument_error, 2);
+    }
+    if (!options.pattern_specified) {
         return fail(
             "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n",
             2);
@@ -2327,7 +2503,7 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
 
     CommandOutcome outcome;
     const auto sources = grep_sources(context, options, outcome);
-    const bool many = options.files.size() > 1 && !options.no_names;
+    const bool many = (options.recursive || options.files.size() > 1) && !options.no_names;
     bool matched_any = false;
     for (const auto& [name, content] : sources) {
         matched_any = run.search(name, content, many, outcome.output) || matched_any;

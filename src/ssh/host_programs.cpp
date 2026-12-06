@@ -1653,7 +1653,7 @@ void make_home(ShellContext& context,
             continue;
         }
         const std::string path = join(real, name);
-        if (context.vfs.create_file(path, file.content)) {
+        if (context.create_file(path, file.content)) {
             (void)context.vfs.set_owner(path, user, user);
         }
     }

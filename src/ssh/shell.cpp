@@ -21,6 +21,11 @@ std::string ShellContext::resolve(std::string_view path) const {
     return Vfs::resolve(cwd, path).value_or(cwd);
 }
 
+bool ShellContext::create_file(std::string_view path, std::string content) {
+    const std::string target = vfs.canonical(path, true).value_or(std::string(path));
+    return may_write(*this, target) && vfs.create_file(path, std::move(content));
+}
+
 const VfsNode* ShellContext::find(std::string_view operand) const {
     if (operand.empty()) {
         return nullptr;

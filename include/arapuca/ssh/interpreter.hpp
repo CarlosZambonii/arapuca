@@ -120,6 +120,11 @@ private:
         bool nounset = false;
         bool noglob = false;
         bool xtrace = false;
+        bool pipefail = false;
+        bool nullglob = false;
+        bool dotglob = false;
+        unsigned file_mask = 0022;
+        std::map<char, std::string> resource_limits;
         bool exit_requested = false;
         std::map<int, std::string> traps;
     };
@@ -371,6 +376,8 @@ private:
     // worded as each shell words it.
     int b_trap(Args& argv, Io& io);
     int b_jobs(Args& argv, Io& io);
+    int b_disown(Args& argv, Io& io);
+    int b_shopt(Args& argv, Io& io);
     int b_fg(Args& argv, Io& io);
     int b_wait(Args& argv, Io& io);
     int b_getopts(Args& argv, Io& io);
@@ -482,6 +489,7 @@ private:
                                     int& status);
 
     const CommandRegistry* registry_;
+    std::vector<int> pipe_status_;
     ShellContext* ctx_;
     Streams* streams_;
     std::size_t work_ = 0;

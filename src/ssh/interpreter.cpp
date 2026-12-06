@@ -5,12 +5,14 @@
 #include <arapuca/ssh/arithmetic.hpp>
 #include <arapuca/ssh/interpreter.hpp>
 #include <arapuca/ssh/shell_text.hpp>
+#include <arapuca/telnet/device.hpp>
 #include <arapuca/util/scoped_counter.hpp>
 #include <arapuca/util/scoped_value.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <functional>
 #include <iterator>
@@ -503,6 +505,7 @@ int Interpreter::run_list(const Node& node, Io& io) {
             }
             restore(std::move(saved));
             ctx_->last_background_pid = ctx_->next_pid++;
+            ctx_->background_disowned = false;
             if (ctx_->interactive && depth_ == 0 && ctx_->persona == Persona::Bash) {
                 err(io, "[1] " + std::to_string(ctx_->last_background_pid) + "\n");
             }
@@ -548,6 +551,7 @@ int Interpreter::run_pipeline(const Node& node, Io& io) {
     if (node.children.size() == 1) {
         const int status =
             node.negate ? run_condition(*node.children[0], io) : execute(*node.children[0], io);
+        pipe_status_ = {status};
         if (node.negate) {
             errexit_exempt_ = true;
             return status == 0 ? 1 : 0;
@@ -556,6 +560,8 @@ int Interpreter::run_pipeline(const Node& node, Io& io) {
     }
 
     int status = 0;
+    int failure = 0;
+    std::vector<int> stages;
     std::string carry;
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         Io stage = io;
@@ -585,7 +591,15 @@ int Interpreter::run_pipeline(const Node& node, Io& io) {
             throw;
         }
         restore(std::move(saved));
+        stages.push_back(status);
+        if (status != 0) {
+            failure = status;
+        }
         carry = std::move(buffer);
+    }
+    pipe_status_ = std::move(stages);
+    if (ctx_->pipefail) {
+        status = failure;
     }
     if (node.negate) {
         errexit_exempt_ = true;
@@ -1210,11 +1224,12 @@ void Interpreter::refresh_proc_self(std::string_view program) {
     }
     std::string comm(basename_of(program));
     comm.resize(std::min<std::size_t>(comm.size(), 15));  // TASK_COMM_LEN less the NUL
-    if (ctx_->current_command == comm) {
+    if (ctx_->current_command == comm && ctx_->persona != Persona::Busybox) {
         return;
     }
     ctx_->current_command = comm;
-    const std::string pid = std::to_string(ctx_->next_pid);
+    const std::string pid =
+        std::to_string(ctx_->command_pid != 0 ? ctx_->command_pid : ctx_->next_pid);
     const std::string id = ctx_->username == "root" ? "0" : "1000";
     ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
     if (ctx_->persona == Persona::Busybox) {
@@ -1289,6 +1304,18 @@ int Interpreter::run_handler(const CommandHandler& handler,
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
     ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
+    const int command_pid = ctx_->persona == Persona::Busybox ? ctx_->next_pid++ : 0;
+    const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
+    if (command_pid != 0) {
+        telnet::add_device_command(*ctx_, argv);
+    }
+    const auto remove_process = [this, command_pid](const ShellContext*) {
+        if (command_pid != 0) {
+            ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
+        }
+    };
+    const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,
+                                                                                remove_process);
     refresh_proc_self(argv.front());
     CommandOutcome outcome;
     try {
@@ -1336,6 +1363,9 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
                 case Vfs::WriteResult::Ok:
                     if (!write.mode.empty()) {
                         (void)ctx_->vfs.set_mode(target, write.mode);
+                    }
+                    if (!write.hardlink_source.empty()) {
+                        ctx_->vfs.share_inode(write.hardlink_source, target);
                     }
                     if (write.declared_size != 0) {
                         (void)ctx_->vfs.set_declared_size(target, write.declared_size);
@@ -1997,6 +2027,11 @@ Interpreter::Snapshot Interpreter::snapshot() {
     saved.nounset = ctx_->nounset;
     saved.noglob = ctx_->noglob;
     saved.xtrace = ctx_->xtrace;
+    saved.pipefail = ctx_->pipefail;
+    saved.nullglob = ctx_->nullglob;
+    saved.dotglob = ctx_->dotglob;
+    saved.file_mask = ctx_->file_mask;
+    saved.resource_limits = ctx_->resource_limits;
     saved.exit_requested = ctx_->exit_requested;
     saved.traps = ctx_->traps;
     return saved;
@@ -2014,6 +2049,11 @@ void Interpreter::restore(Snapshot saved) {
     ctx_->nounset = saved.nounset;
     ctx_->noglob = saved.noglob;
     ctx_->xtrace = saved.xtrace;
+    ctx_->pipefail = saved.pipefail;
+    ctx_->nullglob = saved.nullglob;
+    ctx_->dotglob = saved.dotglob;
+    ctx_->file_mask = saved.file_mask;
+    ctx_->resource_limits = saved.resource_limits;
     ctx_->exit_requested = saved.exit_requested;
     recount_variables();
     ctx_->traps = std::move(saved.traps);
@@ -2129,7 +2169,7 @@ Interpreter::Args Interpreter::expand_words(const std::vector<std::string>& raw_
     std::vector<std::string> raw;
     for (const auto& word : raw_words) {
         if (word.find('{') == std::string::npos || !script::split_assignment(word).name.empty() ||
-            dash()) {
+            plain_dash()) {
             raw.push_back(word);
         } else {
             expand_brace_word(word, raw, 0);
@@ -2773,6 +2813,29 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
         return;
     }
 
+    if (!dash() && name == "PIPESTATUS" && rest.starts_with('[') && rest.ends_with(']')) {
+        const auto subscript = rest.substr(1, rest.size() - 2);
+        if (subscript == "*" || subscript == "@") {
+            std::string statuses;
+            for (const int status : pipe_status_) {
+                if (!statuses.empty()) {
+                    statuses += ' ';
+                }
+                statuses += std::to_string(status);
+            }
+            out.add(statuses, kind);
+            return;
+        }
+        std::size_t index = 0;
+        const auto parsed =
+            std::from_chars(subscript.data(), subscript.data() + subscript.size(), index);
+        if (parsed.ec == std::errc{} && parsed.ptr == subscript.data() + subscript.size() &&
+            index < pipe_status_.size()) {
+            out.add(std::to_string(pipe_status_[index]), kind);
+        }
+        return;
+    }
+
     const bool colon = rest.front() == ':';
     const std::string_view op = colon && rest.size() > 1 ? rest.substr(0, 2) : rest.substr(0, 1);
     if (op == ":-" || op == "-" || op == ":=" || op == "=" || op == ":+" || op == "+" ||
@@ -2886,7 +2949,7 @@ Interpreter::Args Interpreter::split_fields(const Builder& built, bool glob_fiel
     for (auto& field : split_masked(built.text, built.mask, ifs)) {
         if (glob_fields && !ctx_->noglob && has_unquoted_wildcard(field)) {
             Args matches = glob(field.first, field.second);
-            if (!matches.empty()) {
+            if (!matches.empty() || ctx_->nullglob) {
                 std::move(matches.begin(), matches.end(), std::back_inserter(result));
                 continue;
             }
@@ -2913,7 +2976,7 @@ void Interpreter::glob_step(const Pattern& component, GlobCandidates& candidates
             charge(1);
             // A leading dot is only matched by a pattern that starts with
             // one, so * does not list hidden files.
-            if (name.front() == '.' && component.text.front() != '.') {
+            if (name.front() == '.' && component.text.front() != '.' && !ctx_->dotglob) {
                 continue;
             }
             if (pattern_match(component, name, budget)) {

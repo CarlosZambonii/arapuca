@@ -131,14 +131,35 @@ struct MountEntry {
     std::string options;
 };
 
+std::string unescape_mount_name(std::string_view value) {
+    std::string name;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == '\\' && i + 3 < value.size()) {
+            const auto escaped = value.substr(i + 1, 3);
+            const auto decoded = escaped == "040"   ? ' '
+                                 : escaped == "011" ? '\t'
+                                 : escaped == "012" ? '\n'
+                                 : escaped == "134" ? '\\'
+                                                    : '\0';
+            if (decoded != '\0') {
+                name += decoded;
+                i += 3;
+                continue;
+            }
+        }
+        name += value[i];
+    }
+    return name;
+}
+
 std::vector<MountEntry> mount_table(const ShellContext& context) {
     std::vector<MountEntry> out;
     const std::string text = file_text(context, "/proc/mounts");
     for (const auto line : lines_of(text)) {
         const auto words = words_of(line);
         if (words.size() >= 4) {
-            out.push_back({std::string(words[0]),
-                           std::string(words[1]),
+            out.push_back({unescape_mount_name(words[0]),
+                           unescape_mount_name(words[1]),
                            std::string(words[2]),
                            std::string(words[3])});
         }
@@ -467,7 +488,6 @@ enum class Primary : std::uint8_t {
     Print,
     Print0,
     Prune,
-    Exec,
     Delete,
     Never,
 };
@@ -480,11 +500,13 @@ struct FindExpr {
     std::string argument;
     char sign = 0;  ///< '+', '-' or 0 for -perm, -size, -mtime, -links
     std::uint64_t number = 0;
+    std::uint64_t unit = 1;
     bool minutes = false;  ///< -mmin, where -mtime counts days
 };
 
 struct FindOptions {
     bool follow = false;
+    bool follow_operands = false;
     bool xdev = false;
     bool depth_first = false;
     std::size_t max_depth = static_cast<std::size_t>(-1);
@@ -718,19 +740,7 @@ private:
             leaf.primary = Primary::Delete;
             options_->depth_first = true;
         } else {
-            leaf.primary = Primary::Exec;
-            std::size_t count = 0;
-            while (at_ < words_->size() && (*words_)[at_] != ";" && (*words_)[at_] != "+") {
-                ++at_;
-                ++count;
-            }
-            if (at_ == words_->size()) {
-                throw FindError("-exec requires an argument", false);
-            }
-            ++at_;
-            if (count == 0) {
-                throw FindError("-exec requires an argument", false);
-            }
+            throw FindError("-exec is unsupported", false);
         }
         options_->print = false;
         return leaf;
@@ -811,7 +821,8 @@ private:
         if (!number) {
             throw FindError(std::format("invalid number '{}'", original), false);
         }
-        leaf.number = *number * unit;
+        leaf.number = *number;
+        leaf.unit = unit;
     }
 };
 
@@ -989,7 +1000,7 @@ bool act(FindWalk& walk, const FindExpr& leaf, const Found& found) {
             walk.doomed.emplace_back(found.shown, own_path(*walk.context, found.shown));
             return true;
         default:
-            return true;  // -exec: the command is not run here
+            return false;
     }
 }
 
@@ -1009,8 +1020,10 @@ bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
             return type_letter(node) == leaf.argument[0];
         case Primary::Perm:
             return perm_matches(leaf, mode_bits(node));
-        case Primary::Size:
-            return compare(leaf.sign, node.size(), leaf.number);
+        case Primary::Size: {
+            const std::uint64_t size = node.size();
+            return compare(leaf.sign, size / leaf.unit + (size % leaf.unit != 0), leaf.number);
+        }
         case Primary::Mtime:
             return compare(leaf.sign, age_of(node, leaf), leaf.number);
         case Primary::User:
@@ -1062,7 +1075,7 @@ void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth) {
         return;
     }
     const std::string path = walk.context->resolve(shown);
-    const bool follow = walk.options->follow || depth == 0;
+    const bool follow = walk.options->follow || (depth == 0 && walk.options->follow_operands);
     const VfsNode* node = follow ? walk.context->vfs.find(path) : walk.context->vfs.find_link(path);
     if (node == nullptr) {
         walk.err += std::format("find: {}: {}\n", shown, walk.context->missing_reason(shown));
@@ -1158,6 +1171,13 @@ std::string delete_failure(ShellContext& context, const std::string& real) {
 CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& argv) {
     std::vector<std::string> paths;
     std::size_t first = 1;
+    FindOptions options;
+    while (first < argv.size() &&
+           (argv[first] == "-H" || argv[first] == "-L" || argv[first] == "-P")) {
+        options.follow_operands = argv[first] == "-H";
+        options.follow = argv[first] == "-L";
+        ++first;
+    }
     while (first < argv.size() && !argv[first].starts_with('-') && argv[first] != "!" &&
            argv[first] != "(") {
         paths.push_back(argv[first++]);
@@ -1165,7 +1185,6 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
     if (paths.empty()) {
         paths.emplace_back(".");
     }
-    FindOptions options;
     FindExpr expr;
     try {
         const std::vector<std::string> words(argv.begin() + static_cast<std::ptrdiff_t>(first),

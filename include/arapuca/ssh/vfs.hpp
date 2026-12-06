@@ -37,6 +37,8 @@ struct VfsNode {
     /// Rendered by `ls -l`. Fabricated, and stable across sessions so an
     /// attacker returning later sees a consistent machine.
     std::string mtime = "Nov  2 14:30";
+    std::size_t mtime_order = 0;
+    std::size_t inode = 0;
     std::map<std::string, VfsNode> children;
     /// The target of a symbolic link, exactly as `ln -s` stored it. Empty for
     /// anything that is not a link. A link is never a directory itself.
@@ -198,6 +200,10 @@ public:
                        std::string content,
                        std::string_view link_target = {});
 
+    void touch(std::string_view absolute_path);
+    void share_inode(std::string_view source, std::string_view target);
+    void remove_generated(std::string_view absolute_path);
+
     [[nodiscard]] std::size_t node_count() const;
 
     /// Bytes written by write_file in this session, against
@@ -218,7 +224,8 @@ public:
 private:
     std::string clock_;
 
-    void stamp(VfsNode& node) const {
+    void stamp(VfsNode& node) {
+        node.mtime_order = ++mtime_order_;
         if (!clock_.empty()) {
             node.mtime = clock_;
         }
@@ -228,6 +235,8 @@ private:
     [[nodiscard]] VfsNode* parent_of(std::string_view absolute_path, std::string& leaf);
 
     VfsNode root_;
+    std::size_t mtime_order_ = 0;
+    std::size_t next_inode_ = 0;
     std::size_t created_ = 0;
     std::size_t written_bytes_ = 0;
 };

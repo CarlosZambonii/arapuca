@@ -442,7 +442,9 @@ TEST(TelnetDevice, LoadavgCountsEveryThreadAndNamesTheLastPid) {
     const std::string pid = run(shell, "echo $$");
     const std::string next = std::to_string(std::stoi(pid) + 1);
     EXPECT_EQ("1.02 1.04 1.05 1/53 " + next + "\n", run(shell, "cat /proc/loadavg"));
-    EXPECT_NE(std::string::npos, run(shell, "cat /proc/self/status").find("Pid:\t" + next + "\n"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/self/status")
+                  .find("Pid:\t" + std::to_string(std::stoi(next) + 1) + "\n"));
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/418/status").find("Threads:\t23\n"));
 }
 
@@ -463,7 +465,7 @@ TEST(TelnetDevice, FreeIsSysinfoInKibAndAgreesWithMeminfo) {
     EXPECT_TRUE(top.ends_with("\n\n"));
     // Batch mode keeps the whole command line.
     EXPECT_NE(std::string::npos, top.find("/usr/bin/Sofia 127.0.0.1 9578 1\n"));
-    EXPECT_EQ(run(shell, "top -b -n1 | head -n3"), run(shell, "top bn1 | head -n3"));
+    EXPECT_EQ(run(shell, "top -b -n1 | head -n2"), run(shell, "top bn1 | head -n2"));
 }
 
 /// The lines of a df listing (after its header) whose device and mount
@@ -742,6 +744,19 @@ TEST(TelnetDevice, ReviewFindingsAnswerAsTheCamera) {
               "find: expression nests too deeply\n1\n");
 }
 
+TEST(TelnetDevice, KillRemovesTheDaemonAndItsListener) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "telnetd -p 4444"), "");
+    ASSERT_EQ(1U, shell.context().daemons.size());
+    const auto pid = std::to_string(shell.context().daemons.front().pid);
+    EXPECT_EQ(run(shell, "kill -0 " + pid), "");
+    EXPECT_TRUE(shell.context().vfs.is_directory("/proc/" + pid));
+    EXPECT_EQ(run(shell, "kill " + pid), "");
+    EXPECT_FALSE(shell.context().vfs.is_directory("/proc/" + pid));
+    EXPECT_TRUE(shell.context().daemons.empty());
+    EXPECT_EQ(run(shell, "netstat -ltn").find("0.0.0.0:4444"), std::string::npos);
+}
+
 TEST(TelnetDevice, StartedTelnetdListensAndRuns) {
     auto shell = make_session();
     EXPECT_EQ(run(shell, "telnetd -l /bin/sh -p 4444; echo $?"), "0\n");
@@ -769,6 +784,11 @@ TEST(TelnetDevice, MountWritesNamesAndOptionsAsTheKernel) {
                   "mkdir /var/c; mount -t tmpfs -o ro,size=8388608 x /var/c; "
                   "tail -n 1 /proc/mounts"),
               "x /var/c tmpfs ro,relatime,size=8192k 0 0\n");
+}
+
+TEST(TelnetDevice, FindRejectsExec) {
+    auto shell = make_session();
+    EXPECT_EQ("find: -exec is unsupported\n", run(shell, "find /tmp -exec echo {} \\;"));
 }
 
 TEST(TelnetDevice, FindDeleteReportsWhatItCannotRemove) {

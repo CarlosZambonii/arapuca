@@ -750,6 +750,32 @@ void Vfs::add_generated(std::string_view absolute_path,
     leaf.mode = link_target.empty() ? "-r--r--r--" : "lrwxrwxrwx";
 }
 
+void Vfs::touch(std::string_view absolute_path) {
+    if (auto* node = find_mutable(absolute_path)) {
+        stamp(*node);
+    }
+}
+
+void Vfs::share_inode(std::string_view source, std::string_view target) {
+    auto* original = find_mutable(source);
+    auto* link = find_mutable(target);
+    if (original != nullptr && link != nullptr) {
+        if (original->inode == 0) {
+            original->inode = ++next_inode_;
+        }
+        link->inode = original->inode;
+        link->mtime = original->mtime;
+        link->mtime_order = original->mtime_order;
+    }
+}
+
+void Vfs::remove_generated(std::string_view absolute_path) {
+    std::string leaf;
+    if (auto* parent = parent_of(absolute_path, leaf)) {
+        parent->children.erase(leaf);
+    }
+}
+
 bool Vfs::create_link(std::string_view absolute_path, std::string_view target) {
     if (created_ >= kMaxCreatedNodes || target.empty() || target.size() > kMaxPathLength ||
         target.find('\0') != std::string_view::npos) {

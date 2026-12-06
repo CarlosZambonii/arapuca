@@ -15,6 +15,7 @@ namespace arapuca::telnet {
 /// /proc/<pid> entries of every process, and the clock that moves
 /// /proc/uptime and /proc/loadavg before each command.
 void start_device_session(ssh::ShellContext& context);
+void add_device_command(ssh::ShellContext& context, const std::vector<std::string>& argv);
 
 /// ps, top, free, df, uptime, date, who, ifconfig, ip and netstat as the
 /// camera's BusyBox 1.19.4 prints them.
@@ -30,5 +31,7 @@ void add_device_applets(ssh::CommandRegistry& registry);
 bool start_device_daemon(ssh::ShellContext& context,
                          const std::vector<std::string>& argv,
                          unsigned port);
+
+bool stop_device_daemon(ssh::ShellContext& context, std::int64_t pid);
 
 }  // namespace arapuca::telnet

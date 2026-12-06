@@ -12,6 +12,7 @@
 #include <arapuca/ssh/printf_format.hpp>
 #include <arapuca/ssh/shell_text.hpp>
 #include <arapuca/ssh/text_input.hpp>
+#include <arapuca/telnet/device.hpp>
 #include <arapuca/util/scoped_counter.hpp>
 #include <arapuca/util/scoped_value.hpp>
 
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <format>
 #include <functional>
 #include <limits>
 #include <map>
@@ -184,8 +186,8 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"fg", &Interpreter::b_fg},
         {"bg", &Interpreter::b_fg},
         {"getopts", &Interpreter::b_getopts},
-        {"disown", &Interpreter::b_colon},
-        {"shopt", &Interpreter::b_colon},
+        {"disown", &Interpreter::b_disown},
+        {"shopt", &Interpreter::b_shopt},
         {"times", &Interpreter::b_colon},
     };
     return kBuiltins;
@@ -412,7 +414,16 @@ std::optional<bool> Interpreter::test_binary(std::string_view left,
         return left > right;
     }
     if (op == "-nt" || op == "-ot" || op == "-ef") {
-        return op == "-ef" && left == right && ctx_->vfs.exists(ctx_->resolve(left));
+        const auto* first = left.empty() ? nullptr : ctx_->find(left);
+        const auto* second = right.empty() ? nullptr : ctx_->find(right);
+        if (op == "-ef") {
+            return first != nullptr && second != nullptr &&
+                   (first == second || (first->inode != 0 && first->inode == second->inode));
+        }
+        if (op == "-ot") {
+            std::swap(first, second);
+        }
+        return first != nullptr && (second == nullptr || first->mtime_order > second->mtime_order);
     }
     static const std::set<std::string, std::less<>> kNumeric = {
         "-eq", "-ne", "-lt", "-le", "-gt", "-ge"};
@@ -896,15 +907,23 @@ bool set_named_option(ShellContext& context, std::string_view option, bool on) {
         context.nounset = on;
     } else if (option == "noglob") {
         context.noglob = on;
+    } else if (option == "pipefail") {
+        context.pipefail = on;
     } else if (option == "xtrace") {
         context.xtrace = on;
     } else {
         static const std::set<std::string, std::less<>> kAccepted = {
-            "pipefail",  "posix",       "vi",        "emacs",      "monitor",
-            "notify",    "allexport",   "noclobber", "noexec",     "verbose",
-            "history",   "braceexpand", "hashall",   "ignoreeof",  "interactive-comments",
-            "keyword",   "onecmd",      "physical",  "privileged", "errtrace",
-            "functrace", "nolog"};
+            "posix",       "vi",
+            "emacs",       "monitor",
+            "notify",      "allexport",
+            "noclobber",   "noexec",
+            "verbose",     "history",
+            "braceexpand", "hashall",
+            "ignoreeof",   "interactive-comments",
+            "keyword",     "onecmd",
+            "physical",    "privileged",
+            "errtrace",    "functrace",
+            "nolog"};
         return kAccepted.contains(option);
     }
     return true;
@@ -2052,15 +2071,27 @@ int Interpreter::b_unalias(Args& argv, Io& io) {
 
 int Interpreter::b_ulimit(Args& argv, Io& io) {
     std::string flag = "-f";
-    bool setting = false;
+    std::string value;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         if (argv[i].starts_with('-')) {
             flag = argv[i];
         } else {
-            setting = true;
+            value = argv[i];
         }
     }
-    if (setting) {
+    const char which = flag.size() > 1 ? flag.back() : 'f';
+    if (!value.empty()) {
+        if (value != "unlimited" &&
+            (value.find_first_not_of("0123456789") != std::string::npos || value.size() > 20)) {
+            err(io, builtin_prefix("ulimit") + "invalid limit: " + value + "\n");
+            return 1;
+        }
+        ctx_->resource_limits[which] = value;
+        return 0;
+    }
+    if (const auto setting = ctx_->resource_limits.find(which);
+        setting != ctx_->resource_limits.end()) {
+        out(io, setting->second + "\n");
         return 0;
     }
     if (flag.find('a') != std::string::npos && ash()) {
@@ -2117,7 +2148,6 @@ int Interpreter::b_ulimit(Args& argv, Io& io) {
             "file locks                          (-x) unlimited\n");
         return 0;
     }
-    const char which = flag.size() > 1 ? flag.back() : 'f';
     switch (which) {
         case 'n':
             out(io, "1024\n");
@@ -2146,13 +2176,36 @@ int Interpreter::b_ulimit(Args& argv, Io& io) {
 
 int Interpreter::b_umask(Args& argv, Io& io) {
     if (argv.size() == 1) {
-        out(io, "0022\n");
-    } else if (argv[1] == "-S") {
-        out(io, "u=rwx,g=rx,o=rx\n");
-    } else if (ash() && argv[1].find_first_not_of("01234567") != std::string::npos) {
-        err(io, builtin_prefix("umask") + "illegal mode: " + argv[1] + "\n");
+        out(io, std::format("{:04o}\n", ctx_->file_mask));
+        return 0;
+    }
+    if (argv[1] == "-S") {
+        std::string symbolic;
+        for (const auto who : std::string_view("ugo")) {
+            if (!symbolic.empty()) {
+                symbolic += ',';
+            }
+            symbolic += who;
+            symbolic += '=';
+            const unsigned shift = who == 'u' ? 6U : who == 'g' ? 3U : 0U;
+            constexpr std::string_view permissions = "rwx";
+            for (unsigned bit = 0; bit < permissions.size(); ++bit) {
+                if ((ctx_->file_mask & (1U << (shift + 2U - bit))) == 0) {
+                    symbolic += permissions[bit];
+                }
+            }
+        }
+        out(io, symbolic + '\n');
+        return 0;
+    }
+    unsigned mask = 0;
+    const auto& text = argv[1];
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), mask, 8);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || mask > 0777) {
+        err(io, builtin_prefix("umask") + "illegal mode: " + text + "\n");
         return 2;
     }
+    ctx_->file_mask = mask;
     return 0;
 }
 
@@ -2452,6 +2505,51 @@ int Interpreter::no_such_job(std::string_view name, const std::string& spec, Io&
     return 2;
 }
 
+int Interpreter::b_shopt(Args& argv, Io& io) {
+    const std::map<std::string_view, bool*> options{{"dotglob", &ctx_->dotglob},
+                                                    {"nullglob", &ctx_->nullglob}};
+    std::size_t first = 1;
+    const std::string flag = argv.size() > 1 ? argv[1] : "";
+    const bool setting = flag == "-s" || flag == "-u";
+    const bool quiet = flag == "-q";
+    if (setting || quiet) {
+        ++first;
+    }
+    if (first == argv.size() && !quiet) {
+        for (const auto& [name, state] : options) {
+            if (!setting || *state == (flag == "-s")) {
+                out(io, std::format("{:<15}\t{}\n", name, *state ? "on" : "off"));
+            }
+        }
+        return 0;
+    }
+    int status = 0;
+    for (; first < argv.size(); ++first) {
+        const auto found = options.find(argv[first]);
+        if (found == options.end()) {
+            err(io, builtin_prefix("shopt") + argv[first] + ": invalid shell option name\n");
+            status = 1;
+        } else if (setting) {
+            *found->second = flag == "-s";
+        } else if (quiet) {
+            status |= *found->second ? 0 : 1;
+        } else {
+            out(io, std::format("{:<15}\t{}\n", found->first, *found->second ? "on" : "off"));
+        }
+    }
+    return status;
+}
+
+int Interpreter::b_disown(Args& argv, Io& io) {
+    const auto job = argv.size() > 1 ? argv[1] : "%+";
+    if (ctx_->last_background_pid <= 0 || ctx_->background_disowned ||
+        (job != "%+" && job != "%1" && job != std::to_string(ctx_->last_background_pid))) {
+        return no_such_job("disown", job, io);
+    }
+    ctx_->background_disowned = true;
+    return 0;
+}
+
 int Interpreter::b_jobs(Args& argv, Io& io) {
     std::size_t i = 1;
     const char* letters = dash() ? "lp" : "lnprs";
@@ -2542,7 +2640,8 @@ int Interpreter::b_wait(Args& argv, Io& io) {
         }
         // The last job sent to the background has ended, and its status
         // was 0; any other pid is no child of this shell.
-        if (to_integer(word) == ctx_->last_background_pid && ctx_->last_background_pid > 0) {
+        if (to_integer(word) == ctx_->last_background_pid && ctx_->last_background_pid > 0 &&
+            !ctx_->background_disowned) {
             status = 0;
             continue;
         }
@@ -2673,6 +2772,7 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
     if (argv.size() > 1 && argv[1] == "-l") {
         return ash_kill_list(argv, io);
     }
+    std::size_t signal = 15;
     std::size_t i = 1;
     if (i < argv.size() && argv[i] == "--") {
         ++i;
@@ -2681,10 +2781,12 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
         if (name == "s" && i + 1 < argv.size()) {
             name = argv[++i];
         }
-        if (!busybox_signal(name)) {
+        const auto parsed_signal = busybox_signal(name);
+        if (!parsed_signal) {
             err(io, lead + "bad signal name '" + std::string(name) + "'\n");
             return 1;
         }
+        signal = *parsed_signal;
         ++i;
     }
     if (i >= argv.size()) {
@@ -2704,7 +2806,11 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
             continue;
         }
         const std::int64_t pid = to_integer(word);
-        const bool background = pid >= ctx_->first_child_pid && pid < ctx_->next_pid;
+        if (signal != 0 && ctx_->persona == Persona::Busybox &&
+            telnet::stop_device_daemon(*ctx_, pid)) {
+            continue;
+        }
+        const bool background = pid == ctx_->last_background_pid && pid > 0;
         if (!process_exists(*ctx_, pid) && !background && pid != ctx_->pid) {
             err(io,
                 std::string(lead)
