@@ -85,7 +85,10 @@ RUN mkdir -p /var/lib/arapuca/state /var/lib/arapuca/quarantine /var/lib/arapuca
 USER 10001:10001
 WORKDIR /var/lib/arapuca
 
-EXPOSE 2222 8080
+EXPOSE 2222 2323 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["bash", "-c", "kill -0 1 && test /proc/1/exe -ef /usr/local/bin/arapucad"]
 
 # No shell form, so the daemon is pid 1 and receives SIGTERM directly rather
 # than through a shell that would swallow it.

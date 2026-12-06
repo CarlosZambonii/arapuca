@@ -41,6 +41,7 @@ jobs:
   deploy:
     name: Publish web/
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # A workflow_run event fires on every conclusion, including a failed
     # export; only deploy when the live-map run actually succeeded. Push and
     # workflow_dispatch carry no workflow_run payload, so they pass through.

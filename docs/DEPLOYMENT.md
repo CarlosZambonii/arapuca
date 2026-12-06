@@ -21,6 +21,21 @@ reliably obtainable, so it is what the deployment targets. 1 GB of RAM is tight
 once Docker and the New Relic agent are resident, which is why cloud-init
 creates a 2 GB swap file.
 
+Use `arapuca-sa-saopaulo-1` for the São Paulo deployment and reserve
+`arapuca-au-sydney-1` for Sydney. Set `ARAPUCA_SENSOR_NAME` consistently
+on the sensor and its scheduled export jobs. The export tools also accept
+`--sensor`.
+
+OCI Always Free compute is available only in the tenancy's home region.
+A Sydney deployment needs a tenancy with home region `ap-sydney-1` or
+a VPS in Sydney.
+
+Initialize each Terraform root with an existing remote state bucket, its
+region and a distinct key. Use `terraform init -backend-config=bucket=<STATE_BUCKET>
+-backend-config=region=<STATE_REGION> -backend-config=key=<STATE_KEY>` after
+substituting your values. For an existing local deployment, use
+`terraform init -migrate-state` with those same backend settings.
+
 ## Network
 
 The VCN carries one public subnet and a single security list. Ports are opened

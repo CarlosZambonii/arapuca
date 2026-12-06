@@ -26,6 +26,7 @@ jobs:
   verify:
     name: Verify the tag
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -79,6 +80,7 @@ jobs:
     name: Publish the release
     needs: verify
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:

@@ -20,7 +20,7 @@ ssh_public_key = "ssh-ed25519 AAAA... arapuca-oci-admin"
 
 # Where the real sshd is moved to, before port 22 is ever reachable.
 # No default on purpose: this value is not committed.
-operator_ssh_port = 49222
+# operator_ssh_port = <OPERATOR_SSH_PORT>
 
 # Set the smallest range that covers the address you manage the sensor from.
 operator_cidr = "203.0.113.10/32" # your address, never 0.0.0.0/0

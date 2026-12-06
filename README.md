@@ -68,6 +68,8 @@ classifier that calls a session bot or likely human from its typing rhythm.
 
 ## Architecture
 
+On Telnet, Arapuca presents an embedded camera running BusyBox ash. Each session has a simulated process table, `/proc`, and network state.
+
 ```mermaid
 flowchart TB
     A["Attacker"]
@@ -169,6 +171,13 @@ tail -f var/events.jsonl | jq .
 
 ## Deploying it
 
+The runtime image uses Ubuntu 24.04. The simulated SSH and HTTP banners
+still present Ubuntu 22.04, and Telnet presents the camera firmware.
+
+The signed multi-architecture container is the only binary release artifact.
+Pin its manifest digest with `ARAPUCA_IMAGE_SHA256` in the Compose environment,
+using the hexadecimal part after `sha256:`.
+
 ```bash
 # 1. Network and instance. Ports 22 and 80 stay closed.
 cd deploy/terraform/oci
@@ -208,7 +217,7 @@ One JSON object per line, documented field by field in
 
 ```json
 {"schema_version":1,"event_type":"ssh.command","timestamp":"2026-11-02T14:31:07.482Z",
- "service":"ssh","sensor":"arapuca-sa","src_ip":"203.0.113.45","session_id":"01JBQ3...",
+ "service":"ssh","sensor":"arapuca-sa-saopaulo-1","src_ip":"203.0.113.45","session_id":"01JBQ3...",
  "geo":{"country_iso":"CN","country":"China","asn":37963,"as_org":"Alibaba"},
  "mitre":{"technique_id":"T1105","technique":"Ingress Tool Transfer",
           "tactic":"Command and Control"},

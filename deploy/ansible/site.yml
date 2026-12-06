@@ -44,7 +44,7 @@
     maxmind_license_key: ""
     # Null preserves the installed key. An explicit empty value disables lookups.
     virustotal_api_key: null
-    sensor_name: "arapuca"
+    sensor_name: "arapuca-sa-saopaulo-1"
 
   pre_tasks:
     - name: Work out which port the operator connection arrived on
@@ -498,7 +498,7 @@
         dest: "{{ arapuca_dir }}/.env"
         mode: "0600"
         content: |
-          ARAPUCA_IMAGE={{ arapuca_image }}
+          ARAPUCA_IMAGE_SHA256={{ arapuca_image_digest | regex_replace('^sha256:', '') }}
           ARAPUCA_SENSOR_NAME={{ sensor_name }}
           {% set installed_line = (arapuca_installed_env.content | default('') | b64decode).splitlines()
              | select('match', '^VT_API_KEY=') | first | default('VT_API_KEY=') %}
@@ -596,6 +596,7 @@
         timeout: 60
       loop:
         - 22
+        - 23
         - 80
 
     # The host mount is checked above. This is the view that matters: the
@@ -644,6 +645,25 @@
         ctstate: NEW
         jump: ACCEPT
         action: insert
+
+    - name: Allow replies and established connections to the host
+      ansible.builtin.iptables:
+        chain: INPUT
+        ctstate: [ESTABLISHED, RELATED]
+        jump: ACCEPT
+        action: insert
+
+    - name: Allow host loopback traffic
+      ansible.builtin.iptables:
+        chain: INPUT
+        in_interface: lo
+        jump: ACCEPT
+        action: insert
+
+    - name: Set the host input policy to drop unmatched traffic
+      ansible.builtin.iptables:
+        chain: INPUT
+        policy: DROP
 
     - name: Persist the firewall rules
       ansible.builtin.command: netfilter-persistent save

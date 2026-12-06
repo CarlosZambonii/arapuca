@@ -65,6 +65,8 @@ da digitação.
 
 ## Arquitetura
 
+No Telnet, o Arapuca simula uma câmera embarcada com BusyBox ash. Cada sessão tem uma tabela de processos, um `/proc` e um estado de rede simulados.
+
 ```mermaid
 flowchart TB
     A["Atacante"]

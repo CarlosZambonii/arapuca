@@ -12,6 +12,8 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Added
 
+- Telnet camera persona with BusyBox ash and simulated processes, `/proc`, and network state.
+
 * The public map zooms and pans: a wheel or a pinch over it magnifies the map
   rather than the page, a drag moves it, the arrow keys and `+`, `-` and `0`
   work when it has focus, and a control in the corner resets the view.

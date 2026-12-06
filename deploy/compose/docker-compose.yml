@@ -9,7 +9,7 @@ services:
     # One variable, named for what it is. An earlier version read
     # GITHUB_REPOSITORY, which exists only inside CI, so on the VPS it fell
     # back to a repository that does not exist and the pull was denied.
-    image: ${ARAPUCA_IMAGE:-ghcr.io/carloszambonii/arapuca:latest}
+    image: ${ARAPUCA_IMAGE_REPOSITORY:-ghcr.io/carloszambonii/arapuca}@sha256:${ARAPUCA_IMAGE_SHA256:?set the image digest without the sha256 prefix}
     container_name: arapuca
     restart: unless-stopped
 
@@ -58,7 +58,7 @@ services:
       - ./config:/etc/arapuca:ro
 
     environment:
-      - ARAPUCA_SENSOR_NAME=${ARAPUCA_SENSOR_NAME:-arapuca}
+      - ARAPUCA_SENSOR_NAME=${ARAPUCA_SENSOR_NAME:-arapuca-sa-saopaulo-1}
       # Absent, VirusTotal enrichment is simply disabled. Never written into
       # the compose file or the image.
       - VT_API_KEY=${VT_API_KEY:-}
@@ -86,7 +86,7 @@ services:
       test:
         - CMD-SHELL
         - >-
-          test -n "$$(find /var/log/arapuca/events.jsonl -type f -mmin -2 -print)"
+          kill -0 1 && test -n "$$(find /var/log/arapuca/events.jsonl -type f -mmin -2 -print)"
       interval: 60s
       timeout: 5s
       retries: 3

@@ -108,8 +108,8 @@ variable "operator_cidr" {
   type        = string
 
   validation {
-    condition     = try(can(cidrhost(var.operator_cidr, 0)) && tonumber(split("/", var.operator_cidr)[1]) > 0, false)
-    error_message = "operator_cidr must be a valid CIDR with a prefix length greater than zero."
+    condition     = try(can(cidrhost(var.operator_cidr, 0)) && tonumber(split("/", var.operator_cidr)[1]) >= 24, false)
+    error_message = "operator_cidr must be a valid CIDR with a prefix length of at least 24."
   }
 }
 

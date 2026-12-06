@@ -33,6 +33,7 @@ jobs:
   static-checks:
     name: Static checks
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -45,6 +46,15 @@ jobs:
       - name: Text conventions, no em dash and no committed public address
         run: ./scripts/check_text_rules.sh
 
+      - name: Require an operator port placeholder in deployment examples
+        run: |
+          for example in deploy/terraform/oci/terraform.tfvars.example deploy/ansible/inventory/hosts.yml.example; do
+            grep -Fq '<OPERATOR_SSH_PORT>' "$example"
+            if grep -Eq '(operator_ssh_port|ansible_port)[[:space:]]*[:=][[:space:]]*"?[0-9]' "$example"; then
+              exit 1
+            fi
+          done
+
       - name: Formatting
         run: |
           mapfile -t files < <(find src include tests -type f \( -name '*.cpp' -o -name '*.hpp' \))
@@ -52,9 +62,32 @@ jobs:
             clang-format --dry-run --Werror "${files[@]}"
           fi
 
+  deployment-checks:
+    name: Validate Terraform and Ansible
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Validate Terraform roots
+        run: |
+          for root in deploy/terraform/oci deploy/terraform/newrelic; do
+            terraform -chdir="$root" init -backend=false -input=false
+            terraform -chdir="$root" validate
+          done
+      - name: Validate the Ansible playbook
+        run: |
+          python3 -m pip install ansible
+          ansible-galaxy collection install -r deploy/ansible/requirements.yml
+          ansible-playbook -i localhost, deploy/ansible/site.yml --syntax-check
+
   python-checks:
     name: Python tooling
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # tools/ exports the telemetry, writes the IoC feed and generates the page
     # data. It only ever runs on a schedule, against live data, with nobody
     # watching, so a mistake there is found by the feed going quiet. These are
@@ -84,6 +117,7 @@ jobs:
   build-and-test:
     name: Build ${{ matrix.arch }} ${{ matrix.compiler }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -92,13 +126,22 @@ jobs:
           - { arch: x86_64, runner: ubuntu-24.04,     compiler: clang, preset: clang }
           - { arch: arm64,  runner: ubuntu-24.04-arm, compiler: gcc,   preset: release }
           - { arch: arm64,  runner: ubuntu-24.04-arm, compiler: clang, preset: clang }
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache compiled objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.arch }}-${{ matrix.compiler }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.arch }}-${{ matrix.compiler }}-
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }}
+          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }} ccache
           if [ "${{ matrix.compiler }}" = "clang" ]; then
             sudo apt-get install -y --no-install-recommends clang
           fi
@@ -112,7 +155,7 @@ jobs:
             echo "libssh ${version} is below the supported 0.10.6"; exit 1; }
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
@@ -128,6 +171,7 @@ jobs:
   sanitizers:
     name: ASan and UBSan
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -155,6 +199,7 @@ jobs:
   thread-sanitizer:
     name: ThreadSanitizer
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # The daemon runs an accept loop per service, a capture worker, a bounded
     # event bus and one sink shared by all of them. ASan cannot see a data
     # race between any two of those, and the preset for this existed from the
@@ -187,6 +232,7 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -219,6 +265,7 @@ jobs:
   fuzz:
     name: Fuzz smoke
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -269,6 +316,7 @@ jobs:
   clang-tidy:
     name: clang-tidy
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
