@@ -27,15 +27,16 @@ bool is_flag(const std::string& token) {
 
 /// The applets this firmware's BusyBox was built with, in the order
 /// `busybox --list` gives them. Each one answers in the fake shell.
-constexpr std::array<std::string_view, 60> kApplets = {
-    "[",      "[[",     "ash",      "awk",   "basename", "cat",   "chattr",  "chmod",
-    "chown",  "cp",     "crontab",  "cut",   "date",     "dd",    "df",      "dirname",
-    "echo",   "egrep",  "env",      "expr",  "false",    "fgrep", "free",    "ftpget",
-    "grep",   "head",   "hostname", "id",    "ifconfig", "ip",    "kill",    "ln",
-    "ls",     "lsattr", "md5sum",   "mkdir", "mv",       "nc",    "netstat", "printenv",
-    "printf", "ps",     "pwd",      "rm",    "sed",      "seq",   "sh",      "sha256sum",
-    "sleep",  "sort",   "su",       "tail",  "tar",      "tee",   "test",    "tftp",
-    "top",    "touch",  "tr",       "true"};
+constexpr std::array<std::string_view, 66> kApplets = {
+    "[",     "[[",     "ash",     "awk",      "basename",  "cat",    "chattr",   "chmod",
+    "chown", "cp",     "crontab", "cut",      "date",      "dd",     "df",       "dirname",
+    "du",    "echo",   "egrep",   "env",      "expr",      "false",  "fgrep",    "find",
+    "free",  "ftpget", "grep",    "head",     "hostname",  "id",     "ifconfig", "init",
+    "ip",    "kill",   "ln",      "ls",       "lsattr",    "md5sum", "mkdir",    "mount",
+    "mv",    "nc",     "netstat", "printenv", "printf",    "ps",     "pwd",      "rm",
+    "rmdir", "sed",    "seq",     "sh",       "sha256sum", "sleep",  "sort",     "su",
+    "tail",  "tar",    "tee",     "telnetd",  "test",      "tftp",   "top",      "touch",
+    "tr",    "true"};
 constexpr std::array<std::string_view, 9> kMoreApplets = {
     "uname", "uniq", "uptime", "wc", "wget", "which", "who", "whoami", "yes"};
 
@@ -43,17 +44,20 @@ constexpr std::array<std::string_view, 9> kMoreApplets = {
 /// prints it. The links in config/telnet_filesystem.yaml are the same, and a
 /// test holds the two together.
 std::string_view install_dir(std::string_view applet) {
-    static constexpr std::array<std::string_view, 2> kSbin = {"ifconfig", "ip"};
-    static constexpr std::array<std::string_view, 30> kUsrBin = {
-        "awk",    "basename", "crontab", "cut",    "dirname", "env",    "expr", "free",
-        "ftpget", "head",     "id",      "md5sum", "nc",      "printf", "seq",  "sha256sum",
-        "sort",   "tail",     "tee",     "tftp",   "top",     "tr",     "uniq", "uptime",
-        "wc",     "wget",     "which",   "who",    "whoami",  "yes"};
+    static constexpr std::array<std::string_view, 3> kSbin = {"ifconfig", "init", "ip"};
+    static constexpr std::array<std::string_view, 32> kUsrBin = {
+        "awk",  "basename",  "crontab", "cut",  "dirname", "du",     "find",   "env",
+        "expr", "free",      "ftpget",  "head", "id",      "md5sum", "nc",     "printf",
+        "seq",  "sha256sum", "sort",    "tail", "tee",     "tftp",   "top",    "tr",
+        "uniq", "uptime",    "wc",      "wget", "which",   "who",    "whoami", "yes"};
     if (std::ranges::find(kSbin, applet) != kSbin.end()) {
         return "sbin/";
     }
     if (std::ranges::find(kUsrBin, applet) != kUsrBin.end()) {
         return "usr/bin/";
+    }
+    if (applet == "telnetd") {
+        return "usr/sbin/";
     }
     return "bin/";
 }
@@ -276,13 +280,6 @@ CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& 
     return outcome;
 }
 
-// The bots try several ways to drop from the Telnet menu into a shell. On a
-// device that already dropped them into one, these do nothing and succeed, so
-// the script carries on to the download it was always going to attempt.
-CommandOutcome cmd_noop_ok(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
-    return CommandOutcome{};
-}
-
 }  // namespace
 
 CommandRegistry busybox_registry() {
@@ -300,14 +297,12 @@ CommandRegistry busybox_registry() {
 
     registry.add("which", cmd_which);
     add_device_programs(registry);
+    add_device_applets(registry);
 
-    // The device runs the files in its $PATH. The menu words are the one
-    // exception: some firmware takes them at its shell prompt too.
+    // The device runs the files in its $PATH. The menu words a bot sends
+    // (enable, system, shell) are no file here, so ash says "not found", as
+    // on the camera.
     registry.require_files();
-    for (const char* escalation : {"enable", "system", "shell", "linuxshell"}) {
-        registry.add(escalation, cmd_noop_ok);
-        registry.allow_without_file(escalation);
-    }
     registry.allow_without_file("help");  // an ash builtin, not a file
     for (const auto name : kApplets) {
         registry.add_applet(std::string(name));

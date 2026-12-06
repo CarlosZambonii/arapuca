@@ -20,4 +20,8 @@ void start_device_session(ssh::ShellContext& context);
 /// camera's BusyBox 1.19.4 prints them.
 void add_device_programs(ssh::CommandRegistry& registry);
 
+/// rmdir, du, find, mount, init and telnetd: the applets that walk the
+/// camera's files and mounts, and the daemons its boot starts.
+void add_device_applets(ssh::CommandRegistry& registry);
+
 }  // namespace arapuca::telnet

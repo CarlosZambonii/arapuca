@@ -137,7 +137,10 @@ void load_entry(const YAML::Node& node, VfsNode& target) {
 // Recursion is how a tree is built. The depth argument bounds it, and the
 // bound is checked on the first line.
 // NOLINTNEXTLINE(misc-no-recursion)
-void build_tree(const YAML::Node& node, VfsNode& target, std::size_t depth) {
+void build_tree(const YAML::Node& node,
+                VfsNode& target,
+                std::size_t depth,
+                const std::string& mtime) {
     if (depth > Vfs::kMaxDepth) {
         throw VfsError("filesystem description nests deeper than the allowed limit");
     }
@@ -147,6 +150,9 @@ void build_tree(const YAML::Node& node, VfsNode& target, std::size_t depth) {
 
     load_entry(node, target);
 
+    if (!mtime.empty()) {
+        target.mtime = mtime;
+    }
     if (node["owner"]) {
         target.owner = node["owner"].as<std::string>();
     }
@@ -170,7 +176,7 @@ void build_tree(const YAML::Node& node, VfsNode& target, std::size_t depth) {
                 name.find('/') != std::string::npos) {
                 throw VfsError("invalid entry name '" + name + "'");
             }
-            build_tree(child.second, target.children[name], depth + 1);
+            build_tree(child.second, target.children[name], depth + 1, mtime);
         }
     }
 }
@@ -260,10 +266,15 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
         throw VfsError("filesystem description must be a mapping");
     }
 
+    // A top level "mtime" dates every entry that names no time of its own,
+    // as a firmware image built on one day does.
+    const std::string mtime =
+        root.IsMap() && root["root"] && root["mtime"] ? root["mtime"].as<std::string>() : "";
+
     // The document describes the children of /, so a top level "root" key is
     // optional sugar rather than another level of nesting.
     if (tree["children"] || tree["type"]) {
-        build_tree(tree, vfs.root_, 0);
+        build_tree(tree, vfs.root_, 0, mtime);
         vfs.root_.is_directory = true;
     } else {
         for (const auto& child : tree) {
@@ -271,7 +282,7 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
             if (name.empty() || name.find('/') != std::string::npos) {
                 throw VfsError("invalid top level entry name '" + name + "'");
             }
-            build_tree(child.second, vfs.root_.children[name], 1);
+            build_tree(child.second, vfs.root_.children[name], 1, mtime);
         }
     }
 

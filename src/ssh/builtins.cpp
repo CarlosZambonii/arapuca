@@ -21,11 +21,18 @@
 #include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <map>
+#include <optional>
 #include <set>
+#include <string>
+#include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace arapuca::ssh {
 namespace {
@@ -171,9 +178,12 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"usleep", &Interpreter::b_sleep},
         {"time", &Interpreter::b_time},
         {"busybox", &Interpreter::b_busybox},
-        {"trap", &Interpreter::b_colon},
-        {"wait", &Interpreter::b_colon},
-        {"jobs", &Interpreter::b_colon},
+        {"trap", &Interpreter::b_trap},
+        {"wait", &Interpreter::b_wait},
+        {"jobs", &Interpreter::b_jobs},
+        {"fg", &Interpreter::b_fg},
+        {"bg", &Interpreter::b_fg},
+        {"getopts", &Interpreter::b_getopts},
         {"disown", &Interpreter::b_colon},
         {"shopt", &Interpreter::b_colon},
         {"times", &Interpreter::b_colon},
@@ -2116,6 +2126,447 @@ std::optional<std::size_t> busybox_signal(std::string_view word) {
 }
 
 }  // namespace
+
+namespace {
+
+/// A signal as trap reads it: EXIT or 0, a number below 65, or a name.
+std::optional<int> trap_signal(std::string_view word) {
+    std::string upper(word);
+    std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    if (upper == "EXIT" || upper == "SIGEXIT") {
+        return 0;
+    }
+    int number = 0;
+    const auto* end = word.data() + word.size();
+    if (const auto [ptr, ec] = std::from_chars(word.data(), end, number);
+        !word.empty() && ec == std::errc() && ptr == end) {
+        constexpr int kSignals = 65;
+        return number >= 0 && number < kSignals ? std::optional<int>(number) : std::nullopt;
+    }
+    if (std::isdigit(static_cast<unsigned char>(word.empty() ? 'x' : word[0])) != 0) {
+        return std::nullopt;
+    }
+    if (const auto named = busybox_signal(word)) {
+        return static_cast<int>(*named);
+    }
+    return std::nullopt;
+}
+
+/// `trap -l` in bash: the kernel's signals, five to a line.
+constexpr std::string_view kBashSignalTable =
+    " 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n"
+    " 6) SIGABRT\t 7) SIGBUS\t 8) SIGFPE\t 9) SIGKILL\t10) SIGUSR1\n"
+    "11) SIGSEGV\t12) SIGUSR2\t13) SIGPIPE\t14) SIGALRM\t15) SIGTERM\n"
+    "16) SIGSTKFLT\t17) SIGCHLD\t18) SIGCONT\t19) SIGSTOP\t20) SIGTSTP\n"
+    "21) SIGTTIN\t22) SIGTTOU\t23) SIGURG\t24) SIGXCPU\t25) SIGXFSZ\n"
+    "26) SIGVTALRM\t27) SIGPROF\t28) SIGWINCH\t29) SIGIO\t30) SIGPWR\n"
+    "31) SIGSYS\t34) SIGRTMIN\t35) SIGRTMIN+1\t36) SIGRTMIN+2\t37) SIGRTMIN+3\n"
+    "38) SIGRTMIN+4\t39) SIGRTMIN+5\t40) SIGRTMIN+6\t41) SIGRTMIN+7\t42) SIGRTMIN+8\n"
+    "43) SIGRTMIN+9\t44) SIGRTMIN+10\t45) SIGRTMIN+11\t46) SIGRTMIN+12\t47) SIGRTMIN+13\n"
+    "48) SIGRTMIN+14\t49) SIGRTMIN+15\t50) SIGRTMAX-14\t51) SIGRTMAX-13\t52) SIGRTMAX-12\n"
+    "53) SIGRTMAX-11\t54) SIGRTMAX-10\t55) SIGRTMAX-9\t56) SIGRTMAX-8\t57) SIGRTMAX-7\n"
+    "58) SIGRTMAX-6\t59) SIGRTMAX-5\t60) SIGRTMAX-4\t61) SIGRTMAX-3\t62) SIGRTMAX-2\n"
+    "63) SIGRTMAX-1\t64) SIGRTMAX\t\n";
+
+/// A trap's command in single quotes, as ash and dash write it, or bash.
+std::string trap_quote(std::string_view text, bool bash) {
+    std::string out = "'";
+    for (const char c : text) {
+        if (c == '\'') {
+            out += bash ? "'\\''" : "'\"'\"'";
+        } else {
+            out += c;
+        }
+    }
+    return out + "'";
+}
+
+/// Where getopts is: the next word to read, and the word and letter it
+/// is inside, if any.
+struct GetoptsPlace {
+    std::size_t next = 0;
+    std::size_t at = 0;
+    const std::string* word = nullptr;
+};
+
+struct GetoptsLetter {
+    enum class Problem : std::uint8_t { None, Unknown, Missing };
+    bool done = false;
+    char letter = '?';
+    /// What the variable gets: the letter, ? or :.
+    char result = '?';
+    /// OPTARG's new value; nothing unsets it.
+    std::optional<std::string> value;
+    Problem problem = Problem::None;
+};
+
+/// Whether `letter` is in the option string, and whether it takes a value.
+std::pair<bool, bool> find_letter(const std::string& letters, char letter) {
+    for (std::size_t i = 0; i < letters.size(); ++i) {
+        const bool takes_value = i + 1 < letters.size() && letters[i + 1] == ':';
+        if (letters[i] == letter) {
+            return {true, takes_value};
+        }
+        if (takes_value) {
+            ++i;
+        }
+    }
+    return {false, false};
+}
+
+/// ash's getopts(): the next letter, its value, and where reading goes on.
+GetoptsLetter read_letter(const std::string& letters,
+                          const std::vector<std::string>& words,
+                          GetoptsPlace& place) {
+    GetoptsLetter step;
+    if (place.word == nullptr || place.at >= place.word->size()) {
+        place.word = nullptr;
+        const bool option = place.next < words.size() && words[place.next].size() > 1 &&
+                            words[place.next][0] == '-';
+        if (!option) {
+            step.done = true;
+            return step;
+        }
+        place.word = &words[place.next++];
+        place.at = 1;
+        if (*place.word == "--") {
+            place.word = nullptr;
+            step.done = true;
+            return step;
+        }
+    }
+    step.letter = (*place.word)[place.at++];
+    step.result = step.letter;
+    const bool silent = letters.starts_with(':');
+    const auto [known, takes_value] = find_letter(letters, step.letter);
+    if (!known) {
+        step.result = '?';
+        step.problem = silent ? GetoptsLetter::Problem::None : GetoptsLetter::Problem::Unknown;
+        if (silent) {
+            step.value = std::string(1, step.letter);
+        }
+        return step;
+    }
+    if (!takes_value) {
+        return step;
+    }
+    if (place.at < place.word->size()) {
+        step.value = place.word->substr(place.at);
+        place.word = nullptr;
+    } else if (place.next < words.size()) {
+        step.value = words[place.next++];
+        place.word = nullptr;
+    } else if (silent) {
+        step.value = std::string(1, step.letter);
+        step.result = ':';
+    } else {
+        step.result = '?';
+        step.problem = GetoptsLetter::Problem::Missing;
+    }
+    return step;
+}
+
+}  // namespace
+
+std::string Interpreter::trap_listing(const std::set<int>* only) const {
+    std::string out;
+    for (const auto& [number, command] : ctx_->traps) {
+        if (only != nullptr && !only->contains(number)) {
+            continue;
+        }
+        std::string name = std::to_string(number);
+        if (number == 0) {
+            name = "EXIT";
+        } else if (static_cast<std::size_t>(number) <= kSignalNames.size()) {
+            name = std::string(dash() ? "" : "SIG") +
+                   std::string(kSignalNames.at(static_cast<std::size_t>(number) - 1));
+        }
+        out += "trap -- " + trap_quote(command, !dash()) + " " + name + "\n";
+    }
+    return out;
+}
+
+int Interpreter::illegal_option(std::string_view name, const std::string& word, Io& io) {
+    // nextopt() raises its error; a regular builtin ends with status 2.
+    const std::string letter = word.substr(1, 1);
+    err(io,
+        builtin_prefix(name) + (ash() ? "illegal option -" : "Illegal option -") + letter + "\n");
+    return 2;
+}
+
+int Interpreter::b_trap(Args& argv, Io& io) {
+    std::size_t i = 1;
+    bool list = false;
+    for (; i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
+        if (argv[i] == "--") {
+            ++i;
+            break;
+        }
+        if (!dash() && argv[i] == "-p") {
+            list = true;
+            continue;
+        }
+        if (!dash() && argv[i] == "-l") {
+            out(io, std::string(kBashSignalTable));
+            return 0;
+        }
+        if (dash()) {
+            // trap is a special builtin: its bad option ends a script.
+            builtin_fatal(io,
+                          "trap",
+                          (ash() ? "illegal option -" : "Illegal option -") + argv[i].substr(1, 1));
+        }
+        err(io,
+            builtin_prefix("trap") + argv[i] +
+                ": invalid option\ntrap: usage: trap [-lp] [[arg] signal_spec ...]\n");
+        return 2;
+    }
+    if (i == argv.size()) {
+        out(io, trap_listing());
+        return 0;
+    }
+    if (list) {
+        // trap -p NAME...: only the traps named, in signal order.
+        std::set<int> only;
+        int status = 0;
+        for (; i < argv.size(); ++i) {
+            if (const auto number = trap_signal(argv[i])) {
+                only.insert(*number);
+            } else {
+                err(io, builtin_prefix("trap") + argv[i] + ": invalid signal specification\n");
+                status = 1;
+            }
+        }
+        out(io, trap_listing(&only));
+        return status;
+    }
+    // One word alone is a signal to reset; with more, the first is the command.
+    std::optional<std::string> command;
+    if (i + 1 < argv.size()) {
+        command = argv[i++];
+        if (*command == "-") {
+            command.reset();
+        }
+    }
+    int status = 0;
+    for (; i < argv.size(); ++i) {
+        const auto number = trap_signal(argv[i]);
+        if (!number) {
+            err(io,
+                plain_dash()
+                    ? "trap: " + argv[i] + ": bad trap\n"
+                    : builtin_prefix("trap") + argv[i] + ": invalid signal specification\n");
+            status = 1;
+            continue;
+        }
+        if (command) {
+            ctx_->traps[*number] = *command;
+        } else {
+            ctx_->traps.erase(*number);
+        }
+    }
+    return status;
+}
+
+int Interpreter::no_such_job(std::string_view name, const std::string& spec, Io& io) {
+    if (!dash()) {
+        err(io, builtin_prefix(name) + spec + ": no such job\n");
+        return name == "wait" ? 127 : 1;
+    }
+    std::string message = ash() ? spec + ": no such job" : "No such job: " + spec;
+    if (spec.empty() || spec == "%" || spec == "%%" || spec == "%+") {
+        message = "No current job";
+    } else if (spec == "%-") {
+        message = "No previous job";
+    }
+    err(io, builtin_prefix(name) + message + "\n");
+    return 2;
+}
+
+int Interpreter::b_jobs(Args& argv, Io& io) {
+    std::size_t i = 1;
+    const char* letters = dash() ? "lp" : "lnprs";
+    for (; i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
+        if (argv[i] == "--") {
+            ++i;
+            break;
+        }
+        if (argv[i].find_first_not_of(letters, 1) == std::string::npos) {
+            continue;
+        }
+        if (dash()) {
+            return illegal_option("jobs", argv[i], io);
+        }
+        const auto bad = argv[i].find_first_not_of(letters, 1);
+        err(io,
+            builtin_prefix("jobs") + "-" + argv[i].substr(bad, 1) +
+                ": invalid option\njobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command "
+                "[args]\n");
+        return 2;
+    }
+    // No job runs: a bot's `cmd &` finished before its prompt came back.
+    return i < argv.size() ? no_such_job("jobs", argv[i], io) : 0;
+}
+
+int Interpreter::b_fg(Args& argv, Io& io) {
+    const std::string& name = argv[0];
+    if (!dash()) {
+        if (!ctx_->interactive || !ctx_->has_terminal()) {
+            err(io, builtin_prefix(name) + "no job control\n");
+            return 1;
+        }
+        return no_such_job(name, argv.size() > 1 ? argv[1] : "current", io);
+    }
+    std::size_t i = 1;
+    if (i < argv.size() && argv[i] == "--") {
+        ++i;
+    } else if (i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-') {
+        return illegal_option(name, argv[i], io);
+    }
+    return no_such_job(name, i < argv.size() ? argv[i] : "", io);
+}
+
+int Interpreter::b_wait(Args& argv, Io& io) {
+    std::size_t i = 1;
+    if (dash() && i < argv.size() && argv[i] == "--") {
+        ++i;
+    } else if (dash() && i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-') {
+        return illegal_option("wait", argv[i], io);
+    }
+    bool any = false;
+    for (; !dash() && i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
+        if (argv[i] == "--") {
+            ++i;
+            break;
+        }
+        if (argv[i].find_first_not_of("nf", 1) != std::string::npos) {
+            const auto bad = argv[i].find_first_not_of("nf", 1);
+            err(io,
+                builtin_prefix("wait") + "-" + argv[i].substr(bad, 1) +
+                    ": invalid option\nwait: usage: wait [-fn] [-p var] [id ...]\n");
+            return 2;
+        }
+        any = any || argv[i].find('n') != std::string::npos;
+    }
+    // wait -n with no job running has nothing to wait for.
+    if (any && i == argv.size()) {
+        return 127;
+    }
+    int status = 0;
+    for (; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.starts_with('%')) {
+            status = no_such_job("wait", word, io);
+            if (dash()) {
+                return status;
+            }
+            continue;
+        }
+        if (!is_integer(word) || to_integer(word) < 0) {
+            if (dash()) {
+                err(io, builtin_prefix("wait") + "Illegal number: " + word + "\n");
+                return 2;
+            }
+            err(io, builtin_prefix("wait") + "`" + word + "': not a pid or valid job spec\n");
+            status = 1;
+            continue;
+        }
+        // The last job sent to the background has ended, and its status
+        // was 0; any other pid is no child of this shell.
+        if (to_integer(word) == ctx_->last_background_pid && ctx_->last_background_pid > 0) {
+            status = 0;
+            continue;
+        }
+        if (!dash()) {
+            err(io, builtin_prefix("wait") + "pid " + word + " is not a child of this shell\n");
+        }
+        status = 127;
+    }
+    return status;
+}
+
+int Interpreter::b_getopts(Args& argv, Io& io) {
+    if (argv.size() < 3) {
+        if (ash()) {
+            err(io, builtin_prefix("getopts") + "usage: getopts optstring var [arg]\n");
+        } else if (dash()) {
+            err(io, builtin_prefix("getopts") + "Usage: getopts optstring var [arg...]\n");
+        } else {
+            err(io, "getopts: usage: getopts optstring name [arg ...]\n");
+        }
+        return 2;
+    }
+    const Args words = argv.size() > 3 ? Args(argv.begin() + 3, argv.end()) : ctx_->positional;
+    return getopts_step(argv[1], argv[2], words, io);
+}
+
+int Interpreter::getopts_step(const std::string& letters,
+                              const std::string& name,
+                              const Args& words,
+                              Io& io) {
+    const std::string index_text = get_var("OPTIND").value_or("1");
+    std::int64_t index = is_integer(index_text) ? to_integer(index_text) : 1;
+    std::int64_t offset = -1;
+    if (index_text == ctx_->getopts_index) {
+        index = ctx_->getopts_next;
+        offset = ctx_->getopts_offset;
+    }
+    if (index > static_cast<std::int64_t>(words.size()) + 1) {
+        if (!dash()) {
+            // bash stops at the end of the words, and OPTIND points there.
+            (void)set_var("OPTIND", std::to_string(words.size() + 1), io);
+            (void)set_var(name, "?", io);
+            return 1;
+        }
+        index = 1;
+        offset = -1;
+    }
+    if (index < 1) {
+        return 1;
+    }
+    GetoptsPlace place{static_cast<std::size_t>(index - 1), 0, nullptr};
+    if (index > 1 && offset >= 0 &&
+        static_cast<std::size_t>(offset) <= words[place.next - 1].size()) {
+        place.word = &words[place.next - 1];
+        place.at = static_cast<std::size_t>(offset);
+    }
+    const GetoptsLetter step = read_letter(letters, words, place);
+    // OPTERR=0 silences bash and ash; dash has no OPTERR.
+    const bool quiet = !plain_dash() && get_var("OPTERR").value_or("1") == "0";
+    if (step.problem != GetoptsLetter::Problem::None && !quiet) {
+        const std::string letter(1, step.letter);
+        const bool unknown = step.problem == GetoptsLetter::Problem::Unknown;
+        if (dash()) {
+            err(io,
+                unknown ? "Illegal option -" + letter + "\n"
+                        : "No arg for -" + letter + " option\n");
+        } else {
+            err(io,
+                shell_name() +
+                    (unknown ? ": illegal option -- " : ": option requires an argument -- ") +
+                    letter + "\n");
+        }
+    }
+    if (!step.done) {
+        if (step.value) {
+            (void)set_var("OPTARG", *step.value, io);
+        } else if (step.problem != GetoptsLetter::Problem::None || !dash()) {
+            unset_var("OPTARG");
+        } else {
+            (void)set_var("OPTARG", "", io);
+        }
+    }
+    ctx_->getopts_next = static_cast<std::int64_t>(place.next) + 1;
+    ctx_->getopts_offset = place.word == nullptr ? -1 : static_cast<int>(place.at);
+    // bash shows the word it is still inside; ash and dash the next one.
+    const bool inside = place.word != nullptr && place.at < place.word->size();
+    ctx_->getopts_index = std::to_string(ctx_->getopts_next - (inside && !dash() ? 1 : 0));
+    (void)set_var("OPTIND", ctx_->getopts_index, io);
+    (void)set_var(name, std::string(1, step.result), io);
+    return step.done ? 1 : 0;
+}
 
 int Interpreter::ash_kill_list(const Args& argv, Io& io) {
     if (argv.size() == 2) {

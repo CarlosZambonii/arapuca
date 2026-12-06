@@ -47,6 +47,7 @@ add_library(arapuca_core
     telnet/busybox.cpp
     telnet/busybox_applets.cpp
     telnet/device.cpp
+    telnet/device_applets.cpp
     telnet/protocol.cpp
     telnet/telnet_service.cpp
     util/redaction.cpp)

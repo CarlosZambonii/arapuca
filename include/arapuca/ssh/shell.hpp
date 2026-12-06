@@ -66,6 +66,17 @@ struct ShellContext {
     std::map<std::string, Function> functions;
     std::map<std::string, std::string> aliases;
     std::set<std::string> readonly;
+    /// What `trap` set, by signal number; 0 is EXIT. The commands are kept
+    /// and listed, not run.
+    std::map<int, std::string> traps;
+    /// Where getopts stopped inside a word of grouped letters, such as the
+    /// b of -abc, and the OPTIND it set then: an OPTIND changed since
+    /// starts over.
+    int getopts_offset = -1;
+    std::string getopts_index;
+    /// The word getopts reads next, counted from 1: OPTIND itself in ash
+    /// and dash, one more than bash shows while inside a word.
+    std::int64_t getopts_next = 1;
     bool exit_requested = false;
     int last_status = 0;
 
