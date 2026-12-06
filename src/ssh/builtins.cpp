@@ -2851,7 +2851,9 @@ int Interpreter::b_busybox(Args& argv, Io& io) {
     // name, still gets "applet not found" from the handler.
     Args rest(argv.begin() + 1, argv.end());
     const std::string& applet = rest.front();
-    if (applet != "busybox" && (is_builtin(applet) || registry_->find(applet) != nullptr)) {
+    const bool built_with = !registry_->requires_files() || registry_->is_applet(applet);
+    if (applet != "busybox" && built_with &&
+        (is_builtin(applet) || registry_->find(applet) != nullptr)) {
         if (const auto builtin = builtins().find(applet); builtin != builtins().end()) {
             return (this->*builtin->second)(rest, io);
         }

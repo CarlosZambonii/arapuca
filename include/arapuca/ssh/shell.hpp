@@ -218,8 +218,33 @@ public:
         return handlers_.size();
     }
 
+    /// A device whose programs are the files in its $PATH: a name runs only
+    /// when a file for it is there, as on the real firmware, so `which`,
+    /// `command -v` and running the name always agree. Off for the Ubuntu
+    /// persona, whose handlers are the programs.
+    void require_files() {
+        require_files_ = true;
+    }
+
+    [[nodiscard]] bool requires_files() const {
+        return require_files_;
+    }
+
+    /// A name that runs with no file in $PATH, such as the words a router's
+    /// menu takes to drop into its shell.
+    void allow_without_file(std::string name);
+    [[nodiscard]] bool runs_without_file(std::string_view name) const;
+
+    /// The applets the device's BusyBox binary was built with. `busybox
+    /// NAME` and a link to the binary run NAME only when it is one of them.
+    void add_applet(std::string name);
+    [[nodiscard]] bool is_applet(std::string_view name) const;
+
 private:
     std::unordered_map<std::string, CommandHandler> handlers_;
+    std::set<std::string, std::less<>> without_file_;
+    std::set<std::string, std::less<>> applets_;
+    bool require_files_ = false;
 };
 
 class Shell {
@@ -294,5 +319,13 @@ private:
 /// The error a real bash gives, which is what makes an unknown command look
 /// like a mistake rather than a trap.
 [[nodiscard]] std::string command_not_found(std::string_view name);
+
+/// The first file for `name` in the session's $PATH that is executable (or,
+/// with `executable` false, any file), written as the $PATH entry and the
+/// name, as `which` and `command -v` print it. Empty when there is none, or
+/// when `name` has a slash.
+[[nodiscard]] std::string search_path(const ShellContext& context,
+                                      std::string_view name,
+                                      bool executable = true);
 
 }  // namespace arapuca::ssh

@@ -78,6 +78,52 @@ const CommandHandler* CommandRegistry::find(std::string_view name) const {
     return found == handlers_.end() ? nullptr : &found->second;
 }
 
+void CommandRegistry::allow_without_file(std::string name) {
+    without_file_.insert(std::move(name));
+}
+
+bool CommandRegistry::runs_without_file(std::string_view name) const {
+    return without_file_.contains(name);
+}
+
+void CommandRegistry::add_applet(std::string name) {
+    applets_.insert(std::move(name));
+}
+
+bool CommandRegistry::is_applet(std::string_view name) const {
+    return applets_.contains(name);
+}
+
+std::string search_path(const ShellContext& context, std::string_view name, bool executable) {
+    if (name.empty() || name.find('/') != std::string_view::npos) {
+        return {};
+    }
+    const auto path = context.env.find("PATH");
+    if (path == context.env.end()) {
+        return {};
+    }
+    std::string_view dirs = path->second;
+    while (true) {
+        const auto colon = dirs.find(':');
+        const std::string dir(dirs.substr(0, colon));
+        // An empty entry is the working directory, as POSIX says.
+        std::string candidate = dir.empty() ? std::string(name) : dir + "/" + std::string(name);
+        if (const auto resolved = Vfs::resolve(context.cwd, candidate)) {
+            const VfsNode* node = context.vfs.find(*resolved);
+            const bool runs =
+                node != nullptr && node->mode.size() >= 10 &&
+                (node->mode[3] == 'x' || node->mode[6] == 'x' || node->mode[9] == 'x');
+            if (node != nullptr && !node->is_directory && (runs || !executable)) {
+                return candidate;
+            }
+        }
+        if (colon == std::string_view::npos) {
+            return {};
+        }
+        dirs.remove_prefix(colon + 1);
+    }
+}
+
 std::vector<std::string> CommandRegistry::names() const {
     std::vector<std::string> out;
     out.reserve(handlers_.size());
@@ -157,6 +203,40 @@ void show_connection(ShellContext& context) {
         remote = proc_net_address(address);
     }
     context.client_address = address;
+    if (context.persona == Persona::Busybox) {
+        // The camera: telnetd on 23, its web page on 80, RTSP on 554, the
+        // XiongMai DVR protocol on 34567 and ONVIF on 8899, all owned by
+        // root, at the address the firmware ships with, 192.168.1.10.
+        // Kernel 3.4 pads each line to 149 characters.
+        const auto line = [](std::string text) {
+            text.resize(149, ' ');
+            return text + "\n";
+        };
+        std::string table = line(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+            "timeout inode");
+        // In the order the 3.4 kernel walks its listening hash, port & 31:
+        // 8899, 34567, 554, 80, 23.
+        static constexpr std::array<std::pair<const char*, const char*>, 5> kListening = {
+            {{"22C3", "1195"},
+             {"8707", "1192"},
+             {"022A", "1190"},
+             {"0050", "1187"},
+             {"0017", "1044"}}};
+        int slot = 0;
+        for (const auto& [port, inode] : kListening) {
+            table +=
+                line("   " + std::to_string(slot++) + ": 00000000:" + port +
+                     " 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 " +
+                     inode + " 1 c2e1c000 100 0 0 10 -1");
+        }
+        table += line("   " + std::to_string(slot) + ": 0A01A8C0:0017 " + remote.value_or("") +
+                      ":" + hex(context.client_port, 4) +
+                      " 01 00000000:00000000 02:000AFC8E 00000000     0        0 21877 4 "
+                      "c2e1d200 20 4 31 10 -1");
+        context.vfs.set_generated("/proc/net/tcp", table);
+        return;
+    }
     context.vfs.set_generated(
         "/proc/net/tcp",
         std::string(

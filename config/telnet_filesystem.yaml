@@ -1,78 +1,342 @@
 # The fake filesystem the BusyBox shell on Telnet walks.
 #
-# This is a device, not a server: an ARM camera or router running BusyBox, the
-# kind of thing an IoT botnet expects to find on port 23. It is deliberately
-# small, because such devices are. Nothing here touches the real filesystem.
-# `cat /proc/cpuinfo` reads the string below out of a map, no syscall involved.
+# This is a device, not a server: a XiongMai IP camera on a HiSilicon
+# Hi3518EV200 (one ARM926EJ-S core, 64 MiB of RAM of which Linux gets 36,
+# 8 MiB of SPI flash), the kind of thing an IoT botnet expects to find on
+# port 23 with root / xc3511. Every file here agrees with the others and
+# with what uname says. Nothing touches the real
+# filesystem: `cat /proc/cpuinfo` reads a string out of a map.
+#
+# The applet links are where BusyBox's `make install` puts them, the same
+# paths `busybox --list-full` prints; tests/unit/test_telnet_device.cpp
+# fails when the two drift. The shell runs a name only when $PATH finds a
+# file for it here.
 
 root:
   bin:
     type: dir
+    mtime: "Nov 15  2018"
     children:
-      busybox:
-        type: file
-        content: "\x7fELF binary\n"
-      sh:
-        type: file
-        content: ""
+      busybox: {type: file, elf: arm, size: 854332, mode: "-rwxr-xr-x", mtime: "Nov 15  2018"}
+      "[": {type: link, target: "busybox"}
+      "[[": {type: link, target: "busybox"}
+      ash: {type: link, target: "busybox"}
+      cat: {type: link, target: "busybox"}
+      chattr: {type: link, target: "busybox"}
+      chmod: {type: link, target: "busybox"}
+      chown: {type: link, target: "busybox"}
+      cp: {type: link, target: "busybox"}
+      date: {type: link, target: "busybox"}
+      dd: {type: link, target: "busybox"}
+      df: {type: link, target: "busybox"}
+      echo: {type: link, target: "busybox"}
+      egrep: {type: link, target: "busybox"}
+      false: {type: link, target: "busybox"}
+      fgrep: {type: link, target: "busybox"}
+      grep: {type: link, target: "busybox"}
+      hostname: {type: link, target: "busybox"}
+      kill: {type: link, target: "busybox"}
+      ln: {type: link, target: "busybox"}
+      ls: {type: link, target: "busybox"}
+      lsattr: {type: link, target: "busybox"}
+      mkdir: {type: link, target: "busybox"}
+      mv: {type: link, target: "busybox"}
+      netstat: {type: link, target: "busybox"}
+      printenv: {type: link, target: "busybox"}
+      ps: {type: link, target: "busybox"}
+      pwd: {type: link, target: "busybox"}
+      rm: {type: link, target: "busybox"}
+      sed: {type: link, target: "busybox"}
+      sh: {type: link, target: "busybox"}
+      sleep: {type: link, target: "busybox"}
+      su: {type: link, target: "busybox"}
+      tar: {type: link, target: "busybox"}
+      test: {type: link, target: "busybox"}
+      touch: {type: link, target: "busybox"}
+      true: {type: link, target: "busybox"}
+      uname: {type: link, target: "busybox"}
   dev:
     type: dir
     children:
-      watchdog:
-        type: file
-        content: ""
-      null:
-        type: file
-        content: ""
+      console: {type: file, mode: "crw-------"}
+      mtd0: {type: file, mode: "crw-r-----"}
+      mtd1: {type: file, mode: "crw-r-----"}
+      mtd2: {type: file, mode: "crw-r-----"}
+      mtd3: {type: file, mode: "crw-r-----"}
+      mtd4: {type: file, mode: "crw-r-----"}
+      mtd5: {type: file, mode: "crw-r-----"}
+      mtdblock0: {type: file, mode: "brw-r-----"}
+      mtdblock1: {type: file, mode: "brw-r-----"}
+      mtdblock2: {type: file, mode: "brw-r-----"}
+      mtdblock3: {type: file, mode: "brw-r-----"}
+      mtdblock4: {type: file, mode: "brw-r-----"}
+      mtdblock5: {type: file, mode: "brw-r-----"}
+      "null": {type: file, mode: "crw-rw-rw-"}
+      pts: {type: dir}
+      random: {type: file, mode: "crw-rw-rw-"}
+      shm: {type: dir, mode: "drwxrwxrwt"}
+      ttyAMA0: {type: file, mode: "crw-------"}
+      urandom: {type: file, mode: "crw-rw-rw-"}
+      watchdog: {type: file, mode: "crw-------"}
+      zero: {type: file, mode: "crw-rw-rw-"}
   etc:
     type: dir
+    mtime: "Nov 15  2018"
     children:
-      hostname:
+      fstab:
         type: file
-        content: "router\n"
-      version:
+        content: |
+          proc            /proc           proc    defaults        0 0
+          sysfs           /sys            sysfs   defaults        0 0
+          tmpfs           /dev            tmpfs   defaults        0 0
+          devpts          /dev/pts        devpts  defaults        0 0
+      group:
         type: file
-        content: "HW: v2.1  FW: 1.0.14  build 2018-11-15\n"
+        content: |
+          root:x:0:
+      hosts:
+        type: file
+        content: |
+          127.0.0.1	localhost
+      init.d:
+        type: dir
+        children:
+          rcS:
+            type: file
+            mode: "-rwxr-xr-x"
+            content: |
+              #! /bin/sh
+
+              /bin/mount -a
+              mount -t tmpfs -o size=8m tmpfs /var
+              mkdir -p /var/tmp /var/run /var/log
+              mount -t jffs2 /dev/mtdblock5 /mnt/mtd
+              mount -t cramfs /dev/mtdblock2 /usr
+              mount -t cramfs /dev/mtdblock3 /mnt/web
+              mount -t cramfs /dev/mtdblock4 /mnt/custom
+
+              ifconfig lo 127.0.0.1
+              ifconfig eth0 192.168.1.10 netmask 255.255.255.0
+              telnetd &
+
+              dvrHelper /lib/modules /usr/bin/Sofia 127.0.0.1 9578 1 &
+      inittab:
+        type: file
+        content: |
+          ::sysinit:/etc/init.d/rcS
+          ::respawn:-/bin/sh
+          ::restart:/sbin/init
       passwd:
         type: file
         content: |
-          root:x:0:0:root:/:/bin/sh
-          nobody:x:99:99:nobody:/:/bin/false
-    # A busybox device keeps almost nothing here. That is itself the tell.
+          root:absxcfbgXtb3o:0:0:root:/:/bin/sh
+      profile:
+        type: file
+        content: |
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          export LD_LIBRARY_PATH=/usr/lib:/lib
+          ulimit -s 4096
+      resolv.conf:
+        type: file
+        content: |
+          nameserver 192.168.1.1
+      TZ:
+        type: file
+        content: |
+          CST-8
+  home:
+    type: dir
+  lib:
+    type: dir
+    mtime: "Nov 15  2018"
+    children:
+      ld-uClibc-0.9.33.2.so: {type: file, elf: arm-lib, size: 27228, mode: "-rwxr-xr-x"}
+      ld-uClibc.so.0: {type: link, target: "ld-uClibc-0.9.33.2.so"}
+      libc.so.0: {type: link, target: "libuClibc-0.9.33.2.so"}
+      libcrypt-0.9.33.2.so: {type: file, elf: arm-lib, size: 21940, mode: "-rwxr-xr-x"}
+      libcrypt.so.0: {type: link, target: "libcrypt-0.9.33.2.so"}
+      libdl-0.9.33.2.so: {type: file, elf: arm-lib, size: 9844, mode: "-rwxr-xr-x"}
+      libdl.so.0: {type: link, target: "libdl-0.9.33.2.so"}
+      libgcc_s.so.1: {type: file, elf: arm-lib, size: 105296, mode: "-rwxr-xr-x"}
+      libm-0.9.33.2.so: {type: file, elf: arm-lib, size: 66680, mode: "-rwxr-xr-x"}
+      libm.so.0: {type: link, target: "libm-0.9.33.2.so"}
+      libpthread-0.9.33.2.so: {type: file, elf: arm-lib, size: 72268, mode: "-rwxr-xr-x"}
+      libpthread.so.0: {type: link, target: "libpthread-0.9.33.2.so"}
+      librt-0.9.33.2.so: {type: file, elf: arm-lib, size: 13900, mode: "-rwxr-xr-x"}
+      librt.so.0: {type: link, target: "librt-0.9.33.2.so"}
+      libuClibc-0.9.33.2.so: {type: file, elf: arm-lib, size: 316452, mode: "-rwxr-xr-x"}
+      modules: {type: dir}
+  mnt:
+    type: dir
+    children:
+      custom: {type: dir, children: {CustomConfig: {type: dir}}}
+      mtd:
+        type: dir
+        children:
+          Config: {type: dir}
+          Log: {type: dir}
+      web: {type: dir}
   proc:
     type: dir
     children:
+      cmdline:
+        type: file
+        content: "mem=36M console=ttyAMA0,115200 root=/dev/mtdblock1 rootfstype=cramfs mtdparts=hi_sfc:256K(boot),3520K(romfs),2560K(user),1280K(web),256K(custom),320K(mtd)\n"
       cpuinfo:
         type: file
         content: |
-          processor	: 0
-          model name	: ARMv7 Processor rev 5 (v7l)
-          BogoMIPS	: 1194.24
-          Features	: half thumb fastmult vfp edsp neon vfpv3 tls vfpd32
+          Processor	: ARM926EJ-S rev 5 (v5l)
+          BogoMIPS	: 269.10
+          Features	: swp half thumb fastmult edsp java 
           CPU implementer	: 0x41
-          CPU architecture: 7
+          CPU architecture: 5TEJ
           CPU variant	: 0x0
-          CPU part	: 0xc07
+          CPU part	: 0x926
           CPU revision	: 5
 
-          Hardware	: Hisilicon Hi3518
+          Hardware	: hi3518ev200
           Revision	: 0000
           Serial		: 0000000000000000
+      loadavg:
+        type: file
+        content: "1.02 1.04 1.05 1/52 21877\n"
+      meminfo:
+        type: file
+        content: |
+          MemTotal:          36588 kB
+          MemFree:            4216 kB
+          Buffers:               0 kB
+          Cached:             9468 kB
+          SwapCached:            0 kB
+          Active:            20776 kB
+          Inactive:           5344 kB
+          Active(anon):      16652 kB
+          Inactive(anon):      176 kB
+          Active(file):       4124 kB
+          Inactive(file):     5168 kB
+          Unevictable:           0 kB
+          Mlocked:               0 kB
+          SwapTotal:             0 kB
+          SwapFree:              0 kB
+          Dirty:                 0 kB
+          Writeback:             0 kB
+          AnonPages:         15648 kB
+          Mapped:             6312 kB
+          Shmem:              1180 kB
+          Slab:               3036 kB
+          SReclaimable:        812 kB
+          SUnreclaim:         2224 kB
+          KernelStack:         560 kB
+          PageTables:          284 kB
+          NFS_Unstable:          0 kB
+          Bounce:                0 kB
+          WritebackTmp:          0 kB
+          CommitLimit:       18292 kB
+          Committed_AS:      91240 kB
+          VmallocTotal:     958464 kB
+          VmallocUsed:       21332 kB
+          VmallocChunk:     917500 kB
       mounts:
         type: file
         content: |
           rootfs / rootfs rw 0 0
-          /dev/root / squashfs ro,relatime 0 0
+          /dev/root / cramfs ro,relatime 0 0
           proc /proc proc rw,relatime 0 0
-          tmpfs /tmp tmpfs rw,relatime 0 0
-      version:
+          sysfs /sys sysfs rw,relatime 0 0
+          tmpfs /dev tmpfs rw,relatime 0 0
+          devpts /dev/pts devpts rw,relatime,mode=600 0 0
+          tmpfs /var tmpfs rw,relatime,size=8192k 0 0
+          /dev/mtdblock5 /mnt/mtd jffs2 rw,relatime 0 0
+          /dev/mtdblock2 /usr cramfs ro,relatime 0 0
+          /dev/mtdblock3 /mnt/web cramfs ro,relatime 0 0
+          /dev/mtdblock4 /mnt/custom cramfs ro,relatime 0 0
+      mtd:
         type: file
         content: |
-          Linux version 3.10.14 (jenkins@build) (gcc version 4.8.3) #1 SMP PREEMPT 2018
-  tmp:
+          dev:    size   erasesize  name
+          mtd0: 00040000 00010000 "boot"
+          mtd1: 00370000 00010000 "romfs"
+          mtd2: 00280000 00010000 "user"
+          mtd3: 00140000 00010000 "web"
+          mtd4: 00040000 00010000 "custom"
+          mtd5: 00050000 00010000 "mtd"
+      net:
+        type: dir
+        children:
+          tcp: {type: file, content: ""}
+      self:
+        type: dir
+        children:
+          comm: {type: file, content: ""}
+          status: {type: file, content: ""}
+      uptime:
+        type: file
+        content: "445312.54 441023.18\n"
+      version:
+        type: file
+        content: "Linux version 3.4.35 (root@localhost.localdomain) (gcc version 4.8.3 20131202 (prerelease) (Hisilicon_v300) ) #1 Thu Nov 15 13:02:17 CST 2018\n"
+  root:
     type: dir
-  var:
+    mode: "drwx------"
+  sbin:
+    type: dir
+    mtime: "Nov 15  2018"
+    children:
+      ifconfig: {type: link, target: "../bin/busybox"}
+      ip: {type: link, target: "../bin/busybox"}
+  sys:
+    type: dir
+  tmp:
+    type: link
+    target: var/tmp
+  usr:
     type: dir
     children:
-      run:
+      bin:
         type: dir
+        mtime: "Nov 15  2018"
+        children:
+          # Not BusyBox: kept so a bot's curl download is captured, as some
+          # firmware ships it.
+          curl: {type: file, elf: arm, size: 161028, mode: "-rwxr-xr-x", mtime: "Nov 15  2018"}
+          dvrHelper: {type: file, elf: arm, size: 13516, mode: "-rwxr-xr-x", mtime: "Nov 15  2018"}
+          Sofia: {type: file, elf: arm, size: 5612184, mode: "-rwxr-xr-x", mtime: "Nov 15  2018"}
+          awk: {type: link, target: "../../bin/busybox"}
+          basename: {type: link, target: "../../bin/busybox"}
+          crontab: {type: link, target: "../../bin/busybox"}
+          cut: {type: link, target: "../../bin/busybox"}
+          dirname: {type: link, target: "../../bin/busybox"}
+          env: {type: link, target: "../../bin/busybox"}
+          expr: {type: link, target: "../../bin/busybox"}
+          free: {type: link, target: "../../bin/busybox"}
+          ftpget: {type: link, target: "../../bin/busybox"}
+          head: {type: link, target: "../../bin/busybox"}
+          id: {type: link, target: "../../bin/busybox"}
+          md5sum: {type: link, target: "../../bin/busybox"}
+          nc: {type: link, target: "../../bin/busybox"}
+          printf: {type: link, target: "../../bin/busybox"}
+          seq: {type: link, target: "../../bin/busybox"}
+          sha256sum: {type: link, target: "../../bin/busybox"}
+          sort: {type: link, target: "../../bin/busybox"}
+          tail: {type: link, target: "../../bin/busybox"}
+          tee: {type: link, target: "../../bin/busybox"}
+          tftp: {type: link, target: "../../bin/busybox"}
+          top: {type: link, target: "../../bin/busybox"}
+          tr: {type: link, target: "../../bin/busybox"}
+          uniq: {type: link, target: "../../bin/busybox"}
+          uptime: {type: link, target: "../../bin/busybox"}
+          wc: {type: link, target: "../../bin/busybox"}
+          wget: {type: link, target: "../../bin/busybox"}
+          which: {type: link, target: "../../bin/busybox"}
+          who: {type: link, target: "../../bin/busybox"}
+          whoami: {type: link, target: "../../bin/busybox"}
+          yes: {type: link, target: "../../bin/busybox"}
+      lib: {type: dir}
+      sbin: {type: dir}
+  var:
+    type: dir
+    mode: "drwxrwxrwt"
+    children:
+      log: {type: dir}
+      run: {type: dir}
+      tmp: {type: dir, mode: "drwxrwxrwt"}

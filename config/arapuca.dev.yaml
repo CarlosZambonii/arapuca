@@ -31,7 +31,7 @@ ssh:
 telnet:
   enabled: true
   port: 2323
-  hostname: "router"
+  hostname: "LocalHost"
   credentials_file: telnet_credentials.yaml
   filesystem_file: telnet_filesystem.yaml
 

@@ -32,7 +32,9 @@ const CommandRegistry& busybox() {
 
 Shell make(bool interactive = false, Persona persona = Persona::Bash) {
     ShellContext context;
-    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + (persona == Persona::Busybox
+                                                                        ? "/telnet_filesystem.yaml"
+                                                                        : "/filesystem.yaml"));
     context.interactive = interactive;
     context.persona = persona;
     if (persona == Persona::Busybox) {
@@ -177,7 +179,7 @@ TEST(Interpreter, BusyboxRunsItsAppletsAndRefusesUnknownOnes) {
     EXPECT_EQ("ECCHI: applet not found\n", sh.execute("/bin/busybox ECCHI").output);
     EXPECT_EQ("-sh: nosuch: not found\n", sh.execute("nosuch").output);
     EXPECT_EQ("-sh: bash: not found\n", sh.execute("bash").output);
-    EXPECT_EQ("armv7l\n", sh.execute("uname -m").output);
+    EXPECT_EQ("armv5tejl\n", sh.execute("uname -m").output);
 }
 
 TEST(Interpreter, BusyboxEchoProbes) {

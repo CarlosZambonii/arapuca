@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <fstream>
+#include <optional>
 #include <ranges>
 #include <sstream>
 #include <utility>
@@ -31,11 +33,70 @@ std::string elf_header() {
     return out;
 }
 
+/// The 52 byte header of a 32-bit ARM program or library, as a HiSilicon
+/// uClibc toolchain links them for the ARM926EJ-S: little endian, EABI
+/// version 5, soft float. A program is ET_EXEC at 0x8000, a library ET_DYN
+/// at 0. The section table ends the file, so its offset follows from the
+/// size `ls -l` shows, and no two files of different sizes look alike.
+/// Mirai's loader reads exactly these 52 bytes of /bin/echo with dd to
+/// choose its arm build.
+std::string arm_elf_header(bool library, std::size_t size) {
+    constexpr std::uint32_t kSectionBytes = 40;
+    const std::uint16_t sections = library ? 22 : 24;
+    const std::uint32_t table = sections * kSectionBytes;
+    const auto file = static_cast<std::uint32_t>(std::max<std::size_t>(size, 4096));
+    const std::uint32_t entry = library ? 0x00000f60U : 0x0000c1d0U;
+    std::string out = {
+        "\x7f"
+        "ELF\x01\x01\x01",
+        7};
+    out.append(9, '\0');
+    const auto put16 = [&out](std::uint32_t value) {
+        out.push_back(static_cast<char>(value & 0xffU));
+        out.push_back(static_cast<char>((value >> 8U) & 0xffU));
+    };
+    const auto put32 = [&put16](std::uint32_t value) {
+        put16(value & 0xffffU);
+        put16(value >> 16U);
+    };
+    put16(library ? 3 : 2);                    // e_type
+    put16(0x28);                               // e_machine: ARM
+    put32(1);                                  // e_version
+    put32(entry);                              // e_entry
+    put32(52);                                 // e_phoff
+    put32(file - table);                       // e_shoff
+    put32(0x05000000U | (library ? 0U : 2U));  // e_flags: EABI5, entry point
+    put16(52);                                 // e_ehsize
+    put16(32);                                 // e_phentsize
+    put16(library ? 4 : 6);                    // e_phnum
+    put16(kSectionBytes);                      // e_shentsize
+    put16(sections);                           // e_shnum
+    put16(sections - 1U);                      // e_shstrndx
+    return out;
+}
+
 /// The first 10 bytes of a gzip member, as gzip -9 writes the manual pages
 /// under /usr/share/man: magic, deflate, no name, no time, maximum
 /// compression, Unix. `file` and `zcat | head` look at these.
 std::string gzip_header() {
     return {"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03", 10};
+}
+
+/// The header an `elf:` key asks for: `true` is an x86-64 program of the
+/// Ubuntu host, `arm` and `arm-lib` a program and a library of the device.
+std::optional<std::string> elf_content(const YAML::Node& node) {
+    if (!node["elf"]) {
+        return std::nullopt;
+    }
+    const auto kind = node["elf"].as<std::string>();
+    const std::size_t size = node["size"] ? node["size"].as<std::size_t>() : 0;
+    if (kind == "arm" || kind == "arm-lib") {
+        return arm_elf_header(kind == "arm-lib", size);
+    }
+    if (kind == "true") {
+        return elf_header();
+    }
+    return std::nullopt;
 }
 
 /// The type of one entry and what goes with it: the mode, and a file's
@@ -51,8 +112,8 @@ void load_entry(const YAML::Node& node, VfsNode& target) {
         if (node["content"]) {
             target.content = node["content"].as<std::string>();
         }
-        if (node["elf"] && node["elf"].as<bool>()) {
-            target.content = elf_header();
+        if (auto header = elf_content(node)) {
+            target.content = std::move(*header);
         }
         if (node["gzip"] && node["gzip"].as<bool>()) {
             target.content = gzip_header();
