@@ -735,4 +735,9 @@ TEST(TelnetDevice, ReviewFindingsAnswerAsTheCamera) {
     EXPECT_EQ(run(shell, "telnetd -F -p 70000; echo $?"),
               "telnetd: number 70000 is not in 0..65535 range\n1\n");
     EXPECT_EQ(run(shell, "enable; echo $?"), "-sh: enable: not found\n127\n");
+    // A long chain of ! stops at a depth limit, never at the end of the stack.
+    EXPECT_EQ(run(shell,
+                  "a=; i=0; while [ $i -lt 300 ]; do a=\"$a !\"; i=$((i+1)); done; "
+                  "find /etc $a -name x; echo $?"),
+              "find: expression nests too deeply\n1\n");
 }
