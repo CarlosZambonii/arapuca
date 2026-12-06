@@ -282,8 +282,11 @@ void HttpService::register_catch_all(const std::string& server_header) {
     server.Options(".*", handler);
 
     server.set_error_handler(
-        [handler](const httplib::Request& request, httplib::Response& response) {
-            handler(request, response);
+        [](const httplib::Request& request, httplib::Response& response) {
+            if (response.status == 404 && response.body.empty()) {
+                response.set_content(not_found_page(request.get_header_value("Host")),
+                                     "text/html; charset=iso-8859-1");
+            }
         });
 }
 

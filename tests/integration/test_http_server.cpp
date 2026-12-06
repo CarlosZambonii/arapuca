@@ -191,7 +191,7 @@ TEST(HttpServer, UnknownPathGetsAPlausible404) {
     EXPECT_NE(std::string::npos, response->body.find("Apache/2.4.52"));
 
     const auto requests = Honeypot::of_type(honeypot.events(), EventType::HttpRequest);
-    ASSERT_FALSE(requests.empty());
+    ASSERT_EQ(1U, requests.size());
     EXPECT_EQ(404, requests.front().detail.at("status").get<int>());
     EXPECT_FALSE(requests.front().detail.contains("decoy"));
 }

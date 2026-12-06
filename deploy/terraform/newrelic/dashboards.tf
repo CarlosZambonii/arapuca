@@ -12,7 +12,7 @@
 locals {
   # Repeated in every query. Written once so adding a second sensor later is
   # a variable change rather than an edit to twenty queries.
-  scope = "logtype = 'arapuca' AND sensor = '${var.sensor_name}'"
+  scope = "logtype = 'arapuca' AND sensor = '${var.sensor_name}' AND event_type != 'honeypot.lifecycle'"
 }
 
 resource "newrelic_one_dashboard" "overview" {
