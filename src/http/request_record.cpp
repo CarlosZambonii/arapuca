@@ -19,9 +19,7 @@ std::string lower(std::string_view input) {
 }  // namespace
 
 bool is_sensitive_header(std::string_view name) {
-    const std::string lowered = lower(name);
-    return lowered == "authorization" || lowered == "proxy-authorization" || lowered == "cookie" ||
-           lowered == "set-cookie";
+    return util::sensitive_key(name);
 }
 
 RequestSummary summarize(const RawRequest& request, std::size_t max_body_recorded) {
@@ -29,9 +27,11 @@ RequestSummary summarize(const RawRequest& request, std::size_t max_body_recorde
     summary.detail = nlohmann::json::object();
 
     summary.detail["method"] = util::sanitize(request.method, 16).text;
-    summary.detail["path"] = util::sanitize(request.path, limits::kMaxHttpUrl).text;
+    summary.detail["path"] =
+        util::sanitize(util::redact_url(request.path), limits::kMaxHttpUrl).text;
     if (!request.query.empty()) {
-        summary.detail["query"] = util::sanitize(request.query, limits::kMaxHttpUrl).text;
+        summary.detail["query"] =
+            util::sanitize(util::redact_fields(request.query), limits::kMaxHttpUrl).text;
     }
 
     nlohmann::json headers = nlohmann::json::object();
@@ -52,7 +52,8 @@ RequestSummary summarize(const RawRequest& request, std::size_t max_body_recorde
             // signal; its contents belong to someone else.
             headers[clean_name] = "[redacted]";
         } else {
-            headers[clean_name] = util::sanitize(value, limits::kMaxHttpHeaderValue).text;
+            headers[clean_name] =
+                util::sanitize(util::redact_urls_in_text(value), limits::kMaxHttpHeaderValue).text;
         }
 
         if (lower(clean_name) == "user-agent") {
@@ -69,7 +70,17 @@ RequestSummary summarize(const RawRequest& request, std::size_t max_body_recorde
     summary.detail["body_bytes"] = request.body.size();
 
     if (!request.body.empty()) {
-        const auto body = util::sanitize(request.body, max_body_recorded);
+        const auto content_type = std::ranges::find_if(request.headers, [](const auto& header) {
+            return lower(header.first) == "content-type";
+        });
+        const auto type =
+            content_type == request.headers.end() ? std::string() : lower(content_type->second);
+        const bool structured = type.find("json") != std::string::npos ||
+                                type.find("multipart") != std::string::npos ||
+                                type.find("xml") != std::string::npos;
+        const auto body = util::sanitize(
+            structured ? "[redacted]" : util::redact_url(util::redact_fields(request.body)),
+            max_body_recorded);
         summary.detail["body"] = body.text;
         summary.body_truncated = body.truncated || request.body.size() > max_body_recorded;
         summary.detail["body_truncated"] = summary.body_truncated;

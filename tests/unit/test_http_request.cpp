@@ -43,7 +43,7 @@ TEST(HttpRecord, BodyIsRecordedAndMeasured) {
 
     const auto summary = summarize(request, 8192);
     EXPECT_EQ(request.body.size(), summary.detail.at("body_bytes").get<std::size_t>());
-    EXPECT_EQ(request.body, summary.detail.at("body").get<std::string>());
+    EXPECT_EQ("username=admin&password=[redacted]", summary.detail.at("body"));
     EXPECT_FALSE(summary.detail.at("body_truncated").get<bool>());
 }
 

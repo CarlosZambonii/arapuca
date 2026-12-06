@@ -172,7 +172,7 @@ void TelnetService::Session::emit_command(const std::string& line,
     signals_.unknown_commands += result.unknown_commands.size();
 
     Event event = make_event(EventType::TelnetCommand);
-    event.detail = {{"command", safe(line, limits::kMaxCommandLine)},
+    event.detail = {{"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
                     {"command_argv0",
                      result.segments.empty() || result.segments.front().argv.empty()
                          ? std::string()

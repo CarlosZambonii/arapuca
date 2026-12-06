@@ -213,8 +213,6 @@ DecoyStore default_decoys() {
     store.add("/server-status",
               Decoy{"Apache Server Status for srv-web-03\n"
                     "Server Version: Apache/2.4.52 (Ubuntu)\n"
-                    "Current Time: Monday, 02-Nov-2026 06:31:02 UTC\n"
-                    "Restart Time: Saturday, 28-Oct-2026 03:02:11 UTC\n"
                     "Total accesses: 184221 - Total Traffic: 2.9 GB\n",
                     "text/plain",
                     "server-status"});

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -130,7 +131,7 @@ TEST(HttpServer, LoginAttemptIsRecordedWithCredentials) {
     const auto attempts = Honeypot::of_type(honeypot.events(), EventType::HttpLoginAttempt);
     ASSERT_FALSE(attempts.empty());
     EXPECT_EQ("administrator", attempts.front().detail.at("username").get<std::string>());
-    EXPECT_EQ("P@ssw0rd!", attempts.front().detail.at("password").get<std::string>());
+    EXPECT_EQ("[redacted]", attempts.front().detail.at("password").get<std::string>());
     EXPECT_EQ("/admin", attempts.front().detail.at("path").get<std::string>());
     ASSERT_TRUE(attempts.front().mitre.has_value());
     EXPECT_EQ("T1110", attempts.front().mitre.value_or(arapuca::core::Mitre{}).technique_id);
@@ -194,6 +195,20 @@ TEST(HttpServer, UnknownPathGetsAPlausible404) {
     ASSERT_EQ(1U, requests.size());
     EXPECT_EQ(404, requests.front().detail.at("status").get<int>());
     EXPECT_FALSE(requests.front().detail.contains("decoy"));
+}
+
+TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
+    Honeypot honeypot;
+    std::array<std::unique_ptr<httplib::Client>, 8> active;
+    for (auto& client : active) {
+        client = std::make_unique<httplib::Client>("127.0.0.1", honeypot.port());
+        client->set_keep_alive(true);
+        client->set_read_timeout(2, 0);
+        ASSERT_TRUE(client->Get("/nothing/here"));
+    }
+
+    auto refused = client_for(honeypot.port());
+    EXPECT_FALSE(refused.Get("/nothing/here"));
 }
 
 TEST(HttpServer, LimitsRequestsFromOneAddress) {

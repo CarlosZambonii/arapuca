@@ -1,3 +1,4 @@
+#include <arapuca/core/clock.hpp>
 #include <arapuca/core/ids.hpp>
 #include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
@@ -133,15 +134,33 @@ public:
     class LimitedServer final : public httplib::Server {
     public:
         LimitedServer() {
-            set_pre_routing_handler([this](const httplib::Request& request,
-                                           httplib::Response& response) {
-                if (allow_request(request.remote_addr)) {
-                    return HandlerResponse::Unhandled;
+            acquire_connection = [this](const std::string& address) {
+                auto release = [this, address](void*) {
+                    const std::lock_guard lock(mutex_);
+                    const auto current = connections_.find(address);
+                    if (--current->second == 0) {
+                        connections_.erase(current);
+                    }
+                };
+                {
+                    const std::lock_guard lock(mutex_);
+                    auto& active = connections_[address];
+                    if (active >= 8) {
+                        return std::shared_ptr<void>{};
+                    }
+                    ++active;
                 }
-                response.status = 429;
-                response.set_header("Connection", "close");
-                return HandlerResponse::Handled;
-            });
+                return std::shared_ptr<void>(this, std::move(release));
+            };
+            set_pre_routing_handler(
+                [this](const httplib::Request& request, httplib::Response& response) {
+                    if (allow_request(request.remote_addr)) {
+                        return HandlerResponse::Unhandled;
+                    }
+                    response.status = 429;
+                    response.set_header("Connection", "close");
+                    return HandlerResponse::Handled;
+                });
         }
 
     private:
@@ -180,6 +199,7 @@ public:
 
         std::mutex mutex_;
         std::unordered_map<std::string, Bucket> buckets_;
+        std::unordered_map<std::string, std::size_t> connections_;
     };
 
     LimitedServer server;
@@ -190,10 +210,7 @@ namespace {
 /// Tuning that bounds what one connection can ask of the process. Applied
 /// before any handler is registered, so it covers every route.
 void apply_transport_limits(httplib::Server& server) {
-    server.new_task_queue = [] {
-        return new httplib::ThreadPool(
-            8, 8, 64);
-    };
+    server.new_task_queue = [] { return new httplib::ThreadPool(16, 16, 64); };
     server.set_payload_max_length(limits::kMaxHttpBodyRead);
     server.set_read_timeout(10, 0);
     server.set_write_timeout(10, 0);
@@ -233,7 +250,7 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
             }
             query += key;
             query += "=";
-            query += value;
+            query += util::sensitive_key(key) ? "[redacted]" : value;
         }
         raw.query = query;
     }
@@ -276,22 +293,16 @@ void HttpService::register_login_routes(const std::string& server_header) {
             [this, server_header](const httplib::Request& request, httplib::Response& response) {
                 (void)record_request(request, response, "login-form", 200, server_header);
 
-                // The credentials are the product. Recorded in full, under the
-                // same field names the SSH side uses, so one dashboard query
-                // covers both services.
                 const std::string username = request.has_param("username")
                                                  ? request.get_param_value("username")
                                                  : request.get_param_value("user");
-                const std::string password = request.has_param("password")
-                                                 ? request.get_param_value("password")
-                                                 : request.get_param_value("pass");
 
                 Event event = Event::make(EventType::HttpLoginAttempt, deps_.config->sensor_name);
                 event.src_ip = request.remote_addr;
                 event.src_port = static_cast<std::uint16_t>(request.remote_port);
                 event.dst_port = deps_.config->http.port;
                 event.detail = {{"username", util::sanitize(username, limits::kMaxUsername).text},
-                                {"password", util::sanitize(password, limits::kMaxPassword).text},
+                                {"password", "[redacted]"},
                                 {"path", util::sanitize(request.path, limits::kMaxHttpUrl).text},
                                 {"accepted", false}};
                 if (deps_.geo != nullptr) {
@@ -301,8 +312,7 @@ void HttpService::register_login_routes(const std::string& server_header) {
                 (void)deps_.bus->publish(std::move(event));
 
                 // Always a failure. Letting an attacker through would mean
-                // building a second fake application behind the form, and the
-                // credentials are already collected at this point.
+                // building a second fake application behind the form.
                 response.status = 200;
                 response.set_content(login_page(true), "text/html; charset=UTF-8");
             });
@@ -322,7 +332,14 @@ void HttpService::register_catch_all(const std::string& server_header) {
         if (decoy != nullptr) {
             (void)record_request(request, response, decoy->label, 200, server_header);
             response.status = 200;
-            response.set_content(decoy->body, decoy->content_type);
+            if (decoy->label == "server-status") {
+                response.set_content(decoy->body + "Current Time: " +
+                                         core::to_rfc3339_millis(std::chrono::system_clock::now()) +
+                                         "\n",
+                                     decoy->content_type);
+            } else {
+                response.set_content(decoy->body, decoy->content_type);
+            }
             return;
         }
 
@@ -339,13 +356,12 @@ void HttpService::register_catch_all(const std::string& server_header) {
     server.Delete(".*", handler);
     server.Options(".*", handler);
 
-    server.set_error_handler(
-        [](const httplib::Request& request, httplib::Response& response) {
-            if (response.status == 404 && response.body.empty()) {
-                response.set_content(not_found_page(request.get_header_value("Host")),
-                                     "text/html; charset=iso-8859-1");
-            }
-        });
+    server.set_error_handler([](const httplib::Request& request, httplib::Response& response) {
+        if (response.status == 404 && response.body.empty()) {
+            response.set_content(not_found_page(request.get_header_value("Host")),
+                                 "text/html; charset=iso-8859-1");
+        }
+    });
 }
 
 void HttpService::start() {

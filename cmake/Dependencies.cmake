@@ -71,6 +71,9 @@ FetchContent_Declare(httplib
     GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
     GIT_TAG        ${ARAPUCA_HTTPLIB_HASH}  # ${ARAPUCA_HTTPLIB_TAG}
     GIT_SHALLOW    OFF
+    PATCH_COMMAND  ${CMAKE_COMMAND}
+                   -DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/httplib-admission.patch
+                   -P ${CMAKE_CURRENT_LIST_DIR}/ApplyDependencyPatch.cmake
     SYSTEM)
 
 FetchContent_MakeAvailable(nlohmann_json spdlog httplib)

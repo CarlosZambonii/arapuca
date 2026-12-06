@@ -1,7 +1,10 @@
 #include <arapuca/core/limits.hpp>
 #include <arapuca/util/redaction.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
+#include <charconv>
 #include <cstdint>
 
 namespace arapuca::util {
@@ -81,6 +84,85 @@ bool is_control(unsigned char byte) {
 }
 
 }  // namespace
+
+bool sensitive_key(std::string_view key) {
+    std::string decoded;
+    for (std::size_t i = 0; i < key.size(); ++i) {
+        unsigned byte = static_cast<unsigned char>(key[i]);
+        if (key[i] == '%' && i + 2 < key.size()) {
+            const char* end = key.data() + i + 3;
+            unsigned value = 0;
+            const auto result = std::from_chars(key.data() + i + 1, end, value, 16);
+            if (result.ptr == end && result.ec == std::errc{}) {
+                byte = value;
+                i += 2;
+            }
+        }
+        decoded += static_cast<char>(std::tolower(static_cast<unsigned char>(byte)));
+    }
+    constexpr std::array<std::string_view, 7> keys{
+        "token", "key", "auth", "password", "secret", "cookie", "passwd"};
+    return std::ranges::any_of(
+        keys, [&decoded](auto name) { return decoded.find(name) != std::string::npos; });
+}
+
+std::string redact_fields(std::string_view fields) {
+    std::string result;
+    while (!fields.empty()) {
+        const auto boundary = fields.find_first_of("&;");
+        const auto field = fields.substr(0, boundary);
+        const auto equals = field.find('=');
+        if (equals != std::string_view::npos && sensitive_key(field.substr(0, equals))) {
+            result += field.substr(0, equals + 1);
+            result += "[redacted]";
+        } else {
+            result += field;
+        }
+        if (boundary == std::string_view::npos) {
+            break;
+        }
+        result += fields[boundary];
+        fields.remove_prefix(boundary + 1);
+    }
+    return result;
+}
+
+std::string redact_url(std::string_view url) {
+    std::string result;
+    const auto scheme = url.find("://");
+    if (scheme != std::string_view::npos) {
+        const auto start = scheme + 3;
+        const auto authority = url.substr(start, url.find_first_of("/?#", start) - start);
+        const auto userinfo = authority.rfind('@');
+        if (userinfo != std::string_view::npos) {
+            result += url.substr(0, start);
+            url.remove_prefix(start + userinfo + 1);
+        }
+    }
+    const auto query = url.find('?');
+    result += url.substr(0, query);
+    if (query != std::string_view::npos) {
+        result += '?';
+        result += redact_fields(url.substr(query + 1));
+    }
+    return result;
+}
+
+std::string redact_urls_in_text(std::string_view text) {
+    std::string result;
+    for (auto scheme = text.find("://"); scheme != std::string_view::npos;
+         scheme = text.find("://")) {
+        const auto end = text.find_first_of(" \t\r\n\"'<>", scheme + 3);
+        result += redact_url(text.substr(0, end));
+        if (end == std::string_view::npos) {
+            return result;
+        }
+        result += text[end];
+        text.remove_prefix(end + 1);
+    }
+    result += text;
+    return result;
+}
 
 Sanitized sanitize(std::string_view input, std::size_t max_bytes) {
     Sanitized result;
