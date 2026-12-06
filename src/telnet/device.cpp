@@ -632,6 +632,8 @@ void refresh_clock_files(ShellContext& context) {
     context.vfs.set_generated("/proc/uptime", std::format("{:.2f} {:.2f}\n", uptime, idle));
     context.vfs.set_generated("/proc/loadavg", load_average_text(context));
     context.vfs.set_generated("/proc/net/dev", proc_net_dev());
+    // A file made now carries the camera's time, as ls -l shows it.
+    context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
 }
 
 // ---------------------------------------------------------------------------
@@ -1672,6 +1674,8 @@ int shell_pid() {
 }  // namespace
 
 void start_device_session(ShellContext& context) {
+    // procfs shows its entries at the time they are first looked at: now.
+    context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
     context.pid = shell_pid();
     context.first_child_pid = context.pid + 1;
     context.next_pid = context.pid + 1;

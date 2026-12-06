@@ -323,6 +323,8 @@ private:
     int b_echo(Args& argv, Io& io);
     int b_printf(Args& argv, Io& io);
     int b_test(Args& argv, Io& io);
+    /// set with no arguments in dash and ash: every variable, quoted.
+    [[nodiscard]] std::string dash_variables() const;
     int b_set(Args& argv, Io& io);
     int b_shift(Args& argv, Io& io);
     int b_unset(Args& argv, Io& io);

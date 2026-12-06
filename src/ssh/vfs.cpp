@@ -277,6 +277,9 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
         build_tree(tree, vfs.root_, 0, mtime);
         vfs.root_.is_directory = true;
     } else {
+        if (!mtime.empty()) {
+            vfs.root_.mtime = mtime;
+        }
         for (const auto& child : tree) {
             const auto name = child.first.as<std::string>();
             if (name.empty() || name.find('/') != std::string::npos) {
@@ -532,6 +535,7 @@ bool Vfs::create_file(std::string_view absolute_path, std::string content) {
     node.declared_size = 0;
     node.is_directory = false;
     node.content = std::move(content);
+    stamp(node);
     if (node.mode.empty()) {
         node.mode = "-rw-r--r--";
     }
@@ -585,6 +589,7 @@ Vfs::WriteResult Vfs::write_file(std::string_view absolute_path,
         node.mode = "-rw-r--r--";
     }
     node.declared_size = 0;
+    stamp(node);
     if (append) {
         node.content.append(content);
     } else {
@@ -728,6 +733,7 @@ void Vfs::add_generated(std::string_view absolute_path,
         if (added) {
             entry->second.is_directory = true;
             entry->second.mode = "dr-xr-xr-x";
+            stamp(entry->second);
         }
         if (!entry->second.is_directory) {
             return;
@@ -740,6 +746,7 @@ void Vfs::add_generated(std::string_view absolute_path,
     }
     leaf.content = std::move(content);
     leaf.link_target = std::string(link_target);
+    stamp(leaf);
     leaf.mode = link_target.empty() ? "-r--r--r--" : "lrwxrwxrwx";
 }
 
@@ -757,6 +764,7 @@ bool Vfs::create_link(std::string_view absolute_path, std::string_view target) {
     VfsNode& node = parent->children[leaf];
     node.mode = "lrwxrwxrwx";
     node.link_target = std::string(target);
+    stamp(node);
     ++created_;
     return true;
 }
@@ -777,6 +785,7 @@ bool Vfs::create_directory(std::string_view absolute_path) {
     VfsNode& node = parent->children[leaf];
     node.is_directory = true;
     node.mode = "drwxr-xr-x";
+    stamp(node);
     ++created_;
     return true;
 }

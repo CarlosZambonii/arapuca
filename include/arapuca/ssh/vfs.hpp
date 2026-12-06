@@ -116,6 +116,13 @@ public:
     /// each session holds its own copy of the tree.
     bool create_file(std::string_view absolute_path, std::string content);
 
+    /// The time, as ls shows it, that a file made or written from now on
+    /// gets. Empty keeps the node's default, for a host whose clock stands
+    /// still.
+    void set_clock(std::string mtime) {
+        clock_ = std::move(mtime);
+    }
+
     enum class WriteResult : std::uint8_t {
         Ok,
         NoParent,      ///< a directory on the way does not exist
@@ -209,6 +216,14 @@ public:
     static constexpr std::size_t kMaxLinkHops = 40;
 
 private:
+    std::string clock_;
+
+    void stamp(VfsNode& node) const {
+        if (!clock_.empty()) {
+            node.mtime = clock_;
+        }
+    }
+
     [[nodiscard]] VfsNode* find_mutable(std::string_view absolute_path);
     [[nodiscard]] VfsNode* parent_of(std::string_view absolute_path, std::string& leaf);
 

@@ -782,3 +782,32 @@ TEST(TelnetDevice, FindDeleteReportsWhatItCannotRemove) {
                   "ls /bin/busybox"),
               "log  run  tmp\n/bin/busybox\n");
 }
+
+TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
+    auto shell = make_session();
+    // BusyBox wget: no date, no resolver, the port the URL names.
+    EXPECT_EQ(run(shell, "cd /tmp; wget http://203.0.113.9:9982/x/a.arm -O ds 2>&1"),
+              "Connecting to 203.0.113.9 (203.0.113.9:9982)\n"
+              "ds                   100% |*******************************|  1894   0:00:00 ETA\n");
+    EXPECT_EQ(run(shell, "wget -q http://203.0.113.9/q 2>&1; echo $?"), "0\n");
+    // The file is as long as wget said, and dated by the camera's clock.
+    const std::string listing = run(shell, "ls -l /tmp/ds");
+    EXPECT_NE(listing.find(" 1894 "), std::string::npos) << listing;
+    EXPECT_EQ(listing.find("Nov  2 14:30"), std::string::npos) << listing;
+    EXPECT_NE(run(shell, "ls -ld /").find(" Nov 15  2018 /\n"), std::string::npos);
+    // dd as BusyBox builds it, without GNU's third line.
+    EXPECT_EQ(run(shell, "dd bs=52 count=1 if=/bin/busybox of=/dev/null 2>&1"),
+              "1+0 records in\n1+0 records out\n");
+    EXPECT_EQ(run(shell, "crontab -l; echo $?"),
+              "crontab: can't change directory to '/var/spool/cron/crontabs': No such file or "
+              "directory\n1\n");
+    EXPECT_EQ(run(shell, "ulimit -a | head -n 2"),
+              "-f: file size (blocks)             unlimited\n"
+              "-t: cpu time (seconds)             unlimited\n");
+    // The login shell is telnetd's child; a shell it starts is its own.
+    EXPECT_EQ(run(shell, "echo $PPID; sh -c 'echo $PPID' | grep -c \"^$$\\$\""), "61\n1\n");
+    const std::string set = run(shell, "set");
+    EXPECT_NE(set.find("IFS=' \t\n'\n"), std::string::npos) << set;
+    EXPECT_NE(set.find("PS1='\\w \\$ '\n"), std::string::npos) << set;
+    EXPECT_NE(set.find("HOME='/'\n"), std::string::npos) << set;
+}
