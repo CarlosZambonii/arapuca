@@ -308,6 +308,11 @@ void with_session(SessionProcesses& out,
     command.cpu = 9;
     command.on_terminal = true;
     out.table.push_back(command);
+    for (const auto& daemon : context.daemons) {
+        // A daemon forks away from the shell, and init adopts it.
+        out.table.push_back(user_process(
+            daemon.pid, 1, 1236, daemon.comm, daemon.cmdline, "/bin/busybox", 220, start));
+    }
     // procfs lists pids in order, and ps and top read them that way.
     std::ranges::sort(out.table, {}, &Process::pid);
 }
@@ -1687,6 +1692,83 @@ void start_device_session(ShellContext& context) {
     add_network_files(context.vfs);
     context.before_command = refresh_clock_files;
     refresh_clock_files(context);
+}
+
+bool start_device_daemon(ShellContext& context,
+                         const std::vector<std::string>& argv,
+                         unsigned port) {
+    constexpr std::size_t kMostDaemons = 8;
+    if (context.daemons.size() >= kMostDaemons || argv.empty()) {
+        return false;
+    }
+    // The daemon is the command's child: it forks, and the parent exits.
+    ShellContext::Daemon daemon;
+    daemon.pid = context.next_pid + 1;
+    context.next_pid += 2;
+    daemon.comm = comm_of(argv.front());
+    for (const auto& word : argv) {
+        daemon.cmdline += word;
+        daemon.cmdline += '\0';
+    }
+    const Process process = user_process(daemon.pid,
+                                         1,
+                                         1236,
+                                         daemon.comm,
+                                         daemon.cmdline,
+                                         "/bin/busybox",
+                                         220,
+                                         static_cast<std::uint64_t>(device_uptime() * 100.0));
+    add_process_files(context.vfs, process, "0");
+    context.daemons.push_back(std::move(daemon));
+
+    // Its listening line goes where the kernel's hash puts it, by port & 31,
+    // among the others; the slots are numbered again after it.
+    const ssh::VfsNode* table = context.vfs.find("/proc/net/tcp");
+    if (table == nullptr) {
+        return true;
+    }
+    std::vector<std::string> lines;
+    std::istringstream in(table->content);
+    for (std::string line; std::getline(in, line);) {
+        lines.push_back(std::move(line));
+    }
+    if (lines.empty()) {
+        return true;
+    }
+    const auto port_of = [](const std::string& line) {
+        // The second word is the local address, such as 00000000:22C3.
+        std::istringstream words(line);
+        std::string slot;
+        std::string local;
+        words >> slot >> local;
+        const auto colon = local.find(':');
+        return colon == std::string::npos ? 0UL : hex_value(local.substr(colon + 1));
+    };
+    const auto listening = [](const std::string& line) {
+        return line.find(" 0A ") != std::string::npos;
+    };
+    std::size_t at = 1;
+    while (at < lines.size() && listening(lines[at]) &&
+           (port_of(lines[at]) & 31U) <= (port & 31U)) {
+        ++at;
+    }
+    std::string added = std::format(
+        "   0: 00000000:{:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0       "
+        " "
+        "0 {} 1 c2e1c600 100 0 0 10 -1",
+        port,
+        1200 + context.daemons.size());
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(at), std::move(added));
+    std::string rebuilt = lines.front() + "\n";
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        std::string line = lines[i];
+        const auto colon = line.find(':');
+        line = std::format("{:>4}", i - 1) + line.substr(colon);
+        line.resize(149, ' ');
+        rebuilt += line + "\n";
+    }
+    context.vfs.set_generated("/proc/net/tcp", rebuilt);
+    return true;
 }
 
 void add_device_programs(CommandRegistry& registry) {

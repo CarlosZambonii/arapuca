@@ -888,7 +888,8 @@ struct FindWalk {
     std::size_t work = 0;
     bool pruned = false;
     std::vector<std::string> mounts;
-    std::vector<std::string> doomed;  ///< what -delete removes, deepest first
+    /// What -delete removes, deepest first: the path find shows, and the real one.
+    std::vector<std::pair<std::string, std::string>> doomed;
 };
 
 bool matches(FindWalk& walk, const std::string& pattern, std::string_view text) {
@@ -927,6 +928,18 @@ std::uint64_t age_of(const VfsNode& node, const FindExpr& leaf) {
 }
 
 bool test(FindWalk& walk, const FindExpr& leaf, const Found& found);
+
+/// Where `shown` is with its directories resolved but not its last part,
+/// which may itself be a link.
+std::string own_path(ShellContext& context, const std::string& shown) {
+    const std::string path = context.resolve(shown);
+    const std::string parent = canonical(context, dir_name(path));
+    const std::string name(base_name(path));
+    if (name.empty() || name == "/" || path == "/") {
+        return "/";
+    }
+    return parent == "/" ? "/" + name : parent + "/" + name;
+}
 
 // NOLINTBEGIN(misc-no-recursion): as deep as the expression, which the
 // parser limits to kMostNesting.
@@ -972,7 +985,8 @@ bool act(FindWalk& walk, const FindExpr& leaf, const Found& found) {
             walk.pruned = true;
             return true;
         case Primary::Delete:
-            walk.doomed.push_back(found.real);
+            // unlink() takes a link itself away, never what it points to.
+            walk.doomed.emplace_back(found.shown, own_path(*walk.context, found.shown));
             return true;
         default:
             return true;  // -exec: the command is not run here
@@ -1114,6 +1128,33 @@ std::optional<std::string> unknown_account(const ShellContext& context, const Fi
 
 // NOLINTEND(misc-no-recursion)
 
+/// Why -delete cannot remove `real`, as strerror words, or empty when it
+/// removed it.
+std::string delete_failure(ShellContext& context, const std::string& real) {
+    const VfsNode* node = context.vfs.find_link(real);
+    if (node == nullptr) {
+        return "No such file or directory";
+    }
+    if (real == "/" || (!node->is_link() && is_mount_point(context, real))) {
+        return "Device or resource busy";
+    }
+    // procfs and sysfs have no unlink.
+    if (is_virtual(real)) {
+        return "Operation not permitted";
+    }
+    const std::string parent = canonical(context, dir_name(real));
+    if (!ssh::may_write(context, parent) || ssh::is_private(context, parent)) {
+        return "Permission denied";
+    }
+    if (node->is_directory && !node->is_link() && !node->children.empty()) {
+        return "Directory not empty";
+    }
+    if (context.vfs.remove(real) != ssh::Vfs::RemoveResult::Ok) {
+        return "Operation not permitted";
+    }
+    return {};
+}
+
 CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& argv) {
     std::vector<std::string> paths;
     std::size_t first = 1;
@@ -1147,9 +1188,10 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
     for (const auto& path : paths) {
         find_walk(walk, path, 0);
     }
-    for (const auto& doomed : walk.doomed) {
-        if (ssh::may_write(context, canonical(context, dir_name(doomed)))) {
-            (void)context.vfs.remove(doomed);
+    for (const auto& [shown, real] : walk.doomed) {
+        // action_delete(): rmdir or unlink, and a failure is only reported.
+        if (const std::string reason = delete_failure(context, real); !reason.empty()) {
+            walk.err += std::format("find: {}: {}\n", shown, reason);
         }
     }
     return outcome_of(std::move(walk.out), std::move(walk.err), walk.status);
@@ -1245,6 +1287,56 @@ std::string mount_failure(const ShellContext& context,
     return source->is_directory ? "Not a block device" : "Invalid argument";
 }
 
+/// A name as /proc/mounts writes it: space, tab, newline and backslash
+/// as octal escapes, so each line keeps its six words.
+std::string mangle(std::string_view text) {
+    std::string out;
+    for (const char c : text) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\\') {
+            out += std::format("\\{:03o}", static_cast<unsigned char>(c));
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+/// The options as the kernel shows them: rw or ro, then relatime, then the
+/// filesystem's own, with a size in KiB.
+std::string kernel_options(std::string_view given) {
+    bool read_only = false;
+    std::string extra;
+    std::size_t start = 0;
+    while (start <= given.size()) {
+        const auto comma = std::min(given.find(',', start), given.size());
+        const std::string_view word = given.substr(start, comma - start);
+        start = comma + 1;
+        if (word == "ro") {
+            read_only = true;
+        } else if (word.starts_with("size=") && word.size() > 5) {
+            std::string_view number = word.substr(5);
+            std::uint64_t scale = 0;  // no letter: bytes
+            static constexpr std::array<std::pair<char, std::uint64_t>, 3> kUnits = {
+                {{'k', 1}, {'m', 1024}, {'g', 1024 * 1024}}};
+            const auto* unit = std::ranges::find_if(kUnits, [&](const auto& entry) {
+                return entry.first ==
+                       static_cast<char>(std::tolower(static_cast<unsigned char>(number.back())));
+            });
+            if (unit != kUnits.end()) {
+                scale = unit->second;
+                number.remove_suffix(1);
+            }
+            const auto value = parse_number(number);
+            const auto kib =
+                scale == 0 ? (value.value_or(0) + 1023) / 1024 : value.value_or(0) * scale;
+            extra += value ? std::format(",size={}k", kib) : "," + std::string(word);
+        } else if (!word.empty() && word != "rw" && word != "defaults" && word != "relatime") {
+            extra += "," + std::string(word);
+        }
+    }
+    return std::string(read_only ? "ro" : "rw") + ",relatime" + extra;
+}
+
 CommandOutcome mount_two(ShellContext& context,
                          const MountOptions& options,
                          const std::string& device,
@@ -1273,10 +1365,10 @@ CommandOutcome mount_two(ShellContext& context,
     }
     std::string mounts = file_text(context, "/proc/mounts");
     mounts += std::format("{} {} {} {} 0 0\n",
-                          device,
-                          canonical(context, context.resolve(dir)),
-                          options.type,
-                          options.options.empty() ? "rw,relatime" : options.options);
+                          mangle(device),
+                          mangle(canonical(context, context.resolve(dir))),
+                          mangle(options.type),
+                          kernel_options(options.options));
     context.vfs.add_generated("/proc/mounts", std::move(mounts));
     return outcome_of({}, {}, 0);
 }
@@ -1399,9 +1491,19 @@ CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>
             telnetd_letter(options, argv, i, at);
         }
     }
+    if (options.inetd) {
+        return outcome_of({}, {}, 0);
+    }
     // Without -F it becomes a daemon before it binds, and logs to syslog:
-    // the shell sees nothing whatever then happens.
-    if (options.inetd || !options.foreground) {
+    // the shell sees no error, and a port it cannot take stays as it was.
+    if (!options.foreground) {
+        const auto port = parse_number(options.port);
+        const auto ports = listening_ports(context);
+        const bool root_or_high = context.username == "root" || (port && *port >= 1024);
+        if (port && *port <= 65535 && root_or_high &&
+            std::ranges::find(ports, static_cast<unsigned>(*port)) == ports.end()) {
+            (void)start_device_daemon(context, argv, static_cast<unsigned>(*port));
+        }
         return outcome_of({}, {}, 0);
     }
     const auto port = parse_number(options.port);
@@ -1420,6 +1522,9 @@ CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>
     if (std::ranges::find(ports, static_cast<unsigned>(*port)) != ports.end()) {
         return outcome_of({}, "telnetd: bind: Address already in use\n", 1);
     }
+    // In the foreground it would serve until killed. As with sleep, the
+    // honeypot does not hold the session: it returns, and the server stays.
+    (void)start_device_daemon(context, argv, static_cast<unsigned>(*port));
     return outcome_of({}, {}, 0);
 }
 

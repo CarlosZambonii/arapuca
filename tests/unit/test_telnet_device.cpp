@@ -741,3 +741,44 @@ TEST(TelnetDevice, ReviewFindingsAnswerAsTheCamera) {
                   "find /etc $a -name x; echo $?"),
               "find: expression nests too deeply\n1\n");
 }
+
+TEST(TelnetDevice, StartedTelnetdListensAndRuns) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "telnetd -l /bin/sh -p 4444; echo $?"), "0\n");
+    EXPECT_NE(run(shell, "netstat -ltn").find("0.0.0.0:4444"), std::string::npos);
+    // Its line sits by the kernel's hash, port & 31, after 23's.
+    const std::string tcp = run(shell, "cut -c1-19 /proc/net/tcp");
+    EXPECT_NE(tcp.find("   4: 00000000:0017\n   5: 00000000:115C\n"), std::string::npos) << tcp;
+    EXPECT_NE(run(shell, "ps").find(" S    telnetd -l /bin/sh -p 4444\n"), std::string::npos);
+    // A second server on the same port cannot bind.
+    EXPECT_EQ(run(shell, "telnetd -F -p 4444; echo $?"),
+              "telnetd: bind: Address already in use\n1\n");
+    EXPECT_EQ(run(shell, "telnetd -F -p 5555; echo $?"), "0\n");
+    EXPECT_NE(run(shell, "netstat -ltn").find("0.0.0.0:5555"), std::string::npos);
+    // A daemon that cannot bind dies in silence and leaves no listener.
+    EXPECT_EQ(run(shell, "telnetd -p 80; netstat -ltn | grep -c ':80 '"), "1\n");
+}
+
+TEST(TelnetDevice, MountWritesNamesAndOptionsAsTheKernel) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell,
+                  "mkdir '/var/a b'; mount -t tmpfs -o size=1m none '/var/a b'; "
+                  "tail -n 1 /proc/mounts"),
+              "none /var/a\\040b tmpfs rw,relatime,size=1024k 0 0\n");
+    EXPECT_EQ(run(shell,
+                  "mkdir /var/c; mount -t tmpfs -o ro,size=8388608 x /var/c; "
+                  "tail -n 1 /proc/mounts"),
+              "x /var/c tmpfs ro,relatime,size=8192k 0 0\n");
+}
+
+TEST(TelnetDevice, FindDeleteReportsWhatItCannotRemove) {
+    auto shell = make_session();
+    const std::string proc = run(shell, "find /proc/1 -delete; echo $?");
+    EXPECT_NE(proc.find("find: /proc/1/exe: Operation not permitted\n"), std::string::npos) << proc;
+    EXPECT_TRUE(proc.ends_with("find: /proc/1: Operation not permitted\n0\n")) << proc;
+    // A link goes, and what it points to stays.
+    EXPECT_EQ(run(shell,
+                  "ln -s /bin/busybox /var/l; find /var/l -delete; ls /var; "
+                  "ls /bin/busybox"),
+              "log  run  tmp\n/bin/busybox\n");
+}

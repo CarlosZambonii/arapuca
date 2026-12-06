@@ -24,4 +24,11 @@ void add_device_programs(ssh::CommandRegistry& registry);
 /// camera's files and mounts, and the daemons its boot starts.
 void add_device_applets(ssh::CommandRegistry& registry);
 
+/// Starts a daemon that listens on TCP `port`: a process in ps and /proc,
+/// and a listening line in /proc/net/tcp. False when the session already
+/// started as many as it may.
+bool start_device_daemon(ssh::ShellContext& context,
+                         const std::vector<std::string>& argv,
+                         unsigned port);
+
 }  // namespace arapuca::telnet
