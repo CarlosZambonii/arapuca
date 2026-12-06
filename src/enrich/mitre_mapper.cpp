@@ -22,12 +22,16 @@ std::string lower(std::string_view input) {
 
 std::optional<core::EventType> parse_event_type(std::string_view name) {
     using core::EventType;
-    static constexpr std::array<std::pair<std::string_view, EventType>, 10> kNames = {{
+    static constexpr std::array<std::pair<std::string_view, EventType>, 14> kNames = {{
         {"ssh.auth_attempt", EventType::SshAuthAttempt},
         {"ssh.session_start", EventType::SshSessionStart},
         {"ssh.command", EventType::SshCommand},
         {"ssh.channel_denied", EventType::SshChannelDenied},
         {"ssh.session_end", EventType::SshSessionEnd},
+        {"telnet.auth_attempt", EventType::TelnetAuthAttempt},
+        {"telnet.session_start", EventType::TelnetSessionStart},
+        {"telnet.command", EventType::TelnetCommand},
+        {"telnet.session_end", EventType::TelnetSessionEnd},
         {"http.request", EventType::HttpRequest},
         {"http.login_attempt", EventType::HttpLoginAttempt},
         {"capture.download", EventType::CaptureDownload},

@@ -73,7 +73,7 @@ Populated by the first matching rule in `config/mitre.yaml`.
 | `http.login_attempt` | Credentials posted to the fake admin panel |
 | `capture.download` | A download was attempted, whatever the outcome |
 | `capture.vt_lookup` | A hash was looked up on VirusTotal |
-| `honeypot.lifecycle` | Start, stop and the process counters |
+| `honeypot.lifecycle` | Start, stop and periodic process counters |
 
 ## Per type fields
 
@@ -163,7 +163,7 @@ ingress tool transfer is the same whatever the transport.
 | Field | Type |
 |-------|------|
 | `username` | string |
-| `password` | string |
+| `password` | string, always `[redacted]` |
 | `path` | string |
 | `accepted` | boolean, always false |
 
@@ -177,17 +177,18 @@ interesting than a successful one.
 | `url` | string | What the attacker asked for |
 | `outcome` | string | `ok`, `bad_scheme`, `blocked_address`, `too_large`, `timeout`, `connect_failed`, `http_error`, `empty`, `internal_error` |
 | `http_status` | integer | |
-| `content_type` | string | As served |
+| `content_type` | string | When supplied by the server |
+| `tls_unverified` | boolean | True when certificate verification failed and the download was retried without it |
 | `final_url` | string | Present when redirects moved it |
 | `blocked_range` | string | Present when `outcome` is `blocked_address`: `loopback`, `private`, `link_local`, `carrier_grade_nat`, `multicast`, `reserved`, `unspecified`, `benchmark`, `unique_local`, `unsupported_family` |
-| `size_bytes` | integer | |
+| `size_bytes` | integer | Present after a successful download |
 | `sha256` | string | |
 | `md5` | string | |
 | `quarantined` | boolean | |
 | `duplicate` | boolean | True when this exact sample was already held |
 | `stored_bytes` | integer | Size of the encrypted archive |
 | `evicted` | integer | Samples removed to stay within the retention caps |
-| `quarantine_path` | string | File name only, never a full path |
+| `quarantine_path` | string | Archive file name, present when quarantine succeeds |
 | `error` | string | |
 
 ### `capture.vt_lookup`
@@ -208,9 +209,10 @@ interesting than a successful one.
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `phase` | string | `start` or `stop` |
+| `phase` | string | `start`, `heartbeat` (every 30 seconds) or `stop` |
 | `version` | string | |
-| `dropped_events` | integer | Events the bounded bus refused. A gap in telemetry, made visible rather than silent |
+| `dropped_events` | integer | Events refused or evicted by the bounded bus |
+| `dropped_capture_jobs` | integer | Jobs refused because the capture queue was full |
 | `written_events` | integer | |
 | `write_failures` | integer | Short writes, usually a full disk |
 
@@ -220,8 +222,8 @@ A refused login:
 
 ```json
 {"schema_version":1,"event_id":"01JBQ3...","event_type":"ssh.auth_attempt",
- "timestamp":"2026-11-02T14:31:07.482Z","service":"ssh","sensor":"arapuca-sa",
- "src_ip":"203.0.113.45","src_port":54122,"dst_port":22,"session_id":"01JBQ3...",
+ "timestamp":"2026-11-02T14:31:07.482Z","service":"ssh","sensor":"arapuca-sa-saopaulo-1",
+ "src_ip":"203.0.113.45","src_port":54122,"dst_port":2222,"session_id":"01JBQ3...",
  "geo":{"country_iso":"CN","country":"China","city":"Hangzhou","asn":37963,
         "as_org":"Alibaba"},
  "mitre":{"technique_id":"T1110","technique":"Brute Force",

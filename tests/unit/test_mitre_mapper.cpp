@@ -215,6 +215,9 @@ TEST(MitreMapper, ShippedRulesFileLoadsAndCoversTheSeedTechniques) {
     EXPECT_EQ("T1496", technique_of(mapper, EventType::SshCommand, "./xmrig -o pool"));
     EXPECT_EQ("T1003.008", technique_of(mapper, EventType::SshCommand, "cat /etc/passwd"));
     EXPECT_EQ("T1552.001", technique_of(mapper, EventType::HttpRequest, "/.env"));
+    EXPECT_EQ("T1098.004",
+              technique_of(mapper, EventType::SshCommand, "echo key >> ~/.ssh/authorized_keys"));
+    EXPECT_EQ("T1110", technique_of(mapper, EventType::TelnetAuthAttempt, "root"));
     EXPECT_EQ("T1021.004", technique_of(mapper, EventType::SshChannelDenied, "direct-tcpip"));
 }
 

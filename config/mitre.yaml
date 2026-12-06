@@ -21,7 +21,7 @@ rules:
     technique_id: T1110
     technique: Brute Force
     tactic: Credential Access
-    event_types: [ssh.auth_attempt]
+    event_types: [ssh.auth_attempt, telnet.auth_attempt]
     match: regex
     pattern: ".*"
 
@@ -37,21 +37,29 @@ rules:
     technique_id: T1003.008
     technique: "OS Credential Dumping: /etc/passwd and /etc/shadow"
     tactic: Credential Access
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     pattern: "/etc/shadow"
 
   - id: read-passwd
     technique_id: T1003.008
     technique: "OS Credential Dumping: /etc/passwd and /etc/shadow"
     tactic: Credential Access
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     pattern: "/etc/passwd"
+
+  - id: account-manipulation
+    technique_id: T1098.004
+    technique: "Account Manipulation: SSH Authorized Keys"
+    tactic: Persistence
+    event_types: [ssh.command, telnet.command]
+    match: regex
+    pattern: '(>>?|\b(tee|cp|mv|install|touch)\b).*authorized_keys'
 
   - id: ssh-private-keys
     technique_id: T1552.004
     technique: Private Keys
     tactic: Credential Access
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "(\\.ssh/|id_rsa|id_ed25519|authorized_keys)"
 
@@ -68,7 +76,7 @@ rules:
     technique_id: T1105
     technique: Ingress Tool Transfer
     tactic: Command and Control
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(wget|curl|tftp|ftpget|scp|rsync)\\b"
 
@@ -85,7 +93,7 @@ rules:
     technique_id: T1082
     technique: System Information Discovery
     tactic: Discovery
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(uname|lscpu|lsb_release|hostnamectl|/proc/cpuinfo|/proc/meminfo|dmidecode|free|df)\\b"
 
@@ -93,7 +101,7 @@ rules:
     technique_id: T1087.001
     technique: "Account Discovery: Local Account"
     tactic: Discovery
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(whoami|\\bid\\b|groups|lastlog|\\bw\\b|users)\\b"
 
@@ -101,7 +109,7 @@ rules:
     technique_id: T1046
     technique: Network Service Discovery
     tactic: Discovery
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(nmap|masscan|netstat|ss -|ifconfig|ip a|arp\\b)"
 
@@ -109,7 +117,7 @@ rules:
     technique_id: T1057
     technique: Process Discovery
     tactic: Discovery
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(ps |ps$|top|htop|pgrep)"
 
@@ -118,7 +126,7 @@ rules:
     technique_id: T1059.004
     technique: "Command and Scripting Interpreter: Unix Shell"
     tactic: Execution
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(bash -c|sh -c|/bin/sh|/bin/bash|eval |chmod \\+x)"
 
@@ -126,16 +134,9 @@ rules:
     technique_id: T1053.003
     technique: "Scheduled Task: Cron"
     tactic: Persistence
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(crontab|/etc/cron|systemd-run|\\.timer\\b)"
-
-  - id: account-manipulation
-    technique_id: T1098.004
-    technique: "Account Manipulation: SSH Authorized Keys"
-    tactic: Persistence
-    event_types: [ssh.command]
-    pattern: "authorized_keys"
 
   - id: remote-services-ssh
     technique_id: T1021.004
@@ -150,7 +151,7 @@ rules:
     technique_id: T1070.003
     technique: Clear Command History
     tactic: Defense Evasion
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "(history -c|\\.bash_history|HISTFILE|unset HISTFILE)"
 
@@ -158,7 +159,7 @@ rules:
     technique_id: T1070.004
     technique: File Deletion
     tactic: Defense Evasion
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(rm -rf|shred |wipe )"
 
@@ -166,7 +167,7 @@ rules:
     technique_id: T1562.001
     technique: "Impair Defenses: Disable or Modify Tools"
     tactic: Defense Evasion
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(iptables -F|ufw disable|setenforce 0|systemctl stop (firewalld|ufw))"
 
@@ -175,6 +176,6 @@ rules:
     technique_id: T1496
     technique: Resource Hijacking
     tactic: Impact
-    event_types: [ssh.command]
+    event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(xmrig|minerd|stratum\\+tcp|cpuminer|nicehash)\\b"
