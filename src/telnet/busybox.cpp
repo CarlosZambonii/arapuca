@@ -1,5 +1,6 @@
 #include <arapuca/telnet/busybox.hpp>
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <string_view>
@@ -36,6 +37,25 @@ constexpr std::array<std::string_view, 60> kApplets = {
     "top",    "touch",  "tr",       "true"};
 constexpr std::array<std::string_view, 9> kMoreApplets = {
     "uname", "uniq", "uptime", "wc", "wget", "which", "who", "whoami", "yes"};
+
+/// Where `make install` put each applet's link, as `busybox --list-full`
+/// prints it. The links in config/telnet_filesystem.yaml are the same, and a
+/// test holds the two together.
+std::string_view install_dir(std::string_view applet) {
+    static constexpr std::array<std::string_view, 2> kSbin = {"ifconfig", "ip"};
+    static constexpr std::array<std::string_view, 30> kUsrBin = {
+        "awk",    "basename", "crontab", "cut",    "dirname", "env",    "expr", "free",
+        "ftpget", "head",     "id",      "md5sum", "nc",      "printf", "seq",  "sha256sum",
+        "sort",   "tail",     "tee",     "tftp",   "top",     "tr",     "uniq", "uptime",
+        "wc",     "wget",     "which",   "who",    "whoami",  "yes"};
+    if (std::ranges::find(kSbin, applet) != kSbin.end()) {
+        return "sbin/";
+    }
+    if (std::ranges::find(kUsrBin, applet) != kUsrBin.end()) {
+        return "usr/bin/";
+    }
+    return "bin/";
+}
 
 /// What `busybox` with no applet prints: the banner, the usage, and the
 /// applets wrapped at 80 columns as BusyBox 1.19 wraps them.
@@ -92,7 +112,7 @@ CommandOutcome cmd_busybox(ShellContext& /*context*/, const std::vector<std::str
         const bool full = argv[1] == "--list-full";
         const auto add = [&](std::string_view name) {
             if (full) {
-                outcome.output += name == "ifconfig" ? "sbin/" : "bin/";
+                outcome.output += install_dir(name);
             }
             outcome.output += name;
             outcome.output += '\n';
@@ -154,6 +174,54 @@ CommandOutcome cmd_ftpget(ShellContext& context, const std::vector<std::string>&
     return outcome;
 }
 
+bool executable_file(const ShellContext& context, const std::string& path) {
+    const auto resolved = ssh::Vfs::resolve(context.cwd, path);
+    const ssh::VfsNode* node = resolved ? context.vfs.find(*resolved) : nullptr;
+    return node != nullptr && !node->is_directory && node->mode.size() >= 10 &&
+           (node->mode[3] == 'x' || node->mode[6] == 'x' || node->mode[9] == 'x');
+}
+
+// which [-a] COMMAND..., walking $PATH through the device's own files, so it
+// finds exactly what the shell would run and nothing of the Ubuntu host.
+CommandOutcome cmd_which(ShellContext& context, const std::vector<std::string>& argv) {
+    CommandOutcome outcome;
+    bool all = false;
+    std::size_t i = 1;
+    for (; i < argv.size() && argv[i] == "-a"; ++i) {
+        all = true;
+    }
+    const auto path = context.env.find("PATH");
+    // With no $PATH, BusyBox searches its own default.
+    const std::string dirs =
+        path == context.env.end() ? std::string("/sbin:/usr/sbin:/bin:/usr/bin") : path->second;
+    for (; i < argv.size(); ++i) {
+        const std::string& name = argv[i];
+        bool found = false;
+        if (name.find('/') != std::string::npos) {
+            found = executable_file(context, name);
+            if (found) {
+                outcome.output += name + "\n";
+            }
+        } else {
+            std::size_t start = 0;
+            while (start <= dirs.size() && (all || !found)) {
+                const std::size_t colon = std::min(dirs.find(':', start), dirs.size());
+                const std::string dir = dirs.substr(start, colon - start);
+                const std::string candidate = (dir.empty() ? "." : dir) + "/" + name;
+                if (executable_file(context, candidate)) {
+                    outcome.output += candidate + "\n";
+                    found = true;
+                }
+                start = colon + 1;
+            }
+        }
+        if (!found) {
+            outcome.status = 1;
+        }
+    }
+    return outcome;
+}
+
 CommandOutcome cmd_help(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
     CommandOutcome outcome;
     outcome.output =
@@ -165,13 +233,13 @@ CommandOutcome cmd_help(ShellContext& /*context*/, const std::vector<std::string
 // Report the same device identity in each supported uname form.
 CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& argv) {
     constexpr std::string_view kFields = "snrvmo";
-    constexpr std::string_view kVersion = "#1 SMP PREEMPT Thu Nov 15 13:19:42 CST 2018";
+    constexpr std::string_view kVersion = "#1 Thu Nov 15 13:02:17 CST 2018";
     const std::array<std::string_view, kFields.size()> values = {
         "Linux",
         context.hostname,
-        "3.10.14",
+        "3.4.35",
         kVersion,
-        "armv7l",
+        "armv5tejl",
         "GNU/Linux",
     };
 
@@ -229,8 +297,21 @@ CommandRegistry busybox_registry() {
     registry.add("uname", cmd_uname);
     registry.add("help", cmd_help);
 
+    registry.add("which", cmd_which);
+
+    // The device runs the files in its $PATH. The menu words are the one
+    // exception: some firmware takes them at its shell prompt too.
+    registry.require_files();
     for (const char* escalation : {"enable", "system", "shell", "linuxshell"}) {
         registry.add(escalation, cmd_noop_ok);
+        registry.allow_without_file(escalation);
+    }
+    registry.allow_without_file("help");  // an ash builtin, not a file
+    for (const auto name : kApplets) {
+        registry.add_applet(std::string(name));
+    }
+    for (const auto name : kMoreApplets) {
+        registry.add_applet(std::string(name));
     }
 
     // A camera's firmware has BusyBox and little else: none of Ubuntu's

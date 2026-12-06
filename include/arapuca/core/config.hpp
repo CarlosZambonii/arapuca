@@ -47,7 +47,7 @@ struct TelnetConfig {
     bool enabled = false;
     std::uint16_t port = 2323;
     std::string banner;  // sent before the login prompt; empty sends none
-    std::string hostname = "router";
+    std::string hostname = "LocalHost";
     std::filesystem::path credentials_file = "config/telnet_credentials.yaml";
     std::filesystem::path filesystem_file = "config/telnet_filesystem.yaml";
     std::size_t max_sessions = 256;

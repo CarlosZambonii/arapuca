@@ -53,7 +53,7 @@ telnet:
   port: 2323
   # Shown before the login prompt. A real device often sends its model here.
   banner: ""
-  hostname: "router"
+  hostname: "LocalHost"
   credentials_file: telnet_credentials.yaml
   filesystem_file: telnet_filesystem.yaml
   max_sessions: 256

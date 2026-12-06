@@ -1821,7 +1821,7 @@ std::string quoted(const std::string& text) {
 Shell make_device() {
     static const CommandRegistry kRegistry = arapuca::telnet::busybox_registry();
     ShellContext context;
-    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/telnet_filesystem.yaml");
     context.interactive = false;
     context.persona = Persona::Busybox;
     context.cwd = "/root";
@@ -1846,7 +1846,7 @@ INSTANTIATE_TEST_SUITE_P(Scripts, AshParity, ::testing::ValuesIn(kCases));
 TEST(AshLogin, ErrorsEndTheLineNotTheSession) {
     static const CommandRegistry kRegistry = arapuca::telnet::busybox_registry();
     ShellContext context;
-    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/telnet_filesystem.yaml");
     context.interactive = true;
     context.persona = Persona::Busybox;
     Shell shell(kRegistry, std::move(context));

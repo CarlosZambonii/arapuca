@@ -21,7 +21,9 @@ Shell make_shell() {
     ShellContext context;
     context.persona = Persona::Busybox;
     context.cwd = "/";
-    context.hostname = "router";
+    context.hostname = "LocalHost";
+    context.vfs =
+        arapuca::ssh::Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/telnet_filesystem.yaml");
     return {kRegistry, std::move(context)};
 }
 
@@ -47,13 +49,13 @@ TEST(BusyboxShell, BusyboxAppletProbeIsTheMiraiFingerprint) {
 TEST(BusyboxShell, UnameReportsAnEmbeddedArm) {
     Shell shell = make_shell();
     const auto result = shell.execute("uname -a");
-    EXPECT_NE(result.output.find("armv7l"), std::string::npos);
+    EXPECT_NE(result.output.find("armv5tejl"), std::string::npos);
     EXPECT_EQ(result.output.find("Ubuntu"), std::string::npos);
-    EXPECT_EQ(shell.execute("uname -m").output, "armv7l\n");
-    EXPECT_EQ(shell.execute("uname -r").output, "3.10.14\n");
+    EXPECT_EQ(shell.execute("uname -m").output, "armv5tejl\n");
+    EXPECT_EQ(shell.execute("uname -r").output, "3.4.35\n");
     const auto hostname = shell.execute("hostname").output;
     EXPECT_EQ(shell.execute("uname -mn").output,
-              hostname.substr(0, hostname.size() - 1) + " armv7l\n");
+              hostname.substr(0, hostname.size() - 1) + " armv5tejl\n");
     EXPECT_NE(shell.execute("uname -z").status, 0);
 }
 

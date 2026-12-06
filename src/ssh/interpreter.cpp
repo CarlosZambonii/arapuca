@@ -1114,10 +1114,20 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     if (name.find('/') != std::string::npos) {
         return run_path(name, std::move(argv), io, line);
     }
-    // The device's own programs stand in ash's registry, such as the enable
-    // of a router's shell; Ubuntu has no program for a bash builtin.
-    if (const CommandHandler* handler = registry_->find(name);
-        handler != nullptr && (!missing || ash())) {
+    // A device runs the file $PATH finds, and nothing when there is none:
+    // what `which` lists is exactly what runs.
+    if (registry_->requires_files() && !registry_->runs_without_file(name)) {
+        const std::string found = search_path(*ctx_, name);
+        if (!found.empty()) {
+            return run_path(found, std::move(argv), io, line);
+        }
+        // A file that is there but not executable fails to run.
+        if (!search_path(*ctx_, name, false).empty()) {
+            err(io, prefix(line) + name + ": Permission denied\n");
+            return 126;
+        }
+    } else if (const CommandHandler* handler = registry_->find(name);
+               handler != nullptr && (!missing || ash())) {
         return run_handler(*handler, argv, io, line);
     }
 
@@ -1133,6 +1143,20 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
 }
 
 bool Interpreter::lacks_builtin(std::string_view name) const {
+    if (registry_->requires_files()) {
+        // The device's ash 1.19 has these builtins and no others. Every
+        // other name the fake shell answers itself, such as env, xargs,
+        // nohup, timeout or sh, is a program there: it runs from the file
+        // $PATH finds, or not at all.
+        static const std::set<std::string, std::less<>> kAsh119 = {
+            ".",     ":",       "[",        "[[",    "alias", "bg",       "break",  "cd",
+            "chdir", "command", "continue", "echo",  "eval",  "exec",     "exit",   "export",
+            "false", "fg",      "getopts",  "hash",  "help",  "history",  "jobs",   "kill",
+            "let",   "local",   "printf",   "pwd",   "read",  "readonly", "return", "set",
+            "shift", "source",  "test",     "times", "trap",  "true",     "type",   "ulimit",
+            "umask", "unalias", "unset",    "wait"};
+        return is_builtin(name) && !kAsh119.contains(name);
+    }
     if (ash()) {
         // BusyBox ash has [[, source, let and help; the rest it lacks.
         static const std::set<std::string, std::less<>> kAshHas = {"[[", "source", "let", "help"};
@@ -1184,6 +1208,29 @@ void Interpreter::refresh_proc_self(std::string_view program) {
     const std::string pid = std::to_string(ctx_->next_pid);
     const std::string id = ctx_->username == "root" ? "0" : "1000";
     ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
+    if (ctx_->persona == Persona::Busybox) {
+        // Linux 3.4 on a uniprocessor ARM926: no Umask, Ngid, NSpid or
+        // Seccomp lines yet, 36 capabilities (CAP_WAKE_ALARM is the last),
+        // one CPU, and BusyBox's small footprint under uClibc.
+        const std::string caps = id == "0" ? "0000000fffffffff" : "0000000000000000";
+        ctx_->vfs.set_generated(
+            "/proc/self/status",
+            "Name:\t" + comm + "\nState:\tR (running)\nTgid:\t" + pid + "\nPid:\t" + pid +
+                "\nPPid:\t" + std::to_string(ctx_->pid) + "\nTracerPid:\t0\nUid:\t" + id + "\t" +
+                id + "\t" + id + "\t" + id + "\nGid:\t" + id + "\t" + id + "\t" + id + "\t" + id +
+                "\nFDSize:\t32\nGroups:\t\nVmPeak:\t    1236 kB\nVmSize:\t    1236 kB\n"
+                "VmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t     212 kB\n"
+                "VmRSS:\t     212 kB\nVmData:\t      88 kB\nVmStk:\t     136 kB\n"
+                "VmExe:\t     832 kB\nVmLib:\t     160 kB\nVmPTE:\t       8 kB\n"
+                "VmSwap:\t       0 kB\nThreads:\t1\nSigQ:\t0/287\n"
+                "SigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\n"
+                "SigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n"
+                "SigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t" +
+                caps + "\nCapEff:\t" + caps +
+                "\nCapBnd:\t0000000fffffffff\nCpus_allowed:\t1\nCpus_allowed_list:\t0\n"
+                "voluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t1\n");
+        return;
+    }
     ctx_->vfs.set_generated(
         "/proc/self/status",
         "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid +
@@ -1345,6 +1392,9 @@ std::string Interpreter::command_path(std::string_view name) const {
                                                              "modprobe",
                                                              "sysctl",
                                                              "ip6tables"};
+    if (registry_->requires_files()) {
+        return search_path(*ctx_, name);
+    }
     const bool known =
         registry_->find(name) != nullptr || (is_builtin(name) && !lacks_builtin(name));
     if (!known) {
@@ -1363,6 +1413,16 @@ bool Interpreter::is_builtin(std::string_view name) {
     return builtins().contains(name);
 }
 
+bool Interpreter::is_busybox_binary(const std::string& resolved, const VfsNode* node) const {
+    if (node == nullptr || node->is_directory) {
+        return false;
+    }
+    // A link to the binary, or a copy of it (the same bytes).
+    const VfsNode* binary = ctx_->vfs.find("/bin/busybox");
+    return ctx_->vfs.canonical(resolved, true) == "/bin/busybox" ||
+           (binary != nullptr && !binary->content.empty() && node->content == binary->content);
+}
+
 int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_t line) {
     const std::string resolved = ctx_->resolve(path);
     const VfsNode* node = ctx_->vfs.find(resolved);
@@ -1372,7 +1432,25 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
     // /usr/bin/wget and /bin/./uname are the commands themselves.
     static const std::set<std::string, std::less<>> kBinDirs = {
         "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"};
-    if (kBinDirs.contains(directory) && (node == nullptr || !node->is_directory) &&
+    // On a device the file must be there. A link to the BusyBox binary, in
+    // any directory, runs the applet it is named after, and a name the
+    // binary was not built with gets BusyBox's own answer.
+    const bool device = registry_->requires_files();
+    const bool applet_link = device && is_busybox_binary(resolved, node);
+    if (applet_link) {
+        // BusyBox takes any name that starts with "busybox" as itself.
+        if (base.starts_with("busybox")) {
+            argv.front() = "busybox";
+            return b_busybox(argv, io);
+        }
+        if (!registry_->is_applet(base)) {
+            err(io, base + ": applet not found\n");
+            return 127;
+        }
+    }
+    if ((kBinDirs.contains(directory) || applet_link) &&
+        (device ? node != nullptr && !node->is_directory
+                : node == nullptr || !node->is_directory) &&
         (registry_->find(base) != nullptr || is_builtin(base) ||
          registry_->find(resolved) != nullptr)) {
         // dash takes $0 as typed: "/bin/sh: 1: foo: not found".
@@ -1391,7 +1469,8 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
     }
 
     if (node == nullptr) {
-        err(io, prefix(line) + path + ": No such file or directory\n");
+        // ash reports every path it cannot find as "not found".
+        err(io, prefix(line) + path + (ash() ? ": not found\n" : ": No such file or directory\n"));
         return 127;
     }
     if (node->is_directory) {

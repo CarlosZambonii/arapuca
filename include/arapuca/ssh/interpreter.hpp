@@ -206,6 +206,9 @@ private:
     void refresh_proc_self(std::string_view program);
     int apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io);
     int run_path(const std::string& path, Args argv, Io& io, std::size_t line);
+    /// On a device, whether the file at `resolved` is the BusyBox binary:
+    /// a link to /bin/busybox or a copy of its bytes.
+    [[nodiscard]] bool is_busybox_binary(const std::string& resolved, const VfsNode* node) const;
     int run_text(std::string_view text,
                  Io& io,
                  std::optional<Args> positional,
