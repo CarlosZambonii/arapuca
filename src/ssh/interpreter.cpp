@@ -2028,6 +2028,7 @@ Interpreter::Snapshot Interpreter::snapshot() {
     saved.noglob = ctx_->noglob;
     saved.xtrace = ctx_->xtrace;
     saved.pipefail = ctx_->pipefail;
+    saved.braceexpand = ctx_->braceexpand;
     saved.nullglob = ctx_->nullglob;
     saved.dotglob = ctx_->dotglob;
     saved.file_mask = ctx_->file_mask;
@@ -2050,6 +2051,7 @@ void Interpreter::restore(Snapshot saved) {
     ctx_->noglob = saved.noglob;
     ctx_->xtrace = saved.xtrace;
     ctx_->pipefail = saved.pipefail;
+    ctx_->braceexpand = saved.braceexpand;
     ctx_->nullglob = saved.nullglob;
     ctx_->dotglob = saved.dotglob;
     ctx_->file_mask = saved.file_mask;
@@ -2169,7 +2171,7 @@ Interpreter::Args Interpreter::expand_words(const std::vector<std::string>& raw_
     std::vector<std::string> raw;
     for (const auto& word : raw_words) {
         if (word.find('{') == std::string::npos || !script::split_assignment(word).name.empty() ||
-            plain_dash()) {
+            !ctx_->braceexpand.value_or(!dash())) {
             raw.push_back(word);
         } else {
             expand_brace_word(word, raw, 0);

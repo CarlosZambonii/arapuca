@@ -907,23 +907,33 @@ bool set_named_option(ShellContext& context, std::string_view option, bool on) {
         context.nounset = on;
     } else if (option == "noglob") {
         context.noglob = on;
+    } else if (option == "braceexpand") {
+        context.braceexpand = on;
     } else if (option == "pipefail") {
         context.pipefail = on;
     } else if (option == "xtrace") {
         context.xtrace = on;
     } else {
-        static const std::set<std::string, std::less<>> kAccepted = {
-            "posix",       "vi",
-            "emacs",       "monitor",
-            "notify",      "allexport",
-            "noclobber",   "noexec",
-            "verbose",     "history",
-            "braceexpand", "hashall",
-            "ignoreeof",   "interactive-comments",
-            "keyword",     "onecmd",
-            "physical",    "privileged",
-            "errtrace",    "functrace",
-            "nolog"};
+        static const std::set<std::string, std::less<>> kAccepted = {"posix",
+                                                                     "vi",
+                                                                     "emacs",
+                                                                     "monitor",
+                                                                     "notify",
+                                                                     "allexport",
+                                                                     "noclobber",
+                                                                     "noexec",
+                                                                     "verbose",
+                                                                     "history",
+                                                                     "hashall",
+                                                                     "ignoreeof",
+                                                                     "interactive-comments",
+                                                                     "keyword",
+                                                                     "onecmd",
+                                                                     "physical",
+                                                                     "privileged",
+                                                                     "errtrace",
+                                                                     "functrace",
+                                                                     "nolog"};
         return kAccepted.contains(option);
     }
     return true;
@@ -1123,7 +1133,7 @@ std::optional<std::string> dash_set_error(bool dash,
 
 /// True for a name BusyBox ash takes after set -o.
 bool ash_set_option(std::string_view name) {
-    static constexpr std::array<std::string_view, 14> kNames = {"allexport",
+    static constexpr std::array<std::string_view, 15> kNames = {"allexport",
                                                                 "errexit",
                                                                 "noglob",
                                                                 "ignoreeof",
@@ -1136,7 +1146,8 @@ bool ash_set_option(std::string_view name) {
                                                                 "nounset",
                                                                 "errtrace",
                                                                 "vi",
-                                                                "pipefail"};
+                                                                "pipefail",
+                                                                "braceexpand"};
     return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
 }
 

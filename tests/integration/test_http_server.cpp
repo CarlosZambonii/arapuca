@@ -204,11 +204,12 @@ TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
         client = std::make_unique<httplib::Client>("127.0.0.1", honeypot.port());
         client->set_keep_alive(true);
         client->set_read_timeout(2, 0);
-        ASSERT_TRUE(client->Get("/nothing/here"));
+        ASSERT_TRUE(client->Get("/"));
+        ASSERT_NE(0U, client->is_socket_open());
     }
 
     auto refused = client_for(honeypot.port());
-    EXPECT_FALSE(refused.Get("/nothing/here"));
+    EXPECT_FALSE(refused.Get("/"));
 }
 
 TEST(HttpServer, LimitsRequestsFromOneAddress) {

@@ -1997,6 +1997,8 @@ TEST(AshLogin, ErrorsEndTheLineNotTheSession) {
 
     result = shell.execute(R"(echo {a,b} $'x' "a\tb")");
     EXPECT_EQ("{a,b} x a\\tb\n", result.output);
+    EXPECT_EQ("a b\n", shell.execute("set -o braceexpand; echo {a,b}").output);
+    EXPECT_EQ("{a,b}\n", shell.execute("set +o braceexpand; echo {a,b}").output);
 
     // An error in a subshell ends the subshell, and the line goes on.
     result = shell.execute("(shift x); x=$(shift x); echo after $?");

@@ -121,6 +121,7 @@ private:
         bool noglob = false;
         bool xtrace = false;
         bool pipefail = false;
+        std::optional<bool> braceexpand;
         bool nullglob = false;
         bool dotglob = false;
         unsigned file_mask = 0022;

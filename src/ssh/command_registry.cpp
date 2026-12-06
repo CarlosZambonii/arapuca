@@ -2503,7 +2503,12 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
 
     CommandOutcome outcome;
     const auto sources = grep_sources(context, options, outcome);
-    const bool many = (options.recursive || options.files.size() > 1) && !options.no_names;
+    const bool recursive_directory =
+        options.recursive &&
+        (options.files.empty() || std::ranges::any_of(options.files, [&](const auto& file) {
+             return file != "-" && context.vfs.is_directory(context.resolve(file));
+         }));
+    const bool many = (recursive_directory || options.files.size() > 1) && !options.no_names;
     bool matched_any = false;
     for (const auto& [name, content] : sources) {
         matched_any = run.search(name, content, many, outcome.output) || matched_any;
