@@ -2296,6 +2296,22 @@ int Interpreter::illegal_option(std::string_view name, const std::string& word, 
     return 2;
 }
 
+int Interpreter::trap_print(const Args& argv, std::size_t first, Io& io) {
+    // trap -p NAME...: only the traps named, in signal order.
+    std::set<int> only;
+    int status = 0;
+    for (std::size_t i = first; i < argv.size(); ++i) {
+        if (const auto number = trap_signal(argv[i])) {
+            only.insert(*number);
+        } else {
+            err(io, builtin_prefix("trap") + argv[i] + ": invalid signal specification\n");
+            status = 1;
+        }
+    }
+    out(io, trap_listing(&only));
+    return status;
+}
+
 int Interpreter::b_trap(Args& argv, Io& io) {
     std::size_t i = 1;
     bool list = false;
@@ -2328,19 +2344,7 @@ int Interpreter::b_trap(Args& argv, Io& io) {
         return 0;
     }
     if (list) {
-        // trap -p NAME...: only the traps named, in signal order.
-        std::set<int> only;
-        int status = 0;
-        for (; i < argv.size(); ++i) {
-            if (const auto number = trap_signal(argv[i])) {
-                only.insert(*number);
-            } else {
-                err(io, builtin_prefix("trap") + argv[i] + ": invalid signal specification\n");
-                status = 1;
-            }
-        }
-        out(io, trap_listing(&only));
-        return status;
+        return trap_print(argv, i, io);
     }
     // One word alone is a signal to reset; with more, the first is the command.
     std::optional<std::string> command;
@@ -2502,6 +2506,19 @@ int Interpreter::b_getopts(Args& argv, Io& io) {
     return getopts_step(argv[1], argv[2], words, io);
 }
 
+void Interpreter::getopts_complain(char letter_char, bool unknown, Io& io) {
+    const std::string letter(1, letter_char);
+    if (dash()) {
+        err(io,
+            unknown ? "Illegal option -" + letter + "\n" : "No arg for -" + letter + " option\n");
+    } else {
+        err(io,
+            shell_name() +
+                (unknown ? ": illegal option -- " : ": option requires an argument -- ") + letter +
+                "\n");
+    }
+}
+
 int Interpreter::getopts_step(const std::string& letters,
                               const std::string& name,
                               const Args& words,
@@ -2536,18 +2553,7 @@ int Interpreter::getopts_step(const std::string& letters,
     // OPTERR=0 silences bash and ash; dash has no OPTERR.
     const bool quiet = !plain_dash() && get_var("OPTERR").value_or("1") == "0";
     if (step.problem != GetoptsLetter::Problem::None && !quiet) {
-        const std::string letter(1, step.letter);
-        const bool unknown = step.problem == GetoptsLetter::Problem::Unknown;
-        if (dash()) {
-            err(io,
-                unknown ? "Illegal option -" + letter + "\n"
-                        : "No arg for -" + letter + " option\n");
-        } else {
-            err(io,
-                shell_name() +
-                    (unknown ? ": illegal option -- " : ": option requires an argument -- ") +
-                    letter + "\n");
-        }
+        getopts_complain(step.letter, step.problem == GetoptsLetter::Problem::Unknown, io);
     }
     if (!step.done) {
         if (step.value) {

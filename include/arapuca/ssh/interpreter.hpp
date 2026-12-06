@@ -383,6 +383,10 @@ private:
     /// status 2.
     int illegal_option(std::string_view name, const std::string& word, Io& io);
     /// One step of getopts over `words`, after the shell's own checks.
+    /// trap -p with signal names: the traps named, or an error for each bad name.
+    int trap_print(const Args& argv, std::size_t first, Io& io);
+    /// getopts's message for an unknown letter or a missing value.
+    void getopts_complain(char letter, bool unknown, Io& io);
     int getopts_step(const std::string& letters,
                      const std::string& name,
                      const Args& words,
