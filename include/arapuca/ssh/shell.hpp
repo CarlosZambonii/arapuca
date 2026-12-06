@@ -98,6 +98,17 @@ struct ShellContext {
     int last_background_pid = 0;
     int first_child_pid = 41190;
     int next_pid = 41190;
+
+    /// A program the session started that keeps running after its command
+    /// returned, such as a telnetd on a new port: ps lists it and its port
+    /// listens.
+    struct Daemon {
+        int pid = 0;
+        std::string comm;
+        std::string cmdline;  ///< arguments separated by NUL bytes
+    };
+
+    std::vector<Daemon> daemons;
     /// Runs before each command, to rewrite the files a host generates as
     /// time passes, such as /proc/uptime. Empty for a host whose files hold
     /// still.
