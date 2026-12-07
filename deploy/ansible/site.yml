@@ -673,6 +673,39 @@
         chain: INPUT
         policy: DROP
 
+    # The same policy for IPv6, so host services do not open up the day the
+    # VCN or the instance gets an IPv6 address. ICMPv6 stays open: neighbour
+    # discovery and path MTU discovery need it, and IPv6 breaks without them.
+    - name: Allow the operator SSH port over IPv6
+      ansible.builtin.iptables:
+        ip_version: ipv6
+        chain: INPUT
+        protocol: tcp
+        destination_port: "{{ operator_ssh_port }}"
+        ctstate: NEW
+        jump: ACCEPT
+        action: insert
+
+    - name: Allow IPv6 replies, loopback and ICMPv6
+      ansible.builtin.iptables:
+        ip_version: ipv6
+        chain: INPUT
+        action: insert
+        jump: ACCEPT
+        ctstate: "{{ item.ctstate | default(omit) }}"
+        in_interface: "{{ item.in_interface | default(omit) }}"
+        protocol: "{{ item.protocol | default(omit) }}"
+      loop:
+        - {ctstate: [ESTABLISHED, RELATED]}
+        - {in_interface: lo}
+        - {protocol: ipv6-icmp}
+
+    - name: Set the host IPv6 input policy to drop unmatched traffic
+      ansible.builtin.iptables:
+        ip_version: ipv6
+        chain: INPUT
+        policy: DROP
+
     - name: Persist the firewall rules
       ansible.builtin.command: netfilter-persistent save
       changed_when: true

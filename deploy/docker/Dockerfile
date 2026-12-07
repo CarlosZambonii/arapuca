@@ -87,8 +87,11 @@ WORKDIR /var/lib/arapuca
 
 EXPOSE 2222 2323 8080
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["bash", "-c", "kill -0 1 && test /proc/1/exe -ef /usr/local/bin/arapucad"]
+# Healthy means writing events, not merely running: the daemon logs a
+# heartbeat every 30 seconds, so a log older than two minutes is a hung
+# writer or a full disk. Compose on the VPS uses the same check.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["bash", "-c", "test -n \"$(find /var/log/arapuca/events.jsonl -type f -mmin -2 -print)\""]
 
 # No shell form, so the daemon is pid 1 and receives SIGTERM directly rather
 # than through a shell that would swallow it.
