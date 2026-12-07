@@ -138,6 +138,9 @@ public:
                 auto release = [this, address](void*) {
                     const std::lock_guard lock(mutex_);
                     const auto current = connections_.find(address);
+                    if (current == connections_.end() || current->second == 0) {
+                        return;
+                    }
                     if (--current->second == 0) {
                         connections_.erase(current);
                     }

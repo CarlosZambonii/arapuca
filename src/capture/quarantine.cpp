@@ -72,9 +72,19 @@ bool scrub_sidecar(const std::filesystem::path& path) {
     if (std::filesystem::file_size(path, error) > kMaxSidecarBytes || error) {
         return false;
     }
-    std::ifstream input(path);
-    const std::string text((std::istreambuf_iterator<char>(input)), {});
-    if (!input || input.bad()) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return false;
+    }
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > kMaxSidecarBytes) {
+        return false;
+    }
+    std::string text(static_cast<std::size_t>(size), '\0');
+    if (!text.empty()) {
+        input.read(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+    if (input.gcount() != static_cast<std::streamsize>(text.size()) || input.bad()) {
         return false;
     }
     auto data = nlohmann::json::parse(text, nullptr, false);
