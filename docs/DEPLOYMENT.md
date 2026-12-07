@@ -204,3 +204,13 @@ that the event log was updated within the last two minutes. Deploy the Compose
 file with a signed image that includes the heartbeat. Update the pinned digest
 after the image publishing workflow succeeds. The check covers local event
 writes. Check New Relic separately for ingestion.
+
+The New Relic silence condition monitors non-lifecycle events for the
+configured sensor. New Relic starts tracking loss of signal after the first
+matching event. In a staging deployment, send an HTTP request to the sensor
+and verify that its event reaches New Relic. Then leave the sensor running
+without matching traffic for an hour and confirm that an incident opens
+while lifecycle heartbeats continue arriving. A new matching event restores
+the signal.
+
+[New Relic loss-of-signal documentation](https://docs.newrelic.com/docs/alerts/create-alert/create-alert-condition/create-nrql-alert-conditions/#loss-of-signal)

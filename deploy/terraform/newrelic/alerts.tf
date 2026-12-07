@@ -145,7 +145,7 @@ resource "newrelic_nrql_alert_condition" "sensor_silent" {
   enabled   = true
 
   description = <<-EOT
-    No events for an hour.
+    No non-lifecycle events for an hour after the sensor has reported traffic.
 
     On a public address this means the sensor is down, the log shipper
     stopped, or the disk filled. A quiet honeypot is almost always a broken
@@ -163,12 +163,14 @@ resource "newrelic_nrql_alert_condition" "sensor_silent" {
     threshold_occurrences = "ALL"
   }
 
-  aggregation_window           = 300
-  aggregation_method           = "event_flow"
-  aggregation_delay            = 120
-  violation_time_limit_seconds = 86400
-  fill_option                  = "static"
-  fill_value                   = 0
+  aggregation_window             = 300
+  aggregation_method             = "event_flow"
+  aggregation_delay              = 120
+  violation_time_limit_seconds   = 86400
+  fill_option                    = "none"
+  expiration_duration            = 3600
+  open_violation_on_expiration   = true
+  close_violations_on_expiration = true
 }
 
 # --- notification ----------------------------------------------------------

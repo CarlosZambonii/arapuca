@@ -208,9 +208,22 @@ jobs:
           while IFS= read -r tag; do
             args+=(--tag "$tag")
           done <<< "$TAGS"
-          docker buildx imagetools create "${args[@]}" "$prefix-amd64" "$prefix-arm64"
-          digest=$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" --format '{{json .Manifest.Digest}}' | jq -r .)
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          manifest_digest() {
+            local digest
+            digest=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+            printf '%s\n' "$digest"
+          }
+
+          amd64=$(manifest_digest "$prefix-amd64")
+          arm64=$(manifest_digest "$prefix-arm64")
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$amd64" "$IMAGE@$arm64"
+          digest=$(manifest_digest "$IMAGE:$GITHUB_SHA")
+          docker buildx imagetools inspect --raw "$IMAGE@$digest" |
+            jq -e --arg amd64 "$amd64" --arg arm64 "$arm64" '
+              [.manifests[] | [.platform.os, .platform.architecture, .digest]]
+              | sort == [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]
+            ' > /dev/null
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Install cosign
