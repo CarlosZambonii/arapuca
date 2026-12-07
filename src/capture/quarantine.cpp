@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <system_error>
 #include <utility>
@@ -31,6 +32,131 @@ std::string zip_entry_name(std::string_view sha256, std::string_view original) {
         }
     }
     return std::string(sha256) + suffix + ".sample";
+}
+
+// Replace a file in the same directory so readers always see a complete artifact.
+template<typename Write>
+bool replace_metadata(const std::filesystem::path& path, mode_t mode, Write write) {
+    std::error_code error;
+    const auto stored_at = std::filesystem::last_write_time(path, error);
+    if (error) {
+        return false;
+    }
+    std::string temporary = path.string() + ".tmp.XXXXXX";
+    const int fd = ::mkstemp(temporary.data());
+    if (fd < 0) {
+        return false;
+    }
+    std::ofstream output(temporary, std::ios::binary);
+    const bool protected_file = ::fchmod(fd, mode) == 0;
+    bool ok = protected_file && output && write(output);
+    output.close();
+    ok = ok && output && ::fdatasync(fd) == 0;
+    ::close(fd);
+    if (ok) {
+        std::filesystem::last_write_time(temporary, stored_at, error);
+        if (!error) {
+            std::filesystem::rename(temporary, path, error);
+            if (!error) {
+                return true;
+            }
+        }
+    }
+    std::filesystem::remove(temporary, error);
+    return false;
+}
+
+bool scrub_sidecar(const std::filesystem::path& path) {
+    std::error_code error;
+    constexpr std::uintmax_t kMaxSidecarBytes = 256 * 1024;
+    if (std::filesystem::file_size(path, error) > kMaxSidecarBytes || error) {
+        return false;
+    }
+    std::ifstream input(path);
+    const std::string text((std::istreambuf_iterator<char>(input)), {});
+    if (!input || input.bad()) {
+        return false;
+    }
+    auto data = nlohmann::json::parse(text, nullptr, false);
+    if (!data.is_object()) {
+        return false;
+    }
+    if (data.erase("zip_password") == 0) {
+        return true;
+    }
+    return replace_metadata(path, S_IRUSR | S_IWUSR, [&](std::ostream& output) {
+        output << data.dump(2) << '\n';
+        return static_cast<bool>(output);
+    });
+}
+
+bool scrub_zip_comment(const std::filesystem::path& path) {
+    // Legacy Arapuca wrote this exact comment in the ZIP end-of-central-directory
+    // record. Only rewrite a matching record at EOF. The central directory and
+    // local entries, including every byte of encrypted data, are copied verbatim.
+    constexpr std::string_view kLegacyComment = "captured by arapuca, password: infected";
+    constexpr std::size_t kRecordBytes = 22;
+    constexpr std::streamoff kTailBytes = kRecordBytes + kLegacyComment.size();
+    std::array<char, kTailBytes> tail{};
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) {
+        return false;
+    }
+    const std::streamoff size = input.tellg();
+    if (size < kTailBytes) {
+        return true;
+    }
+    input.seekg(size - kTailBytes);
+    if (!input.read(tail.data(), kTailBytes)) {
+        return false;
+    }
+    if (std::string_view(tail.data(), 4) != std::string_view("PK\x05\x06", 4) ||
+        static_cast<unsigned char>(tail[kRecordBytes - 2]) != kLegacyComment.size() ||
+        tail[kRecordBytes - 1] != '\0' ||
+        std::string_view(tail.data() + kRecordBytes, kLegacyComment.size()) != kLegacyComment) {
+        return true;
+    }
+    input.seekg(0);
+    return replace_metadata(path, S_IRUSR, [&](std::ostream& output) {
+        std::array<char, 64 * 1024> buffer{};
+        auto remaining = size - kTailBytes + static_cast<std::streamoff>(kRecordBytes - 2);
+        while (remaining > 0) {
+            const auto count = std::min(remaining, static_cast<std::streamoff>(buffer.size()));
+            if (!input.read(buffer.data(), count) || !output.write(buffer.data(), count)) {
+                return false;
+            }
+            remaining -= count;
+        }
+        return static_cast<bool>(output.write("\0\0", 2));
+    });
+}
+
+void migrate_legacy_metadata(const std::filesystem::path& directory) {
+    std::error_code error;
+    const std::filesystem::directory_iterator end;
+    for (std::filesystem::directory_iterator item(directory, error); item != end && !error;
+         item.increment(error)) {
+        std::error_code type_error;
+        if (!std::filesystem::is_regular_file(item->symlink_status(type_error))) {
+            continue;
+        }
+        const auto name = item->path().filename().string();
+        const auto digest = std::string_view(name).substr(0, 64);
+        if (digest.size() != 64 ||
+            digest.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
+            continue;
+        }
+        const auto suffix = std::string_view(name).substr(64);
+        const bool ok = suffix == ".zip"        ? scrub_zip_comment(item->path())
+                        : suffix == ".zip.json" ? scrub_sidecar(item->path())
+                                                : true;
+        if (!ok) {
+            core::log().warn("could not migrate legacy quarantine metadata for {}", digest);
+        }
+    }
+    if (error) {
+        core::log().warn("could not scan quarantine metadata: {}", error.message());
+    }
 }
 
 }  // namespace
@@ -112,6 +238,7 @@ Quarantine::Quarantine(QuarantineConfig config) : config_(std::move(config)) {
     if (ec) {
         throw QuarantineError("cannot create the quarantine directory: " + ec.message());
     }
+    migrate_legacy_metadata(config_.directory);
 }
 
 std::vector<QuarantineEntry> Quarantine::scan_locked() const {

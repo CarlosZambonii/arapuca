@@ -206,6 +206,43 @@ TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
     EXPECT_FALSE(metadata.contains("zip_password"));
 }
 
+TEST_F(QuarantineTest, ReopeningMigratesLegacyMetadataWithoutChangingEncryptedEntries) {
+    Quarantine quarantine(config());
+    const auto result = quarantine.store("sample payload", "legacy.bin");
+    ASSERT_TRUE(result.stored);
+    const auto original = arapuca::testing::read_whole_file(result.path);
+    ASSERT_GE(original.size(), 22U);
+    const auto stored_at = std::filesystem::last_write_time(result.path);
+    const auto sidecar = result.path.string() + ".json";
+    constexpr std::string_view legacy_comment = "captured by arapuca, password: infected";
+    auto legacy = original;
+    legacy[legacy.size() - 2] = static_cast<char>(legacy_comment.size());
+    legacy += legacy_comment;
+    std::filesystem::permissions(
+        result.path, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+    std::ofstream(result.path, std::ios::binary) << legacy;
+    std::filesystem::permissions(result.path, std::filesystem::perms::owner_read);
+    std::filesystem::last_write_time(result.path, stored_at);
+
+    nlohmann::json metadata;
+    std::ifstream(sidecar) >> metadata;
+    metadata["zip_password"] = "infected";
+    std::ofstream(sidecar) << metadata.dump();
+
+    const Quarantine reopened(config());
+    EXPECT_EQ(original, arapuca::testing::read_whole_file(result.path));
+    EXPECT_EQ(stored_at, std::filesystem::last_write_time(result.path));
+    EXPECT_EQ(std::filesystem::perms::owner_read,
+              std::filesystem::status(result.path).permissions());
+    nlohmann::json migrated;
+    std::ifstream(sidecar) >> migrated;
+    metadata.erase("zip_password");
+    EXPECT_EQ(metadata, migrated);
+
+    const Quarantine reopened_again(config());
+    EXPECT_EQ(original, arapuca::testing::read_whole_file(result.path));
+}
+
 // A dropper fetched by a thousand sessions is one file and a counter.
 TEST_F(QuarantineTest, DuplicateIsRecognised) {
     Quarantine quarantine(config());

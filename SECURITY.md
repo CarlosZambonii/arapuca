@@ -53,3 +53,8 @@ on `main` and go out in the next tag rather than being backported.
 
 The current minizip dependency writes ZipCrypto archives. Treat quarantine
 as sensitive storage and restrict access to the host and the quarantine mount.
+
+On startup, Arapuca removes legacy passwords from canonical quarantine
+sidecars and the historical password comment from canonical ZIP archives.
+It replaces each artifact atomically and preserves the encrypted ZIP entries
+and their archive's modification time.
