@@ -198,7 +198,7 @@ TEST(HttpServer, UnknownPathGetsAPlausible404) {
 }
 
 TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     std::array<std::unique_ptr<httplib::Client>, 8> active;
     for (auto& client : active) {
         client = std::make_unique<httplib::Client>("127.0.0.1", honeypot.port());
@@ -213,7 +213,7 @@ TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
 }
 
 TEST(HttpServer, LimitsRequestsFromOneAddress) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     auto client = client_for(honeypot.port());
     for (int i = 0; i < 60; ++i) {
         const auto response = client.Get("/nothing/here");
