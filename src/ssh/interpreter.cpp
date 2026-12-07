@@ -2851,6 +2851,17 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
         return;
     }
 
+    expand_brace_rest(inner, rest, name, value, io, out, quoted, kind);
+}
+
+void Interpreter::expand_brace_rest(std::string_view inner,
+                                    std::string_view rest,
+                                    std::string& name,
+                                    std::optional<std::string>& value,
+                                    Io& io,
+                                    Builder& out,
+                                    bool quoted,
+                                    char kind) {
     if (rest.empty()) {
         if (!value && ctx_->nounset) {
             unbound(name, io);

@@ -252,6 +252,14 @@ private:
     std::size_t expand_dollar(
         std::string_view raw, std::size_t at, Io& io, Builder& out, bool quoted);
     void expand_braces(std::string_view inner, Io& io, Builder& out, bool quoted);
+    void expand_brace_rest(std::string_view inner,
+                           std::string_view rest,
+                           std::string& name,
+                           std::optional<std::string>& value,
+                           Io& io,
+                           Builder& out,
+                           bool quoted,
+                           char kind);
     [[noreturn]] void bad_substitution(std::string_view inner, Io& io);
     /// $name with set -u and no such variable: bash's message, or dash's.
     [[noreturn]] void unbound(std::string_view name, Io& io);
