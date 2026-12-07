@@ -100,10 +100,10 @@ bool sensitive_key(std::string_view key) {
         }
         decoded += static_cast<char>(std::tolower(static_cast<unsigned char>(byte)));
     }
-    constexpr std::array<std::string_view, 7> keys{
+    constexpr std::array<std::string_view, 7> kSensitiveKeys{
         "token", "key", "auth", "password", "secret", "cookie", "passwd"};
     return std::ranges::any_of(
-        keys, [&decoded](auto name) { return decoded.find(name) != std::string::npos; });
+        kSensitiveKeys, [&decoded](auto name) { return decoded.find(name) != std::string::npos; });
 }
 
 std::string redact_fields(std::string_view fields) {

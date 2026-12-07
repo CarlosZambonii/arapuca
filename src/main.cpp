@@ -108,6 +108,37 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
     (void)bus.publish(std::move(event));
 }
 
+void wait_for_shutdown(arapuca::core::EventBus& bus,
+                       const arapuca::core::Config& config,
+                       arapuca::core::JsonlFileSink& sink,
+                       arapuca::capture::CaptureEngine& capture) {
+    (void)std::signal(SIGINT, handle_stop);
+    (void)std::signal(SIGTERM, handle_stop);
+    (void)std::signal(SIGHUP, handle_reopen);
+    (void)std::signal(SIGPIPE, SIG_IGN);
+
+    publish_lifecycle(bus, config, "start", &sink, capture.dropped());
+    arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
+
+    constexpr auto kHeartbeatInterval = std::chrono::seconds{30};
+    auto next_heartbeat = std::chrono::steady_clock::now() + kHeartbeatInterval;
+    while (!g_stop) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{250});
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_heartbeat) {
+            publish_lifecycle(bus, config, "heartbeat", &sink, capture.dropped());
+            next_heartbeat = now + kHeartbeatInterval;
+        }
+        if (g_reopen.exchange(false)) {
+            if (sink.reopen()) {
+                arapuca::core::log().info("reopened the event log after rotation");
+            } else {
+                arapuca::core::log().error("could not reopen the event log after rotation");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -263,34 +294,8 @@ int main(int argc, char** argv) {
             http.start();
         }
 
-        // --- signals --------------------------------------------------------
-        // The previous handler is of no interest: this process installs them
-        // once, at startup, and never restores them.
-        (void)std::signal(SIGINT, handle_stop);
-        (void)std::signal(SIGTERM, handle_stop);
-        (void)std::signal(SIGHUP, handle_reopen);
-        (void)std::signal(SIGPIPE, SIG_IGN);  // a closed attacker socket is routine
-
-        publish_lifecycle(bus, config, "start", &sink, capture.dropped());
-        arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
-
-        constexpr auto kHeartbeatInterval = std::chrono::seconds{30};
-        auto next_heartbeat = std::chrono::steady_clock::now() + kHeartbeatInterval;
-        while (!g_stop) {
-            std::this_thread::sleep_for(std::chrono::milliseconds{250});
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= next_heartbeat) {
-                publish_lifecycle(bus, config, "heartbeat", &sink, capture.dropped());
-                next_heartbeat = now + kHeartbeatInterval;
-            }
-            if (g_reopen.exchange(false)) {
-                if (sink.reopen()) {
-                    arapuca::core::log().info("reopened the event log after rotation");
-                } else {
-                    arapuca::core::log().error("could not reopen the event log after rotation");
-                }
-            }
-        }
+        // Installs signals once, at startup, and waits for the shutdown signal.
+        wait_for_shutdown(bus, config, sink, capture);
 
         arapuca::core::log().info("shutting down");
 

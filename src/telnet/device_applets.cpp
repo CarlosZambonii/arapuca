@@ -136,11 +136,16 @@ std::string unescape_mount_name(std::string_view value) {
     for (std::size_t i = 0; i < value.size(); ++i) {
         if (value[i] == '\\' && i + 3 < value.size()) {
             const auto escaped = value.substr(i + 1, 3);
-            const auto decoded = escaped == "040"   ? ' '
-                                 : escaped == "011" ? '\t'
-                                 : escaped == "012" ? '\n'
-                                 : escaped == "134" ? '\\'
-                                                    : '\0';
+            char decoded = '\0';
+            if (escaped == "040") {
+                decoded = ' ';
+            } else if (escaped == "011") {
+                decoded = '\t';
+            } else if (escaped == "012") {
+                decoded = '\n';
+            } else if (escaped == "134") {
+                decoded = '\\';
+            }
             if (decoded != '\0') {
                 name += decoded;
                 i += 3;
@@ -1022,7 +1027,9 @@ bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
             return perm_matches(leaf, mode_bits(node));
         case Primary::Size: {
             const std::uint64_t size = node.size();
-            return compare(leaf.sign, size / leaf.unit + (size % leaf.unit != 0), leaf.number);
+            const auto rounded_blocks =
+                size / leaf.unit + static_cast<std::uint64_t>(size % leaf.unit != 0);
+            return compare(leaf.sign, rounded_blocks, leaf.number);
         }
         case Primary::Mtime:
             return compare(leaf.sign, age_of(node, leaf), leaf.number);
