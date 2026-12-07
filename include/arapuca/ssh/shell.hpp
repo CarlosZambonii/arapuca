@@ -115,10 +115,10 @@ struct ShellContext {
     int next_pid = 41190;
     int command_pid = 0;
 
-    /// The kernel's pid_max. Allocation wraps to the first user pid past it,
-    /// as Linux does, and skips pids that are already in use.
-    int pid_max = 4194304;
+    /// Allocation wraps to the first user pid past the kernel's pid_max, as
+    /// Linux does, and skips pids that are already in use.
     static constexpr int kFirstUserPid = 300;
+    [[nodiscard]] int pid_max() const;
     /// Pids of processes the persona always runs, never handed out.
     std::vector<int> reserved_pids;
 

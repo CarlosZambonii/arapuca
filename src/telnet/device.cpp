@@ -1655,9 +1655,6 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
     return ok(std::move(out));
 }
 
-/// The camera kernel's pid_max.
-constexpr int kPidMax = 32767;
-
 /// The shell's pid: the camera has forked a few thousand times in its
 /// five days, a few more each minute and one more for each login, and
 /// wraps past 32767 as Linux does.
@@ -1685,7 +1682,6 @@ void start_device_session(ShellContext& context) {
     context.pid = shell_pid();
     context.first_child_pid = context.pid + 1;
     context.next_pid = context.pid + 1;
-    context.pid_max = kPidMax;
     context.reserved_pids.clear();
     for (const auto& process : running()) {
         context.reserved_pids.push_back(process.pid);

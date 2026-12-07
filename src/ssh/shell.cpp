@@ -13,13 +13,19 @@
 
 namespace arapuca::ssh {
 
+int ShellContext::pid_max() const {
+    // The BusyBox camera runs an old kernel with the 32 bit era default; a
+    // current distribution kernel allows 2^22.
+    return persona == Persona::Busybox ? 32767 : 4194304;
+}
+
 int ShellContext::allocate_pid() {
     // Reserved pids and daemons number a few dozen at most, so a free pid is
     // always found well inside this bound.
     constexpr int kMostAttempts = 1024;
     for (int attempt = 0; attempt < kMostAttempts; ++attempt) {
         const int candidate = next_pid;
-        next_pid = candidate >= pid_max ? kFirstUserPid : candidate + 1;
+        next_pid = candidate >= pid_max() ? kFirstUserPid : candidate + 1;
         const bool taken = candidate == pid ||
                            std::ranges::find(reserved_pids, candidate) != reserved_pids.end() ||
                            std::ranges::any_of(daemons, [candidate](const Daemon& d) {

@@ -37,7 +37,7 @@ std::string run(Shell& sh, const std::string& line) {
 TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {
     ShellContext context;
     context.pid = 32765;
-    context.pid_max = 32767;
+    context.persona = arapuca::ssh::Persona::Busybox;
     context.next_pid = 32766;
     context.reserved_pids = {300, 301};
     EXPECT_EQ(32766, context.allocate_pid());
