@@ -1,55 +1,55 @@
 # Arapuca weekly report, 2026-W49
 
-_Generated 2026-11-30 19:41 UTC from the sensor's own telemetry._
+_Generated 2026-12-07 20:08 UTC from the sensor's own telemetry._
 
 ## Summary
 
-- **108,554 events** from **2,170 distinct addresses** across **50,779 sessions** (down 36% on the week before).
-- **1 new samples** captured and quarantined.
+- **125,476 events** from **2,613 distinct addresses** across **29,570 sessions** (up 8% on the week before).
+- **3 new samples** captured and quarantined.
 - **0 download attempts refused** by the address policy.
 
 ## Authentication attempts
 
 | service | attempts |
 |---|---:|
-| `ssh` | 32,490 |
-| `telnet` | 461 |
-| `http` | 238 |
+| `ssh` | 50,267 |
+| `telnet` | 692 |
+| `http` | 121 |
 
 
 ## MITRE ATT&CK
 
 | technique | events |
 |---|---:|
-| `T1110 / Brute Force` | 33,189 |
-| `T1552.001 / Credentials In Files` | 6,527 |
-| `T1059.004 / Command and Scripting Interpreter: Unix Shell` | 2,304 |
-| `T1021.004 / Remote Services: SSH` | 359 |
-| `T1082 / System Information Discovery` | 242 |
-| `T1105 / Ingress Tool Transfer` | 53 |
-| `T1003.008 / OS Credential Dumping: /etc/passwd and /etc/shadow` | 8 |
-| `T1087.001 / Account Discovery: Local Account` | 4 |
+| `T1110 / Brute Force` | 51,080 |
+| `T1059.004 / Command and Scripting Interpreter: Unix Shell` | 2,928 |
+| `T1552.001 / Credentials In Files` | 769 |
+| `T1021.004 / Remote Services: SSH` | 545 |
+| `T1082 / System Information Discovery` | 529 |
+| `T1105 / Ingress Tool Transfer` | 146 |
+| `T1087.001 / Account Discovery: Local Account` | 2 |
+| `T1003.008 / OS Credential Dumping: /etc/passwd and /etc/shadow` | 1 |
 
 
 ## Where from
 
 | country | events |
 |---|---:|
-| `France` | 35,476 |
-| `The Netherlands` | 21,815 |
-| `Australia` | 16,125 |
-| `Andorra` | 7,818 |
-| `United States` | 3,203 |
-| `Brazil` | 2,732 |
-| `Germany` | 2,474 |
-| `United Kingdom` | 2,226 |
-| `China` | 1,926 |
-| `South Korea` | 1,705 |
-| `Malaysia` | 1,599 |
-| `Vietnam` | 1,577 |
-| `India` | 1,368 |
-| `Hong Kong` | 972 |
-| `Turkey` | 562 |
+| `The Netherlands` | 37,890 |
+| `France` | 32,327 |
+| `Andorra` | 10,603 |
+| `United States` | 7,623 |
+| `Brazil` | 4,340 |
+| `Singapore` | 3,137 |
+| `United Kingdom` | 2,823 |
+| `China` | 2,584 |
+| `India` | 2,019 |
+| `Hong Kong` | 2,013 |
+| `Vietnam` | 1,797 |
+| `Germany` | 1,671 |
+| `South Korea` | 1,624 |
+| `Russia` | 1,618 |
+| `Indonesia` | 1,397 |
 
 
 ## Sessions
@@ -58,14 +58,12 @@ Shell sessions with at least one command, grouped by protocol.
 
 | Protocol | Sessions | One command | Mean commands |
 |---|---:|---:|---:|
-| ssh | 385 | 189 | 13.4 |
-| telnet | 107 | 10 | 3.8 |
+| ssh | 731 | 493 | 9.4 |
+| telnet | 212 | 121 | 2.8 |
 
 | classification | sessions |
 |---|---:|
-| `unknown` | 18,226 |
-| `likely_human` | 1 |
-| `bot` | 1 |
+| `unknown` | 27,503 |
 
 
 Classification is by rhythm, not content: a script pastes commands at
@@ -80,20 +78,22 @@ visible from elsewhere. Every value in them is fabricated.
 
 | decoy | hits |
 |---|---:|
-| `login-form` | 2,185 |
-| `env` | 158 |
-| `git-config` | 40 |
-| `backup-sql` | 22 |
-| `config-php` | 13 |
-| `aws-credentials` | 9 |
-| `server-status` | 7 |
-| `docker-compose` | 3 |
+| `login-form` | 1,439 |
+| `env` | 190 |
+| `git-config` | 28 |
+| `config-php` | 9 |
+| `docker-compose` | 5 |
+| `backup-sql` | 3 |
+| `aws-credentials` | 3 |
+| `server-status` | 1 |
 
 
 ## Samples captured
 
 | sha256 | size | VirusTotal label |
 |---|---:|---|
+| `cc7c94765271c324...` | 4,229 | downloader.bashdlod/possible |
+| `e822f5ecc9c6ca5e...` | 3,274 | downloader.bash/miraia |
 | `39be6853a8204ce6...` | 3,241 | unknown to VirusTotal |
 
 Each one is in quarantine as `<sha256>.zip`, encrypted with the
@@ -119,8 +119,8 @@ transfer, not a shell.
 
 | request type | attempts |
 |---|---:|
-| `direct-tcpip` | 352 |
-| `subsystem` | 7 |
+| `direct-tcpip` | 543 |
+| `subsystem` | 2 |
 
 
 ---
