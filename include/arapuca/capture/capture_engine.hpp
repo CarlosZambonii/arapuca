@@ -16,6 +16,7 @@
 #include <arapuca/capture/virustotal.hpp>
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/limits.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 
@@ -37,7 +38,7 @@ struct CaptureJob {
 
 class CaptureEngine {
 public:
-    static constexpr std::size_t kQueueCapacity = 256;
+    static constexpr std::size_t kQueueCapacity = limits::kCaptureQueueCapacity;
 
     CaptureEngine(const core::Config& config,
                   core::EventBus& bus,

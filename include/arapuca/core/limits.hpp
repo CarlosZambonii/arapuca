@@ -172,6 +172,23 @@ inline constexpr std::size_t kMaxHttpBodyRecorded = 8192;
 /// Request body bytes read off the wire at all.
 inline constexpr std::size_t kMaxHttpBodyRead = std::size_t{1024} * 1024;
 
+/// Worker threads and queued connections behind them. Past the queue a new
+/// connection is closed at once and counted in the lifecycle event.
+inline constexpr std::size_t kHttpWorkers = 64;
+inline constexpr std::size_t kHttpQueuedConnections = 64;
+
+/// Open connections one source address may hold. With the worker count above,
+/// a slow client needs eight addresses to fill the pool.
+inline constexpr std::size_t kMaxHttpConnectionsPerIp = 8;
+
+/// Requests one source address may make per minute, refilled continuously.
+/// The rest get a 429, are not recorded, and are counted.
+inline constexpr double kHttpRequestsPerMinutePerIp = 60;
+
+/// Source addresses the rate limiter tracks. When full, the address idle for
+/// longest is forgotten, so a spray of addresses cannot lock out new ones.
+inline constexpr std::size_t kMaxHttpRateBuckets = 4096;
+
 // --- Capture ---------------------------------------------------------------
 
 /// Largest sample downloaded. The transfer is aborted the moment this is
@@ -207,6 +224,12 @@ inline constexpr long kMaxRedirects = 3;
 inline constexpr long kDownloadTimeoutSeconds = 30;
 inline constexpr long kConnectTimeoutSeconds = 10;
 
+/// Capture jobs waiting for the worker. Past this a URL is refused and counted.
+inline constexpr std::size_t kCaptureQueueCapacity = 256;
+
+/// Longest Content-Type kept from a download. The attacker's server chose it.
+inline constexpr std::size_t kMaxCaptureContentType = 256;
+
 // --- Events ----------------------------------------------------------------
 
 /// Longest value kept for any single free form string field in an event.
@@ -216,5 +239,13 @@ inline constexpr std::size_t kMaxEventStringField = 8192;
 /// events are dropped and counted, which degrades telemetry under a flood but
 /// never memory.
 inline constexpr std::size_t kEventBusCapacity = 8192;
+
+/// Bytes the event bus may hold, so a few huge events cannot use the memory
+/// the count above allows for many small ones.
+inline constexpr std::size_t kMaxEventBusBytes = std::size_t{32} * 1024 * 1024;
+
+/// How long an authentication or capture event waits for room in a full bus
+/// before it is dropped and counted. A stalled disk must not hang sessions.
+inline constexpr long kEventPublishWaitMillis = 2000;
 
 }  // namespace arapuca::limits

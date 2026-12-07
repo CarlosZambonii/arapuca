@@ -27,6 +27,13 @@ class Response;
 
 namespace arapuca::http {
 
+/// Requests and connections refused before any event could be recorded.
+/// Reported in the lifecycle event so a gap in HTTP telemetry is visible.
+struct HttpRejections {
+    std::uint64_t rate_limited = 0;
+    std::uint64_t refused_connections = 0;
+};
+
 struct HttpDependencies {
     const core::Config* config = nullptr;
     core::EventBus* bus = nullptr;
@@ -50,6 +57,8 @@ public:
 
     void start();
     void stop();
+
+    [[nodiscard]] HttpRejections rejections() const;
 
     [[nodiscard]] std::uint16_t port() const {
         return bound_port_;

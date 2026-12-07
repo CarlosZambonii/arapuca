@@ -1,4 +1,5 @@
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/limits.hpp>
 
 #include <algorithm>
 #include <utility>
@@ -7,11 +8,29 @@ namespace arapuca::core {
 
 EventBus::EventBus(std::size_t capacity) : capacity_(capacity == 0 ? 1 : capacity) {}
 
+namespace {
+
+/// Events that wait for room instead of being dropped at once, and that are
+/// never displaced: what the alerts and the capture pipeline depend on.
+bool preserved(EventType type) {
+    return service_of(type) == "capture" || type == EventType::SshAuthAttempt ||
+           type == EventType::TelnetAuthAttempt || type == EventType::HttpLoginAttempt;
+}
+
+/// Plain HTTP requests are the first thing given up under pressure.
+bool displaceable(EventType type) {
+    return service_of(type) == "http" && !preserved(type);
+}
+
+}  // namespace
+
 bool EventBus::publish(Event event) {
-    constexpr std::size_t kMaxBytes = std::size_t{32} * 1024 * 1024;
+    constexpr std::size_t kMaxBytes = limits::kMaxEventBusBytes;
     const std::size_t bytes = sizeof(Event) + event.to_jsonl().size();
-    const auto service = service_of(event.type);
-    const bool preserve = service == "capture" || event.type == EventType::SshAuthAttempt;
+    const bool preserve = preserved(event.type);
+    const bool may_displace = !displaceable(event.type);
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(limits::kEventPublishWaitMillis);
 
     {
         std::unique_lock lock(mutex_);
@@ -19,10 +38,10 @@ bool EventBus::publish(Event event) {
             return queue_.size() < capacity_ && bytes <= kMaxBytes - queued_bytes_;
         };
         while (!closed_ && bytes <= kMaxBytes && !fits()) {
-            if (service != "http") {
+            if (may_displace) {
                 const auto http =
                     std::find_if(queue_.begin(), queue_.end(), [](const auto& queued) {
-                        return service_of(queued.event.type) == "http";
+                        return displaceable(queued.event.type);
                     });
                 if (http != queue_.end()) {
                     queued_bytes_ -= http->bytes;
@@ -31,10 +50,9 @@ bool EventBus::publish(Event event) {
                     continue;
                 }
             }
-            if (!preserve) {
+            if (!preserve || not_full_.wait_until(lock, deadline) == std::cv_status::timeout) {
                 break;
             }
-            not_full_.wait(lock);
         }
         if (closed_ || !fits()) {
             ++dropped_;

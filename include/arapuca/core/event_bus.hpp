@@ -31,7 +31,9 @@ public:
 
     /// Enqueue an event. Returns false when the queue is full or closed, in
     /// which case the event is dropped and the drop counter is incremented.
-    /// Authentication and capture events wait for space when necessary.
+    /// Authentication and capture events wait for space, for at most
+    /// limits::kEventPublishWaitMillis, and are never displaced; plain HTTP
+    /// requests are displaced first.
     bool publish(Event event);
 
     /// Wait for up to `timeout` and move at most `max_events` into `out`.

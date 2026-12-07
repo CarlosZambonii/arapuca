@@ -2,6 +2,7 @@
 
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/limits.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/http/http_service.hpp>
@@ -55,6 +56,10 @@ public:
 
     [[nodiscard]] std::uint16_t port() const {
         return service_->port();
+    }
+
+    [[nodiscard]] arapuca::http::HttpRejections rejections() const {
+        return service_->rejections();
     }
 
     std::vector<Event> events() {
@@ -199,7 +204,7 @@ TEST(HttpServer, UnknownPathGetsAPlausible404) {
 
 TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
     const Honeypot honeypot;
-    std::array<std::unique_ptr<httplib::Client>, 8> active;
+    std::array<std::unique_ptr<httplib::Client>, arapuca::limits::kMaxHttpConnectionsPerIp> active;
     for (auto& client : active) {
         client = std::make_unique<httplib::Client>("127.0.0.1", honeypot.port());
         client->set_keep_alive(true);
@@ -210,10 +215,11 @@ TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
 
     auto refused = client_for(honeypot.port());
     EXPECT_FALSE(refused.Get("/"));
+    EXPECT_EQ(1U, honeypot.rejections().refused_connections);
 }
 
 TEST(HttpServer, LimitsRequestsFromOneAddress) {
-    const Honeypot honeypot;
+    Honeypot honeypot;
     auto client = client_for(honeypot.port());
     for (int i = 0; i < 60; ++i) {
         const auto response = client.Get("/nothing/here");
@@ -224,6 +230,9 @@ TEST(HttpServer, LimitsRequestsFromOneAddress) {
     const auto response = client.Get("/nothing/here");
     ASSERT_TRUE(response);
     EXPECT_EQ(429, response->status);
+    EXPECT_EQ(1U, honeypot.rejections().rate_limited);
+    // The refused request is counted, not recorded.
+    EXPECT_EQ(60U, Honeypot::of_type(honeypot.events(), EventType::HttpRequest).size());
 }
 
 // The catch all has to record as much as a decoy hit does. Which file a
@@ -286,6 +295,27 @@ TEST(HttpServer, UnusualMethodsAreAnsweredAndRecorded) {
 
     const auto requests = Honeypot::of_type(honeypot.events(), EventType::HttpRequest);
     EXPECT_GE(requests.size(), 2U);
+}
+
+// No route exists for these, so only the error handler sees them. A routed
+// miss must still be recorded exactly once.
+TEST(HttpServer, UnroutedMethodsAreRecordedOnce) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+
+    for (const char* method : {"PROPFIND", "TRACE"}) {
+        httplib::Request request;
+        request.method = method;
+        request.path = "/webdav/";
+        ASSERT_TRUE(client.send(request)) << method;
+    }
+    ASSERT_TRUE(client.Get("/missing"));
+
+    const auto requests = Honeypot::of_type(honeypot.events(), EventType::HttpRequest);
+    ASSERT_EQ(3U, requests.size());
+    EXPECT_EQ("PROPFIND", requests.at(0).detail.at("method").get<std::string>());
+    EXPECT_EQ("TRACE", requests.at(1).detail.at("method").get<std::string>());
+    EXPECT_EQ(404, requests.at(2).detail.at("status").get<int>());
 }
 
 TEST(HttpServer, ConcurrentScannersAreAllServed) {

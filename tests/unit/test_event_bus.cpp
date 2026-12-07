@@ -59,6 +59,27 @@ TEST(EventBus, CaptureDisplacesHttpAtTheByteLimit) {
     EXPECT_EQ(EventType::CaptureDownload, out.front().type);
 }
 
+TEST(EventBus, LoginAttemptsAreNeverDisplacedAndWaitIsBounded) {
+    EventBus bus(2);
+    ASSERT_TRUE(bus.publish(Event::make(EventType::HttpLoginAttempt, "arapuca-test")));
+    ASSERT_TRUE(bus.publish(Event::make(EventType::HttpRequest, "arapuca-test")));
+
+    // A Telnet login displaces the plain request, never the HTTP login.
+    ASSERT_TRUE(bus.publish(Event::make(EventType::TelnetAuthAttempt, "arapuca-test")));
+    EXPECT_EQ(1U, bus.dropped());
+
+    // With nothing left to displace and no consumer, it gives up in bounded time.
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_FALSE(bus.publish(Event::make(EventType::SshAuthAttempt, "arapuca-test")));
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 10s);
+    EXPECT_EQ(2U, bus.dropped());
+
+    std::vector<Event> out;
+    ASSERT_EQ(2U, bus.consume(out, 10, 10ms));
+    EXPECT_EQ(EventType::HttpLoginAttempt, out.at(0).type);
+    EXPECT_EQ(EventType::TelnetAuthAttempt, out.at(1).type);
+}
+
 TEST(EventBus, ZeroCapacityIsClampedNotFatal) {
     EventBus bus(0);
     EXPECT_EQ(1U, bus.capacity());

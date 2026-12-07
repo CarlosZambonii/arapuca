@@ -148,7 +148,11 @@ public:
                 {
                     const std::lock_guard lock(mutex_);
                     auto& active = connections_[address];
-                    if (active >= 8) {
+                    if (active >= limits::kMaxHttpConnectionsPerIp) {
+                        if (active == 0) {
+                            connections_.erase(address);
+                        }
+                        ++refused_connections_;
                         return std::shared_ptr<void>{};
                     }
                     ++active;
@@ -160,17 +164,27 @@ public:
                     if (allow_request(request.remote_addr)) {
                         return HandlerResponse::Unhandled;
                     }
+                    ++rate_limited_;
                     response.status = 429;
                     response.set_header("Connection", "close");
                     return HandlerResponse::Handled;
                 });
+            set_error_logger([this](const httplib::Error& error, const httplib::Request*) {
+                if (error == httplib::Error::ResourceExhaustion) {
+                    ++refused_connections_;
+                }
+            });
+        }
+
+        [[nodiscard]] HttpRejections rejections() const {
+            return {rate_limited_.load(), refused_connections_.load()};
         }
 
     private:
         using Clock = std::chrono::steady_clock;
 
         struct Bucket {
-            double tokens = 60;
+            double tokens = limits::kHttpRequestsPerMinutePerIp;
             Clock::time_point updated;
         };
 
@@ -179,19 +193,23 @@ public:
             const std::lock_guard lock(mutex_);
             auto bucket = buckets_.find(address);
             if (bucket == buckets_.end()) {
-                if (buckets_.size() >= 4096) {
+                if (buckets_.size() >= limits::kMaxHttpRateBuckets) {
                     std::erase_if(buckets_, [now](const auto& entry) {
                         return now - entry.second.updated >= std::chrono::minutes(1);
                     });
-                    if (buckets_.size() >= 4096) {
-                        return false;
-                    }
                 }
-                bucket = buckets_.emplace(address, Bucket{60, now}).first;
+                if (buckets_.size() >= limits::kMaxHttpRateBuckets) {
+                    buckets_.erase(std::ranges::min_element(
+                        buckets_, {}, [](const auto& entry) { return entry.second.updated; }));
+                }
+                bucket = buckets_.emplace(address, Bucket{limits::kHttpRequestsPerMinutePerIp, now})
+                             .first;
             }
             auto& state = bucket->second;
             const std::chrono::duration<double> elapsed = now - state.updated;
-            state.tokens = std::min(60.0, state.tokens + elapsed.count());
+            constexpr double kPerSecond = limits::kHttpRequestsPerMinutePerIp / 60.0;
+            state.tokens = std::min(limits::kHttpRequestsPerMinutePerIp,
+                                    state.tokens + (elapsed.count() * kPerSecond));
             state.updated = now;
             if (state.tokens < 1) {
                 return false;
@@ -200,6 +218,8 @@ public:
             return true;
         }
 
+        std::atomic<std::uint64_t> rate_limited_{0};
+        std::atomic<std::uint64_t> refused_connections_{0};
         std::mutex mutex_;
         std::unordered_map<std::string, Bucket> buckets_;
         std::unordered_map<std::string, std::size_t> connections_;
@@ -210,10 +230,20 @@ public:
 
 namespace {
 
+// Set when a route recorded the request being answered on this thread, and
+// cleared once its response is written. The error handler uses it to record
+// only what no route saw: CONNECT, TRACE, unknown methods and the 4xx that
+// cpp-httplib answers itself, without counting a routed 404 twice.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): per-thread request state
+thread_local bool t_recorded = false;
+
 /// Tuning that bounds what one connection can ask of the process. Applied
 /// before any handler is registered, so it covers every route.
 void apply_transport_limits(httplib::Server& server) {
-    server.new_task_queue = [] { return new httplib::ThreadPool(16, 16, 64); };
+    server.new_task_queue = [] {
+        return new httplib::ThreadPool(
+            limits::kHttpWorkers, limits::kHttpWorkers, limits::kHttpQueuedConnections);
+    };
     server.set_payload_max_length(limits::kMaxHttpBodyRead);
     server.set_read_timeout(10, 0);
     server.set_write_timeout(10, 0);
@@ -259,6 +289,7 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
     }
 
     RequestSummary summary = summarize(raw, deps_.config->http.max_body_recorded);
+    t_recorded = true;
 
     Event event = Event::make(EventType::HttpRequest, deps_.config->sensor_name);
     event.session_id = core::new_id();
@@ -359,12 +390,25 @@ void HttpService::register_catch_all(const std::string& server_header) {
     server.Delete(".*", handler);
     server.Options(".*", handler);
 
-    server.set_error_handler([](const httplib::Request& request, httplib::Response& response) {
-        if (response.status == 404 && response.body.empty()) {
-            response.set_content(not_found_page(request.get_header_value("Host")),
-                                 "text/html; charset=iso-8859-1");
-        }
-    });
+    server.set_error_handler(
+        [this, server_header](const httplib::Request& request, httplib::Response& response) {
+            // A 429 is the rate limiter's answer, already counted. Recording it
+            // would hand the flood the bus it was refused.
+            if (!t_recorded && response.status != 429) {
+                (void)record_request(request, response, "", response.status, server_header);
+            }
+            if (response.status == 404 && response.body.empty()) {
+                response.set_content(not_found_page(request.get_header_value("Host")),
+                                     "text/html; charset=iso-8859-1");
+            }
+            return httplib::Server::HandlerResponse::Handled;
+        });
+    server.set_post_routing_handler(
+        [](const httplib::Request&, httplib::Response&) { t_recorded = false; });
+}
+
+HttpRejections HttpService::rejections() const {
+    return impl_->server.rejections();
 }
 
 void HttpService::start() {

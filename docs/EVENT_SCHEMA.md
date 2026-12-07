@@ -213,6 +213,8 @@ interesting than a successful one.
 | `version` | string | |
 | `dropped_events` | integer | Events refused or evicted by the bounded bus |
 | `dropped_capture_jobs` | integer | Jobs refused because the capture queue was full |
+| `http_rate_limited` | integer | HTTP requests answered 429 and not recorded |
+| `http_refused_connections` | integer | HTTP connections closed unanswered: per-address cap or full worker queue |
 | `written_events` | integer | |
 | `write_failures` | integer | Short writes, usually a full disk |
 

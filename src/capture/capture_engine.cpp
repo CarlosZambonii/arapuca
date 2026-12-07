@@ -141,7 +141,8 @@ void CaptureEngine::process(const CaptureJob& job) {
         event.detail["tls_unverified"] = true;
     }
     if (!download.content_type.empty()) {
-        event.detail["content_type"] = util::sanitize(download.content_type, 256).text;
+        event.detail["content_type"] =
+            util::sanitize(download.content_type, limits::kMaxCaptureContentType).text;
     }
     if (!download.final_url.empty() && download.final_url != job.url) {
         event.detail["final_url"] =
