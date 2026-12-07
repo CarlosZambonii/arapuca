@@ -1,0 +1,38 @@
+import sys
+from datetime import UTC, datetime
+
+import weekly_report
+
+
+def test_report_uses_completed_week_and_joins_labels_for_selected_sensor(monkeypatch, tmp_path):
+    class ReportClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 1, 4, 12, tzinfo=UTC)
+
+    queries = []
+
+    def run(query, *, sensor, **settings):
+        assert sensor == "arapuca-au-sydney-1"
+        queries.append(query)
+        if "event_type = 'capture.download'" in query:
+            return [{"facet": "matching-sample", "size": 12}]
+        if "event_type = 'capture.vt_lookup'" in query:
+            return [{"facet": "matching-sample", "label": "fixture-label"}]
+        return []
+
+    monkeypatch.setattr(weekly_report, "datetime", ReportClock)
+    monkeypatch.setattr(weekly_report, "settings_from_environment", dict)
+    monkeypatch.setattr(weekly_report, "run_nrql", run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["weekly_report.py", "--output", str(tmp_path), "--sensor", "arapuca-au-sydney-1"],
+    )
+
+    assert weekly_report.main() == 0
+    report = (tmp_path / "2026-W53.md").read_text(encoding="utf-8")
+    assert "fixture-label" in report
+    assert (tmp_path / "latest.md").read_text(encoding="utf-8") == report
+    assert all("SINCE '2026-12-28' UNTIL '2027-01-04'" in query for query in queries[:-1])
+    assert "SINCE '2026-12-21' UNTIL '2026-12-28'" in queries[-1]
