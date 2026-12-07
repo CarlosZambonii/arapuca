@@ -94,6 +94,7 @@ struct ShellContext {
     std::optional<bool> braceexpand;
     bool nullglob = false;
     bool dotglob = false;
+    bool failglob = false;
     unsigned file_mask = 0022;
     std::map<char, std::string> resource_limits;
 
@@ -102,7 +103,14 @@ struct ShellContext {
     /// command now being run has.
     int pid = 41124;
     int last_background_pid = 0;
-    bool background_disowned = false;
+
+    struct BackgroundJob {
+        int pid;
+        int status;
+    };
+
+    std::map<int, BackgroundJob> background_jobs;
+    int next_job_id = 1;
     int first_child_pid = 41190;
     int next_pid = 41190;
     int command_pid = 0;

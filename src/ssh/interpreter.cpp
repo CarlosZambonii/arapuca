@@ -492,11 +492,13 @@ int Interpreter::run_list(const Node& node, Io& io) {
             // A background job runs to completion here; a real one would run
             // alongside. Its status is always 0 to the shell that started it.
             Snapshot saved = snapshot();
+            int job_status = 0;
             try {
-                (void)execute(*node.children[i], io);
-            } catch (const ExitSignal&) {  // NOLINT(bugprone-empty-catch)
-                // exit in a background job ends only the job
-            } catch (const ReturnSignal&) {    // NOLINT(bugprone-empty-catch)
+                job_status = execute(*node.children[i], io);
+            } catch (const ExitSignal& signal) {
+                job_status = signal.status;
+            } catch (const ReturnSignal& signal) {
+                job_status = signal.status;
             } catch (const BreakSignal&) {     // NOLINT(bugprone-empty-catch)
             } catch (const ContinueSignal&) {  // NOLINT(bugprone-empty-catch)
             } catch (...) {
@@ -505,9 +507,17 @@ int Interpreter::run_list(const Node& node, Io& io) {
             }
             restore(std::move(saved));
             ctx_->last_background_pid = ctx_->next_pid++;
-            ctx_->background_disowned = false;
+            constexpr std::size_t kMaxBackgroundJobs = 64;
+            if (ctx_->background_jobs.size() >= kMaxBackgroundJobs) {
+                ctx_->background_jobs.erase(ctx_->background_jobs.begin());
+            }
+            const int id = ctx_->next_job_id++;
+            ctx_->background_jobs.emplace(
+                id, ShellContext::BackgroundJob{ctx_->last_background_pid, job_status});
             if (ctx_->interactive && depth_ == 0 && ctx_->persona == Persona::Bash) {
-                err(io, "[1] " + std::to_string(ctx_->last_background_pid) + "\n");
+                err(io,
+                    "[" + std::to_string(id) + "] " + std::to_string(ctx_->last_background_pid) +
+                        "\n");
             }
             status = 0;
         } else {
@@ -2031,6 +2041,10 @@ Interpreter::Snapshot Interpreter::snapshot() {
     saved.braceexpand = ctx_->braceexpand;
     saved.nullglob = ctx_->nullglob;
     saved.dotglob = ctx_->dotglob;
+    saved.failglob = ctx_->failglob;
+    saved.background_jobs = ctx_->background_jobs;
+    saved.next_job_id = ctx_->next_job_id;
+    saved.last_background_pid = ctx_->last_background_pid;
     saved.file_mask = ctx_->file_mask;
     saved.resource_limits = ctx_->resource_limits;
     saved.exit_requested = ctx_->exit_requested;
@@ -2054,6 +2068,10 @@ void Interpreter::restore(Snapshot saved) {
     ctx_->braceexpand = saved.braceexpand;
     ctx_->nullglob = saved.nullglob;
     ctx_->dotglob = saved.dotglob;
+    ctx_->failglob = saved.failglob;
+    ctx_->background_jobs = std::move(saved.background_jobs);
+    ctx_->next_job_id = saved.next_job_id;
+    ctx_->last_background_pid = saved.last_background_pid;
     ctx_->file_mask = saved.file_mask;
     ctx_->resource_limits = saved.resource_limits;
     ctx_->exit_requested = saved.exit_requested;
@@ -2192,7 +2210,7 @@ Interpreter::Args Interpreter::expand_words(const std::vector<std::string>& raw_
         if (assignment_word || !split_and_glob) {
             fields.push_back(strip_marks(built.text, built.mask));
         } else {
-            for (auto& field : split_fields(built, true)) {
+            for (auto& field : split_fields(built, io)) {
                 fields.push_back(std::move(field));
             }
         }
@@ -2942,15 +2960,19 @@ std::vector<Pattern> glob_components(const std::string& word, const std::string&
 
 }  // namespace
 
-Interpreter::Args Interpreter::split_fields(const Builder& built, bool glob_fields) {
+Interpreter::Args Interpreter::split_fields(const Builder& built, Io& io) {
     charge(1 + built.text.size() / 16);
     const auto ifs_value = get_var("IFS");
     const std::string ifs = ifs_value ? *ifs_value : std::string(kDefaultIfs);
 
     Args result;
     for (auto& field : split_masked(built.text, built.mask, ifs)) {
-        if (glob_fields && !ctx_->noglob && has_unquoted_wildcard(field)) {
+        if (!ctx_->noglob && has_unquoted_wildcard(field)) {
             Args matches = glob(field.first, field.second);
+            if (matches.empty() && ctx_->failglob) {
+                err(io, prefix() + "no match: " + field.first + "\n");
+                throw AbortSignal{1};
+            }
             if (!matches.empty() || ctx_->nullglob) {
                 std::move(matches.begin(), matches.end(), std::back_inserter(result));
                 continue;

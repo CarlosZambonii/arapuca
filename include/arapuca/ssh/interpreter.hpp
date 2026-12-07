@@ -124,6 +124,10 @@ private:
         std::optional<bool> braceexpand;
         bool nullglob = false;
         bool dotglob = false;
+        bool failglob = false;
+        std::map<int, ShellContext::BackgroundJob> background_jobs;
+        int next_job_id = 1;
+        int last_background_pid = 0;
         unsigned file_mask = 0022;
         std::map<char, std::string> resource_limits;
         bool exit_requested = false;
@@ -278,7 +282,7 @@ private:
     std::size_t expand_backtick(
         std::string_view raw, std::size_t at, Io& io, Builder& out, bool quoted);
     void expand_parameter(std::string_view name, Io& io, Builder& out, bool quoted);
-    Args split_fields(const Builder& built, bool glob);
+    Args split_fields(const Builder& built, Io& io);
     using GlobCandidates = std::vector<std::pair<std::string, std::string>>;
     void glob_step(const Pattern& component, GlobCandidates& candidates);
     Args glob(const std::string& word, const std::string& mask);
@@ -378,6 +382,7 @@ private:
     int b_trap(Args& argv, Io& io);
     int b_jobs(Args& argv, Io& io);
     int b_disown(Args& argv, Io& io);
+    std::map<int, ShellContext::BackgroundJob>::iterator find_job(std::string_view spec);
     int b_shopt(Args& argv, Io& io);
     int b_fg(Args& argv, Io& io);
     int b_wait(Args& argv, Io& io);

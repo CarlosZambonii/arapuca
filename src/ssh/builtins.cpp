@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -2517,48 +2518,112 @@ int Interpreter::no_such_job(std::string_view name, const std::string& spec, Io&
 }
 
 int Interpreter::b_shopt(Args& argv, Io& io) {
-    const std::map<std::string_view, bool*> options{{"dotglob", &ctx_->dotglob},
-                                                    {"nullglob", &ctx_->nullglob}};
+    const std::map<std::string_view, bool*> options{
+        {"dotglob", &ctx_->dotglob}, {"failglob", &ctx_->failglob}, {"nullglob", &ctx_->nullglob}};
     std::size_t first = 1;
-    const std::string flag = argv.size() > 1 ? argv[1] : "";
-    const bool setting = flag == "-s" || flag == "-u";
-    const bool quiet = flag == "-q";
-    if (setting || quiet) {
-        ++first;
+    std::string flags;
+    for (; first < argv.size() && argv[first].starts_with('-'); ++first) {
+        if (argv[first] == "--") {
+            ++first;
+            break;
+        }
+        if (argv[first].size() == 1 ||
+            argv[first].find_first_not_of("psuq", 1) != std::string::npos) {
+            return illegal_option("shopt", argv[first], io);
+        }
+        flags += argv[first].substr(1);
     }
-    if (first == argv.size() && !quiet) {
+    const bool enable = flags.find('s') != std::string::npos;
+    const bool disable = flags.find('u') != std::string::npos;
+    const bool quiet = flags.find('q') != std::string::npos;
+    if (enable && disable) {
+        err(io, builtin_prefix("shopt") + "cannot set and unset shell options simultaneously\n");
+        return 2;
+    }
+
+    const auto print = [&](std::string_view name, bool enabled) {
+        if (!quiet) {
+            out(io,
+                flags.find('p') != std::string::npos
+                    ? std::format("shopt -{} {}\n", enabled ? 's' : 'u', name)
+                    : std::format("{:<15}\t{}\n", name, enabled ? "on" : "off"));
+        }
+    };
+    if (first == argv.size()) {
         for (const auto& [name, state] : options) {
-            if (!setting || *state == (flag == "-s")) {
-                out(io, std::format("{:<15}\t{}\n", name, *state ? "on" : "off"));
+            if ((!enable && !disable) || *state == enable) {
+                print(name, *state);
             }
         }
         return 0;
     }
+
     int status = 0;
     for (; first < argv.size(); ++first) {
         const auto found = options.find(argv[first]);
         if (found == options.end()) {
-            err(io, builtin_prefix("shopt") + argv[first] + ": invalid shell option name\n");
+            if (!quiet) {
+                err(io, builtin_prefix("shopt") + argv[first] + ": invalid shell option name\n");
+            }
             status = 1;
-        } else if (setting) {
-            *found->second = flag == "-s";
-        } else if (quiet) {
-            status |= *found->second ? 0 : 1;
+        } else if (enable || disable) {
+            *found->second = enable;
         } else {
-            out(io, std::format("{:<15}\t{}\n", found->first, *found->second ? "on" : "off"));
+            if (!*found->second) {
+                status = 1;
+            }
+            print(found->first, *found->second);
         }
     }
     return status;
 }
 
-int Interpreter::b_disown(Args& argv, Io& io) {
-    const auto job = argv.size() > 1 ? argv[1] : "%+";
-    if (ctx_->last_background_pid <= 0 || ctx_->background_disowned ||
-        (job != "%+" && job != "%1" && job != std::to_string(ctx_->last_background_pid))) {
-        return no_such_job("disown", job, io);
+std::map<int, ShellContext::BackgroundJob>::iterator Interpreter::find_job(std::string_view spec) {
+    auto& jobs = ctx_->background_jobs;
+    if (spec == "%+" || spec == "%%" || spec == "%") {
+        return jobs.empty() ? jobs.end() : std::prev(jobs.end());
     }
-    ctx_->background_disowned = true;
-    return 0;
+    if (spec == "%-") {
+        return jobs.size() < 2 ? jobs.end() : std::prev(jobs.end(), 2);
+    }
+    const bool by_id = spec.starts_with('%');
+    if (by_id) {
+        spec.remove_prefix(1);
+    }
+    if (spec.empty()) {
+        return jobs.end();
+    }
+    int number = 0;
+    const auto [end, error] = std::from_chars(spec.data(), spec.data() + spec.size(), number);
+    if (error != std::errc{} || end != spec.data() + spec.size()) {
+        return jobs.end();
+    }
+    if (by_id) {
+        return jobs.find(number);
+    }
+    return std::ranges::find_if(jobs,
+                                [number](const auto& entry) { return entry.second.pid == number; });
+}
+
+int Interpreter::b_disown(Args& argv, Io& io) {
+    auto& jobs = ctx_->background_jobs;
+    if (argv.size() == 2 && argv[1] == "-a") {
+        jobs.clear();
+        return 0;
+    }
+
+    const bool explicit_jobs = argv.size() > 1;
+    int status = 0;
+    for (std::size_t i = 1; i < std::max<std::size_t>(2, argv.size()); ++i) {
+        const auto& spec = explicit_jobs ? argv[i] : "%+";
+        const auto job = find_job(spec);
+        if (job == jobs.end()) {
+            status = no_such_job("disown", spec, io);
+        } else {
+            jobs.erase(job);
+        }
+    }
+    return status;
 }
 
 int Interpreter::b_jobs(Args& argv, Io& io) {
@@ -2582,8 +2647,34 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
                 "[args]\n");
         return 2;
     }
-    // No job runs: a bot's `cmd &` finished before its prompt came back.
-    return i < argv.size() ? no_such_job("jobs", argv[i], io) : 0;
+    const bool print_pids = std::any_of(
+        argv.begin() + 1, argv.begin() + static_cast<std::ptrdiff_t>(i), [](const auto& flag) {
+            return flag.find('p') != std::string::npos;
+        });
+    const auto print_job = [&](const auto& entry) {
+        const auto& [id, job] = entry;
+        if (print_pids) {
+            out(io, std::to_string(job.pid) + "\n");
+        } else {
+            out(io, std::format("[{}]  Done\n", id));
+        }
+    };
+    if (i == argv.size()) {
+        for (const auto& entry : ctx_->background_jobs) {
+            print_job(entry);
+        }
+        return 0;
+    }
+    int status = 0;
+    for (; i < argv.size(); ++i) {
+        const auto job = find_job(argv[i]);
+        if (job == ctx_->background_jobs.end()) {
+            status = no_such_job("jobs", argv[i], io);
+        } else {
+            print_job(*job);
+        }
+    }
+    return status;
 }
 
 int Interpreter::b_fg(Args& argv, Io& io) {
@@ -2633,6 +2724,10 @@ int Interpreter::b_wait(Args& argv, Io& io) {
     int status = 0;
     for (; i < argv.size(); ++i) {
         const std::string& word = argv[i];
+        if (const auto job = find_job(word); job != ctx_->background_jobs.end()) {
+            status = job->second.status;
+            continue;
+        }
         if (word.starts_with('%')) {
             status = no_such_job("wait", word, io);
             if (dash()) {
@@ -2647,13 +2742,6 @@ int Interpreter::b_wait(Args& argv, Io& io) {
             }
             err(io, builtin_prefix("wait") + "`" + word + "': not a pid or valid job spec\n");
             status = 1;
-            continue;
-        }
-        // The last job sent to the background has ended, and its status
-        // was 0; any other pid is no child of this shell.
-        if (to_integer(word) == ctx_->last_background_pid && ctx_->last_background_pid > 0 &&
-            !ctx_->background_disowned) {
-            status = 0;
             continue;
         }
         if (!dash()) {
@@ -2821,7 +2909,8 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
             telnet::stop_device_daemon(*ctx_, pid)) {
             continue;
         }
-        const bool background = pid == ctx_->last_background_pid && pid > 0;
+        const bool background = std::ranges::any_of(
+            ctx_->background_jobs, [pid](const auto& entry) { return entry.second.pid == pid; });
         if (!process_exists(*ctx_, pid) && !background && pid != ctx_->pid) {
             err(io,
                 std::string(lead)

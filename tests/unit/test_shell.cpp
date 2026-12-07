@@ -45,6 +45,29 @@ TEST(Shell, StoresShellOptionsAndLimits) {
                   "shopt -s nullglob; shopt -q nullglob; echo $?"));
 }
 
+TEST(Shell, DisownRemovesOnlyTheSelectedBackgroundJob) {
+    auto sh = shell();
+    run(sh, "true & first=$!; false & second=$!");
+    EXPECT_EQ("41190\n41191\n", run(sh, "jobs -p"));
+    EXPECT_EQ(0, sh.execute("disown %1").status);
+    EXPECT_EQ("41191\n", run(sh, "jobs -p"));
+    EXPECT_EQ(127, sh.execute("wait \"$first\"").status);
+    EXPECT_EQ(1, sh.execute("wait \"$second\"").status);
+    EXPECT_EQ(0, sh.execute("disown -a").status);
+    EXPECT_EQ("", run(sh, "jobs -p"));
+}
+
+TEST(Shell, FailglobAbortsExpansionAndCanBeDisabled) {
+    auto sh = shell();
+    EXPECT_EQ(0, sh.execute("shopt -s failglob").status);
+    EXPECT_EQ("shopt -s failglob\n", run(sh, "shopt -p failglob"));
+    const auto failed = sh.execute("echo /definitely-absent/*; echo sentinel");
+    EXPECT_EQ(1, failed.status);
+    EXPECT_NE(std::string::npos, failed.output.find("no match: /definitely-absent/*"));
+    EXPECT_EQ(std::string::npos, failed.output.find("sentinel"));
+    EXPECT_EQ("/definitely-absent/*\n", run(sh, "shopt -u failglob; echo /definitely-absent/*"));
+}
+
 TEST(Shell, ComparesVirtualModificationTimesAndInodes) {
     auto sh = shell();
     EXPECT_EQ("yes\n",
