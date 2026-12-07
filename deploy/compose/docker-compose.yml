@@ -12,6 +12,10 @@ services:
     image: ${ARAPUCA_IMAGE_REPOSITORY:-ghcr.io/carloszambonii/arapuca}@sha256:${ARAPUCA_IMAGE_SHA256:?set the image digest without the sha256 prefix}
     container_name: arapuca
     restart: unless-stopped
+    # A stop drains queued captures for up to 20 seconds, then aborts the
+    # transfer in flight and flushes the event log. The default 10 seconds
+    # would SIGKILL it mid-drain and lose the stop event.
+    stop_grace_period: 45s
 
     # The host owns the privileged ports and maps them onto the high ports the
     # unprivileged process listens on. Nothing inside the container is root

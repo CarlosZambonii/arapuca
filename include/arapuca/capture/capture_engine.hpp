@@ -21,6 +21,7 @@
 #include <arapuca/enrich/mitre_mapper.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -67,6 +68,11 @@ public:
         return processed_;
     }
 
+    /// How long stop() lets queued jobs run. Tests shorten it.
+    void set_drain_budget(std::chrono::milliseconds budget) {
+        drain_budget_ = budget;
+    }
+
     /// Longest queue. A session loop could otherwise enqueue faster than the
     /// worker drains.
 private:
@@ -84,6 +90,10 @@ private:
 
     mutable std::mutex mutex_;
     std::condition_variable work_;
+    std::condition_variable drained_;
+    bool worker_done_ = false;
+    std::atomic<bool> cancel_{false};
+    std::chrono::milliseconds drain_budget_{std::chrono::seconds(limits::kCaptureDrainSeconds)};
     std::deque<CaptureJob> queue_;
     std::thread worker_;
     std::atomic<bool> running_{false};

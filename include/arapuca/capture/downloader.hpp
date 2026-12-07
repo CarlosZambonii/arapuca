@@ -19,6 +19,7 @@
 
 #include <arapuca/capture/address_policy.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <string>
 
@@ -68,7 +69,10 @@ public:
 
     /// Fetch a URL. Never throws: a failure is a result, not an exception,
     /// because every failure here is an event worth recording.
-    [[nodiscard]] DownloadResult fetch(const std::string& url) const;
+    /// A set `cancel` aborts the transfer in flight; the result is a Timeout
+    /// whose error says it was cancelled.
+    [[nodiscard]] DownloadResult fetch(const std::string& url,
+                                       const std::atomic<bool>* cancel = nullptr) const;
 
     /// Check a URL's scheme without connecting. Exposed for the tests and for
     /// refusing obvious nonsense before a worker thread is woken.

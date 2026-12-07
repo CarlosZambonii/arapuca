@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -157,6 +158,33 @@ TEST_F(QuarantineTest, CaptureStopDrainsAcceptedJobs) {
     EXPECT_EQ(8U, engine.processed());
     EXPECT_EQ(0U, engine.queued());
     EXPECT_FALSE(engine.submit({"file:///dev/null", {}, {}}));
+}
+
+TEST_F(QuarantineTest, CaptureStopDropsWhatTheDrainBudgetCannotCover) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(512);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+    engine.set_drain_budget(std::chrono::milliseconds(0));
+
+    engine.start();
+    constexpr std::uint64_t kJobs = 200;
+    for (std::uint64_t i = 0; i < kJobs; ++i) {
+        ASSERT_TRUE(engine.submit({"file:///dev/null", {}, {}}));
+    }
+    engine.stop();
+    EXPECT_EQ(0U, engine.queued());
+    EXPECT_EQ(kJobs, engine.processed() + engine.dropped());
+}
+
+TEST(Downloader, CancelledFetchReturnsWithoutConnecting) {
+    const Downloader downloader;
+    const std::atomic<bool> cancel{true};
+    const auto result = downloader.fetch("http://example.invalid/sample", &cancel);
+    EXPECT_EQ(DownloadOutcome::Timeout, result.outcome);
+    EXPECT_EQ("cancelled at shutdown", result.error);
 }
 
 TEST_F(QuarantineTest, CaptureQueueDropsAreCounted) {

@@ -27,7 +27,19 @@ struct Transfer {
     bool exceeded = false;
     AddressVerdict blocked = AddressVerdict::Allowed;
     bool address_refused = false;
+    const std::atomic<bool>* cancel = nullptr;
 };
+
+/// Polled by libcurl about once a second and on every chunk. A nonzero return
+/// aborts the transfer with CURLE_ABORTED_BY_CALLBACK.
+int progress_callback(void* user,
+                      curl_off_t /*download_total*/,
+                      curl_off_t /*downloaded*/,
+                      curl_off_t /*upload_total*/,
+                      curl_off_t /*uploaded*/) {
+    const auto* transfer = static_cast<const Transfer*>(user);
+    return transfer->cancel != nullptr && transfer->cancel->load() ? 1 : 0;
+}
 
 std::size_t write_callback(char* data, std::size_t size, std::size_t count, void* user) {
     auto* transfer = static_cast<Transfer*>(user);
@@ -120,7 +132,7 @@ bool Downloader::scheme_allowed(const std::string& url) {
     return lowered.starts_with("http://") || lowered.starts_with("https://");
 }
 
-DownloadResult Downloader::fetch(const std::string& url) const {
+DownloadResult Downloader::fetch(const std::string& url, const std::atomic<bool>* cancel) const {
     DownloadResult result;
 
     if (!scheme_allowed(url)) {
@@ -135,8 +147,15 @@ DownloadResult Downloader::fetch(const std::string& url) const {
         return result;
     }
 
+    if (cancel != nullptr && cancel->load()) {
+        result.outcome = DownloadOutcome::Timeout;
+        result.error = "cancelled at shutdown";
+        return result;
+    }
+
     Transfer transfer;
     transfer.max_bytes = limits_.max_bytes;
+    transfer.cancel = cancel;
 
     CURL* curl = handle.get();
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -169,11 +188,15 @@ DownloadResult Downloader::fetch(const std::string& url) const {
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &transfer);
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket_callback);
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETDATA, &transfer);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &transfer);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
     CURLcode code = curl_easy_perform(curl);
     if (detail::mark_tls_unverified_for_retry(result, static_cast<int>(code))) {
         transfer = Transfer{};
         transfer.max_bytes = limits_.max_bytes;
+        transfer.cancel = cancel;
         curl_easy_setopt(curl, CURLOPT_COOKIELIST, "ALL");
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -207,6 +230,11 @@ DownloadResult Downloader::fetch(const std::string& url) const {
         return result;
     }
 
+    if (code == CURLE_ABORTED_BY_CALLBACK) {
+        result.outcome = DownloadOutcome::Timeout;
+        result.error = "cancelled at shutdown";
+        return result;
+    }
     if (code == CURLE_OPERATION_TIMEDOUT) {
         result.outcome = DownloadOutcome::Timeout;
         result.error = curl_easy_strerror(code);

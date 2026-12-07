@@ -224,6 +224,11 @@ inline constexpr long kMaxRedirects = 3;
 inline constexpr long kDownloadTimeoutSeconds = 30;
 inline constexpr long kConnectTimeoutSeconds = 10;
 
+/// How long a stop waits for queued captures. Past it, the transfer in flight
+/// is aborted and the rest of the queue is dropped and counted, so a queue of
+/// tarpit URLs cannot outlast the container's stop grace period.
+inline constexpr long kCaptureDrainSeconds = 20;
+
 /// Capture jobs waiting for the worker. Past this a URL is refused and counted.
 inline constexpr std::size_t kCaptureQueueCapacity = 256;
 

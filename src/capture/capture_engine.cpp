@@ -68,6 +68,11 @@ void CaptureEngine::start() {
     if (!config_->capture.enabled || running_.exchange(true)) {
         return;
     }
+    cancel_ = false;
+    {
+        const std::lock_guard lock(mutex_);
+        worker_done_ = false;
+    }
     worker_ = std::thread([this] { worker_loop(); });
 }
 
@@ -79,9 +84,20 @@ void CaptureEngine::stop() {
         }
     }
     work_.notify_all();
-    if (worker_.joinable()) {
-        worker_.join();
+    if (!worker_.joinable()) {
+        return;
     }
+    {
+        std::unique_lock lock(mutex_);
+        if (!drained_.wait_for(lock, drain_budget_, [this] { return worker_done_; })) {
+            const auto abandoned = queue_.size();
+            core::log().warn("capture drain budget spent, dropping {} queued job(s)", abandoned);
+            dropped_ += abandoned;
+            queue_.clear();
+            cancel_ = true;
+        }
+    }
+    worker_.join();
 }
 
 bool CaptureEngine::submit(CaptureJob job) {
@@ -112,6 +128,8 @@ void CaptureEngine::worker_loop() {
             std::unique_lock<std::mutex> lock(mutex_);
             work_.wait(lock, [this] { return !queue_.empty() || !running_; });
             if (queue_.empty()) {
+                worker_done_ = true;
+                drained_.notify_all();
                 return;
             }
             job = std::move(queue_.front());
@@ -134,7 +152,7 @@ void CaptureEngine::process(const CaptureJob& job) {
     event.detail["url"] = util::sanitize(util::redact_url(job.url), limits::kMaxCaptureUrl).text;
     event.mitre = mitre_->match(EventType::CaptureDownload, job.url);
 
-    const DownloadResult download = downloader_.fetch(job.url);
+    const DownloadResult download = downloader_.fetch(job.url, &cancel_);
     event.detail["outcome"] = std::string(to_string(download.outcome));
     event.detail["http_status"] = download.http_status;
     if (download.tls_unverified) {
