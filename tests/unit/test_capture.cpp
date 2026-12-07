@@ -214,10 +214,10 @@ TEST_F(QuarantineTest, ReopeningMigratesLegacyMetadataWithoutChangingEncryptedEn
     ASSERT_GE(original.size(), 22U);
     const auto stored_at = std::filesystem::last_write_time(result.path);
     const auto sidecar = result.path.string() + ".json";
-    constexpr std::string_view legacy_comment = "captured by arapuca, password: infected";
+    constexpr std::string_view kLegacyComment = "captured by arapuca, password: infected";
     auto legacy = original;
-    legacy[legacy.size() - 2] = static_cast<char>(legacy_comment.size());
-    legacy += legacy_comment;
+    legacy[legacy.size() - 2] = static_cast<char>(kLegacyComment.size());
+    legacy += kLegacyComment;
     std::filesystem::permissions(
         result.path, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
     std::ofstream(result.path, std::ios::binary) << legacy;

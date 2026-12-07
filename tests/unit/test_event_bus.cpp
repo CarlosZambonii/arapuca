@@ -47,9 +47,9 @@ TEST(EventBus, RefusesWhenFullAndCountsTheDrop) {
 TEST(EventBus, CaptureDisplacesHttpAtTheByteLimit) {
     EventBus bus(10);
     auto http = Event::make(EventType::HttpRequest, "arapuca-test");
-    http.detail["body"] = std::string(17U * 1024 * 1024, 'a');
+    http.detail["body"] = std::string(static_cast<std::size_t>(17) * 1024U * 1024U, 'a');
     auto capture = Event::make(EventType::CaptureDownload, "arapuca-test");
-    capture.detail["body"] = std::string(17U * 1024 * 1024, 'b');
+    capture.detail["body"] = std::string(static_cast<std::size_t>(17) * 1024U * 1024U, 'b');
     ASSERT_TRUE(bus.publish(std::move(http)));
     ASSERT_TRUE(bus.publish(std::move(capture)));
     EXPECT_EQ(1U, bus.dropped());
