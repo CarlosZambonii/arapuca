@@ -56,10 +56,12 @@ public:
 private:
     mutable std::mutex mutex_;
     std::condition_variable not_empty_;
+
     struct QueuedEvent {
         Event event;
-        std::size_t bytes;
+        std::size_t bytes = 0;
     };
+
     std::condition_variable not_full_;
     std::deque<QueuedEvent> queue_;
     std::size_t queued_bytes_ = 0;

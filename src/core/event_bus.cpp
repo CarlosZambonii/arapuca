@@ -8,7 +8,7 @@ namespace arapuca::core {
 EventBus::EventBus(std::size_t capacity) : capacity_(capacity == 0 ? 1 : capacity) {}
 
 bool EventBus::publish(Event event) {
-    constexpr std::size_t max_bytes = 32U * 1024 * 1024;
+    constexpr std::size_t kMaxBytes = std::size_t{32} * 1024 * 1024;
     const std::size_t bytes = sizeof(Event) + event.to_jsonl().size();
     const auto service = service_of(event.type);
     const bool preserve = service == "capture" || event.type == EventType::SshAuthAttempt;
@@ -16,13 +16,14 @@ bool EventBus::publish(Event event) {
     {
         std::unique_lock lock(mutex_);
         const auto fits = [&] {
-            return queue_.size() < capacity_ && bytes <= max_bytes - queued_bytes_;
+            return queue_.size() < capacity_ && bytes <= kMaxBytes - queued_bytes_;
         };
-        while (!closed_ && bytes <= max_bytes && !fits()) {
+        while (!closed_ && bytes <= kMaxBytes && !fits()) {
             if (service != "http") {
-                const auto http = std::find_if(queue_.begin(), queue_.end(), [](const auto& queued) {
-                    return service_of(queued.event.type) == "http";
-                });
+                const auto http =
+                    std::find_if(queue_.begin(), queue_.end(), [](const auto& queued) {
+                        return service_of(queued.event.type) == "http";
+                    });
                 if (http != queue_.end()) {
                     queued_bytes_ -= http->bytes;
                     queue_.erase(http);

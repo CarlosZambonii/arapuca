@@ -97,13 +97,14 @@ AddressVerdict classify_ipv6(const std::array<std::uint8_t, 16>& bytes) {
     };
 
     const auto packed_ipv4 = [&bytes](std::size_t offset) {
-        return ipv4(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+        return ipv4(
+            bytes.at(offset), bytes.at(offset + 1), bytes.at(offset + 2), bytes.at(offset + 3));
     };
     const bool mapped = all_zero_until(10) && bytes[10] == 0xFF && bytes[11] == 0xFF;
     const bool translated = all_zero_until(8) && bytes[8] == 0xFF && bytes[9] == 0xFF &&
                             bytes[10] == 0 && bytes[11] == 0;
-    constexpr std::array<std::uint8_t, 12> nat64{0x00, 0x64, 0xFF, 0x9B};
-    if (mapped || translated || std::equal(nat64.begin(), nat64.end(), bytes.begin())) {
+    constexpr std::array<std::uint8_t, 12> kNat64{0x00, 0x64, 0xFF, 0x9B};
+    if (mapped || translated || std::equal(kNat64.begin(), kNat64.end(), bytes.begin())) {
         return classify_ipv4(packed_ipv4(12));
     }
     if (bytes[0] == 0x20 && bytes[1] == 0x02) {
