@@ -35,6 +35,7 @@ jobs:
           NEW_RELIC_ACCOUNT_ID: ${{ secrets.NEW_RELIC_ACCOUNT_ID }}
           NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
           NEW_RELIC_REGION: ${{ vars.NEW_RELIC_REGION || 'US' }}
+          ARAPUCA_SENSOR_NAME: ${{ vars.ARAPUCA_SENSOR_NAME || 'arapuca-sa-saopaulo-1' }}
         run: |
           python tools/live_export.py \
             --sensor-location "${{ vars.ARAPUCA_SENSOR_LOCATION }}" \
@@ -55,6 +56,12 @@ jobs:
             exit 0
           fi
           previous=$(git show HEAD:web/data/live.json 2>/dev/null || echo '{}')
+          previous_events=$(echo "$previous" | jq -r '.totals.events // 0')
+          current_events=$(jq -r '.totals.events // 0' web/data/live.json)
+          if [ "$previous_events" -gt 0 ] && [ "$current_events" -eq 0 ]; then
+            echo "refusing to replace a populated snapshot with zero events"
+            exit 1
+          fi
           if [ "$(echo "$previous" | jq -S 'del(.generated_at)')" \
              = "$(jq -S 'del(.generated_at)' web/data/live.json)" ]; then
             echo "only the timestamp changed, skipping"

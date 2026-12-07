@@ -2855,6 +2855,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       el("tech-section").hidden = true;
       return;
     }
+    el("tech-section").hidden = false;
     // Logarithmic, for the reason the globe's shading is: the busiest
     // technique here outweighs the quietest by three orders of magnitude, and
     // a linear bar would leave seven of the eight cards blank.
@@ -2921,7 +2922,8 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
   /* A stable key for one feed event, so the live refresh can tell an attempt
      it has already shown from a genuinely new one. */
   function feedKey(event) {
-    return (event.at || "") + "|" + (event.ip || "") + "|" + (event.command || event.password || "");
+    return (event.at || "") + "|" + (event.ip || "") + "|" + (event.kind || "") + "|"
+      + (event.username || "") + "|" + (event.password || "") + "|" + (event.command || "");
   }
 
   var feedState = { filter: "all", seen: {} };
@@ -3321,7 +3323,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
   /* ---------- empty state ---------- */
 
   function renderEmpty() {
-    ["countries", "passwords", "usernames", "commands-rank"].forEach(function (id) {
+    ["countries", "usernames"].forEach(function (id) {
       var holder = el(id);
       holder.textContent = "";
       var box = document.createElement("div");
@@ -3591,7 +3593,11 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
 
     var holder = el("feed");
     var arrivals = 0;
-    (fresh.recent || []).forEach(function (event) {
+    var wasEmpty = !previous.totals || !previous.totals.events;
+    // The export is newest first. Insert from the oldest arrival so the DOM
+    // remains newest first after each refresh.
+    for (var i = (fresh.recent || []).length - 1; i >= 0; i -= 1) {
+      var event = fresh.recent[i];
       var key = feedKey(event);
       if (!feedState.seen[key]) {
         feedState.seen[key] = true;
@@ -3599,11 +3605,12 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
         holder.insertBefore(row, holder.firstChild);
         arrivals += 1;
       }
-    });
+    }
     // Keep the feed from growing without bound as the hours pass.
     var rows = holder.querySelectorAll(".ev");
     for (var i = rows.length - 1; i >= 40; i -= 1) { rows[i].remove(); }
     if (arrivals > 0) { renderChips(fresh.recent || []); applyFeedFilter(); }
+    if (wasEmpty && (fresh.recent || []).length) { renderFeed(fresh.recent); }
 
     renderRankPair(fresh);
     renderTechniques(fresh.techniques);
@@ -5131,7 +5138,9 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       render();
       startRain(state.data);
       startTerminal();
-      if (state.data && state.data.totals && state.data.totals.events > 0) { startLive(); }
+      // Keep polling while the sensor has no events so an empty snapshot can
+      // recover in an already-open tab.
+      startLive();
     });
 
     var timer;

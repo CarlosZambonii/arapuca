@@ -121,6 +121,13 @@ void JsonlFileSink::flush() {
     }
 }
 
+void JsonlFileSink::flush_if_due() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (file_ && since_flush_ > 0 && Clock::now() - last_flush_ >= flush_interval_) {
+        flush_locked();
+    }
+}
+
 bool JsonlFileSink::reopen() {
     const std::lock_guard<std::mutex> lock(mutex_);
     return open_locked();

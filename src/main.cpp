@@ -81,6 +81,7 @@ void writer_loop(arapuca::core::EventBus& bus, arapuca::core::JsonlFileSink& sin
     while (!bus.closed() || bus.size() > 0) {
         batch.clear();
         if (bus.consume(batch, 256, std::chrono::milliseconds{200}) == 0) {
+            sink.flush_if_due();
             continue;
         }
         for (const auto& event : batch) {

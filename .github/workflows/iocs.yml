@@ -43,6 +43,7 @@ jobs:
           NEW_RELIC_ACCOUNT_ID: ${{ secrets.NEW_RELIC_ACCOUNT_ID }}
           NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
           NEW_RELIC_REGION: ${{ vars.NEW_RELIC_REGION || 'US' }}
+          ARAPUCA_SENSOR_NAME: ${{ vars.ARAPUCA_SENSOR_NAME || 'arapuca-sa-saopaulo-1' }}
           IOC_WINDOW: ${{ inputs.window || '1 day ago' }}
         run: python tools/ioc_export.py --window "$IOC_WINDOW"
 

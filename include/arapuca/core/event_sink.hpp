@@ -60,6 +60,9 @@ public:
     void write(const Event& event) override;
     void flush() override;
 
+    /// Flush when the configured interval has elapsed, including while idle.
+    void flush_if_due();
+
     /// Close and reopen the target path. Called after logrotate has moved the
     /// old file aside.
     bool reopen();

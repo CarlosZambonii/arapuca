@@ -4,9 +4,11 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -148,6 +150,20 @@ TEST_F(SinkTest, FlushesAutomaticallyAfterTheConfiguredCount) {
     // Two events with flush_every of two means the data is on disk already,
     // without an explicit flush call.
     EXPECT_EQ(2U, read_lines().size());
+}
+
+TEST_F(SinkTest, FlushesPendingEventAfterTheIntervalWithoutAnotherWrite) {
+    constexpr auto interval = std::chrono::milliseconds{200};
+    JsonlFileSink sink(path_, 2, interval);
+    sink.write(make_event("one"));
+    ASSERT_TRUE(read_lines().empty());
+
+    std::this_thread::sleep_for(interval);
+    sink.flush_if_due();
+
+    const auto lines = read_lines();
+    ASSERT_EQ(1U, lines.size());
+    EXPECT_EQ("one", nlohmann::json::parse(lines[0]).at("command"));
 }
 
 TEST_F(SinkTest, ThrowsWhenThePathCannotBeOpened) {

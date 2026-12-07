@@ -65,6 +65,24 @@ Correções da auditoria do Arapuca e preparação para uma futura implantação
 
 Preparação limitada a filtros por sensor, nome canônico, correção de dados e deploy reproduzível. Nenhum código de integração com o Azul foi implementado.
 
+## Correções da revisão complementar de 7 de dezembro
+
+- O sink agora verifica o intervalo de flush também quando o barramento está ocioso. Um evento pendente não depende de outro evento chegar para ser persistido.
+- `flush_if_due()` só sincroniza o arquivo quando há eventos pendentes e o intervalo expirou.
+- Um teste de regressão confirma que um único evento aparece no arquivo após o intervalo, sem uma segunda gravação. Os 10 testes do sink passaram.
+- O painel continua consultando o sensor enquanto o snapshot está vazio, preserva a ordem dos eventos novos e usa mais campos na chave de deduplicação do feed.
+- O refresh também reexibe as seções de feed e técnicas quando a primeira carga veio vazia.
+- `renderEmpty()` deixou de acessar os IDs removidos `passwords` e `commands-rank`. O caminho de snapshot vazio agora chega ao início do polling contínuo.
+- Os três workflows passam explicitamente o nome configurável do sensor. O workflow do mapa recusa substituir um snapshot populado por um export com zero eventos.
+- O relatório semanal inclui classificações de sessões SSH e Telnet.
+
+## Validação da revisão complementar
+
+- O build recompilou após as correções. Uma execução completa do `ctest --preset dev` teve duas falhas intermitentes em testes de paridade/pipe. A repetição isolada do teste de pipe passou e a repetição dos 273 casos de paridade passou integralmente.
+- `ctest --preset release` passou com 1.380 testes.
+- Os testes Python dos exportadores passaram com 47 testes.
+- Formatação, regras de segurança, Terraform, Compose e sintaxe do Ansible passaram na validação local.
+
 ## Revisão de 7 de dezembro
 
 Uma revisão dos 29 commits de `e122c0c` a `9f03838` encontrou os pontos abaixo, corrigidos em seguida:

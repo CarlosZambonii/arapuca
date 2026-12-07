@@ -53,7 +53,7 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"AND event_type IN ('ssh.session_end', 'telnet.session_end') "
     f"AND command_count > 0 FACET service {{window}}",
     classification=f"SELECT count(*) FROM Log WHERE {SCOPE} AND "
-    f"event_type = 'ssh.session_end' FACET classification {{window}}",
+    f"event_type IN ('ssh.session_end', 'telnet.session_end') FACET classification {{window}}",
 )
 
 
