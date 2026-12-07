@@ -131,6 +131,21 @@ AddressVerdict classify_ipv6(const std::array<std::uint8_t, 16>& bytes) {
     if (bytes[0] == 0xFE && (bytes[1] & 0xC0U) == 0x80U) {
         return AddressVerdict::LinkLocal;  // fe80::/10
     }
+    if (bytes[0] == 0xFE && (bytes[1] & 0xC0U) == 0xC0U) {
+        // fec0::/10, deprecated site-local. Linux still routes it, so it
+        // reaches whatever the provider's network puts there.
+        return AddressVerdict::Private;
+    }
+    if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
+        bytes[4] == 0x00 && bytes[5] == 0x01) {
+        // 64:ff9b:1::/48, local-use NAT64 (RFC 8215). The IPv4 address may sit
+        // at any of several offsets, so the whole prefix is refused.
+        return AddressVerdict::Reserved;
+    }
+    if (bytes[0] == 0x01 &&
+        std::all_of(bytes.begin() + 1, bytes.begin() + 8, [](std::uint8_t b) { return b == 0; })) {
+        return AddressVerdict::Reserved;  // 100::/64, discard only
+    }
     if (bytes[0] == 0xFF) {
         return AddressVerdict::Multicast;  // ff00::/8
     }

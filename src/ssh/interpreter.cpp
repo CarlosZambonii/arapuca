@@ -507,7 +507,7 @@ int Interpreter::run_list(const Node& node, Io& io) {
                 throw;
             }
             restore(std::move(saved));
-            ctx_->last_background_pid = ctx_->next_pid++;
+            ctx_->last_background_pid = ctx_->allocate_pid();
             constexpr std::size_t kMaxBackgroundJobs = 64;
             if (ctx_->background_jobs.size() >= kMaxBackgroundJobs) {
                 ctx_->background_jobs.erase(ctx_->background_jobs.begin());
@@ -1315,7 +1315,7 @@ int Interpreter::run_handler(const CommandHandler& handler,
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
     ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
-    const int command_pid = ctx_->persona == Persona::Busybox ? ctx_->next_pid++ : 0;
+    const int command_pid = ctx_->persona == Persona::Busybox ? ctx_->allocate_pid() : 0;
     const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
     if (command_pid != 0) {
         telnet::add_device_command(*ctx_, argv);

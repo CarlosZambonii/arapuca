@@ -13,6 +13,25 @@
 
 namespace arapuca::ssh {
 
+int ShellContext::allocate_pid() {
+    // Reserved pids and daemons number a few dozen at most, so a free pid is
+    // always found well inside this bound.
+    constexpr int kMostAttempts = 1024;
+    for (int attempt = 0; attempt < kMostAttempts; ++attempt) {
+        const int candidate = next_pid;
+        next_pid = candidate >= pid_max ? kFirstUserPid : candidate + 1;
+        const bool taken = candidate == pid ||
+                           std::ranges::find(reserved_pids, candidate) != reserved_pids.end() ||
+                           std::ranges::any_of(daemons, [candidate](const Daemon& d) {
+                               return d.pid == candidate;
+                           });
+        if (!taken) {
+            return candidate;
+        }
+    }
+    return next_pid;
+}
+
 std::string ShellContext::home() const {
     return username == "root" ? "/root" : "/home/" + username;
 }

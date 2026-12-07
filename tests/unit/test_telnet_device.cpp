@@ -788,7 +788,7 @@ TEST(TelnetDevice, MountWritesNamesAndOptionsAsTheKernel) {
 
 TEST(TelnetDevice, FindRejectsExec) {
     auto shell = make_session();
-    EXPECT_EQ("find: -exec is unsupported\n", run(shell, "find /tmp -exec echo {} \\;"));
+    EXPECT_EQ("find: unrecognized: -exec\n", run(shell, "find /tmp -exec echo {} \\;"));
 }
 
 TEST(TelnetDevice, FindDeleteReportsWhatItCannotRemove) {

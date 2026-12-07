@@ -32,6 +32,22 @@ std::string run(Shell& sh, const std::string& line) {
     return sh.execute(line).output;
 }
 
+// A device's static daemons keep their pids, and allocation wraps at
+// pid_max the way the kernel does instead of counting past it.
+TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {
+    ShellContext context;
+    context.pid = 32765;
+    context.pid_max = 32767;
+    context.next_pid = 32766;
+    context.reserved_pids = {300, 301};
+    EXPECT_EQ(32766, context.allocate_pid());
+    EXPECT_EQ(32767, context.allocate_pid());
+    EXPECT_EQ(302, context.allocate_pid());
+    context.next_pid = 409;
+    context.reserved_pids = {409, 418};
+    EXPECT_EQ(410, context.allocate_pid());
+}
+
 TEST(Shell, PipefailReportsTheFailedStage) {
     auto sh = shell();
     EXPECT_EQ("1 1 0\n", run(sh, "set -o pipefail; false | true; echo $? ${PIPESTATUS[*]}"));

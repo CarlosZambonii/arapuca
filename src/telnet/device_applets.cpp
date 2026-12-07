@@ -745,7 +745,7 @@ private:
             leaf.primary = Primary::Delete;
             options_->depth_first = true;
         } else {
-            throw FindError("-exec is unsupported", false);
+            throw FindError("unrecognized: " + word, false);
         }
         options_->print = false;
         return leaf;

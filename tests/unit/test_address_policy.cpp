@@ -88,6 +88,10 @@ TEST(AddressPolicy, UnspecifiedMulticastAndReservedAreRefused) {
 TEST(AddressPolicy, Ipv6PrivateFormsAreRefused) {
     EXPECT_EQ(AddressVerdict::UniqueLocal, classify_text("fc00::1"));
     EXPECT_EQ(AddressVerdict::UniqueLocal, classify_text("fd12:3456::1"));
+    EXPECT_EQ(AddressVerdict::Private, classify_text("fec0::1"));
+    EXPECT_EQ(AddressVerdict::Reserved, classify_text("64:ff9b:1::a9fe:a9fe"));
+    EXPECT_EQ(AddressVerdict::Reserved, classify_text("100::1"));
+    EXPECT_EQ(AddressVerdict::Allowed, classify_text("100:1::1"));
     EXPECT_EQ(AddressVerdict::LinkLocal, classify_text("fe80::1"));
     EXPECT_EQ(AddressVerdict::Multicast, classify_text("ff02::1"));
     EXPECT_EQ(AddressVerdict::Unspecified, classify_text("::"));
