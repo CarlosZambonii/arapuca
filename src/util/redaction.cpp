@@ -211,6 +211,7 @@ std::string redact_urls_in_text(std::string_view text) {
     // ";" or "${IFS}" is redacted too. Shell metacharacters end a URL because
     // a bot command line is the usual input here.
     constexpr std::string_view kUrlEnd = " \t\r\n\"'<>;|$(){}`\\";
+    constexpr std::string_view kWordEnd = " \t\r\n\"'<>|";
     std::string result;
     for (auto scheme = text.find("://"); scheme != std::string_view::npos;
          scheme = text.find("://")) {
@@ -224,10 +225,19 @@ std::string redact_urls_in_text(std::string_view text) {
         if (end == std::string_view::npos) {
             return result;
         }
-        text.remove_prefix(end);
-        // Copy the terminator, so the next scan starts after it.
-        result += text.front();
-        text.remove_prefix(1);
+        // A metacharacter ends the URL, not the shell word: in
+        // "http://h/?a=$X&token=s" the rest of the word is still query string.
+        // Redact its fields up to the end of the word or the next URL.
+        auto word_end = std::min(text.find_first_of(kWordEnd, end), text.size());
+        const auto next = text.find("://", end);
+        if (next < word_end) {
+            word_end = next;
+            while (word_end > end && is_scheme_char(text[word_end - 1])) {
+                --word_end;
+            }
+        }
+        result += redact_fields(text.substr(end, word_end - end));
+        text.remove_prefix(word_end);
     }
     result += text;
     return result;

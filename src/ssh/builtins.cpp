@@ -2989,7 +2989,10 @@ int Interpreter::b_kill(Args& argv, Io& io) {
             continue;
         }
         const std::int64_t pid = to_integer(word);
-        const bool background = pid >= ctx_->first_child_pid && pid < ctx_->next_pid;
+        const bool background =
+            ctx_->allocated_child_pid(pid) ||
+            std::ranges::any_of(ctx_->background_jobs,
+                                [pid](const auto& entry) { return entry.second.pid == pid; });
         if (!process_exists(*ctx_, pid) && !background && pid != ctx_->pid) {
             err(io, prefix() + "kill: (" + word + ") - No such process\n");
             status = 1;

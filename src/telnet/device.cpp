@@ -1663,7 +1663,7 @@ int shell_pid() {
     const unsigned index = sessions.fetch_add(1) % 32467U;
     const auto minutes = static_cast<unsigned>(seconds_running() / 60.0) % 32467U;
     // The shell and its first child, pid + 1, never take a daemon's pid,
-    // and pid + 1 stays at or under pid_max, 32767.
+    // and pid + 1 stays at or under max_pid(), 32767.
     int pid = 300 + static_cast<int>((21576U + minutes * 2U + index * 3U) % 32467U);
     const auto taken = [](int candidate) {
         return std::ranges::any_of(running(), [&](const Process& p) { return p.pid == candidate; });

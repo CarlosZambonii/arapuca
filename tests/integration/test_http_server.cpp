@@ -318,6 +318,33 @@ TEST(HttpServer, UnroutedMethodsAreRecordedOnce) {
     EXPECT_EQ(404, requests.at(2).detail.at("status").get<int>());
 }
 
+// cpp-httplib answers an unknown method before pre-routing runs, so the error
+// handler has to charge it to the same per-address budget a GET uses.
+TEST(HttpServer, UnroutedRequestsShareTheRateLimit) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    // Spend the bucket until the limiter answers, so a slow machine refilling
+    // a token mid loop cannot let the next request through.
+    int status = 0;
+    std::size_t recorded = 0;
+    for (int i = 0; i < 200 && status != 429; ++i) {
+        const auto response = client.Get("/nothing/here");
+        ASSERT_TRUE(response);
+        status = response->status;
+        recorded += status == 404 ? 1 : 0;
+    }
+    ASSERT_EQ(429, status);
+    const auto limited = honeypot.rejections().rate_limited;
+
+    httplib::Request request;
+    request.method = "PROPFIND";
+    request.path = "/webdav/";
+    ASSERT_TRUE(client.send(request));
+
+    EXPECT_EQ(limited + 1, honeypot.rejections().rate_limited);
+    EXPECT_EQ(recorded, Honeypot::of_type(honeypot.events(), EventType::HttpRequest).size());
+}
+
 TEST(HttpServer, ConcurrentScannersAreAllServed) {
     Honeypot honeypot;
     std::atomic<int> ok{0};

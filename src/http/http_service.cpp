@@ -103,6 +103,20 @@ Headers headers_of(const httplib::Request& request) {
     return out;
 }
 
+// Set when a route recorded the request being answered on this thread, and
+// cleared once its response is written. The error handler uses it to record
+// only what no route saw: CONNECT, TRACE, unknown methods and the 4xx that
+// cpp-httplib answers itself, without counting a routed 404 twice.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): per-thread request state
+thread_local bool t_recorded = false;
+
+// Set when the pre-routing rate limiter saw the request being answered on this
+// thread, and cleared once its response is written. cpp-httplib answers a bad
+// request line, bad headers or a 414 before pre-routing runs, so the error
+// handler has to charge those requests to the limiter itself.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): per-thread request state
+thread_local bool t_screened = false;
+
 }  // namespace
 
 const std::vector<std::string>& HttpService::login_paths() {
@@ -149,9 +163,6 @@ public:
                     const std::lock_guard lock(mutex_);
                     auto& active = connections_[address];
                     if (active >= limits::kMaxHttpConnectionsPerIp) {
-                        if (active == 0) {
-                            connections_.erase(address);
-                        }
                         ++refused_connections_;
                         return std::shared_ptr<void>{};
                     }
@@ -161,6 +172,7 @@ public:
             };
             set_pre_routing_handler(
                 [this](const httplib::Request& request, httplib::Response& response) {
+                    t_screened = true;
                     if (allow_request(request.remote_addr)) {
                         return HandlerResponse::Unhandled;
                     }
@@ -174,6 +186,17 @@ public:
                     ++refused_connections_;
                 }
             });
+        }
+
+        /// Charges a request that never reached pre-routing to its source's
+        /// bucket. False means the source is over its rate and the request
+        /// must not be recorded.
+        bool admit_unscreened(const std::string& address) {
+            if (allow_request(address)) {
+                return true;
+            }
+            ++rate_limited_;
+            return false;
         }
 
         [[nodiscard]] HttpRejections rejections() const {
@@ -229,13 +252,6 @@ public:
 };
 
 namespace {
-
-// Set when a route recorded the request being answered on this thread, and
-// cleared once its response is written. The error handler uses it to record
-// only what no route saw: CONNECT, TRACE, unknown methods and the 4xx that
-// cpp-httplib answers itself, without counting a routed 404 twice.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): per-thread request state
-thread_local bool t_recorded = false;
 
 /// Tuning that bounds what one connection can ask of the process. Applied
 /// before any handler is registered, so it covers every route.
@@ -394,7 +410,8 @@ void HttpService::register_catch_all(const std::string& server_header) {
         [this, server_header](const httplib::Request& request, httplib::Response& response) {
             // A 429 is the rate limiter's answer, already counted. Recording it
             // would hand the flood the bus it was refused.
-            if (!t_recorded && response.status != 429) {
+            const bool admitted = t_screened || impl_->server.admit_unscreened(request.remote_addr);
+            if (!t_recorded && response.status != 429 && admitted) {
                 (void)record_request(request, response, "", response.status, server_header);
             }
             if (response.status == 404 && response.body.empty()) {
@@ -403,8 +420,10 @@ void HttpService::register_catch_all(const std::string& server_header) {
             }
             return httplib::Server::HandlerResponse::Handled;
         });
-    server.set_post_routing_handler(
-        [](const httplib::Request&, httplib::Response&) { t_recorded = false; });
+    server.set_post_routing_handler([](const httplib::Request&, httplib::Response&) {
+        t_recorded = false;
+        t_screened = false;
+    });
 }
 
 HttpRejections HttpService::rejections() const {

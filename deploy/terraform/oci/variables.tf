@@ -108,8 +108,10 @@ variable "operator_cidr" {
   type        = string
 
   validation {
-    condition     = try(can(cidrhost(var.operator_cidr, 0)) && tonumber(split("/", var.operator_cidr)[1]) >= (strcontains(var.operator_cidr, ":") ? 64 : 24), false)
-    error_message = "operator_cidr must be a valid CIDR with a prefix length of at least 24 for IPv4 or 64 for IPv6."
+    # IPv4 only: the VCN and the instance have no IPv6 address, so an IPv6
+    # source would never match and the operator SSH rule would lock you out.
+    condition     = try(!strcontains(var.operator_cidr, ":") && can(cidrhost(var.operator_cidr, 0)) && tonumber(split("/", var.operator_cidr)[1]) >= 24, false)
+    error_message = "operator_cidr must be an IPv4 CIDR with a prefix length of at least 24 (the VCN has no IPv6)."
   }
 }
 

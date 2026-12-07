@@ -115,15 +115,17 @@ struct ShellContext {
     int next_pid = 41190;
     int command_pid = 0;
 
-    /// Allocation wraps to the first user pid past the kernel's pid_max, as
-    /// Linux does, and skips pids that are already in use.
+    /// Allocation wraps to the first user pid past max_pid(), the highest
+    /// pid the kernel hands out, as Linux does, and skips pids in use.
     static constexpr int kFirstUserPid = 300;
-    [[nodiscard]] int pid_max() const;
+    [[nodiscard]] int max_pid() const;
     /// Pids of processes the persona always runs, never handed out.
     std::vector<int> reserved_pids;
 
     /// The next free pid for a child of this shell.
     int allocate_pid();
+    /// True when pid was handed to a child of this shell, across a wrap.
+    [[nodiscard]] bool allocated_child_pid(std::int64_t candidate) const;
 
     /// A program the session started that keeps running after its command
     /// returned, such as a telnetd on a new port: ps lists it and its port

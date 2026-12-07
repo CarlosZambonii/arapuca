@@ -33,7 +33,7 @@ std::string run(Shell& sh, const std::string& line) {
 }
 
 // A device's static daemons keep their pids, and allocation wraps at
-// pid_max the way the kernel does instead of counting past it.
+// the highest pid the way the kernel does instead of counting past it.
 TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {
     ShellContext context;
     context.pid = 32765;
@@ -46,6 +46,23 @@ TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {
     context.next_pid = 409;
     context.reserved_pids = {409, 418};
     EXPECT_EQ(410, context.allocate_pid());
+}
+
+// kill must still know a child of this shell once allocation has wrapped.
+TEST(ShellContext, ChildPidsAreKnownAcrossAWrap) {
+    ShellContext context;
+    context.persona = arapuca::ssh::Persona::Busybox;
+    context.pid = 32700;
+    context.first_child_pid = 32701;
+    context.next_pid = 32701;
+    EXPECT_FALSE(context.allocated_child_pid(32701));
+    for (int i = 0; i < 70; ++i) {
+        (void)context.allocate_pid();
+    }
+    EXPECT_TRUE(context.allocated_child_pid(32767));
+    EXPECT_TRUE(context.allocated_child_pid(301));
+    EXPECT_FALSE(context.allocated_child_pid(context.next_pid));
+    EXPECT_FALSE(context.allocated_child_pid(1000));
 }
 
 TEST(Shell, PipefailReportsTheFailedStage) {
