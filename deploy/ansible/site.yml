@@ -460,6 +460,14 @@
         dest: "{{ arapuca_dir }}/docker-compose.yml"
         mode: "0644"
 
+    # Compose automatically merges this legacy host override. It only carried
+    # the old mutable ARAPUCA_IMAGE variable and a pids_limit already present
+    # in the digest-pinned file above; leaving it makes deployments fail.
+    - name: Remove the legacy image override
+      ansible.builtin.file:
+        path: "{{ arapuca_dir }}/docker-compose.override.yml"
+        state: absent
+
     - name: Copy the honeypot configuration
       ansible.builtin.copy:
         src: ../../config/
