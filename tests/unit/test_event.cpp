@@ -66,6 +66,15 @@ TEST(EventSchema, SessionIdIsOmittedWhenEmpty) {
     EXPECT_FALSE(event.to_json().contains("session_id"));
 }
 
+TEST(EventSchema, LifecycleEventsCarryCaptureQueueDropCount) {
+    Event event = Event::make(EventType::HoneypotLifecycle, "arapuca-test");
+    arapuca::core::set_lifecycle_drop_counts(event, 3, 7);
+
+    const auto json = event.to_json();
+    EXPECT_EQ(3U, json.at("dropped_events").get<std::uint64_t>());
+    EXPECT_EQ(7U, json.at("dropped_capture_jobs").get<std::uint64_t>());
+}
+
 TEST(EventSchema, GeoIsNestedAndOptional) {
     Event event = sample();
     EXPECT_FALSE(event.to_json().contains("geo"));

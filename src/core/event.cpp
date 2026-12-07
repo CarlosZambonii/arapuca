@@ -120,4 +120,11 @@ std::string Event::to_jsonl() const {
     return line;
 }
 
+void set_lifecycle_drop_counts(Event& event,
+                               std::uint64_t dropped_events,
+                               std::uint64_t dropped_capture_jobs) {
+    event.detail["dropped_events"] = dropped_events;
+    event.detail["dropped_capture_jobs"] = dropped_capture_jobs;
+}
+
 }  // namespace arapuca::core

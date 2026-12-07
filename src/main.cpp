@@ -97,10 +97,8 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
                        std::uint64_t capture_drops) {
     auto event =
         arapuca::core::Event::make(arapuca::core::EventType::HoneypotLifecycle, config.sensor_name);
-    event.detail = {{"phase", std::string(phase)},
-                    {"version", std::string(arapuca::kVersion)},
-                    {"dropped_events", bus.dropped()},
-                    {"dropped_capture_jobs", capture_drops}};
+    event.detail = {{"phase", std::string(phase)}, {"version", std::string(arapuca::kVersion)}};
+    arapuca::core::set_lifecycle_drop_counts(event, bus.dropped(), capture_drops);
     if (sink != nullptr) {
         event.detail["written_events"] = sink->written();
         event.detail["write_failures"] = sink->write_failures();

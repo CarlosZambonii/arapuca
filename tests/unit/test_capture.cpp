@@ -144,6 +144,20 @@ TEST_F(QuarantineTest, CaptureStopDrainsAcceptedJobs) {
     EXPECT_FALSE(engine.submit({"file:///dev/null", {}, {}}));
 }
 
+TEST_F(QuarantineTest, CaptureQueueDropsAreCounted) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre, 0);
+
+    engine.start();
+    EXPECT_FALSE(engine.submit({"http://example.invalid/sample", {}, {}}));
+    EXPECT_EQ(1U, engine.dropped());
+    engine.stop();
+}
+
 TEST_F(QuarantineTest, StoresASample) {
     Quarantine quarantine(config());
     const auto result = quarantine.store("malicious bytes", "bot.sh");

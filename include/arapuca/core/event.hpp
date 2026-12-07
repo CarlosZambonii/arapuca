@@ -85,4 +85,10 @@ struct Event {
     [[nodiscard]] std::string to_jsonl() const;
 };
 
+/// Attach queue-drop metrics to lifecycle events using the schema's stable
+/// field names.
+void set_lifecycle_drop_counts(Event& event,
+                               std::uint64_t dropped_events,
+                               std::uint64_t dropped_capture_jobs);
+
 }  // namespace arapuca::core

@@ -28,10 +28,12 @@ std::string name_from_url(const std::string& url) {
 
 CaptureEngine::CaptureEngine(const core::Config& config,
                              core::EventBus& bus,
-                             const enrich::MitreMapper& mitre)
+                             const enrich::MitreMapper& mitre,
+                             std::size_t queue_capacity)
     : config_(&config),
       bus_(&bus),
       mitre_(&mitre),
+      queue_capacity_(queue_capacity),
       downloader_(DownloadLimits{config.capture.max_sample_bytes,
                                  limits::kDownloadTimeoutSeconds,
                                  limits::kConnectTimeoutSeconds,
@@ -88,7 +90,7 @@ bool CaptureEngine::submit(CaptureJob job) {
         if (!running_) {
             return false;
         }
-        if (queue_.size() >= kQueueCapacity) {
+        if (queue_.size() >= queue_capacity_) {
             ++dropped_;
             return false;
         }

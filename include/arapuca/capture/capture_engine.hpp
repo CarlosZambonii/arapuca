@@ -37,9 +37,12 @@ struct CaptureJob {
 
 class CaptureEngine {
 public:
+    static constexpr std::size_t kQueueCapacity = 256;
+
     CaptureEngine(const core::Config& config,
                   core::EventBus& bus,
-                  const enrich::MitreMapper& mitre);
+                  const enrich::MitreMapper& mitre,
+                  std::size_t queue_capacity = kQueueCapacity);
     CaptureEngine(const CaptureEngine&) = delete;
     CaptureEngine& operator=(const CaptureEngine&) = delete;
     CaptureEngine(CaptureEngine&&) = delete;
@@ -65,8 +68,6 @@ public:
 
     /// Longest queue. A session loop could otherwise enqueue faster than the
     /// worker drains.
-    static constexpr std::size_t kQueueCapacity = 256;
-
 private:
     void worker_loop();
     void process(const CaptureJob& job);
@@ -74,6 +75,7 @@ private:
     const core::Config* config_;
     core::EventBus* bus_;
     const enrich::MitreMapper* mitre_;
+    const std::size_t queue_capacity_;
 
     Downloader downloader_;
     std::unique_ptr<Quarantine> quarantine_;
