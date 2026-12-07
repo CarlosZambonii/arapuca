@@ -288,7 +288,7 @@ TEST(RateLimiter, TheNextMinuteStartsFresh) {
 
 TEST(RateLimiter, TheDailyBudgetAlsoBinds) {
     RateLimiter limiter(100, 3);
-    auto now = arapuca::core::Clock::now();
+    auto now = arapuca::core::TimePoint{} + std::chrono::hours{12};
 
     EXPECT_TRUE(limiter.try_acquire(now));
     now += std::chrono::minutes{1};
