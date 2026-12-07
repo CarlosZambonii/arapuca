@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -272,6 +273,30 @@ TEST_F(QuarantineTest, ReopeningMigratesLegacyMetadataWithoutChangingEncryptedEn
 }
 
 // A dropper fetched by a thousand sessions is one file and a counter.
+TEST_F(QuarantineTest, ReopeningRemovesStaleStagingFilesOnly) {
+    const std::string digest(64, 'a');
+    const auto dir = config().directory;
+    std::filesystem::create_directories(dir);
+    const std::vector<std::string> stale = {
+        digest + ".zip.tmp.Ab12cD", digest + ".zip.json.tmp", digest + ".zip.json.tmp.x9Y8z7"};
+    const std::vector<std::string> kept = {digest + ".zip.tmp.toolong1", "notes.zip.tmp.Ab12cD"};
+    for (const auto& name : stale) {
+        std::ofstream(dir / name) << "partial";
+    }
+    for (const auto& name : kept) {
+        std::ofstream(dir / name) << "other";
+    }
+
+    const Quarantine quarantine(config());
+
+    for (const auto& name : stale) {
+        EXPECT_FALSE(std::filesystem::exists(dir / name)) << name;
+    }
+    for (const auto& name : kept) {
+        EXPECT_TRUE(std::filesystem::exists(dir / name)) << name;
+    }
+}
+
 TEST_F(QuarantineTest, DuplicateIsRecognised) {
     Quarantine quarantine(config());
     const auto first = quarantine.store("same bytes", "a.sh");

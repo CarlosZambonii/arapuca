@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <fstream>
 #include <system_error>
 #include <utility>
@@ -139,6 +140,32 @@ bool scrub_zip_comment(const std::filesystem::path& path) {
     });
 }
 
+/// True for the names store() and replace_metadata() stage under: an
+/// artifact suffix, then ".tmp", then an optional mkstemp tail of six
+/// alphanumerics.
+bool is_staging_suffix(std::string_view suffix) {
+    for (const std::string_view artifact :
+         {std::string_view(".zip.json"), std::string_view(".zip")}) {
+        if (!suffix.starts_with(artifact)) {
+            continue;
+        }
+        auto rest = suffix.substr(artifact.size());
+        if (!rest.starts_with(".tmp")) {
+            return false;
+        }
+        rest.remove_prefix(4);
+        if (rest.empty()) {
+            return true;
+        }
+        constexpr std::size_t kMkstempTail = 7;
+        return rest.size() == kMkstempTail && rest.front() == '.' &&
+               std::ranges::all_of(rest.substr(1), [](char character) {
+                   return std::isalnum(static_cast<unsigned char>(character)) != 0;
+               });
+    }
+    return false;
+}
+
 void migrate_legacy_metadata(const std::filesystem::path& directory) {
     std::error_code error;
     const std::filesystem::directory_iterator end;
@@ -155,6 +182,16 @@ void migrate_legacy_metadata(const std::filesystem::path& directory) {
             continue;
         }
         const auto suffix = std::string_view(name).substr(64);
+        if (is_staging_suffix(suffix)) {
+            // A crash between staging and rename leaves these behind. Nothing
+            // else is writing yet, and the size cap only counts published
+            // archives, so they would otherwise sit outside the budget forever.
+            std::error_code remove_error;
+            if (!std::filesystem::remove(item->path(), remove_error)) {
+                core::log().warn("could not remove a stale quarantine file for {}", digest);
+            }
+            continue;
+        }
         bool ok = true;
         if (suffix == ".zip") {
             ok = scrub_zip_comment(item->path());

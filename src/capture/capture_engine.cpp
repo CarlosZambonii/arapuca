@@ -17,7 +17,7 @@ using core::EventType;
 std::string name_from_url(const std::string& url) {
     const auto slash = url.find_last_of('/');
     std::string name = slash == std::string::npos ? url : url.substr(slash + 1);
-    const auto query = name.find('?');
+    const auto query = name.find_first_of("?#");
     if (query != std::string::npos) {
         name.erase(query);
     }
@@ -175,7 +175,8 @@ void CaptureEngine::process(const CaptureJob& job) {
         return;
     }
 
-    const StoreResult stored = quarantine_->store(download.body, name_from_url(job.url));
+    const StoreResult stored =
+        quarantine_->store(download.body, name_from_url(util::redact_url(job.url)));
     event.detail["sha256"] = stored.sha256;
     event.detail["md5"] = stored.md5;
     event.detail["quarantined"] = stored.stored;

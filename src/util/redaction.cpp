@@ -100,13 +100,38 @@ bool sensitive_key(std::string_view key) {
         }
         decoded += static_cast<char>(std::tolower(static_cast<unsigned char>(byte)));
     }
-    constexpr std::array<std::string_view, 7> kSensitiveKeys{
-        "token", "key", "auth", "password", "secret", "cookie", "passwd"};
+    // Substrings catch the long spellings (user_password, X-Amz-Credential).
+    // The short names are matched whole, because as substrings they would
+    // swallow ordinary fields such as "side" or "design".
+    constexpr std::array<std::string_view, 12> kSensitiveParts{"token",
+                                                               "key",
+                                                               "auth",
+                                                               "pass",
+                                                               "pwd",
+                                                               "secret",
+                                                               "cookie",
+                                                               "session",
+                                                               "sessid",
+                                                               "signature",
+                                                               "credential",
+                                                               "jwt"};
+    constexpr std::array<std::string_view, 5> kSensitiveNames{"pw", "psw", "sid", "sig", "code"};
     return std::ranges::any_of(
-        kSensitiveKeys, [&decoded](auto name) { return decoded.find(name) != std::string::npos; });
+               kSensitiveParts,
+               [&decoded](auto name) { return decoded.find(name) != std::string::npos; }) ||
+           std::ranges::any_of(kSensitiveNames, [&decoded](auto name) { return decoded == name; });
 }
 
-std::string redact_fields(std::string_view fields) {
+namespace {
+
+// A URL nested in a parameter can nest another; the bound keeps an attacker
+// from turning that into deep recursion.
+constexpr int kMaxNestedUrls = 4;
+
+// NOLINTBEGIN(misc-no-recursion): bounded by kMaxNestedUrls
+std::string redact_url_at_depth(std::string_view url, int depth);
+
+std::string redact_fields_at_depth(std::string_view fields, int depth) {
     std::string result;
     while (!fields.empty()) {
         const auto boundary = fields.find_first_of("&;");
@@ -115,6 +140,10 @@ std::string redact_fields(std::string_view fields) {
         if (equals != std::string_view::npos && sensitive_key(field.substr(0, equals))) {
             result += field.substr(0, equals + 1);
             result += "[redacted]";
+        } else if (equals != std::string_view::npos && depth < kMaxNestedUrls &&
+                   field.find("://", equals) != std::string_view::npos) {
+            result += field.substr(0, equals + 1);
+            result += redact_url_at_depth(field.substr(equals + 1), depth + 1);
         } else {
             result += field;
         }
@@ -127,7 +156,7 @@ std::string redact_fields(std::string_view fields) {
     return result;
 }
 
-std::string redact_url(std::string_view url) {
+std::string redact_url_at_depth(std::string_view url, int depth) {
     std::string result;
     const auto scheme = url.find("://");
     if (scheme != std::string_view::npos) {
@@ -139,26 +168,66 @@ std::string redact_url(std::string_view url) {
             url.remove_prefix(start + userinfo + 1);
         }
     }
+    // The fragment never reaches the server, but it is recorded, and an
+    // implicit OAuth flow puts the access token there.
+    std::string_view fragment;
+    const auto hash = url.find('#');
+    if (hash != std::string_view::npos) {
+        fragment = url.substr(hash + 1);
+        url = url.substr(0, hash);
+    }
     const auto query = url.find('?');
     result += url.substr(0, query);
     if (query != std::string_view::npos) {
         result += '?';
-        result += redact_fields(url.substr(query + 1));
+        result += redact_fields_at_depth(url.substr(query + 1), depth);
+    }
+    if (hash != std::string_view::npos) {
+        result += '#';
+        result += redact_fields_at_depth(fragment, depth);
     }
     return result;
 }
 
+// NOLINTEND(misc-no-recursion)
+
+bool is_scheme_char(char character) {
+    return std::isalnum(static_cast<unsigned char>(character)) != 0 || character == '+' ||
+           character == '-' || character == '.';
+}
+
+}  // namespace
+
+std::string redact_fields(std::string_view fields) {
+    return redact_fields_at_depth(fields, 0);
+}
+
+std::string redact_url(std::string_view url) {
+    return redact_url_at_depth(url, 0);
+}
+
 std::string redact_urls_in_text(std::string_view text) {
+    // Each "://" starts its own URL, so a second URL glued to the first with
+    // ";" or "${IFS}" is redacted too. Shell metacharacters end a URL because
+    // a bot command line is the usual input here.
+    constexpr std::string_view kUrlEnd = " \t\r\n\"'<>;|$(){}`\\";
     std::string result;
     for (auto scheme = text.find("://"); scheme != std::string_view::npos;
          scheme = text.find("://")) {
-        const auto end = text.find_first_of(" \t\r\n\"'<>", scheme + 3);
-        result += redact_url(text.substr(0, end));
+        auto start = scheme;
+        while (start > 0 && is_scheme_char(text[start - 1])) {
+            --start;
+        }
+        result += text.substr(0, start);
+        const auto end = text.find_first_of(kUrlEnd, scheme + 3);
+        result += redact_url(text.substr(start, end - start));
         if (end == std::string_view::npos) {
             return result;
         }
-        result += text[end];
-        text.remove_prefix(end + 1);
+        text.remove_prefix(end);
+        // Copy the terminator, so the next scan starts after it.
+        result += text.front();
+        text.remove_prefix(1);
     }
     result += text;
     return result;
