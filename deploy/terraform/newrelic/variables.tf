@@ -26,6 +26,12 @@ variable "sensor_name" {
   default     = "arapuca-sa-saopaulo-1"
 }
 
+variable "sensor_aliases" {
+  description = "Names this sensor reported under before sensor_name. The Sao Paulo sensor sent 'arapuca' until 7 December 2026, so its history and alert baselines stay in scope."
+  type        = list(string)
+  default     = ["arapuca"]
+}
+
 variable "alert_email" {
   description = "Where alerts go. Empty disables notifications, leaving the conditions in place."
   type        = string

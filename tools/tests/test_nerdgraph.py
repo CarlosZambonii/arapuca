@@ -80,6 +80,23 @@ def test_run_nrql_scopes_the_query_to_the_requested_sensor(monkeypatch):
     )
 
 
+def test_run_nrql_includes_the_names_a_sensor_reported_under_before(monkeypatch):
+    def post(*args, **kwargs):
+        assert kwargs["json"]["variables"]["nrql"] == (
+            "SELECT count(*) FROM Log WHERE logtype = 'arapuca' "
+            "AND sensor IN ('arapuca-sa-saopaulo-1', 'arapuca') SINCE 1 day ago"
+        )
+        return _Response(200, {"data": {"actor": {"account": {"nrql": {"results": []}}}}})
+
+    monkeypatch.setattr(nerdgraph.requests, "post", post)
+    nerdgraph.run_nrql(
+        "SELECT count(*) FROM Log WHERE logtype = 'arapuca' SINCE 1 day ago",
+        account_id=1,
+        api_key="k",
+        sensor="arapuca-sa-saopaulo-1",
+    )
+
+
 def test_run_nrql_raises_on_a_graphql_error_under_a_200(monkeypatch):
     # GraphQL reports query errors with a 200, so the status code is not enough.
     body = {"errors": [{"message": "bad query"}]}

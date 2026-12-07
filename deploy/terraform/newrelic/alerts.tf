@@ -34,7 +34,7 @@ resource "newrelic_nrql_alert_condition" "login_spike" {
   baseline_direction = "UPPER_ONLY"
 
   nrql {
-    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND sensor = '${var.sensor_name}' AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt')"
+    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND ${local.sensor_filter} AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt')"
   }
 
   critical {
@@ -77,7 +77,7 @@ resource "newrelic_nrql_alert_condition" "unseen_command" {
   EOT
 
   nrql {
-    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND sensor = '${var.sensor_name}' AND event_type IN ('ssh.command', 'telnet.command') AND unknown IS TRUE"
+    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND ${local.sensor_filter} AND event_type IN ('ssh.command', 'telnet.command') AND unknown IS TRUE"
   }
 
   critical {
@@ -117,7 +117,7 @@ resource "newrelic_nrql_alert_condition" "malware_captured" {
   EOT
 
   nrql {
-    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND sensor = '${var.sensor_name}' AND event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE"
+    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND ${local.sensor_filter} AND event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE"
   }
 
   critical {
@@ -153,7 +153,7 @@ resource "newrelic_nrql_alert_condition" "sensor_silent" {
   EOT
 
   nrql {
-    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND sensor = '${var.sensor_name}' AND event_type != 'honeypot.lifecycle'"
+    query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND ${local.sensor_filter} AND event_type != 'honeypot.lifecycle'"
   }
 
   critical {

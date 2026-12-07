@@ -17,6 +17,10 @@ import requests
 
 US_ENDPOINT = "https://api.newrelic.com/graphql"
 DEFAULT_SENSOR = "arapuca-sa-saopaulo-1"
+# Names a sensor reported under before it was given its canonical one. The
+# Sao Paulo sensor sent sensor = 'arapuca' until 7 December 2026; without
+# the alias every 30 day figure would restart at the rename.
+SENSOR_ALIASES: dict[str, tuple[str, ...]] = {DEFAULT_SENSOR: ("arapuca",)}
 EU_ENDPOINT = "https://api.eu.newrelic.com/graphql"
 
 _QUERY = """
@@ -74,7 +78,12 @@ def run_nrql(
         scope = "logtype = 'arapuca'"
         if scope not in nrql:
             raise ValueError("sensor filtering requires an Arapuca query")
-        nrql = nrql.replace(scope, f"{scope} AND sensor = '{sensor}'", 1)
+        names = (sensor, *SENSOR_ALIASES.get(sensor, ()))
+        if len(names) == 1:
+            condition = f"sensor = '{sensor}'"
+        else:
+            condition = "sensor IN (" + ", ".join(f"'{name}'" for name in names) + ")"
+        nrql = nrql.replace(scope, f"{scope} AND {condition}", 1)
     payload = {"query": _QUERY, "variables": {"accountId": account_id, "nrql": nrql}}
     headers = {"API-Key": api_key, "Content-Type": "application/json"}
 

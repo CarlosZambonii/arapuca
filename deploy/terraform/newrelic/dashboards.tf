@@ -12,7 +12,9 @@
 locals {
   # Repeated in every query. Written once so adding a second sensor later is
   # a variable change rather than an edit to twenty queries.
-  scope         = "logtype = 'arapuca' AND sensor = '${var.sensor_name}'"
+  sensor_names  = concat([var.sensor_name], var.sensor_aliases)
+  sensor_filter = "sensor IN (${join(", ", formatlist("'%s'", local.sensor_names))})"
+  scope         = "logtype = 'arapuca' AND ${local.sensor_filter}"
   traffic_scope = "${local.scope} AND event_type != 'honeypot.lifecycle'"
 }
 
@@ -155,7 +157,7 @@ resource "newrelic_one_dashboard" "overview" {
       height = 3
 
       nrql_query {
-        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') FACET password LIMIT 25 SINCE 7 days ago"
+        query = "SELECT count(*) AS attempts FROM Log WHERE ${local.traffic_scope} AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt') FACET password LIMIT 25 SINCE 7 days ago"
       }
     }
 

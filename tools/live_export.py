@@ -146,9 +146,11 @@ QUERIES = {
     "countries": f"SELECT count(*) AS attacks, uniqueCount(src_ip) AS attackers "
     f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL "
     f"FACET geo.country_iso, geo.country LIMIT MAX SINCE 30 days ago",
+    # Not the HTTP form: the sensor records its password as [redacted], which
+    # would otherwise rank as a password everyone tries.
     "passwords": f"SELECT count(*) AS tries, uniqueCount(src_ip) AS sources FROM Log "
     f"WHERE {SCOPE} AND event_type "
-    f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
+    f"IN ('ssh.auth_attempt', 'telnet.auth_attempt') "
     f"FACET password LIMIT 12 SINCE 30 days ago",
     "usernames": f"SELECT count(*) AS tries FROM Log WHERE {SCOPE} AND event_type "
     f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
@@ -163,7 +165,7 @@ QUERIES = {
     # The pair, not two lists. A bot tries root/123456, and the username and
     # the password on their own are each half of what it actually sent.
     "pairs": f"SELECT count(*) AS tries FROM Log WHERE {SCOPE} AND event_type "
-    f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
+    f"IN ('ssh.auth_attempt', 'telnet.auth_attempt') "
     f"FACET username, password LIMIT 14 SINCE 30 days ago",
     "techniques": f"SELECT count(*) AS events FROM Log WHERE {SCOPE} AND "
     f"mitre.technique_id IS NOT NULL FACET mitre.technique_id, mitre.technique "
