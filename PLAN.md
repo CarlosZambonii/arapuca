@@ -252,7 +252,7 @@ Common envelope, present in every event:
   "sensor": "arapuca-sa-saopaulo-1",
   "src_ip": "203.0.113.45",
   "src_port": 54122,
-  "dst_port": 22,
+  "dst_port": 2222,
   "session_id": "01J...",
   "geo": { "country_iso": "CN", "country": "China", "city": "Hangzhou",
            "latitude": 30.29, "longitude": 120.16, "asn": 37963, "as_org": "Alibaba" },

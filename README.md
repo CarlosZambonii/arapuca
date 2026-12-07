@@ -179,10 +179,21 @@ Pin its manifest digest with `ARAPUCA_IMAGE_SHA256` in the Compose environment,
 using the hexadecimal part after `sha256:`.
 
 ```bash
+# Replace these placeholders with the existing remote-state bucket, its region,
+# and distinct object keys for the OCI and New Relic Terraform roots.
+export TF_STATE_BUCKET="<STATE_BUCKET>"
+export TF_STATE_REGION="<STATE_REGION>"
+export OCI_TF_STATE_KEY="<OCI_STATE_KEY>"
+export NEWRELIC_TF_STATE_KEY="<NEWRELIC_STATE_KEY>"
+
 # 1. Network and instance. Ports 22 and 80 stay closed.
 cd deploy/terraform/oci
 cp terraform.tfvars.example terraform.tfvars   # fill it in
-terraform init && terraform apply
+terraform init \
+  -backend-config="bucket=${TF_STATE_BUCKET}" \
+  -backend-config="region=${TF_STATE_REGION}" \
+  -backend-config="key=${OCI_TF_STATE_KEY}"
+terraform apply
 
 # 2. Harden the host and start the honeypot.
 terraform output -raw ansible_inventory > ../../ansible/inventory/hosts.yml
@@ -200,7 +211,11 @@ terraform apply -var expose_honeypot_ports=true
 
 # 4. Dashboards and alerts.
 cd ../newrelic
-terraform init && terraform apply -var "api_key=$NEW_RELIC_API_KEY"
+terraform init \
+  -backend-config="bucket=${TF_STATE_BUCKET}" \
+  -backend-config="region=${TF_STATE_REGION}" \
+  -backend-config="key=${NEWRELIC_TF_STATE_KEY}"
+terraform apply -var "api_key=$NEW_RELIC_API_KEY"
 ```
 
 Step 3 is separate on purpose. Opening port 22 before the honeypot is
