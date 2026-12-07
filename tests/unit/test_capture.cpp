@@ -6,6 +6,8 @@
 
 #include "../support/read_file.hpp"
 
+#include <curl/curl.h>
+
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -98,6 +100,18 @@ TEST(Downloader, OutcomeNamesAreStableForTheSchema) {
     EXPECT_EQ("blocked_address",
               std::string(arapuca::capture::to_string(DownloadOutcome::BlockedAddress)));
     EXPECT_EQ("too_large", std::string(arapuca::capture::to_string(DownloadOutcome::TooLarge)));
+}
+
+TEST(Downloader, OnlyCertificateVerificationFailureMarksTlsRetryUnverified) {
+    arapuca::capture::DownloadResult certificate_failure;
+    EXPECT_TRUE(arapuca::capture::detail::mark_tls_unverified_for_retry(
+        certificate_failure, CURLE_PEER_FAILED_VERIFICATION));
+    EXPECT_TRUE(certificate_failure.tls_unverified);
+
+    arapuca::capture::DownloadResult timeout;
+    EXPECT_FALSE(
+        arapuca::capture::detail::mark_tls_unverified_for_retry(timeout, CURLE_OPERATION_TIMEDOUT));
+    EXPECT_FALSE(timeout.tls_unverified);
 }
 
 // --- quarantine -----------------------------------------------------------

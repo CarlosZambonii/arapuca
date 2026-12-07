@@ -78,4 +78,13 @@ private:
     DownloadLimits limits_;
 };
 
+namespace detail {
+
+/// Mark a retry as unverified only for libcurl's certificate verification
+/// error. Exposed here so the security-sensitive retry decision is testable
+/// without relying on an external TLS endpoint.
+[[nodiscard]] bool mark_tls_unverified_for_retry(DownloadResult& result, int curl_error) noexcept;
+
+}  // namespace detail
+
 }  // namespace arapuca::capture

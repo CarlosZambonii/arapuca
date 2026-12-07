@@ -9,6 +9,15 @@
 #include <mutex>
 
 namespace arapuca::capture {
+
+bool detail::mark_tls_unverified_for_retry(DownloadResult& result, int curl_error) noexcept {
+    if (curl_error != CURLE_PEER_FAILED_VERIFICATION) {
+        return false;
+    }
+    result.tls_unverified = true;
+    return true;
+}
+
 namespace {
 
 /// Per transfer state the libcurl callbacks write into.
@@ -162,13 +171,12 @@ DownloadResult Downloader::fetch(const std::string& url) const {
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETDATA, &transfer);
 
     CURLcode code = curl_easy_perform(curl);
-    if (code == CURLE_PEER_FAILED_VERIFICATION) {
+    if (detail::mark_tls_unverified_for_retry(result, static_cast<int>(code))) {
         transfer = Transfer{};
         transfer.max_bytes = limits_.max_bytes;
         curl_easy_setopt(curl, CURLOPT_COOKIELIST, "ALL");
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-        result.tls_unverified = true;
         code = curl_easy_perform(curl);
     }
 
