@@ -384,6 +384,8 @@ private:
     int b_disown(Args& argv, Io& io);
     std::map<int, ShellContext::BackgroundJob>::iterator find_job(std::string_view spec);
     int b_shopt(Args& argv, Io& io);
+    void print_shopt(
+        Io& io, std::string_view flags, std::string_view name, bool enabled, bool quiet);
     int b_fg(Args& argv, Io& io);
     int b_wait(Args& argv, Io& io);
     int b_getopts(Args& argv, Io& io);

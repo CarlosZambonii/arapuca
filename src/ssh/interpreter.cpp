@@ -19,6 +19,7 @@
 #include <new>
 #include <ranges>
 #include <set>
+#include <span>
 #include <utility>
 
 namespace arapuca::ssh {
@@ -2797,6 +2798,31 @@ bool Interpreter::follow_indirection(std::string_view inner,
     return true;
 }
 
+namespace {
+
+std::optional<std::string> expand_pipe_status(std::span<const int> pipe_status,
+                                              std::string_view subscript) {
+    if (subscript == "*" || subscript == "@") {
+        std::string statuses;
+        for (const int status : pipe_status) {
+            if (!statuses.empty()) {
+                statuses += ' ';
+            }
+            statuses += std::to_string(status);
+        }
+        return statuses;
+    }
+    std::size_t index = 0;
+    const auto* end = std::span(subscript).subspan(subscript.size()).data();
+    const auto parsed = std::from_chars(subscript.data(), end, index);
+    if (parsed.ec == std::errc{} && parsed.ptr == end && index < pipe_status.size()) {
+        return std::to_string(pipe_status[index]);
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
 void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bool quoted) {
     const char kind = quoted ? 'q' : 'e';
     if (inner.empty()) {
@@ -2834,24 +2860,8 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
     }
 
     if (!dash() && name == "PIPESTATUS" && rest.starts_with('[') && rest.ends_with(']')) {
-        const auto subscript = rest.substr(1, rest.size() - 2);
-        if (subscript == "*" || subscript == "@") {
-            std::string statuses;
-            for (const int status : pipe_status_) {
-                if (!statuses.empty()) {
-                    statuses += ' ';
-                }
-                statuses += std::to_string(status);
-            }
-            out.add(statuses, kind);
-            return;
-        }
-        std::size_t index = 0;
-        const auto parsed =
-            std::from_chars(subscript.data(), subscript.data() + subscript.size(), index);
-        if (parsed.ec == std::errc{} && parsed.ptr == subscript.data() + subscript.size() &&
-            index < pipe_status_.size()) {
-            out.add(std::to_string(pipe_status_[index]), kind);
+        if (const auto status = expand_pipe_status(pipe_status_, rest.substr(1, rest.size() - 2))) {
+            out.add(*status, kind);
         }
         return;
     }

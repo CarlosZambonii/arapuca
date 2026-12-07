@@ -236,6 +236,8 @@ struct CommandOutcome {
         /// The size `ls -l` shows, as a copy of a program keeps its
         /// original's. Zero means the size of the content.
         std::size_t declared_size = 0;
+        // Keep aggregate initializers for ordinary writes free of missing-field warnings.
+        // NOLINTNEXTLINE(readability-redundant-member-init)
         std::string hardlink_source{};
     };
 

@@ -31,6 +31,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -396,6 +397,26 @@ bool Interpreter::test_unary(std::string_view op, std::string_view operand) cons
     return node != nullptr && test_file(op, *node, path);
 }
 
+namespace {
+
+bool compare_test_files(const ShellContext& context,
+                        std::string_view op,
+                        std::string_view left,
+                        std::string_view right) {
+    const auto* first = left.empty() ? nullptr : context.find(left);
+    const auto* second = right.empty() ? nullptr : context.find(right);
+    if (op == "-ef") {
+        return first != nullptr && second != nullptr &&
+               (first == second || (first->inode != 0 && first->inode == second->inode));
+    }
+    if (op == "-ot") {
+        std::swap(first, second);
+    }
+    return first != nullptr && (second == nullptr || first->mtime_order > second->mtime_order);
+}
+
+}  // namespace
+
 std::optional<bool> Interpreter::test_binary(std::string_view left,
                                              std::string_view op,
                                              std::string_view right,
@@ -415,16 +436,7 @@ std::optional<bool> Interpreter::test_binary(std::string_view left,
         return left > right;
     }
     if (op == "-nt" || op == "-ot" || op == "-ef") {
-        const auto* first = left.empty() ? nullptr : ctx_->find(left);
-        const auto* second = right.empty() ? nullptr : ctx_->find(right);
-        if (op == "-ef") {
-            return first != nullptr && second != nullptr &&
-                   (first == second || (first->inode != 0 && first->inode == second->inode));
-        }
-        if (op == "-ot") {
-            std::swap(first, second);
-        }
-        return first != nullptr && (second == nullptr || first->mtime_order > second->mtime_order);
+        return compare_test_files(*ctx_, op, left, right);
     }
     static const std::set<std::string, std::less<>> kNumeric = {
         "-eq", "-ne", "-lt", "-le", "-gt", "-ge"};
@@ -2193,18 +2205,20 @@ int Interpreter::b_umask(Args& argv, Io& io) {
     }
     if (argv[1] == "-S") {
         std::string symbolic;
-        for (const auto who : std::string_view("ugo")) {
+        constexpr std::array kClasses = {'u', 'g', 'o'};
+        constexpr std::string_view kPermissions = "rwx";
+        unsigned bit = 0400;
+        for (const char who : kClasses) {
             if (!symbolic.empty()) {
                 symbolic += ',';
             }
             symbolic += who;
             symbolic += '=';
-            const unsigned shift = who == 'u' ? 6U : who == 'g' ? 3U : 0U;
-            constexpr std::string_view permissions = "rwx";
-            for (unsigned bit = 0; bit < permissions.size(); ++bit) {
-                if ((ctx_->file_mask & (1U << (shift + 2U - bit))) == 0) {
-                    symbolic += permissions[bit];
+            for (const char permission : kPermissions) {
+                if ((ctx_->file_mask & bit) == 0) {
+                    symbolic += permission;
                 }
+                bit >>= 1U;
             }
         }
         out(io, symbolic + '\n');
@@ -2212,8 +2226,9 @@ int Interpreter::b_umask(Args& argv, Io& io) {
     }
     unsigned mask = 0;
     const auto& text = argv[1];
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), mask, 8);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || mask > 0777) {
+    const auto* end = std::span(text).subspan(text.size()).data();
+    const auto parsed = std::from_chars(text.data(), end, mask, 8);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || mask > 0777) {
         err(io, builtin_prefix("umask") + "illegal mode: " + text + "\n");
         return 2;
     }
@@ -2517,10 +2532,9 @@ int Interpreter::no_such_job(std::string_view name, const std::string& spec, Io&
     return 2;
 }
 
-int Interpreter::b_shopt(Args& argv, Io& io) {
-    const std::map<std::string_view, bool*> options{
-        {"dotglob", &ctx_->dotglob}, {"failglob", &ctx_->failglob}, {"nullglob", &ctx_->nullglob}};
-    std::size_t first = 1;
+namespace {
+
+std::optional<std::string> shopt_flags(const std::vector<std::string>& argv, std::size_t& first) {
     std::string flags;
     for (; first < argv.size() && argv[first].starts_with('-'); ++first) {
         if (argv[first] == "--") {
@@ -2529,10 +2543,36 @@ int Interpreter::b_shopt(Args& argv, Io& io) {
         }
         if (argv[first].size() == 1 ||
             argv[first].find_first_not_of("psuq", 1) != std::string::npos) {
-            return illegal_option("shopt", argv[first], io);
+            return std::nullopt;
         }
         flags += argv[first].substr(1);
     }
+    return flags;
+}
+
+}  // namespace
+
+void Interpreter::print_shopt(
+    Io& io, std::string_view flags, std::string_view name, bool enabled, bool quiet) {
+    if (quiet) {
+        return;
+    }
+    if (flags.find('p') != std::string_view::npos) {
+        out(io, std::format("shopt -{} {}\n", enabled ? 's' : 'u', name));
+    } else {
+        out(io, std::format("{:<15}\t{}\n", name, enabled ? "on" : "off"));
+    }
+}
+
+int Interpreter::b_shopt(Args& argv, Io& io) {
+    const std::map<std::string_view, bool*> options{
+        {"dotglob", &ctx_->dotglob}, {"failglob", &ctx_->failglob}, {"nullglob", &ctx_->nullglob}};
+    std::size_t first = 1;
+    const auto parsed_flags = shopt_flags(argv, first);
+    if (!parsed_flags) {
+        return illegal_option("shopt", argv[first], io);
+    }
+    const auto& flags = *parsed_flags;
     const bool enable = flags.find('s') != std::string::npos;
     const bool disable = flags.find('u') != std::string::npos;
     const bool quiet = flags.find('q') != std::string::npos;
@@ -2541,18 +2581,10 @@ int Interpreter::b_shopt(Args& argv, Io& io) {
         return 2;
     }
 
-    const auto print = [&](std::string_view name, bool enabled) {
-        if (!quiet) {
-            out(io,
-                flags.find('p') != std::string::npos
-                    ? std::format("shopt -{} {}\n", enabled ? 's' : 'u', name)
-                    : std::format("{:<15}\t{}\n", name, enabled ? "on" : "off"));
-        }
-    };
     if (first == argv.size()) {
         for (const auto& [name, state] : options) {
             if ((!enable && !disable) || *state == enable) {
-                print(name, *state);
+                print_shopt(io, flags, name, *state, quiet);
             }
         }
         return 0;
@@ -2572,7 +2604,7 @@ int Interpreter::b_shopt(Args& argv, Io& io) {
             if (!*found->second) {
                 status = 1;
             }
-            print(found->first, *found->second);
+            print_shopt(io, flags, found->first, *found->second, quiet);
         }
     }
     return status;
