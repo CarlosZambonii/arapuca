@@ -68,16 +68,13 @@ bool replace_metadata(const std::filesystem::path& path, mode_t mode, Write writ
 
 bool scrub_sidecar(const std::filesystem::path& path) {
     std::error_code error;
-    constexpr std::uintmax_t kMaxSidecarBytes = 256 * 1024;
-    if (std::filesystem::file_size(path, error) > kMaxSidecarBytes || error) {
+    constexpr std::uintmax_t kMaxSidecarBytes = std::uintmax_t{256} * 1024;
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > kMaxSidecarBytes) {
         return false;
     }
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        return false;
-    }
-    const auto size = std::filesystem::file_size(path, error);
-    if (error || size > kMaxSidecarBytes) {
         return false;
     }
     std::string text(static_cast<std::size_t>(size), '\0');
@@ -128,7 +125,8 @@ bool scrub_zip_comment(const std::filesystem::path& path) {
     }
     input.seekg(0);
     return replace_metadata(path, S_IRUSR, [&](std::ostream& output) {
-        std::array<char, 64 * 1024> buffer{};
+        constexpr std::size_t kBufferSize = std::size_t{64} * 1024;
+        std::array<char, kBufferSize> buffer{};
         auto remaining = size - kTailBytes + static_cast<std::streamoff>(kRecordBytes - 2);
         while (remaining > 0) {
             const auto count = std::min(remaining, static_cast<std::streamoff>(buffer.size()));
@@ -157,9 +155,12 @@ void migrate_legacy_metadata(const std::filesystem::path& directory) {
             continue;
         }
         const auto suffix = std::string_view(name).substr(64);
-        const bool ok = suffix == ".zip"        ? scrub_zip_comment(item->path())
-                        : suffix == ".zip.json" ? scrub_sidecar(item->path())
-                                                : true;
+        bool ok = true;
+        if (suffix == ".zip") {
+            ok = scrub_zip_comment(item->path());
+        } else if (suffix == ".zip.json") {
+            ok = scrub_sidecar(item->path());
+        }
         if (!ok) {
             core::log().warn("could not migrate legacy quarantine metadata for {}", digest);
         }
