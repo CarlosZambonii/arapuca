@@ -162,3 +162,39 @@ def test_the_json_feeds_name_their_sensor(monkeypatch, tmp_path):
     for path in tmp_path.glob("*.json"):
         assert json.loads(path.read_text())["sensor"] == "arapuca-au-sydney-1"
     assert len(list(tmp_path.glob("*.json"))) == 2
+
+
+def test_a_capped_address_query_is_split_into_exact_parts(monkeypatch):
+    calls = []
+
+    def run(query, **settings):
+        calls.append(query)
+        if "LIKE" not in query:
+            return [{"facet": f"10.0.{i // 250}.{i % 250}", "events": 1} for i in range(5000)]
+        if "LIKE '1%'" in query:
+            return [{"facet": "198.51.100.7", "events": 2}, {"facet": "10.0.0.1", "events": 3}]
+        if "LIKE '2%'" in query:
+            return [{"facet": "203.0.113.9", "events": 4}]
+        return []
+
+    monkeypatch.setattr(ioc_export, "run_nrql", run)
+    rows = ioc_export.collect_ips("1 day ago", {})
+    assert {row["ip"]: row["events"] for row in rows} == {
+        "198.51.100.x": 2,
+        "10.0.0.x": 3,
+        "203.0.113.x": 4,
+    }
+    assert len(calls) == 1 + len(ioc_export.ADDRESS_FIRST_CHARACTERS)
+
+
+def test_a_part_that_still_reaches_the_cap_refuses_the_feed(monkeypatch, tmp_path, capsys):
+    import sys
+
+    full = [{"facet": "10.0.0.1", "events": 1}] * 5000
+    monkeypatch.setattr(ioc_export, "settings_from_environment", dict)
+    monkeypatch.setattr(ioc_export, "run_nrql", lambda query, **settings: full)
+    monkeypatch.setattr(sys, "argv", ["ioc_export.py", "--output", str(tmp_path)])
+
+    assert ioc_export.main() == 2
+    assert list(tmp_path.iterdir()) == []
+    assert "cut feed" in capsys.readouterr().err

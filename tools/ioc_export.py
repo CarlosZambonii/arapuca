@@ -38,7 +38,7 @@ SELECT count(*) AS events,
        latest(geo.country_iso) AS country,
        latest(geo.as_org) AS network
 FROM Log
-WHERE logtype = 'arapuca' AND src_ip IS NOT NULL AND src_ip != ''
+WHERE logtype = 'arapuca' AND src_ip IS NOT NULL AND src_ip != ''{part}
 FACET src_ip
 LIMIT MAX
 SINCE {window}
@@ -67,6 +67,32 @@ FACET sha256
 LIMIT MAX
 SINCE {window}
 """
+
+
+# NRQL returns at most this many facets, and says nothing when it cuts.
+MAX_FACETS = 5000
+# Every address starts with one of these: a decimal digit for IPv4, a hex
+# digit or ':' for IPv6. The parts are disjoint, so the per address figures
+# of a split query are exactly those of the whole one.
+ADDRESS_FIRST_CHARACTERS = "0123456789abcdef:"
+
+
+class FeedTruncated(RuntimeError):
+    """A query returned as many rows as NRQL allows, so some are missing."""
+
+
+def _address_rows(window: str, api: ApiSettings) -> list[dict[str, Any]]:
+    """Every per address row in the window, however many there are."""
+    rows = run_nrql(IPS_QUERY.format(window=window, part=""), **api)
+    if len(rows) < MAX_FACETS:
+        return rows
+    out: list[dict[str, Any]] = []
+    for first in ADDRESS_FIRST_CHARACTERS:
+        part = run_nrql(IPS_QUERY.format(window=window, part=f" AND src_ip LIKE '{first}%'"), **api)
+        if len(part) >= MAX_FACETS:
+            raise FeedTruncated(f"addresses starting with {first!r} alone reach {MAX_FACETS}")
+        out.extend(part)
+    return out
 
 
 def _count(value: Any) -> int | None:
@@ -123,7 +149,7 @@ def collect_ips(window: str, api: ApiSettings) -> list[dict[str, Any]]:
     the window runs from the earliest to the latest, and the country and
     network come from the busiest address in the group.
     """
-    rows = run_nrql(IPS_QUERY.format(window=window), **api)
+    rows = _address_rows(window, api)
     groups: dict[str, dict[str, Any]] = {}
     busiest: dict[str, int] = {}
     for row in rows:
@@ -215,8 +241,18 @@ def main() -> int:
     api = settings_from_environment()
     api["sensor"] = arguments.sensor
 
-    ips = collect_ips(arguments.window, api)
+    try:
+        ips = collect_ips(arguments.window, api)
+    except FeedTruncated as error:
+        print(
+            f"refusing to publish a cut feed: {error}; {arguments.output}/ was left as it was",
+            file=sys.stderr,
+        )
+        return 2
     hashes = collect_hashes(arguments.window, api)
+    if len(hashes) >= MAX_FACETS:
+        print("refusing to publish: the hash query reached the NRQL row cap", file=sys.stderr)
+        return 2
 
     # A public sensor that saw no address at all in a day did not have a quiet
     # day: the query failed, the shipper stopped or the sensor name is wrong.
