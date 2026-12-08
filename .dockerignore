@@ -1,0 +1,11 @@
+# The image is built from these paths and nothing else. Everything else,
+# above all build/ (gigabytes of object files) and the runtime data under
+# var/, stays out of the build context.
+*
+!CMakeLists.txt
+!CMakePresets.json
+!cmake/
+!include/
+!src/
+!config/
+!scripts/build-deps.txt

@@ -46,6 +46,12 @@ set(ARAPUCA_HTTPLIB_HASH  "24e58ce5b25d55045af4cd6f463e83a8082fbe6b")
 set(ARAPUCA_GTEST_TAG     "v1.18.0")
 set(ARAPUCA_GTEST_HASH    "063de7e9578f82b369302001269680b4b1553359")
 
+# GIT_SHALLOW is OFF in every declaration below, and must stay so. A shallow
+# clone fetches a branch or tag tip with --depth 1, and a commit hash is
+# neither: git cannot fetch it shallowly by name, so the pin would fail or,
+# with a tag, the hash would no longer be what decides the checkout. The full
+# clone costs a few seconds and keeps the hash the only thing trusted.
+
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 set(JSON_Install OFF CACHE INTERNAL "")
 FetchContent_Declare(nlohmann_json

@@ -1,0 +1,17 @@
+# The Ubuntu packages the honeypot builds against, one per line. This is the
+# only list: CI, CodeQL, the release, the fuzz campaign and the Docker builder
+# all install from it, so a new dependency is added here once.
+#
+# Ubuntu 24.04 (noble) is the single supported base, on every runner, in the
+# container and on the VPS. It ships libssh 0.10.6, which is the minimum this
+# project builds against.
+build-essential
+cmake
+ninja-build
+pkg-config
+libssl-dev
+libcurl4-openssl-dev
+libssh-dev
+libyaml-cpp-dev
+libmaxminddb-dev
+libminizip-dev

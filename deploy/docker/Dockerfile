@@ -11,8 +11,8 @@
 # reviewable pull request; the tag stays beside it so a reader knows the
 # release.
 #
-# The runtime stage carries no compiler, no package manager cache and no shell
-# utilities beyond what the daemon links against. A honeypot is a machine
+# The runtime stage carries no compiler, no package manager cache and no
+# shell: the last layer removes sh, bash and dash. A honeypot is a machine
 # attackers reach on purpose, so the blast radius of a hypothetical escape is
 # worth minimising even though nothing attacker supplied is ever executed.
 
@@ -23,19 +23,10 @@ FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d150
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# The build packages come from the one list CI installs from as well.
+COPY scripts/build-deps.txt /tmp/build-deps.txt
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential \
-        ca-certificates \
-        cmake \
-        git \
-        libcurl4-openssl-dev \
-        libmaxminddb-dev \
-        libminizip-dev \
-        libssh-dev \
-        libssl-dev \
-        libyaml-cpp-dev \
-        ninja-build \
-        pkg-config \
+        ca-certificates git $(grep -v '^#' /tmp/build-deps.txt) \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -48,7 +39,6 @@ COPY cmake/ cmake/
 # Then the sources.
 COPY include/ include/
 COPY src/ src/
-COPY tests/ tests/
 
 RUN cmake -S . -B build \
         -G Ninja \
@@ -87,6 +77,14 @@ COPY config/ /etc/arapuca/
 # file, so these are the only paths that can be written, and they are volumes.
 RUN mkdir -p /var/lib/arapuca/state /var/lib/arapuca/quarantine /var/lib/arapuca/geoip /var/log/arapuca \
     && chown -R 10001:10001 /var/lib/arapuca /var/log/arapuca
+
+# The last RUN: it removes the shells it runs in. Nothing at runtime needs
+# one: the entrypoint and the health check are exec form, the daemon never
+# starts a process (S1), and the deploy's only look inside the container is
+# findmnt, called directly. An escape that reaches the filesystem finds no
+# interpreter to hand a command to.
+RUN rm -f /bin/sh /bin/bash /bin/dash /bin/rbash \
+          /usr/bin/sh /usr/bin/bash /usr/bin/dash /usr/bin/rbash
 
 USER 10001:10001
 WORKDIR /var/lib/arapuca
