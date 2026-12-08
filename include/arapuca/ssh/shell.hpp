@@ -368,14 +368,25 @@ public:
     // slower. The interpreter's time limits are about the release build on
     // the sensor, so in those builds they are stretched to match; the work
     // budget still bounds every loop there.
+    //
+    // An unoptimised build, the dev preset, is stretched too. With the
+    // release budget of 200 ms a line, a thousand iteration loop that takes
+    // about 80 ms at -O0 on an idle machine passed its deadline under
+    // `ctest -j`, and the parity tests failed now and then with empty output
+    // and status 1. The work budget, which does not depend on the clock,
+    // still applies unchanged.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(ARAPUCA_SLOW_BUILD)
     static constexpr long kTimeScale = 20;
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
     static constexpr long kTimeScale = 20;
+#elif !defined(__OPTIMIZE__)
+    static constexpr long kTimeScale = 10;
 #else
     static constexpr long kTimeScale = 1;
 #endif
+#elif !defined(__OPTIMIZE__)
+    static constexpr long kTimeScale = 10;
 #else
     static constexpr long kTimeScale = 1;
 #endif
