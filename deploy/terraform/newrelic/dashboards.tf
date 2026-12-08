@@ -292,6 +292,22 @@ resource "newrelic_one_dashboard" "overview" {
         query = "SELECT count(*) AS attempts FROM Log WHERE ${local.traffic_scope} AND event_type = 'ssh.channel_denied' FACET request_type, src_ip LIMIT 25 SINCE 30 days ago"
       }
     }
+
+    # Every sensor that ships to this account, not only the configured
+    # names: a second sensor shows here from its first event, and a sensor
+    # reporting under an unexpected name is visible instead of missing from
+    # every other widget.
+    widget_line {
+      title  = "Events by sensor"
+      row    = 24
+      column = 1
+      width  = 12
+      height = 3
+
+      nrql_query {
+        query = "SELECT count(*) FROM Log WHERE logtype = 'arapuca' AND event_type != 'honeypot.lifecycle' FACET sensor TIMESERIES 1 hour SINCE 7 days ago"
+      }
+    }
   }
 }
 

@@ -1,7 +1,8 @@
 # Alerts as code.
 #
-# Four conditions, chosen because each one means something different and
-# each one is actionable. A honeypot generates constant noise by design, so
+# Each condition is chosen because it means something different and is
+# actionable: three on the character of the attacks, five on the health of
+# the sensor itself. A honeypot generates constant noise by design, so
 # an alert that fires on "attack detected" is useless: everything here is an
 # attack. These fire on changes in character, not on volume.
 
@@ -234,7 +235,79 @@ resource "newrelic_nrql_alert_condition" "http_listener_down" {
   aggregation_delay  = 120
 }
 
+resource "newrelic_nrql_alert_condition" "disk_filling" {
+  policy_id = newrelic_alert_policy.arapuca.id
+  type      = "static"
+  name      = "Sensor disk filling"
+  enabled   = true
+
+  description = <<-EOT
+    The root filesystem of a sensor host is over 85 percent used.
+
+    The event log, the quarantine and the Docker images share it. A full
+    disk shows first as write_failures, then as silence; this fires before
+    either, while there is still room to rotate or prune.
+  EOT
+
+  # project is a custom attribute the Ansible template gives the agent, so
+  # every sensor host is in scope, whatever its name.
+  nrql {
+    query = "SELECT max(diskUsedPercent) FROM StorageSample WHERE project = 'arapuca' AND mountPoint = '/' FACET entityName"
+  }
+
+  critical {
+    operator              = "above"
+    threshold             = 85
+    threshold_duration    = 900
+    threshold_occurrences = "ALL"
+  }
+
+  aggregation_window = 300
+  aggregation_method = "event_flow"
+  aggregation_delay  = 120
+}
+
+resource "newrelic_nrql_alert_condition" "virustotal_failing" {
+  policy_id = newrelic_alert_policy.arapuca.id
+  type      = "static"
+  name      = "VirusTotal lookups failing"
+  enabled   = true
+
+  description = <<-EOT
+    Captured samples are not getting a VirusTotal verdict.
+
+    vt_status error or rate_limited: a revoked or expired key, the free
+    quota spent, or more samples than the lookup queue holds. The samples
+    are still quarantined; only the verdict is missing, and the weekly
+    report and the IoC feed will show them as unknown.
+  EOT
+
+  nrql {
+    query = "SELECT count(*) FROM Log WHERE ${local.scope} AND event_type = 'capture.vt_lookup' AND vt_status IN ('error', 'rate_limited')"
+  }
+
+  critical {
+    operator              = "above"
+    threshold             = 0
+    threshold_duration    = 3600
+    threshold_occurrences = "AT_LEAST_ONCE"
+  }
+
+  aggregation_window = 3600
+  aggregation_method = "event_flow"
+  aggregation_delay  = 120
+}
+
 # --- notification ----------------------------------------------------------
+
+# Without an address the conditions still open incidents, but nobody hears
+# of them. That is allowed, for a first apply, and said out loud on every plan.
+check "alerts_reach_someone" {
+  assert {
+    condition     = var.alert_email != ""
+    error_message = "alert_email is empty: the alert conditions open incidents that notify nobody. Set TF_VAR_alert_email."
+  }
+}
 
 resource "newrelic_notification_destination" "email" {
   count = var.alert_email == "" ? 0 : 1
