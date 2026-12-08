@@ -37,10 +37,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config libssl-dev \
-            libcurl4-openssl-dev libssh-dev libyaml-cpp-dev libmaxminddb-dev \
-            libminizip-dev
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt)
 
       # A tag that does not match the version in the sources produces a
       # binary whose --version lies about which release it is.
@@ -89,9 +86,11 @@ jobs:
     name: Publish the release
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Most of it is the wait for docker.yml, below.
+    timeout-minutes: 75
     permissions:
       contents: write
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,6 +147,27 @@ jobs:
             echo "against, built on Ubuntu 24.04 and linked against its libraries."
             echo "Check it with \`sha256sum -c SHA256SUMS\`."
           } >> notes.md
+
+      # The notes tell people to pull :v<version>, and docker.yml builds that
+      # tag from the same push, in parallel and more slowly. A release page
+      # whose pull command fails for its first half hour is a broken release,
+      # so the page waits for the image and is not published without it.
+      - name: Wait for the release image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:v${{ needs.verify.outputs.version }}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+          for attempt in $(seq 1 60); do
+            if docker manifest inspect "$image" >/dev/null 2>&1; then
+              echo "found $image"
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "::error::$image did not appear within an hour; check the docker.yml run for this tag" >&2
+          exit 1
 
       - name: Create the release
         env:

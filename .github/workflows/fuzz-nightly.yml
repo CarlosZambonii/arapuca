@@ -49,10 +49,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config libssl-dev \
-            libcurl4-openssl-dev libssh-dev libyaml-cpp-dev libmaxminddb-dev \
-            libminizip-dev clang libclang-rt-18-dev
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) clang libclang-rt-18-dev
 
       # The corpus is the memory of every previous night. Without it each run
       # starts from the committed seeds and rediscovers the same shallow paths
@@ -72,10 +69,18 @@ jobs:
         run: cmake --build --preset fuzz
 
       - name: Run the campaign
+        env:
+          # Through the environment, never spliced into the script, and
+          # checked: a whole number of minutes that fits the job's timeout.
+          MINUTES: ${{ inputs.minutes || '10' }}
         run: |
           set -euo pipefail
           target="${{ matrix.target }}"
-          minutes="${{ inputs.minutes || '10' }}"
+          if ! [[ "$MINUTES" =~ ^[0-9]{1,2}$ ]] || [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 25 ]; then
+            echo "::error::minutes must be a whole number from 1 to 25 (the job times out at 30)" >&2
+            exit 1
+          fi
+          minutes="$MINUTES"
           mkdir -p "corpus-cache/${target}" "artifacts/${target}"
           "build/fuzz/tests/fuzz/arapuca_fuzz_${target}" \
             "corpus-cache/${target}" "tests/fuzz/corpus/${target}" \

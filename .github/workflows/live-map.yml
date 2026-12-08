@@ -28,7 +28,12 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r tools/requirements.txt
+        run: pip install --require-hashes -r tools/requirements.lock
+
+      # jq is on the hosted runner images today, but nothing promises it;
+      # installing it when missing makes the dependency explicit.
+      - name: Make sure jq is installed
+        run: command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends jq; }
 
       # The export refuses an empty or partial snapshot and fails the job,
       # which is what reaches the operator. This says how long the page has

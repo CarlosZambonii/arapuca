@@ -13,21 +13,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # Ubuntu 24.04 (noble) is the single supported base, on every runner, in the
-  # container and on the VPS. It ships libssh 0.10.6, which is the minimum this
-  # project builds against.
-  APT_PACKAGES: >-
-    build-essential
-    cmake
-    ninja-build
-    pkg-config
-    libssl-dev
-    libcurl4-openssl-dev
-    libssh-dev
-    libyaml-cpp-dev
-    libmaxminddb-dev
-    libminizip-dev
+# The build packages are listed once, in scripts/build-deps.txt.
 
 jobs:
   static-checks:
@@ -84,6 +70,54 @@ jobs:
           ansible-galaxy collection install -r deploy/ansible/requirements.yml
           ansible-playbook -i localhost, deploy/ansible/site.yml --syntax-check
 
+  # The digest Ansible deploys is chosen by hand. This checks that it is an
+  # image this repository's main branch built, signed and attested, and says
+  # so when a newer one exists. Newer is a warning, not a failure: the pin
+  # moves when the operator deploys, not when CI publishes.
+  deployed-image:
+    name: The pinned image is a signed main build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          # The version the Ansible playbook installs and checks by sha256.
+          cosign-release: v3.1.4
+      - name: Log in to the registry
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the pinned digest
+        run: |
+          set -euo pipefail
+          pinned=$(grep -oP '^\s*arapuca_image_digest: "\Ksha256:[0-9a-f]{64}(?=")' deploy/ansible/site.yml)
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          identity='^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$'
+          issuer=https://token.actions.githubusercontent.com
+
+          echo "the pinned image is signed by a main build of docker.yml"
+          cosign verify "${image}@${pinned}" \
+            --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+
+          echo "and carries its SBOM attestation"
+          cosign verify-attestation --type cyclonedx "${image}@${pinned}" \
+            --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+
+          latest=$(docker buildx imagetools inspect "${image}:latest" --format '{{.Manifest.Digest}}')
+          if [ "$latest" != "$pinned" ]; then
+            echo "::warning file=deploy/ansible/site.yml::the pinned image ${pinned} is not :latest (${latest}); re-pin when deploying"
+          else
+            echo "the pinned image is :latest"
+          fi
+
   python-checks:
     name: Python tooling
     runs-on: ubuntu-24.04
@@ -100,7 +134,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install the checkers
-        run: pip install -r tools/requirements.txt -r tools/requirements-dev.txt
+        run: pip install --require-hashes -r tools/requirements-dev.lock
 
       - name: Lint
         run: ruff check .
@@ -141,7 +175,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }} ccache
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) ccache
           if [ "${{ matrix.compiler }}" = "clang" ]; then
             sudo apt-get install -y --no-install-recommends clang
             # The fuzz jobs pin libclang-rt-18-dev; this keeps the compiler
@@ -185,7 +219,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }}
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt)
 
       - name: Configure
         run: cmake --preset asan
@@ -213,7 +247,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }}
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt)
 
       - name: Configure
         run: cmake --preset tsan
@@ -242,7 +276,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }}
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt)
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -277,7 +311,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }} \
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) \
             clang libclang-rt-18-dev
 
       - name: Configure
@@ -326,7 +360,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }} clang clang-tidy
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) clang clang-tidy
           # Pinned by assertion: a newer clang-tidy brings new checks, and the
           # gate should change by a commit, not by a runner image update.
           clang-tidy --version | grep -q 'version 18\.' || { clang-tidy --version; echo "expected clang-tidy 18"; exit 1; }

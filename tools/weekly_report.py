@@ -289,6 +289,9 @@ def main() -> int:
     labels = {facet_of(row): row.get("label") for row in results["verdicts"]}
     for sample in results["samples"]:
         sample["label"] = labels.get(facet_of(sample))
+    # Only the totals of the week before, on purpose: they are the only
+    # numbers the report compares. A change against last week's top 15
+    # countries or commands mostly measures which bots happened to run.
     previous = {"totals": run_nrql(QUERIES["totals"].format(window=previous_window), **api)}
 
     # Every figure in the report hangs off this total. Zero events in a whole

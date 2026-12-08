@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Project text conventions:
 #   1. No em dash anywhere. Commas, colons and parentheses instead.
-#   2. No real VPS address committed. A public IPv4 literal in the deployment
-#      or configuration directories is almost always an accident, and the
-#      public host must never appear in the published data either.
+#   2. No real VPS address committed. A public IPv4 or IPv6 literal in the
+#      deployment or configuration directories is almost always an accident,
+#      and the public host must never appear in the published data either.
 #
 # Only files tracked by git are checked, so build output and fetched third party
 # sources are out of scope. The em dash is written as an escape below so this
@@ -30,7 +30,7 @@ for file in "${tracked[@]}"; do
     case "$file" in
         # web/vendor is third party and minified: it is not ours to rewrite.
         web/vendor/*) continue ;;
-        *.md|*.cpp|*.hpp|*.yml|*.yaml|*.tf|*.py|*.sh|*.json|*.in|*.txt|*.html|*.toml) ;;
+        *.md|*.cpp|*.hpp|*.yml|*.yaml|*.tf|*.py|*.sh|*.json|*.in|*.txt|*.html|*.toml|*.js|*.css|*.j2|*.tmpl|*.hcl|*.conf) ;;
         *) continue ;;
     esac
     if matches=$(grep -n -- "$EM_DASH" "$file" 2>/dev/null); then
@@ -65,6 +65,17 @@ if [ ${#scoped[@]} -gt 0 ]; then
         status=1
     else
         echo "OK: no public IPv4 literal committed"
+    fi
+    # Global unicast IPv6 is 2000::/3. 2001:db8::/32 is for documentation.
+    # Only full looking literals count: at least three groups with colons.
+    found6=$(grep -rhoiE '\b[23][0-9a-f]{3}(:[0-9a-f]{0,4}){2,7}\b' "${scoped[@]}" 2>/dev/null \
+        | grep -viE '^2001:0?db8:' | sort -u || true)
+    if [ -n "$found6" ]; then
+        echo "FAIL: public IPv6 literal in deploy/ or config/"
+        echo "$found6" | sed 's/^/    /'
+        status=1
+    else
+        echo "OK: no public IPv6 literal committed"
     fi
 else
     echo "OK: no deploy/ or config/ files tracked yet"

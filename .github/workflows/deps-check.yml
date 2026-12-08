@@ -2,7 +2,9 @@ name: Native dependency check
 
 # Dependabot cannot read CMake FetchContent declarations, so this job compares
 # the pinned tags in cmake/Dependencies.cmake against the latest upstream
-# release and opens an issue when one falls behind. Bumps stay manual and
+# release and opens an issue when one falls behind. The four repositories
+# below are every FetchContent dependency there is; a fifth must be added to
+# the list in the same commit. Bumps stay manual and
 # reviewed, which is the point: a C++ dependency bump has to pass CI on both
 # architectures before it lands.
 
@@ -14,6 +16,11 @@ on:
 permissions:
   contents: read
   issues: write
+
+# A manual run during the scheduled one would open two issues.
+concurrency:
+  group: deps-check
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -62,6 +69,10 @@ jobs:
           set -euo pipefail
           title="chore(deps): fetched C++ dependencies are behind upstream"
           body=$(printf 'The following pinned dependencies in `cmake/Dependencies.cmake` are behind upstream:\n\n%s\nUpdate both the tag and the commit hash, then confirm CI is green on x86_64 and arm64.\n' "$OUTDATED")
+          # The label is created if it is missing: gh issue create fails on
+          # an unknown label, which would lose the whole report.
+          gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies \
+            || gh label create dependencies --color 0366d6 --description "Dependency updates"
           existing=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"

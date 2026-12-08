@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Everything CI runs, locally, in one command.
+# The CI checks that can run on a laptop, in one command.
+#
+# Covered: formatting, the safety and text rules, the dev, release, clang,
+# ASan/UBSan, TSan, tidy and fuzz presets with their tests, a short fuzz run
+# per target, and the Python checks for tools/. Left to CI: CodeQL, the
+# Docker image build and its smoke test, coverage, and the check that the
+# deployed image is signed, which need GitHub or the registry.
 #
 # This exists because a Debug only check is not the same check. GCC enables
 # analyses under optimization that it cannot perform at -O0, and a warning
@@ -44,6 +50,18 @@ if [ "$MODE" = "quick" ]; then
     exit "$failures"
 fi
 
+step "python tooling"
+if command -v ruff >/dev/null && command -v mypy >/dev/null && command -v pytest >/dev/null; then
+    check ruff check .
+    check ruff format --check .
+    check mypy
+    check pytest -q
+else
+    printf 'FAILED: ruff, mypy and pytest are not installed; run\n'
+    printf '    pip install --require-hashes -r tools/requirements-dev.lock\n'
+    failures=$((failures + 1))
+fi
+
 # The one that caught a real defect that Debug could not see.
 step "release build and tests"
 check cmake --preset release
@@ -70,6 +88,27 @@ check cmake --preset tsan
 check setarch -R cmake --build --preset tsan
 TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
     check setarch -R ctest --preset tsan
+
+step "clang build and tests"
+check cmake --preset clang
+check cmake --build --preset clang
+check ctest --preset clang
+
+# The CI smoke run is 60 seconds per target; ten here, because it runs more
+# often. A crash leaves its input under build/fuzz/artifacts.
+step "fuzz targets"
+check cmake --preset fuzz
+check cmake --build --preset fuzz
+for binary in build/fuzz/tests/fuzz/arapuca_fuzz_*; do
+    [ -x "$binary" ] || continue
+    target=$(basename "$binary"); target=${target#arapuca_fuzz_}
+    # New inputs go to the first directory, under build/; the committed
+    # corpus is only read.
+    mkdir -p "build/fuzz/artifacts/${target}" "build/fuzz/corpus/${target}"
+    check "$binary" "build/fuzz/corpus/${target}" "tests/fuzz/corpus/${target}" \
+        -max_total_time=10 -max_len=65536 \
+        -rss_limit_mb=2048 -artifact_prefix="build/fuzz/artifacts/${target}/"
+done
 
 step "clang-tidy"
 check cmake --preset tidy

@@ -21,7 +21,7 @@ while. It takes less time than a CI round trip.
 The Python in `tools/` has its own gate:
 
 ```bash
-pip install -r tools/requirements.txt -r tools/requirements-dev.txt
+pip install --require-hashes -r tools/requirements-dev.lock
 ruff check . && ruff format --check . && mypy && pytest
 ```
 
