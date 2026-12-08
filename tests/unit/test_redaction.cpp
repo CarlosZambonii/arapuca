@@ -165,4 +165,27 @@ TEST(Redaction, EveryTwoByteCombinationIsSerializable) {
     }
 }
 
+// Valid UTF-8 can still be a control: C1 codes, and the bidirectional marks
+// that make a terminal or a dashboard show a command in a different order
+// from the one the attacker sent.
+TEST(Sanitize, C1AndBidiControlsAreEscaped) {
+    EXPECT_EQ("a\\xc2\\x9bb",
+              sanitize("a\xC2\x9B"
+                       "b",
+                       100)
+                  .text);
+    EXPECT_EQ("x\\xe2\\x80\\xaey", sanitize("x\xE2\x80\xAEy", 100).text);
+    EXPECT_EQ("\\xe2\\x81\\xa6", sanitize("\xE2\x81\xA6", 100).text);
+    EXPECT_EQ("\\xd8\\x9c", sanitize("\xD8\x9C", 100).text);
+    // Ordinary text in the same ranges stays as it was.
+    EXPECT_EQ("caf\xC3\xA9 \xC2\xA0 \xE2\x80\x94",
+              sanitize("caf\xC3\xA9 \xC2\xA0 \xE2\x80\x94", 100).text);
+}
+
+TEST(Sanitize, AnEscapedSequenceIsNeverCutInHalf) {
+    const auto result = sanitize("ab\xE2\x80\xAE", 10);
+    EXPECT_TRUE(result.truncated);
+    EXPECT_EQ("ab", result.text);
+}
+
 }  // namespace

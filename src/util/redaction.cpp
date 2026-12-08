@@ -83,6 +83,27 @@ bool is_control(unsigned char byte) {
     return byte < 0x20U || byte == 0x7FU;
 }
 
+/// A valid UTF-8 sequence that is still a control: the C1 range (U+0080 to
+/// U+009F), and the bidirectional overrides, embeddings, isolates and marks
+/// that make a terminal or a dashboard show text in a different order from
+/// the one it is stored in (U+061C, U+200E, U+200F, U+202A to U+202E,
+/// U+2066 to U+2069).
+bool is_encoded_control(std::string_view input, std::size_t pos, std::size_t len) {
+    const auto at = [&](std::size_t offset) {
+        return static_cast<unsigned char>(input[pos + offset]);
+    };
+    if (len == 2) {
+        return (at(0) == 0xC2U && at(1) <= 0x9FU) || (at(0) == 0xD8U && at(1) == 0x9CU);
+    }
+    if (len == 3 && at(0) == 0xE2U && at(1) == 0x80U) {
+        return at(2) == 0x8EU || at(2) == 0x8FU || (at(2) >= 0xAAU && at(2) <= 0xAEU);
+    }
+    if (len == 3 && at(0) == 0xE2U && at(1) == 0x81U) {
+        return at(2) >= 0xA6U && at(2) <= 0xA9U;
+    }
+    return false;
+}
+
 }  // namespace
 
 bool sensitive_key(std::string_view key) {
@@ -272,6 +293,18 @@ Sanitized sanitize(std::string_view input, std::size_t max_bytes) {
             }
             append_escape(result.text, byte);
             ++pos;
+            continue;
+        }
+
+        if (is_encoded_control(input, pos, len)) {
+            if (result.text.size() + (4 * len) > max_bytes) {
+                result.truncated = true;
+                break;
+            }
+            for (std::size_t i = 0; i < len; ++i) {
+                append_escape(result.text, static_cast<unsigned char>(input[pos + i]));
+            }
+            pos += len;
             continue;
         }
 
