@@ -37,6 +37,20 @@ uploaded anywhere.
 An empty `vt_detections` means VirusTotal has never seen that hash, which is
 the most interesting case in the file.
 
+## Known gaps
+
+The feed is a daily snapshot, and a day the export did not run, or ran on a
+broken query, is not filled in afterwards. These days are known:
+
+| Day | What happened |
+|-----|---------------|
+| 2026-12-01 | No file. The export did not run that day. |
+| 2026-12-07 | Partial: 173 addresses against about 470 on the days around it. The export filtered on the new sensor name while most of that day's events still carried the old one. Fixed in `4526f65`. |
+
+Since 8 December 2026 the exporter refuses to write a day with no source
+address, so a failed query fails the job instead of publishing an empty feed.
+No sample hashes on a given day is normal: captures are rare.
+
 ## Using them
 
 ```bash
