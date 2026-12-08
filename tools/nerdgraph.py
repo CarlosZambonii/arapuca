@@ -21,6 +21,30 @@ DEFAULT_SENSOR = "arapuca-sa-saopaulo-1"
 # Sao Paulo sensor sent sensor = 'arapuca' until 7 December 2026; without
 # the alias every 30 day figure would restart at the rename.
 SENSOR_ALIASES: dict[str, tuple[str, ...]] = {DEFAULT_SENSOR: ("arapuca",)}
+# The same rule as sensor_name in the daemon's configuration. The name is
+# spliced into NRQL, so nothing outside this set may reach a query.
+SENSOR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def aliases_for(sensor: str) -> tuple[str, ...]:
+    """Older names the sensor reported under.
+
+    ARAPUCA_SENSOR_ALIASES, a comma separated list, names them for a sensor
+    this file does not know, such as a second one renamed after it started
+    shipping. It adds to the built-in list and does not replace it.
+    """
+    extra = tuple(
+        name.strip()
+        for name in os.environ.get("ARAPUCA_SENSOR_ALIASES", "").split(",")
+        if name.strip()
+    )
+    for name in extra:
+        if not SENSOR_NAME.fullmatch(name):
+            raise ValueError("invalid sensor alias in ARAPUCA_SENSOR_ALIASES")
+    names = [*SENSOR_ALIASES.get(sensor, ()), *extra]
+    return tuple(dict.fromkeys(name for name in names if name != sensor))
+
+
 EU_ENDPOINT = "https://api.eu.newrelic.com/graphql"
 
 _QUERY = """
@@ -73,12 +97,12 @@ def run_nrql(
     feed. A 4xx is not retried: a bad key or a bad query will not fix itself.
     """
     if sensor is not None:
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", sensor):
+        if not SENSOR_NAME.fullmatch(sensor):
             raise ValueError("invalid sensor name")
         scope = "logtype = 'arapuca'"
         if scope not in nrql:
             raise ValueError("sensor filtering requires an Arapuca query")
-        names = (sensor, *SENSOR_ALIASES.get(sensor, ()))
+        names = (sensor, *aliases_for(sensor))
         if len(names) == 1:
             condition = f"sensor = '{sensor}'"
         else:

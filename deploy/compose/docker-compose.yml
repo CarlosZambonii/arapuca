@@ -62,7 +62,9 @@ services:
       - ./config:/etc/arapuca:ro
 
     environment:
-      - ARAPUCA_SENSOR_NAME=${ARAPUCA_SENSOR_NAME:-arapuca-sa-saopaulo-1}
+      # Empty leaves sensor_name from the configuration file, so the name has
+      # one source: the file, or the .env that Ansible writes.
+      - ARAPUCA_SENSOR_NAME=${ARAPUCA_SENSOR_NAME:-}
       # Absent, VirusTotal enrichment is simply disabled. Never written into
       # the compose file or the image.
       - VT_API_KEY=${VT_API_KEY:-}

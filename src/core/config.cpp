@@ -315,6 +315,19 @@ std::vector<std::string> Config::validate_and_clamp() {
     if (sensor_name.empty()) {
         throw ConfigError("sensor_name must not be empty");
     }
+    // The export tools splice the name into NRQL and refuse anything else,
+    // so a sensor that accepted it would ship events no tool can read.
+    // ASCII only, whatever the locale.
+    const auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    };
+    const auto name_char = [&alnum](char c) { return alnum(c) || c == '-' || c == '_'; };
+    if (sensor_name.size() > 128 || !alnum(sensor_name.front()) ||
+        !std::all_of(sensor_name.begin(), sensor_name.end(), name_char)) {
+        throw ConfigError(
+            "sensor_name must be a letter or digit followed by letters, digits, "
+            "'-' or '_', at most 128 characters");
+    }
     if (events.path.empty()) {
         throw ConfigError("events.path must not be empty");
     }

@@ -226,6 +226,20 @@ TEST(ConfigValidate, EmptySensorNameIsRejected) {
     EXPECT_THROW({ (void)config.validate_and_clamp(); }, ConfigError);
 }
 
+// The name reaches NRQL in the export tools and a file name in the
+// quarantine manifest, so it has the tools' rule: a letter or digit, then
+// letters, digits, '-' and '_', at most 128 characters.
+TEST(ConfigValidate, SensorNameHasTheToolsFormat) {
+    for (const char* bad : {"\"a b\"", "\"-lead\"", "\"x'y\"", "\"a/b\""}) {
+        Config config = Config::parse(std::string("sensor_name: ") + bad + "\n");
+        EXPECT_THROW({ (void)config.validate_and_clamp(); }, ConfigError) << bad;
+    }
+    Config long_name = Config::parse("sensor_name: " + std::string(129, 'a') + "\n");
+    EXPECT_THROW({ (void)long_name.validate_and_clamp(); }, ConfigError);
+    Config good = Config::parse("sensor_name: arapuca-au-sydney_1\n");
+    EXPECT_NO_THROW({ (void)good.validate_and_clamp(); });
+}
+
 TEST(ConfigValidate, CollidingPortsAreRejected) {
     Config config = Config::parse("ssh:\n  port: 8080\nhttp:\n  port: 8080\n");
     EXPECT_THROW({ (void)config.validate_and_clamp(); }, ConfigError);

@@ -35,6 +35,7 @@ def test_report_uses_completed_week_and_joins_labels_for_selected_sensor(monkeyp
     assert weekly_report.main() == 0
     report = (tmp_path / "2026-W53.md").read_text(encoding="utf-8")
     assert "fixture-label" in report
+    assert "sensor `arapuca-au-sydney-1`" in report
     assert (tmp_path / "latest.md").read_text(encoding="utf-8") == report
     assert all("SINCE '2026-12-28' UNTIL '2027-01-04'" in query for query in queries[:-1])
     assert "SINCE '2026-12-21' UNTIL '2026-12-28'" in queries[-1]

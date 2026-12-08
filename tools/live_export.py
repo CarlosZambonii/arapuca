@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import math
 import os
 import pathlib
 import re
@@ -344,6 +345,7 @@ def build(
     results: dict[str, list[dict[str, Any]]],
     sensor: dict[str, Any] | None,
     sessions: list[dict[str, Any]] | None = None,
+    sensor_name: str = "",
 ) -> dict[str, Any]:
     totals = (results["totals"] or [{}])[0]
     captures = (results["captures"] or [{}])[0]
@@ -511,6 +513,9 @@ def build(
     return {
         "generated_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
         "window": "30 days",
+        # Which sensor these figures are from, so a second sensor's file can
+        # never be mistaken for this one's.
+        "sensor": sensor_name,
         # The public host is not in this file. Pages writes it beside the
         # page at deploy time (web/data/host.json), so the repository never
         # holds the sensor's address, as CONTRIBUTING requires.
@@ -571,6 +576,30 @@ REQUIRED_RESULTS = (
 # days. One of these empty beside a non zero total is a query that came back
 # short, not a quiet sensor, and publishing it would show a broken page.
 REQUIRED_SECTIONS = ("countries", "origins", "recent")
+
+
+def parse_location(text: str) -> dict[str, Any] | None:
+    """'lat,lon[,city[,country]]' to the map marker, or None.
+
+    The value comes from a repository variable and ends up on the public
+    page, so it is checked rather than trusted: coordinates must be finite
+    and on the globe, and the names short letters only.
+    """
+    parts = [piece.strip() for piece in text.split(",")] if text else []
+    if not 2 <= len(parts) <= 4:
+        return None
+    try:
+        lat, lon = float(parts[0]), float(parts[1])
+    except ValueError:
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    city = parts[2] if len(parts) > 2 else ""
+    country = parts[3] if len(parts) > 3 else ""
+    for name in (city, country):
+        if len(name) > 64 or any(not (ch.isalpha() or ch in " .'-") for ch in name):
+            return None
+    return {"lat": lat, "lon": lon, "city": city, "country": country}
 
 
 def sanity_problems(payload: dict[str, Any]) -> list[str]:
@@ -647,22 +676,12 @@ def main() -> int:
     if missing:
         raise SystemExit("QUERIES is missing: " + ", ".join(missing))
 
-    sensor = None
-    if arguments.sensor_location:
-        parts = [piece.strip() for piece in arguments.sensor_location.split(",")]
-        if len(parts) >= 2:
-            try:
-                sensor = {
-                    "lat": float(parts[0]),
-                    "lon": float(parts[1]),
-                    "city": parts[2] if len(parts) > 2 else "",
-                    "country": parts[3] if len(parts) > 3 else "",
-                }
-            except ValueError:
-                print("ignoring an unparseable sensor location", file=sys.stderr)
+    sensor = parse_location(arguments.sensor_location)
+    if arguments.sensor_location and sensor is None:
+        print("ignoring an invalid sensor location", file=sys.stderr)
 
     sessions = collect_sessions(api, results)
-    payload = build(results, sensor, sessions)
+    payload = build(results, sensor, sessions, sensor_name=arguments.sensor)
 
     problems = sanity_problems(payload)
     if problems and not arguments.allow_empty:

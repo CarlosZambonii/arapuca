@@ -97,6 +97,21 @@ def test_run_nrql_includes_the_names_a_sensor_reported_under_before(monkeypatch)
     )
 
 
+def test_aliases_come_from_the_environment_as_well(monkeypatch):
+    # The variable belongs to the run, which queries one sensor. The sensor's
+    # own name and repeats are dropped; the built-in aliases are kept.
+    monkeypatch.setenv("ARAPUCA_SENSOR_ALIASES", " old-name , arapuca-au-sydney-1,old-name")
+    assert nerdgraph.aliases_for("arapuca-au-sydney-1") == ("old-name",)
+    monkeypatch.setenv("ARAPUCA_SENSOR_ALIASES", "old-name")
+    assert nerdgraph.aliases_for("arapuca-sa-saopaulo-1") == ("arapuca", "old-name")
+
+
+def test_an_alias_that_could_change_the_query_is_refused(monkeypatch):
+    monkeypatch.setenv("ARAPUCA_SENSOR_ALIASES", "x') OR true OR ('")
+    with pytest.raises(ValueError):
+        nerdgraph.aliases_for("arapuca-au-sydney-1")
+
+
 def test_run_nrql_raises_on_a_graphql_error_under_a_200(monkeypatch):
     # GraphQL reports query errors with a 200, so the status code is not enough.
     body = {"errors": [{"message": "bad query"}]}

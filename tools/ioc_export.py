@@ -240,6 +240,7 @@ def main() -> int:
         "generated_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
         "window": arguments.window,
         "source": "arapuca honeypot, self observed",
+        "sensor": arguments.sensor,
     }
 
     ip_columns = ["ip", "events", "sessions", "first_seen", "last_seen", "country", "network"]

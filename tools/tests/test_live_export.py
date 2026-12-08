@@ -396,3 +396,22 @@ def test_main_publishes_a_healthy_snapshot(monkeypatch, tmp_path):
     status, content = _run_main(monkeypatch, tmp_path, _results_for_build())
     assert status == 0
     assert '"events": 1380' in content
+
+
+def test_the_sensor_location_is_checked_before_it_reaches_the_page():
+    assert live_export.parse_location("-23.5558,-46.6396,São Paulo,Brazil") == {
+        "lat": -23.5558,
+        "lon": -46.6396,
+        "city": "São Paulo",
+        "country": "Brazil",
+    }
+    assert live_export.parse_location("1,2") == {"lat": 1.0, "lon": 2.0, "city": "", "country": ""}
+    for bad in ("", "1", "91,0", "0,181", "nan,0", "0,inf", "1,2,<b>x</b>", "1,2,a,b,c", "x,y"):
+        assert live_export.parse_location(bad) is None, bad
+
+
+def test_the_payload_names_its_sensor():
+    payload = live_export.build(
+        {name: [] for name in live_export.QUERIES}, None, sensor_name="arapuca-au-sydney-1"
+    )
+    assert payload["sensor"] == "arapuca-au-sydney-1"

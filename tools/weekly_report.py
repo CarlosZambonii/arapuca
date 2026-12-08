@@ -114,7 +114,7 @@ def change(current: int, previous: int) -> str:
     return f"{direction} {abs(delta):.0f}% on the week before"
 
 
-def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
+def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: str = "") -> str:
     totals = (results["totals"] or [{}])[0]
     before = (previous["totals"] or [{}])[0]
 
@@ -136,7 +136,7 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
         f"# Arapuca weekly report, {week}",
         "",
         f"_Generated {datetime.now(tz=UTC).strftime('%Y-%m-%d %H:%M UTC')} "
-        "from the sensor's own telemetry._",
+        "from the sensor's own telemetry" + (f", sensor `{sensor}`._" if sensor else "._"),
         "",
         "## Summary",
         "",
@@ -309,7 +309,7 @@ def main() -> int:
     directory = pathlib.Path(arguments.output)
     directory.mkdir(parents=True, exist_ok=True)
 
-    content = build(results, previous, week)
+    content = build(results, previous, week, sensor=arguments.sensor)
     (directory / f"{week}.md").write_text(content, encoding="utf-8")
     (directory / "latest.md").write_text(content, encoding="utf-8")
 

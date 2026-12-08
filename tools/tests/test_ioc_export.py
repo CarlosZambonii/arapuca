@@ -139,3 +139,26 @@ def test_main_refuses_a_day_without_any_address(monkeypatch, tmp_path, capsys):
     assert ioc_export.main() == 2
     assert list(tmp_path.iterdir()) == []
     assert "no source address" in capsys.readouterr().err
+
+
+def test_the_json_feeds_name_their_sensor(monkeypatch, tmp_path):
+    import json
+    import sys
+
+    def run(query, **settings):
+        if "FACET src_ip" in query:
+            return [{"facet": "203.0.113.7", "events": 3}]
+        return []
+
+    monkeypatch.setattr(ioc_export, "settings_from_environment", dict)
+    monkeypatch.setattr(ioc_export, "run_nrql", run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ioc_export.py", "--output", str(tmp_path), "--sensor", "arapuca-au-sydney-1"],
+    )
+
+    assert ioc_export.main() == 0
+    for path in tmp_path.glob("*.json"):
+        assert json.loads(path.read_text())["sensor"] == "arapuca-au-sydney-1"
+    assert len(list(tmp_path.glob("*.json"))) == 2
