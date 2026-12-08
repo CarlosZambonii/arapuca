@@ -1562,7 +1562,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
   "use strict";
 
   var WORLD = "data/world-110m.json";
-  var state = { data: null, world: null };
+  var state = { data: null, world: null, unavailable: false };
 
   /* ---------- language ----------
 
@@ -1640,6 +1640,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       nothingYet: "nada ainda",
       emptyTitle: "Nada registrado ainda",
       emptyBody: "O sensor est\u00e1 coletando. Tente um dos comandos acima.",
+      unavailableBody: "Os dados do sensor n\u00e3o puderam ser carregados. Tente de novo em alguns minutos.",
       ran: "rodou ",
       tried: "tentou ",
       empty: "(vazio)",
@@ -1779,6 +1780,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     nothingYet: "nothing yet",
     emptyTitle: "Nothing recorded yet",
     emptyBody: "The sensor is collecting. Try one of the commands above.",
+    unavailableBody: "The sensor's data could not be loaded. Try again in a few minutes.",
     ran: "ran ",
     tried: "tried ",
     empty: "(empty)",
@@ -2926,6 +2928,23 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       + (event.username || "") + "|" + (event.password || "") + "|" + (event.command || "");
   }
 
+  /* The keys for a whole snapshot, aligned with the rows. Two identical
+     attempts in the same millisecond share a feedKey, so each repeat gets its
+     occurrence number as well. The count runs from the oldest row: the window
+     drops rows from that end, which only renumbers repeats already seen, and
+     new rows arrive at the other end with numbers nobody has seen yet. */
+  function feedKeys(rows) {
+    var keys = new Array(rows.length);
+    var counts = {};
+    for (var i = rows.length - 1; i >= 0; i -= 1) {
+      var base = feedKey(rows[i]);
+      var n = counts[base] || 0;
+      counts[base] = n + 1;
+      keys[i] = base + "#" + n;
+    }
+    return keys;
+  }
+
   var feedState = { filter: "all", seen: {} };
 
   function buildFeedRow(event, isNew) {
@@ -2949,7 +2968,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     return line;
   }
 
-  function renderFeed(rows) {
+  function renderFeed(rows, markNew) {
     var holder = el("feed");
     holder.textContent = "";
     if (!rows || !rows.length) {
@@ -2958,9 +2977,10 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     }
     el("feed-section").hidden = false;
     feedState.seen = {};
-    rows.forEach(function (event) {
-      feedState.seen[feedKey(event)] = true;
-      holder.appendChild(buildFeedRow(event, false));
+    var keys = feedKeys(rows);
+    rows.forEach(function (event, index) {
+      feedState.seen[keys[index]] = true;
+      holder.appendChild(buildFeedRow(event, !!markNew));
     });
     renderChips(rows);
     applyFeedFilter();
@@ -3322,20 +3342,43 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
 
   /* ---------- empty state ---------- */
 
-  function renderEmpty() {
-    ["countries", "usernames"].forEach(function (id) {
-      var holder = el(id);
-      holder.textContent = "";
-      var box = document.createElement("div");
-      box.className = "empty";
+  /* The box a section shows in place of data. With no title it is the short
+     "nothing yet" line a single empty list gets; with one it is the full
+     notice the whole page gets when the snapshot holds nothing. */
+  function emptyBox(titleKey, bodyKey) {
+    var box = document.createElement("div");
+    box.className = "empty";
+    if (titleKey) {
       var title = document.createElement("strong");
-      title.textContent = t("emptyTitle");
-      var body = document.createElement("span");
-      body.textContent = t("emptyBody");
+      title.textContent = t(titleKey);
       box.appendChild(title);
-      box.appendChild(body);
-      holder.appendChild(box);
+    }
+    var body = document.createElement("span");
+    body.textContent = t(bodyKey);
+    box.appendChild(body);
+    return box;
+  }
+
+  function clearEmptyBoxes(holder) {
+    if (!holder) { return; }
+    holder.querySelectorAll(":scope > .empty").forEach(function (box) { box.remove(); });
+  }
+
+  /* Every section that draws from the snapshot says so when it has nothing,
+     rather than leaving a heading over a blank holder. */
+  function renderEmpty() {
+    var bodyKey = state.unavailable ? "unavailableBody" : "emptyBody";
+    ["countries", "cities", "usernames", "pairs", "intent"].forEach(function (id) {
+      var holder = el(id);
+      if (!holder) { return; }
+      holder.textContent = "";
+      holder.appendChild(emptyBox("emptyTitle", bodyKey));
     });
+    renderTreemap([]);
+    renderPlaybook([]);
+    renderReplay([]);
+    var timeline = el("timeline");
+    if (timeline) { timeline.hidden = true; }
     el("tech-section").hidden = true;
     el("feed-section").hidden = true;
   }
@@ -3565,14 +3608,24 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       if (document.hidden) { return; }
       renderFreshness(state.data);
       fetch("data/live.json", { cache: "no-store" })
-        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (response) {
+          if (!response.ok) { throw new Error("live.json " + response.status); }
+          return response.json();
+        })
         .then(function (fresh) {
-          if (!fresh) { return; }
+          if (!fresh || !fresh.totals) { throw new Error("live.json has no totals"); }
+          state.unavailable = false;
           if (!sameData(fresh, state.data)) { applyRefresh(fresh); }
           else { state.data.generated_at = fresh.generated_at; }
           renderFreshness(state.data);
         })
-        .catch(function () { /* a failed poll is not worth surfacing */ });
+        .catch(function () {
+          // Missing, unreadable or malformed. The figures on screen stay, but
+          // the status says they can no longer be refreshed, rather than
+          // claiming a live sensor behind data the page cannot reach.
+          state.unavailable = true;
+          renderFreshness(state.data);
+        });
     }, 90000);
   }
 
@@ -3593,24 +3646,30 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
 
     var holder = el("feed");
     var arrivals = 0;
+    var recent = fresh.recent || [];
     var wasEmpty = !previous.totals || !previous.totals.events;
-    // The export is newest first. Insert from the oldest arrival so the DOM
-    // remains newest first after each refresh.
-    for (var i = (fresh.recent || []).length - 1; i >= 0; i -= 1) {
-      var event = fresh.recent[i];
-      var key = feedKey(event);
-      if (!feedState.seen[key]) {
-        feedState.seen[key] = true;
-        var row = buildFeedRow(event, true);
-        holder.insertBefore(row, holder.firstChild);
-        arrivals += 1;
+    if (wasEmpty) {
+      // Nothing was on screen, so every row is an arrival. Drawn in one pass
+      // with the highlight on, rather than inserted and then redrawn without
+      // it, which is what erased the highlight before.
+      renderFeed(recent, true);
+    } else {
+      // The export is newest first. Insert from the oldest arrival so the DOM
+      // remains newest first after each refresh.
+      var keys = feedKeys(recent);
+      for (var i = recent.length - 1; i >= 0; i -= 1) {
+        if (!feedState.seen[keys[i]]) {
+          feedState.seen[keys[i]] = true;
+          holder.insertBefore(buildFeedRow(recent[i], true), holder.firstChild);
+          arrivals += 1;
+        }
       }
+      if (arrivals > 0) { el("feed-section").hidden = false; }
     }
     // Keep the feed from growing without bound as the hours pass.
     var rows = holder.querySelectorAll(".ev");
-    for (var i = rows.length - 1; i >= 40; i -= 1) { rows[i].remove(); }
-    if (arrivals > 0) { renderChips(fresh.recent || []); applyFeedFilter(); }
-    if (wasEmpty && (fresh.recent || []).length) { renderFeed(fresh.recent); }
+    for (var j = rows.length - 1; j >= 40; j -= 1) { rows[j].remove(); }
+    if (arrivals > 0) { renderChips(recent); applyFeedFilter(); }
 
     renderRankPair(fresh);
     renderTechniques(fresh.techniques);
@@ -3624,8 +3683,9 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     var stamp = Date.parse(data.generated_at || "");
     var valid = Number.isFinite(stamp);
     var delay = Date.now() - stamp;
-    var status = !valid ? "statusPending" : delay > 3 * 60 * 60 * 1000
-      ? "statusStale" : data.totals.events > 0 ? "statusLive" : "statusCollecting";
+    var status = state.unavailable ? "statusUnavailable" : !valid ? "statusPending"
+      : delay > 3 * 60 * 60 * 1000 ? "statusStale"
+      : data.totals.events > 0 ? "statusLive" : "statusCollecting";
     el("status").textContent = t(status);
     var dot = document.querySelector(".pulse");
     if (dot) { dot.classList.toggle("live", status === "statusLive"); }
@@ -3716,7 +3776,12 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     var items = (rows || []).filter(function (row) {
       return row.value > 0 && row.label !== "(empty)" && row.label !== t("empty");
     }).slice(0, 12);
-    if (!items.length) { return; }
+    clearEmptyBoxes(svg.parentNode);
+    svg.hidden = !items.length;
+    if (!items.length) {
+      svg.parentNode.appendChild(emptyBox("", "nothingYet"));
+      return;
+    }
 
     var width = 400;
     var height = 300;
@@ -3818,6 +3883,10 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       byId[key].total += row.value || 0;
     });
     groups.sort(function (a, b) { return b.total - a.total; });
+    if (!groups.length) {
+      holder.appendChild(emptyBox("", "nothingYet"));
+      return;
+    }
 
     groups.forEach(function (group) {
       var card = document.createElement("div");
@@ -5122,10 +5191,10 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     ]).then(function (settled) {
       state.host = settled[2].status === "fulfilled" && settled[2].value
         ? (settled[2].value.target || "") : "";
-      if (settled[0].status === "fulfilled") {
+      if (settled[0].status === "fulfilled" && settled[0].value && settled[0].value.totals) {
         state.data = settled[0].value;
       } else {
-        el("status").textContent = t("statusUnavailable");
+        state.unavailable = true;
         state.data = {
           target: "", window: "30 days",
           totals: { events: 0, attackers: 0, sessions: 0, samples: 0, countries: 0 },
