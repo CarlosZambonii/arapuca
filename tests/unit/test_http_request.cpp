@@ -191,4 +191,28 @@ TEST(Decoys, ReadmeInTheDecoyDirectoryIsNotServed) {
     EXPECT_NE(nullptr, store.find("/env.txt"));
 }
 
+// A link in the decoy directory is not followed, and a file over the cap is
+// not served: either would publish something other than a decoy.
+TEST(Decoys, LinksAndOversizedFilesAreNotServed) {
+    const auto dir =
+        std::filesystem::temp_directory_path() / ("arapuca-decoys-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    const auto secret = dir.parent_path() / ("arapuca-secret-" + std::to_string(::getpid()));
+    {
+        std::ofstream(secret) << "host secret\n";
+        std::ofstream(dir / "plain.txt") << "decoy\n";
+        std::ofstream big(dir / "big.txt", std::ios::binary);
+        big << std::string(arapuca::limits::kMaxDecoyFileBytes + 1, 'x');
+    }
+    std::filesystem::create_symlink(secret, dir / "linked.txt");
+
+    const DecoyStore store = DecoyStore::from_directory(dir);
+    std::filesystem::remove_all(dir);
+    std::filesystem::remove(secret);
+
+    ASSERT_NE(nullptr, store.find("/plain.txt"));
+    EXPECT_EQ(nullptr, store.find("/linked.txt"));
+    EXPECT_EQ(nullptr, store.find("/big.txt"));
+}
+
 }  // namespace

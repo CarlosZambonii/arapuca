@@ -9,6 +9,7 @@
 #include <httplib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
@@ -84,12 +85,27 @@ std::string login_page(bool with_error) {
     return page;
 }
 
+/// The Host header as Apache prints it in its error pages: only the
+/// characters a host name and port can hold. The header is attacker text,
+/// and interpolated raw it made the 404 page a reflection point for markup.
+std::string printable_host(const std::string& host) {
+    std::string out;
+    for (const char c : host.substr(0, 255)) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (std::isalnum(byte) != 0 || c == '.' || c == '-' || c == ':' || c == '[' || c == ']') {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
 std::string not_found_page(const std::string& host) {
     std::string page(kNotFound);
     const std::string marker = "__HOST__";
     const auto position = page.find(marker);
+    const std::string shown = printable_host(host);
     if (position != std::string::npos) {
-        page.replace(position, marker.size(), host.empty() ? "srv-web-03" : host);
+        page.replace(position, marker.size(), shown.empty() ? "srv-web-03" : shown);
     }
     return page;
 }

@@ -1,3 +1,4 @@
+#include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
 #include <arapuca/http/decoys.hpp>
 
@@ -9,14 +10,22 @@
 namespace arapuca::http {
 namespace {
 
+/// The file's bytes, or nothing when it is larger than a decoy can be.
 std::string read_file(const std::filesystem::path& path) {
-    const std::ifstream input(path, std::ios::binary);
+    std::ifstream input(path, std::ios::binary);
     if (!input) {
         return {};
     }
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    return buffer.str();
+    std::string body(limits::kMaxDecoyFileBytes + 1, '\0');
+    input.read(body.data(), static_cast<std::streamsize>(body.size()));
+    const auto got = static_cast<std::size_t>(input.gcount());
+    if (got > limits::kMaxDecoyFileBytes) {
+        core::log().warn(
+            "decoy {} is over {} bytes, not served", path.string(), limits::kMaxDecoyFileBytes);
+        return {};
+    }
+    body.resize(got);
+    return body;
 }
 
 /// Map a file name under the decoy directory to the request paths it answers.
@@ -87,9 +96,19 @@ DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory) {
         return store;
     }
 
+    std::size_t loaded = 0;
     for (const auto& entry : std::filesystem::directory_iterator(directory, ec)) {
-        if (!entry.is_regular_file()) {
+        // symlink_status: a link in the decoy directory is not followed, so
+        // it cannot make the server publish a file from elsewhere on the host.
+        std::error_code status_error;
+        if (!std::filesystem::is_regular_file(entry.symlink_status(status_error))) {
             continue;
+        }
+        if (loaded >= limits::kMaxDecoyFiles) {
+            core::log().warn("more than {} decoy files in {}, the rest are ignored",
+                             limits::kMaxDecoyFiles,
+                             directory.string());
+            break;
         }
         const std::string filename = entry.path().filename().string();
         // Documentation for whoever maintains the directory, not a page. It is
@@ -99,8 +118,10 @@ DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory) {
         }
         const std::string body = read_file(entry.path());
         if (body.empty()) {
+            core::log().warn("decoy {} is empty or unreadable, not served", filename);
             continue;
         }
+        ++loaded;
         for (const auto& path : request_paths_for(filename)) {
             store.add(path, Decoy{body, "text/plain", label_for(filename)});
         }

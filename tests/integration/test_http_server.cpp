@@ -186,6 +186,21 @@ TEST(HttpServer, SeveralDecoysAnswer) {
     }
 }
 
+// The Host header is attacker text. The HTTP library already refuses '<',
+// but quotes, '&' and parentheses pass its check; printed raw they could
+// break out of an attribute. Only host name characters reach the page.
+TEST(HttpServer, The404PageKeepsOnlyHostNameCharacters) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+
+    const auto response =
+        client.Get("/nothing/here", httplib::Headers{{"Host", "a'b&c(d).example:80"}});
+    ASSERT_TRUE(response);
+    EXPECT_EQ(404, response->status);
+    EXPECT_EQ(std::string::npos, response->body.find("a'b"));
+    EXPECT_NE(std::string::npos, response->body.find("abcd.example:80"));
+}
+
 TEST(HttpServer, UnknownPathGetsAPlausible404) {
     Honeypot honeypot;
     auto client = client_for(honeypot.port());
