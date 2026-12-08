@@ -5,8 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
 #include <fstream>
+#include <optional>
+#include <set>
 #include <sstream>
+#include <string>
 #include <utility>
 
 namespace arapuca::enrich {
@@ -64,10 +68,37 @@ std::optional<MatchKind> parse_match_kind(std::string_view name) {
     return std::nullopt;
 }
 
+namespace {
+
+/// The SSH type a Telnet event shares its techniques with. A rule written
+/// for ssh.command describes a command, whatever carried it, so it applies
+/// to telnet.command too; a rule naming only telnet.command stays Telnet's.
+std::optional<core::EventType> ssh_counterpart(core::EventType type) {
+    switch (type) {
+        case core::EventType::TelnetAuthAttempt:
+            return core::EventType::SshAuthAttempt;
+        case core::EventType::TelnetCommand:
+            return core::EventType::SshCommand;
+        case core::EventType::TelnetSessionStart:
+            return core::EventType::SshSessionStart;
+        case core::EventType::TelnetSessionEnd:
+            return core::EventType::SshSessionEnd;
+        default:
+            return std::nullopt;
+    }
+}
+
+}  // namespace
+
 bool MitreRule::matches(core::EventType type, std::string_view subject) const {
-    if (!event_types.empty() &&
-        std::find(event_types.begin(), event_types.end(), type) == event_types.end()) {
-        return false;
+    if (!event_types.empty()) {
+        const auto listed = [this](core::EventType wanted) {
+            return std::find(event_types.begin(), event_types.end(), wanted) != event_types.end();
+        };
+        const auto counterpart = ssh_counterpart(type);
+        if (!listed(type) && !(counterpart && listed(*counterpart))) {
+            return false;
+        }
     }
 
     if (subject.size() > MitreMapper::kMaxSubject) {
@@ -119,6 +150,25 @@ MitreRule parse_rule(const YAML::Node& node, std::size_t index) {
     rule.technique_id = node["technique_id"].as<std::string>();
     rule.technique = node["technique"].as<std::string>();
     rule.tactic = node["tactic"] ? node["tactic"].as<std::string>() : std::string();
+    // An ATT&CK id is T and four digits, with an optional sub-technique of a
+    // dot and three digits. A typo here would publish a technique that does
+    // not exist, on a public page.
+    const auto& id = rule.technique_id;
+    const auto digits = [&id](std::size_t from, std::size_t count) {
+        return id.size() >= from + count &&
+               std::all_of(id.begin() + static_cast<std::ptrdiff_t>(from),
+                           id.begin() + static_cast<std::ptrdiff_t>(from + count),
+                           [](char c) { return c >= '0' && c <= '9'; });
+    };
+    const bool well_formed = id.size() >= 5 && id[0] == 'T' && digits(1, 4) &&
+                             (id.size() == 5 || (id.size() == 9 && id[5] == '.' && digits(6, 3)));
+    if (!well_formed) {
+        throw MitreError(context + " has technique_id '" + id +
+                         "', expected T and four digits, optionally .and three");
+    }
+    if (rule.tactic.empty()) {
+        throw MitreError(context + " needs a tactic");
+    }
     rule.pattern = node["pattern"].as<std::string>();
 
     if (node["case_sensitive"]) {
@@ -195,8 +245,15 @@ MitreMapper MitreMapper::from_yaml(const std::string& yaml_text) {
     }
 
     mapper.rules_.reserve(rules.size());
+    std::set<std::string> seen;
     for (std::size_t index = 0; index < rules.size(); ++index) {
-        mapper.rules_.push_back(parse_rule(rules[index], index));
+        MitreRule rule = parse_rule(rules[index], index);
+        // Rules are first match, so a second rule with the same id is either
+        // dead or a copy edited in one place only.
+        if (!seen.insert(rule.id).second) {
+            throw MitreError("rule " + std::to_string(index) + " repeats the id '" + rule.id + "'");
+        }
+        mapper.rules_.push_back(std::move(rule));
     }
 
     return mapper;

@@ -181,7 +181,7 @@ void TelnetService::Session::emit_auth(std::string_view user,
                     {"rule", std::string(rule)}};
     // The technique is brute force whatever the transport, so the SSH rules
     // classify a Telnet attempt without a second copy of them in the yaml.
-    event.mitre = service_.deps_.mitre->match(EventType::SshAuthAttempt, user);
+    event.mitre = service_.deps_.mitre->match(EventType::TelnetAuthAttempt, user);
     publish(std::move(event));
 }
 
@@ -217,7 +217,7 @@ void TelnetService::Session::emit_command(const std::string& line,
     if (result.output_truncated) {
         event.detail["output_truncated"] = true;
     }
-    event.mitre = service_.deps_.mitre->match(EventType::SshCommand, line);
+    event.mitre = service_.deps_.mitre->match(EventType::TelnetCommand, line);
     publish(std::move(event));
 }
 

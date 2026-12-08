@@ -78,7 +78,7 @@ rules:
     tactic: Command and Control
     event_types: [ssh.command, telnet.command]
     match: regex
-    pattern: "\\b(wget|curl|tftp|ftpget|scp|rsync)\\b"
+    pattern: "\\b(wget|curl|tftp|ftpget|scp|rsync|aria2c)\\b"
 
   - id: capture-download
     technique_id: T1105
@@ -95,7 +95,7 @@ rules:
     tactic: Discovery
     event_types: [ssh.command, telnet.command]
     match: regex
-    pattern: "\\b(uname|lscpu|lsb_release|hostnamectl|/proc/cpuinfo|/proc/meminfo|dmidecode|free|df)\\b"
+    pattern: "\\b(uname|lscpu|lsb_release|hostnamectl|/proc/cpuinfo|/proc/meminfo|dmidecode|free|df|printenv)\\b|^env\\s*$"
 
   - id: account-discovery
     technique_id: T1087.001
@@ -122,6 +122,16 @@ rules:
     pattern: "\\b(ps |ps$|top|htop|pgrep)"
 
   # --- Execution and persistence -------------------------------------------
+  # Before unix-shell: `nc -e /bin/sh` is a reverse shell over a raw
+  # socket first, and the first matching rule wins.
+  - id: netcat-channel
+    technique_id: T1095
+    technique: Non-Application Layer Protocol
+    tactic: Command and Control
+    event_types: [ssh.command, telnet.command]
+    match: regex
+    pattern: "\\b(nc|ncat|netcat|socat)\\s"
+
   - id: unix-shell
     technique_id: T1059.004
     technique: "Command and Scripting Interpreter: Unix Shell"
@@ -129,6 +139,30 @@ rules:
     event_types: [ssh.command, telnet.command]
     match: regex
     pattern: "\\b(bash -c|sh -c|/bin/sh|/bin/bash|eval |chmod \\+x)"
+
+  - id: script-interpreter
+    technique_id: T1059
+    technique: Command and Scripting Interpreter
+    tactic: Execution
+    event_types: [ssh.command, telnet.command]
+    match: regex
+    pattern: "\\b(python[23]? -c|perl -e|php -r|ruby -e)\\b"
+
+  - id: systemd-persistence
+    technique_id: T1543.002
+    technique: "Create or Modify System Process: Systemd Service"
+    tactic: Persistence
+    event_types: [ssh.command, telnet.command]
+    match: regex
+    pattern: "\\bsystemctl (enable|daemon-reload)\\b|/etc/systemd/system/"
+
+  - id: rc-scripts
+    technique_id: T1037.004
+    technique: "Boot or Logon Initialization Scripts: RC Scripts"
+    tactic: Persistence
+    event_types: [ssh.command, telnet.command]
+    match: regex
+    pattern: "(/etc/rc\\.local|/etc/init\\.d/|\\bupdate-rc\\.d\\b)"
 
   - id: cron-persistence
     technique_id: T1053.003
@@ -161,7 +195,7 @@ rules:
     tactic: Defense Evasion
     event_types: [ssh.command, telnet.command]
     match: regex
-    pattern: "\\b(rm -rf|shred |wipe )"
+    pattern: "\\b(rm -rf|rm -fr|rm -f|shred |wipe )"
 
   - id: impair-defenses
     technique_id: T1562.001
@@ -169,7 +203,7 @@ rules:
     tactic: Defense Evasion
     event_types: [ssh.command, telnet.command]
     match: regex
-    pattern: "\\b(iptables -F|ufw disable|setenforce 0|systemctl stop (firewalld|ufw))"
+    pattern: "\\b(iptables -F|iptables -X|iptables -P INPUT ACCEPT|ufw disable|setenforce 0|systemctl (stop|disable) (firewalld|ufw|apparmor)|service (iptables|firewalld|ufw) stop)"
 
   # --- Impact ---------------------------------------------------------------
   - id: resource-hijacking

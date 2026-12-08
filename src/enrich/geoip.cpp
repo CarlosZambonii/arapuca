@@ -3,6 +3,8 @@
 
 #include <maxminddb.h>
 
+#include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <utility>
@@ -38,6 +40,24 @@ MMDB_s* open_database(const std::filesystem::path& path, std::string& status, co
                   " could not be opened: " + MMDB_strerror(result) + "; ";
         delete handle;
         return nullptr;
+    }
+
+    // The build date, logged at startup, and a warning past two months. The
+    // monthly refresh can fail quietly for months, and a stale database
+    // places addresses that have moved in the wrong country.
+    const auto built = std::chrono::sys_seconds{
+        std::chrono::seconds{static_cast<std::int64_t>(handle->metadata.build_epoch)}};
+    const auto age =
+        std::chrono::duration_cast<std::chrono::days>(std::chrono::system_clock::now() - built);
+    core::log().info(
+        "{} database {} ({}), built {} days ago",
+        label,
+        path.string(),
+        handle->metadata.database_type == nullptr ? "unknown type" : handle->metadata.database_type,
+        age.count());
+    if (age > std::chrono::days{62}) {
+        core::log().warn(
+            "{} database is {} days old; the monthly refresh is not running", label, age.count());
     }
 
     return handle;
@@ -132,20 +152,24 @@ std::optional<core::Geo> GeoIp::lookup(std::string_view ip) const {
         // gai_error means the string was not an address at all, which happens
         // whenever something upstream hands us a hostname by mistake.
         if (gai_error == 0 && mmdb_error == MMDB_SUCCESS && result.found_entry) {
-            found_anything = true;
-
             geo.country_iso = utf8_string(get(result.entry, "country", "iso_code"));
             geo.country = utf8_string(get(result.entry, "country", "names", "en"));
             geo.city = utf8_string(get(result.entry, "city", "names", "en"));
+            // An entry with nothing in it (some ranges carry only a
+            // continent) used to count as found and gave events an empty
+            // geo object. Only a field that was read counts.
+            found_anything = !geo.country_iso.empty() || !geo.country.empty() || !geo.city.empty();
 
             // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access)
             const auto latitude = get(result.entry, "location", "latitude");
             if (latitude.has_data && latitude.type == MMDB_DATA_TYPE_DOUBLE) {
                 geo.latitude = latitude.double_value;
+                found_anything = true;
             }
             const auto longitude = get(result.entry, "location", "longitude");
             if (longitude.has_data && longitude.type == MMDB_DATA_TYPE_DOUBLE) {
                 geo.longitude = longitude.double_value;
+                found_anything = true;
             }
             // NOLINTEND(cppcoreguidelines-pro-type-union-access)
         }

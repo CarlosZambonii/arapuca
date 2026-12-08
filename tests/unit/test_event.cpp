@@ -117,7 +117,7 @@ TEST(EventSchema, MitreIsNestedAndOptional) {
 }
 
 TEST(EventTypes, WireNamesAreStable) {
-    const std::array<std::pair<EventType, std::string>, 10> expected = {{
+    const std::array<std::pair<EventType, std::string>, 14> expected = {{
         {EventType::SshAuthAttempt, "ssh.auth_attempt"},
         {EventType::SshSessionStart, "ssh.session_start"},
         {EventType::SshCommand, "ssh.command"},
@@ -128,6 +128,10 @@ TEST(EventTypes, WireNamesAreStable) {
         {EventType::CaptureDownload, "capture.download"},
         {EventType::CaptureVtLookup, "capture.vt_lookup"},
         {EventType::HoneypotLifecycle, "honeypot.lifecycle"},
+        {EventType::TelnetAuthAttempt, "telnet.auth_attempt"},
+        {EventType::TelnetSessionStart, "telnet.session_start"},
+        {EventType::TelnetCommand, "telnet.command"},
+        {EventType::TelnetSessionEnd, "telnet.session_end"},
     }};
     for (const auto& [type, name] : expected) {
         EXPECT_EQ(name, std::string(arapuca::core::to_string(type)));
@@ -136,6 +140,7 @@ TEST(EventTypes, WireNamesAreStable) {
 
 TEST(EventTypes, ServiceBucketsAreCorrect) {
     EXPECT_EQ("ssh", std::string(arapuca::core::service_of(EventType::SshCommand)));
+    EXPECT_EQ("telnet", std::string(arapuca::core::service_of(EventType::TelnetCommand)));
     EXPECT_EQ("http", std::string(arapuca::core::service_of(EventType::HttpRequest)));
     EXPECT_EQ("capture", std::string(arapuca::core::service_of(EventType::CaptureDownload)));
     EXPECT_EQ("honeypot", std::string(arapuca::core::service_of(EventType::HoneypotLifecycle)));
