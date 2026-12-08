@@ -99,11 +99,17 @@ private:
                    std::string_view password,
                    bool accepted,
                    std::string_view rule);
-    void emit_command(const std::string& line, const ssh::Shell::Result& result);
+    void emit_command(const std::string& line,
+                      const ssh::Shell::Result& result,
+                      std::chrono::steady_clock::time_point received);
     void emit_session_end();
 
     void send(std::string_view text) const;
     [[nodiscard]] bool read_line(std::string& line, core::TimePoint deadline);
+    /// A client in character mode sends its keystrokes raw, corrections
+    /// included. Backspace and DEL remove the byte before them, as the
+    /// terminal on a real device does, and mark the line as edited.
+    void apply_line_edits(std::string& line);
 
     bool authenticate(core::TimePoint deadline);
     void interactive(core::TimePoint deadline);
@@ -112,10 +118,18 @@ private:
     int fd_;
     Decoder decoder_;
     std::string buffer_;  ///< decoded bytes not yet split into a line
+    /// When the newest chunk arrived, on the monotonic clock. A line split
+    /// out of the buffer reached the sensor no later than this.
+    std::chrono::steady_clock::time_point chunk_received_{};
+    /// When the line read_line returned last reached the sensor.
+    std::chrono::steady_clock::time_point line_received_{};
+    /// Backspace or DEL seen in a line: the client sent its raw keystrokes
+    /// and somebody corrected one.
+    bool line_edited_ = false;
 
     std::string id_;
     core::TimePoint started_;
-    core::TimePoint last_command_;
+    std::chrono::steady_clock::time_point last_received_;
     std::string source_ip_;
     std::uint16_t source_port_ = 0;
     std::string username_;
@@ -157,16 +171,14 @@ void TelnetService::Session::emit_auth(std::string_view user,
 }
 
 void TelnetService::Session::emit_command(const std::string& line,
-                                          const ssh::Shell::Result& result) {
-    const auto now = core::Clock::now();
+                                          const ssh::Shell::Result& result,
+                                          std::chrono::steady_clock::time_point received) {
     const auto since =
-        command_count_ == 0
-            ? 0
-            : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_command_).count();
+        command_count_ == 0 ? std::int64_t{0} : enrich::gap_ms(last_received_, received);
     if (command_count_ > 0) {
         signals_.inter_command_gaps_ms.push_back(since);
     }
-    last_command_ = now;
+    last_received_ = received;
     ++command_count_;
     signals_.command_count = command_count_;
     signals_.unknown_commands += result.unknown_commands.size();
@@ -191,8 +203,11 @@ void TelnetService::Session::emit_session_end() {
     signals_.duration_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(core::Clock::now() - started_)
             .count();
-    // A Telnet session has no line editor, so these stay false, which the
-    // classifier already treats as the bot leaning signals they are.
+    // There is no line editor and no tab completion over Telnet. A false
+    // signal is no evidence either way, not a lean toward bot, so a Telnet
+    // session can only reach likely_human on its rhythm, its typing mistakes
+    // or a corrected line, and tends to stay unknown where SSH would decide.
+    signals_.used_line_editing = line_edited_;
     const auto classification = enrich::classify_session(signals_);
 
     Event event = make_event(EventType::TelnetSessionEnd);
@@ -222,6 +237,25 @@ void TelnetService::Session::send(std::string_view text) const {
 /// Read one line, stripping Telnet negotiation as it arrives. Returns false
 /// when the peer closes, the deadline passes, or a line never terminates and
 /// is cut at the length limit. The terminating CR, LF and NUL are removed.
+void TelnetService::Session::apply_line_edits(std::string& line) {
+    if (line.find_first_of("\b\x7f") == std::string::npos) {
+        return;
+    }
+    std::string edited;
+    edited.reserve(line.size());
+    for (const char byte : line) {
+        if (byte == '\b' || byte == '\x7f') {
+            if (!edited.empty()) {
+                edited.pop_back();
+            }
+            line_edited_ = true;
+            continue;
+        }
+        edited.push_back(byte);
+    }
+    line = std::move(edited);
+}
+
 bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadline) {
     for (;;) {
         const auto newline = buffer_.find('\n');
@@ -233,6 +267,8 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
             while (!line.empty() && (line.back() == '\r' || line.back() == '\0')) {
                 line.pop_back();
             }
+            apply_line_edits(line);
+            line_received_ = chunk_received_;
             return true;
         }
 
@@ -260,6 +296,7 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
             return false;
         }
 
+        chunk_received_ = std::chrono::steady_clock::now();
         const Decoder::Output decoded =
             decoder_.feed(std::string_view(chunk.data(), static_cast<std::size_t>(got)));
         if (!decoded.response.empty()) {
@@ -333,7 +370,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
         }
 
         const ssh::Shell::Result result = shell_->execute(line);
-        emit_command(line, result);
+        emit_command(line, result, line_received_);
 
         for (const auto& url : result.urls) {
             if (service_.deps_.on_capture) {
@@ -371,7 +408,6 @@ void TelnetService::Session::run() {
     // every Telnet event would otherwise share a blank session.
     id_ = core::new_id();
     started_ = core::Clock::now();
-    last_command_ = started_;
     const auto deadline = started_ + service_.deps_.config->telnet.session_timeout;
 
     if (service_.deps_.geo != nullptr) {

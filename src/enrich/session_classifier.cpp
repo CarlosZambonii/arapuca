@@ -10,15 +10,34 @@ namespace {
 
 // Weights. They are small integers over ten rather than tuned constants,
 // because the point is a readable explanation on a dashboard, not accuracy to
-// the third decimal.
-constexpr double kMachineSpeedWeight = -0.50;  // gaps a person cannot produce
-constexpr double kFastWeight = -0.20;          // fast, but humanly possible
-constexpr double kDeliberateWeight = 0.30;     // long pauses, reading output
-constexpr double kMetronomeWeight = -0.30;     // almost no variation
-constexpr double kIrregularWeight = 0.20;      // varied rhythm
-constexpr double kLineEditingWeight = 0.50;    // backspace or arrows
-constexpr double kTabCompletionWeight = 0.40;  // tab pressed
-constexpr double kTypoWeight = 0.20;           // unrecognized commands
+// the third decimal. Read them against kVerdictThreshold (0.30).
+//
+// The gaps are measured from one command's arrival to the next, so they hold
+// the attacker's think time and the network round trip, and not the time the
+// shell took to answer.
+//
+// Decides alone:
+//   machine speed  a median under 200 ms over at least two gaps. Reading a
+//                  prompt and typing a command takes a person longer, every
+//                  time.
+//   fast           a median of 200 to 600 ms. A script that waits for each
+//                  prompt lands here once the round trip from another
+//                  continent is added; before this weight decided alone,
+//                  those sessions all stayed unknown.
+//   metronome      five or more gaps with almost no variation.
+//   line editing   backspace or arrows: nothing scripted corrects itself.
+// Needs a second signal:
+//   tab, a long median pause, an irregular rhythm, unrecognised commands.
+//   Each is common in people and possible in a script (a tab in a pasted
+//   string, a sleep between commands, a dictionary of probes).
+constexpr double kMachineSpeedWeight = -0.60;
+constexpr double kFastWeight = -0.30;
+constexpr double kDeliberateWeight = 0.20;
+constexpr double kMetronomeWeight = -0.30;
+constexpr double kIrregularWeight = 0.20;
+constexpr double kLineEditingWeight = 0.40;
+constexpr double kTabCompletionWeight = 0.25;
+constexpr double kTypoWeight = 0.15;
 
 constexpr double kMachineSpeedMs = 200.0;
 constexpr double kFastMs = 600.0;

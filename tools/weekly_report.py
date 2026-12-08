@@ -24,11 +24,14 @@ from nerdgraph import DEFAULT_SENSOR, run_nrql, settings_from_environment
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
 
+# The classifier gives no verdict below this many commands; see
+# kMinimumCommandsForVerdict in include/arapuca/enrich/session_classifier.hpp.
+MIN_COMMANDS_FOR_VERDICT = 3
+
 QUERIES: OrderedDict[str, str] = OrderedDict(
     totals=f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
     f"filter(uniqueCount(session_id), WHERE service IN ('ssh', 'telnet')) AS sessions "
     f"FROM Log WHERE {SCOPE} {{window}}",
-    by_service=f"SELECT count(*) FROM Log WHERE {SCOPE} FACET service {{window}}",
     authentication=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND event_type "
     f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
     f"FACET service {{window}}",
@@ -52,8 +55,18 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"average(command_count) AS average_commands FROM Log WHERE {SCOPE} "
     f"AND event_type IN ('ssh.session_end', 'telnet.session_end') "
     f"AND command_count > 0 FACET service {{window}}",
-    classification=f"SELECT count(*) FROM Log WHERE {SCOPE} AND "
-    f"event_type IN ('ssh.session_end', 'telnet.session_end') FACET classification {{window}}",
+    # Only sessions long enough for a verdict, so this table and the one above
+    # count the same thing. Counting every session_end put 27,503 sessions,
+    # mostly logins with no command, beside 943 with a command.
+    classification=f"SELECT count(*) AS sessions FROM Log WHERE {SCOPE} AND "
+    f"event_type IN ('ssh.session_end', 'telnet.session_end') "
+    f"AND command_count >= {MIN_COMMANDS_FOR_VERDICT} FACET service, classification {{window}}",
+    # Why long sessions stayed unknown. Without it a week of nothing but
+    # unknown cannot be told apart from a classifier that never decides.
+    undecided=f"SELECT count(*) AS sessions FROM Log WHERE {SCOPE} AND "
+    f"event_type IN ('ssh.session_end', 'telnet.session_end') "
+    f"AND command_count >= {MIN_COMMANDS_FOR_VERDICT} AND classification = 'unknown' "
+    f"FACET classification_reason LIMIT 5 {{window}}",
 )
 
 
@@ -155,12 +168,19 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
         "|---|---:|---:|---:|",
         *session_depth,
         "",
-        table(results["classification"], "classification", "sessions"),
+        f"Sessions of {MIN_COMMANDS_FOR_VERDICT} or more commands, by verdict:",
+        "",
+        table(results["classification"], "protocol / classification", "sessions"),
         "",
         "Classification is by rhythm, not content: a script pastes commands at",
         "machine speed with almost no variation, a person pauses to read, mistypes",
-        "and uses the line editor. `unknown` means the session was too short to",
-        "carry evidence either way, which is most of them.",
+        "and uses the line editor. Shorter sessions carry no evidence and are left",
+        "out. Verdicts before 8 December 2026 came from an older classifier that",
+        "left most scripted sessions `unknown`.",
+        "",
+        "Why the remaining long sessions stayed `unknown`:",
+        "",
+        table(results["undecided"], "reason", "sessions"),
         "",
         "## Decoy files taken",
         "",

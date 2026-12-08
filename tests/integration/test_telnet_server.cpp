@@ -214,6 +214,40 @@ TEST(TelnetServer, AcceptsAWeakCredentialAndDropsIntoBusybox) {
     EXPECT_TRUE(auths.front().detail.at("accepted").get<bool>());
 }
 
+// A client in character mode sends its corrections raw. The command that
+// runs is the corrected one, and the correction is the session's line editing
+// signal, the strongest human signal Telnet can carry.
+TEST(TelnetServer, BackspaceCorrectsTheLineAndCountsAsEditing) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+
+    (void)client.read_until("login: ");
+    client.send("root\r\n");
+    (void)client.read_until("Password: ");
+    client.send("xc3511\r\n");
+    (void)client.read_until("# ");
+
+    client.send("echx\x7fo fixed\r\n");
+    EXPECT_NE(client.read_until("# ").find("fixed"), std::string::npos);
+    client.send("echo two\r\n");
+    (void)client.read_until("# ");
+    client.send("echo three\r\n");
+    (void)client.read_until("# ");
+    client.send("exit\r\n");
+
+    const auto events = honeypot.events();
+    const auto commands = TelnetHoneypot::of_type(events, EventType::TelnetCommand);
+    ASSERT_FALSE(commands.empty());
+    EXPECT_EQ("echo fixed", commands.front().detail.at("command").get<std::string>());
+
+    const auto ends = TelnetHoneypot::of_type(events, EventType::TelnetSessionEnd);
+    ASSERT_EQ(1U, ends.size());
+    EXPECT_NE(
+        std::string::npos,
+        ends.front().detail.at("classification_reason").get<std::string>().find("line editing"));
+}
+
 TEST(TelnetServer, StopDisconnectsAnOpenSession) {
     auto honeypot = std::make_unique<TelnetHoneypot>();
     const RawClient client(honeypot->port());

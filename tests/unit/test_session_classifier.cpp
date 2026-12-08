@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <vector>
 
 namespace {
@@ -75,16 +76,69 @@ TEST(Classifier, PersonExploringIsLikelyHuman) {
     EXPECT_GT(result.score, 0.0);
 }
 
-// Nothing a script does requires asking a remote shell to complete a word.
-TEST(Classifier, TabCompletionPushesTowardHuman) {
+// A tab is rare in a script but not impossible (a pasted string can carry
+// one), so on its own it is not a verdict.
+TEST(Classifier, TabCompletionAloneIsNotAVerdict) {
     SessionSignals signals;
     signals.command_count = 5;
     signals.inter_command_gaps_ms = {700, 900, 650, 800};
     signals.used_tab_completion = true;
 
     const auto result = classify_session(signals);
-    EXPECT_EQ(SessionClass::LikelyHuman, result.verdict);
+    EXPECT_EQ(SessionClass::Unknown, result.verdict) << result.reason;
     EXPECT_NE(std::string::npos, result.reason.find("tab completion"));
+}
+
+TEST(Classifier, TabCompletionWithPausesIsLikelyHuman) {
+    SessionSignals signals;
+    signals.command_count = 5;
+    signals.inter_command_gaps_ms = {1700, 2900, 1650, 3800};
+    signals.used_tab_completion = true;
+
+    const auto result = classify_session(signals);
+    EXPECT_EQ(SessionClass::LikelyHuman, result.verdict) << result.reason;
+}
+
+// A correction with the line editor is the one human signal strong enough
+// alone: nothing scripted backspaces over its own input.
+TEST(Classifier, LineEditingAloneIsLikelyHuman) {
+    SessionSignals signals;
+    signals.command_count = 3;
+    signals.inter_command_gaps_ms = {700, 900};
+    signals.used_line_editing = true;
+
+    EXPECT_EQ(SessionClass::LikelyHuman, classify_session(signals).verdict);
+}
+
+// A script that waits for each prompt, run from another continent: the round
+// trip puts its median between 200 and 600 ms. Before this was a verdict on
+// its own, every such session stayed unknown, the likely reason the week of
+// 30 November 2026 reported no verdict at all.
+TEST(Classifier, PromptWaitingScriptAcrossAnOceanIsABot) {
+    SessionSignals signals;
+    signals.command_count = 4;
+    signals.inter_command_gaps_ms = {310, 290, 450};
+
+    const auto result = classify_session(signals);
+    EXPECT_EQ(SessionClass::Bot, result.verdict) << result.reason;
+    EXPECT_NE(std::string::npos, result.reason.find("is fast"));
+}
+
+TEST(Classifier, LongPausesAloneAreNotAVerdict) {
+    SessionSignals signals;
+    signals.command_count = 3;
+    signals.inter_command_gaps_ms = {2500, 3000};
+
+    EXPECT_EQ(SessionClass::Unknown, classify_session(signals).verdict);
+}
+
+// The wall clock can step backward under NTP. The gaps are taken on the
+// monotonic clock and never go below zero, so a step cannot read as a
+// command arriving before the one ahead of it.
+TEST(GapMs, IsNeverNegative) {
+    const auto now = std::chrono::steady_clock::now();
+    EXPECT_EQ(0, arapuca::enrich::gap_ms(now, now - std::chrono::seconds{3}));
+    EXPECT_EQ(1500, arapuca::enrich::gap_ms(now, now + std::chrono::milliseconds{1500}));
 }
 
 TEST(Classifier, MetronomeTimingIsABotEvenAtHumanSpeed) {

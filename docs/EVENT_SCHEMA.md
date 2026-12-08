@@ -101,7 +101,7 @@ Populated by the first matching rule in `config/mitre.yaml`.
 | `command` | string | The line as typed |
 | `command_argv0` | string | First token, for grouping without parsing in NRQL |
 | `seq` | integer | Position in the session, starting at 1 |
-| `since_prev_ms` | integer | Milliseconds since the previous command. The signal the classifier reads |
+| `since_prev_ms` | integer | Milliseconds from the arrival of the previous command to the arrival of this one, on the monotonic clock, never negative. `0` on the first command and on lines that arrived together. The signal the classifier reads. Before 8 December 2026 it was taken after the shell ran, and included the shell's own time |
 | `response_bytes` | integer | Size of what the fake shell answered on standard output (on a terminal, standard error too) |
 | `stderr_bytes` | integer | Size of what a one shot `exec` command wrote to standard error, which goes on the channel's own stream |
 | `stdin` | string | Optional. What the client sent on standard input to a one shot command, as in `ssh host sh < script`, redacted and truncated like `command` |

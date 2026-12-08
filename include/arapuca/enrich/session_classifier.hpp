@@ -12,6 +12,7 @@
 // on a dashboard, than guessing.
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -26,8 +27,9 @@ enum class SessionClass : std::uint8_t { Unknown, Bot, LikelyHuman };
 
 /// What the SSH session recorded while it was alive.
 struct SessionSignals {
-    /// Milliseconds between consecutive commands. One entry per command after
-    /// the first, so a session of N commands has N-1 gaps.
+    /// Milliseconds between the arrival of consecutive commands, on the
+    /// monotonic clock (see gap_ms). One entry per command after the first,
+    /// so a session of N commands has N-1 gaps.
     std::vector<std::int64_t> inter_command_gaps_ms;
     std::size_t command_count = 0;
     std::int64_t duration_ms = 0;
@@ -53,8 +55,22 @@ struct Classification {
 /// Minimum commands before a verdict other than Unknown is produced.
 inline constexpr std::size_t kMinimumCommandsForVerdict = 3;
 
-/// Score at or beyond which the verdict is decided.
-inline constexpr double kVerdictThreshold = 0.25;
+/// Score at or beyond which the verdict is decided. Set so that no single
+/// weak signal decides on its own: a tab, a pause or a typo needs a second
+/// signal beside it. Two signals are strong enough alone, each for a reason
+/// given beside its weight: a median gap no person produces, and a line
+/// corrected with the editor.
+inline constexpr double kVerdictThreshold = 0.30;
+
+/// Milliseconds from one command's arrival to the next, never negative.
+/// Taken on the monotonic clock, because the wall clock can step backward
+/// under NTP and a negative gap read as machine speed.
+[[nodiscard]] inline std::int64_t gap_ms(std::chrono::steady_clock::time_point previous,
+                                         std::chrono::steady_clock::time_point current) {
+    const auto gap =
+        std::chrono::duration_cast<std::chrono::milliseconds>(current - previous).count();
+    return gap > 0 ? static_cast<std::int64_t>(gap) : std::int64_t{0};
+}
 
 /// Gaps needed before the rhythm signals (regularity and irregularity) are
 /// trusted at all. The coefficient of variation over three or four samples is

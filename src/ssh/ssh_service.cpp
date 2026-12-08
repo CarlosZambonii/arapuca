@@ -169,8 +169,13 @@ private:
                    bool accepted,
                    std::string_view rule);
     void emit_denied(std::string_view request, std::string_view target_host, int target_port);
+    /// `received` is when the line reached the sensor, on the monotonic
+    /// clock. The gap between two of them is the attacker's rhythm; a time
+    /// taken after the shell ran would add the shell's own work and the wait
+    /// for the previous command to it.
     void emit_command(const std::string& line,
                       const Shell::Result& result,
+                      std::chrono::steady_clock::time_point received,
                       std::string_view stdin_data = {});
     void emit_session_end();
 
@@ -179,7 +184,7 @@ private:
     bool accept_session_channel();
     bool wait_for_shell_or_exec();
     void interactive();
-    bool handle_line(const std::string& line);
+    bool handle_line(const std::string& line, std::chrono::steady_clock::time_point received);
     void run_once(const std::string& command);
     std::string read_exec_stdin();
     [[nodiscard]] ShellContext new_context() const;
@@ -198,7 +203,7 @@ private:
     ssh_channel channel_ = nullptr;
     std::string id_;
     core::TimePoint started_;
-    core::TimePoint last_command_;
+    std::chrono::steady_clock::time_point last_received_;
     std::string source_ip_;
     std::uint16_t source_port_ = 0;
     std::string username_;
@@ -262,16 +267,14 @@ void SshService::Session::emit_denied(std::string_view request,
 
 void SshService::Session::emit_command(const std::string& line,
                                        const Shell::Result& result,
+                                       std::chrono::steady_clock::time_point received,
                                        std::string_view stdin_data) {
-    const auto now = core::Clock::now();
     const auto since =
-        command_count_ == 0
-            ? 0
-            : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_command_).count();
+        command_count_ == 0 ? std::int64_t{0} : enrich::gap_ms(last_received_, received);
     if (command_count_ > 0) {
         signals_.inter_command_gaps_ms.push_back(since);
     }
-    last_command_ = now;
+    last_received_ = received;
     ++command_count_;
     signals_.command_count = command_count_;
     signals_.unknown_commands += result.unknown_commands.size();
@@ -600,9 +603,10 @@ void SshService::Session::run_once(const std::string& command) {
     context.exec_pty = pty_;
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
 
+    const auto received = std::chrono::steady_clock::now();
     const std::string input = read_exec_stdin();
     const Shell::Result result = shell_->execute(command, input);
-    emit_command(command, result, input);
+    emit_command(command, result, received, input);
 
     for (const auto& url : result.urls) {
         if (service_.deps_.on_capture) {
@@ -664,7 +668,8 @@ void SshService::Session::finish_channel() {
 /// any URLs to the capture engine, and write the response back.
 ///
 /// Returns false when the session should end.
-bool SshService::Session::handle_line(const std::string& line) {
+bool SshService::Session::handle_line(const std::string& line,
+                                      std::chrono::steady_clock::time_point received) {
     if (command_count_ >= limits::kMaxCommandsPerSession) {
         // The session keeps answering but stops being recorded, so a bot in a
         // loop cannot grow the transcript without bound.
@@ -673,7 +678,7 @@ bool SshService::Session::handle_line(const std::string& line) {
     }
 
     const Shell::Result result = shell_->execute(line);
-    emit_command(line, result);
+    emit_command(line, result, received);
 
     for (const auto& url : result.urls) {
         if (service_.deps_.on_capture) {
@@ -736,6 +741,10 @@ void SshService::Session::interactive() {
         }
 
         deadline = core::Clock::now() + timeout;
+        // Every line in this chunk reached the sensor now, however long the
+        // lines before it take to run. A script pasting five lines at once
+        // shows five gaps of zero, which is what it did.
+        const auto received = std::chrono::steady_clock::now();
 
         const auto steps =
             editor_.feed(std::string_view(buffer.data(), static_cast<std::size_t>(read)));
@@ -753,7 +762,7 @@ void SshService::Session::interactive() {
             if (step.event != LineEvent::Line) {
                 continue;
             }
-            if (!handle_line(step.line)) {
+            if (!handle_line(step.line, received)) {
                 return;
             }
         }
