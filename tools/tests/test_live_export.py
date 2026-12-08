@@ -266,7 +266,9 @@ def test_build_withholds_a_single_visitors_password_everywhere():
     payload = live_export.build(results, None)
     assert all(pair["password"] != "hunter2" for pair in payload["pairs"])
     # The username of that pair stays: it is the attempt, not the secret.
-    assert {"username": "admin", "password": "", "tries": 3} in payload["pairs"]
+    assert {"username": "admin", "password": "", "password_withheld": True, "tries": 3} in payload[
+        "pairs"
+    ]
     assert payload["recent"][0]["password"] == ""
 
 
@@ -336,10 +338,43 @@ def _run_main(monkeypatch, tmp_path, results, *extra):
 
 
 def _name_of(query):
+    # main() pins every relative window to fixed bounds, so the text is
+    # compared without its time window.
+    def stem(text):
+        return text.split(" SINCE ")[0]
+
     for name, text in live_export.QUERIES.items():
-        if text == query:
+        if stem(text) == stem(query):
             return name
     return ""
+
+
+def test_pin_window_gives_every_query_the_same_end():
+    now = 1_765_000_000_000
+    pinned = live_export.pin_window("SELECT 1 FROM Log SINCE 30 days ago", now)
+    assert pinned == f"SELECT 1 FROM Log SINCE {now - 30 * 86_400_000} UNTIL {now}"
+    hourly = live_export.pin_window("TIMESERIES 1 hour SINCE 2 days ago", now)
+    assert hourly.endswith(f"UNTIL {now}")
+    for query in live_export.QUERIES.values():
+        assert " ago" not in live_export.pin_window(query, now)
+
+
+def test_recent_mixes_logins_and_commands():
+    results = _results_for_build()
+    results["recent_commands"] = [
+        {
+            "timestamp": 1_700_000_100_000,
+            "src_ip": "203.0.113.9",
+            "geo.country_iso": "FR",
+            "event_type": "telnet.command",
+            "username": "",
+            "password": "",
+            "command": "id",
+        }
+    ]
+    payload = live_export.build(results, None)
+    kinds = {row["kind"] for row in payload["recent"]}
+    assert {"ssh.command", "telnet.command"} <= kinds
 
 
 def test_main_leaves_the_published_file_alone_when_the_export_is_empty(

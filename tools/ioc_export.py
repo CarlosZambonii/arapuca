@@ -23,7 +23,7 @@ import json
 import os
 import pathlib
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -67,6 +67,16 @@ FACET sha256
 LIMIT MAX
 SINCE {window}
 """
+
+
+def _count(value: Any) -> int | None:
+    """An integer count, or None when the value is missing or not a number."""
+    if value is None:
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def facet_of(row: dict[str, Any]) -> str:
@@ -170,8 +180,10 @@ def collect_hashes(window: str, api: ApiSettings) -> list[dict[str, Any]]:
                 "size_bytes": int(row.get("size_bytes") or 0),
                 "captures": int(row.get("captures") or 0),
                 "first_seen": as_timestamp(row.get("first_seen")),
-                "vt_detections": verdict.get("detections"),
-                "vt_total_engines": verdict.get("engines"),
+                # NRQL returns latest() of a number as a float, which the
+                # feed published as 23.0. Counts are integers.
+                "vt_detections": _count(verdict.get("detections")),
+                "vt_total_engines": _count(verdict.get("engines")),
                 "vt_label": verdict.get("label") or "",
             }
         )
@@ -219,7 +231,9 @@ def main() -> int:
         )
         return 2
 
-    today = date.today().isoformat()
+    # UTC, like the NRQL window it names. The local date put a run just after
+    # midnight UTC on a machine west of Greenwich under the previous day.
+    today = datetime.now(UTC).date().isoformat()
     directory = pathlib.Path(arguments.output)
 
     generated = {

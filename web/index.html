@@ -1644,6 +1644,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
       ran: "rodou ",
       tried: "tentou ",
       empty: "(vazio)",
+      withheld: "(oculta)",
       events: " eventos",
       attacksAddresses: " ataques, ",
       addresses: " endere\u00e7os",
@@ -1784,6 +1785,7 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
     ran: "ran ",
     tried: "tried ",
     empty: "(empty)",
+    withheld: "(withheld)",
     events: " events",
     attacksAddresses: " attacks, ",
     addresses: " addresses",
@@ -3747,7 +3749,8 @@ footer a:hover, footer a:focus-visible { color: var(--amber); border-color: var(
   function renderPairs(pairs, passwords) {
     var rows = (pairs || []).map(function (pair) {
       return {
-        label: (pair.username || t("empty")) + "  /  " + (pair.password || t("empty")),
+        label: (pair.username || t("empty")) + "  /  " +
+               (pair.password || (pair.password_withheld ? t("withheld") : t("empty"))),
         value: pair.tries
       };
     });

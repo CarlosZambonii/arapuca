@@ -27,6 +27,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -171,11 +172,17 @@ QUERIES = {
     "techniques": f"SELECT count(*) AS events FROM Log WHERE {SCOPE} AND "
     f"mitre.technique_id IS NOT NULL FACET mitre.technique_id, mitre.technique "
     f"LIMIT 10 SINCE 30 days ago",
+    # Two queries, logins and commands, so the feed shows both. One query
+    # over all five types returned whatever came first, and under a brute
+    # force burst that was forty logins and not one command.
     "recent": f"SELECT timestamp, src_ip, geo.country_iso, event_type, username, "
     f"password, command FROM Log WHERE {SCOPE} AND event_type "
-    f"IN ('ssh.auth_attempt', 'ssh.command', 'telnet.auth_attempt', "
-    f"'telnet.command', 'http.login_attempt') "
-    f"LIMIT 40 SINCE 2 days ago",
+    f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
+    f"ORDER BY timestamp DESC LIMIT 20 SINCE 2 days ago",
+    "recent_commands": f"SELECT timestamp, src_ip, geo.country_iso, event_type, username, "
+    f"password, command FROM Log WHERE {SCOPE} AND event_type "
+    f"IN ('ssh.command', 'telnet.command') "
+    f"ORDER BY timestamp DESC LIMIT 20 SINCE 2 days ago",
     "daily": f"SELECT count(*) FROM Log WHERE {SCOPE} TIMESERIES 1 day SINCE 30 days ago",
     # By the hour as well. A sensor that has been public for two days has
     # twenty eight empty columns in a thirty day chart, which reads as a
@@ -202,7 +209,7 @@ QUERIES = {
     # fall out below on its id or on blank commands.
     "top_sessions": f"SELECT count(*) AS commands FROM Log WHERE {SCOPE} AND "
     f"event_type IN ('ssh.command', 'telnet.command') AND since_prev_ms IS NOT NULL "
-    f"FACET session_id LIMIT 8 SINCE 30 days ago",
+    f"FACET session_id LIMIT 20 SINCE 30 days ago",
 }
 
 
@@ -224,10 +231,10 @@ def collect_sessions(
             break
 
         # A bot is worth replaying; a human's three commands are not, and a
-        # single command is not a session. The facet is ordered by count, so
-        # the first row under the floor ends the list rather than skipping on.
+        # single command is not a session. Skipped rather than ending the
+        # list, so the picker does not depend on the facet's order.
         if int(picked.get("commands") or 0) < 4:
-            break
+            continue
 
         names = facet(picked)
         if not names or not names[0] or names[0] == "None":
@@ -407,7 +414,7 @@ def build(
         passwords.append({"label": label, "value": int(row.get("tries") or 0)})
 
     recent = []
-    for row in results["recent"]:
+    for row in [*results["recent"], *results.get("recent_commands", [])]:
         address = mask(str(row.get("src_ip") or ""))
         if not address:
             continue
@@ -468,20 +475,24 @@ def build(
         commands.append(entry)
     commands.sort(key=lambda item: item["value"], reverse=True)
 
+    # A blank password in a pair meant two things, an empty password and one
+    # that is withheld, and the page drew both as "(empty)". The withheld
+    # case now says so.
     pairs: list[dict[str, Any]] = []
     for row in results["pairs"]:
         names = facet(row)
         if not names:
             continue
-        pairs.append(
-            {
-                "username": public_username(names[0]),
-                "password": password_or_blank(
-                    names[1] if len(names) > 1 and names[1] != "None" else ""
-                ),
-                "tries": int(row.get("tries") or 0),
-            }
-        )
+        sent = names[1] if len(names) > 1 and names[1] != "None" else ""
+        shown = password_or_blank(sent)
+        pair: dict[str, Any] = {
+            "username": public_username(names[0]),
+            "password": shown,
+            "tries": int(row.get("tries") or 0),
+        }
+        if sent and not shown:
+            pair["password_withheld"] = True
+        pairs.append(pair)
     pairs.sort(key=lambda item: item["tries"], reverse=True)
 
     def series(key: str) -> list[dict[str, Any]]:
@@ -582,6 +593,25 @@ def sanity_problems(payload: dict[str, Any]) -> list[str]:
     ]
 
 
+_RELATIVE_SINCE = re.compile(r"SINCE (\d+) (day|days|hour|hours) ago")
+
+
+def pin_window(query: str, now_ms: int) -> str:
+    """Turn a relative SINCE into fixed bounds that end at `now_ms`.
+
+    Every query of one export then covers the same instant. Relative windows
+    were evaluated when each query ran, a few seconds apart, so the totals,
+    the countries and the map could disagree about the last events.
+    """
+
+    def fixed(match: re.Match[str]) -> str:
+        amount = int(match.group(1))
+        unit_ms = 86_400_000 if match.group(2).startswith("day") else 3_600_000
+        return f"SINCE {now_ms - amount * unit_ms} UNTIL {now_ms}"
+
+    return _RELATIVE_SINCE.sub(fixed, query)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default="web/data/live.json")
@@ -607,7 +637,8 @@ def main() -> int:
     api = settings_from_environment()
     api["sensor"] = arguments.sensor
 
-    results = {name: run_nrql(query, **api) for name, query in QUERIES.items()}
+    now_ms = int(time.time() * 1000)
+    results = {name: run_nrql(pin_window(query, now_ms), **api) for name, query in QUERIES.items()}
 
     # A key that build() reads but QUERIES never asked for is a KeyError after
     # every query has already been paid for. It has happened once; the check
