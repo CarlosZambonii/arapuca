@@ -7,6 +7,7 @@
 
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/limits.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/ssh/auth_policy.hpp>
@@ -221,6 +222,50 @@ TEST(TelnetServer, AcceptsAWeakCredentialAndDropsIntoBusybox) {
 // A client in character mode sends its corrections raw. The command that
 // runs is the corrected one, and the correction is the session's line editing
 // signal, the strongest human signal Telnet can carry.
+TEST(TelnetServer, ABareCarriageReturnEndsTheLine) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+
+    // A client that ends lines with CR alone, then one that sends CR NUL.
+    (void)client.read_until("login: ");
+    client.send("root\r");
+    (void)client.read_until("Password: ");
+    client.send("xc3511\r");
+    (void)client.read_until("# ");
+    client.send("echo cr-only\r");
+    EXPECT_NE(client.read_until("# ").find("cr-only"), std::string::npos);
+    client.send(std::string("echo cr-nul\r\0", 13));
+    const std::string after = client.read_until("# ");
+    EXPECT_NE(after.find("cr-nul"), std::string::npos);
+    // The NUL after the CR is not a second, empty command line.
+    EXPECT_EQ(after.find("# # "), std::string::npos);
+    client.send("exit\r");
+}
+
+TEST(TelnetServer, TheTailOfACutLineIsNotRunAsACommand) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+
+    (void)client.read_until("login: ");
+    client.send("root\r\n");
+    (void)client.read_until("Password: ");
+    client.send("xc3511\r\n");
+    (void)client.read_until("# ");
+    // The limit's worth first, so the server cuts the line, then the rest of
+    // it in a later read: the rest used to run as a command of its own.
+    client.send(std::string(arapuca::limits::kMaxTelnetLine, 'A'));
+    std::string output = client.read_until("# ");
+    client.send("echo tail-ran\r\n");
+    client.send("echo after-cut\r\n");
+    output += client.read_until("after-cut");
+    EXPECT_EQ(output.find("tail-ran"), std::string::npos)
+        << output.substr(output.size() > 300 ? output.size() - 300 : 0);
+    EXPECT_NE(output.find("after-cut"), std::string::npos);
+    client.send("exit\r\n");
+}
+
 TEST(TelnetServer, BackspaceCorrectsTheLineAndCountsAsEditing) {
     TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());

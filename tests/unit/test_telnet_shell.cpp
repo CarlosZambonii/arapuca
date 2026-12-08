@@ -81,6 +81,27 @@ TEST(BusyboxShell, TftpHostAndFileBecomeACaptureUrl) {
     EXPECT_EQ(result.urls.front(), "tftp://203.0.113.9/mirai.arm");
 }
 
+TEST(BusyboxShell, TftpOptionValuesAreNotTheHost) {
+    Shell shell = make_shell();
+    // -l names the local file and a trailing operand is the port: neither is
+    // the server.
+    const auto result = shell.execute("tftp -g -l x.bin -r mirai.arm 203.0.113.9 69");
+    ASSERT_EQ(result.urls.size(), 1U);
+    EXPECT_EQ(result.urls.front(), "tftp://203.0.113.9/mirai.arm");
+    EXPECT_EQ(shell.execute("ls x.bin").status, 0);
+}
+
+TEST(BusyboxShell, FtpgetCredentialsAreNotTheHost) {
+    Shell shell = make_shell();
+    const auto result = shell.execute("ftpget -u anon -p x 203.0.113.9 bot /pub/bot.arm");
+    ASSERT_EQ(result.urls.size(), 1U);
+    EXPECT_EQ(result.urls.front(), "ftp://203.0.113.9//pub/bot.arm");
+    EXPECT_EQ(shell.execute("ls bot").status, 0);
+    const auto short_form = shell.execute("ftpget 203.0.113.9 /pub/b2.arm");
+    ASSERT_EQ(short_form.urls.size(), 1U);
+    EXPECT_EQ(shell.execute("ls b2.arm").status, 0);
+}
+
 TEST(BusyboxShell, MenuWordsAreNotFound) {
     Shell shell = make_shell();
     // A bot sends these to leave a router's menu. The camera has no menu and

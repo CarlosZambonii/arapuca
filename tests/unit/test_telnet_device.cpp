@@ -700,6 +700,12 @@ TEST(TelnetDevice, InitAndTelnetdAreTheDaemonsTheyAre) {
     EXPECT_EQ(run(shell, "telnetd -F -p 34567; echo $?"),
               "telnetd: bind: Address already in use\n1\n");
     EXPECT_EQ(run(shell, "telnetd -F -p x; echo $?"), "telnetd: invalid number 'x'\n1\n");
+    // Past the device's eight daemons a foreground start reports the failure.
+    for (int port = 41000; port < 41010; ++port) {
+        (void)run(shell, "telnetd -p " + std::to_string(port));
+    }
+    EXPECT_EQ(run(shell, "telnetd -F -p 42000; echo $?"),
+              "telnetd: socket: Too many open files\n1\n");
 }
 
 TEST(TelnetDevice, PsRunsWhatRcSAndInittabStart) {

@@ -1550,7 +1550,11 @@ CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>
     }
     // In the foreground it would serve until killed. As with sleep, the
     // honeypot does not hold the session: it returns, and the server stays.
-    (void)start_device_daemon(context, argv, static_cast<unsigned>(*port));
+    // Past the device's daemon limit nothing starts, and in the foreground
+    // the caller sees it, as a process out of descriptors would report it.
+    if (!start_device_daemon(context, argv, static_cast<unsigned>(*port))) {
+        return outcome_of({}, "telnetd: socket: Too many open files\n", 1);
+    }
     return outcome_of({}, {}, 0);
 }
 

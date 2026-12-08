@@ -137,6 +137,11 @@ private:
     /// Backspace or DEL seen in a line: the client sent its raw keystrokes
     /// and somebody corrected one.
     bool line_edited_ = false;
+    /// The last line ended at a CR: a LF or NUL that follows belongs to it.
+    bool after_cr_ = false;
+    /// The last line was cut at the length limit: the rest of it, up to its
+    /// end, is dropped rather than read as the next command.
+    bool discarding_ = false;
 
     std::string id_;
     core::TimePoint started_;
@@ -283,14 +288,29 @@ void TelnetService::Session::apply_line_edits(std::string& line) {
 /// is cut at the length limit. The terminating CR, LF and NUL are removed.
 bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadline) {
     for (;;) {
-        const auto newline = buffer_.find('\n');
-        if (newline != std::string::npos) {
-            line = buffer_.substr(0, newline);
-            buffer_.erase(0, newline + 1);
-            // Telnet ends a line with CR LF or CR NUL; drop a trailing CR and
-            // any stray NUL so the command is the bytes the attacker meant.
-            while (!line.empty() && (line.back() == '\r' || line.back() == '\0')) {
+        // The LF or NUL of a CR LF or CR NUL whose CR ended the last line.
+        if (after_cr_ && !buffer_.empty()) {
+            if (buffer_.front() == '\n' || buffer_.front() == '\0') {
+                buffer_.erase(0, 1);
+            }
+            after_cr_ = false;
+        }
+        // Telnet ends a line with CR LF or CR NUL, and some clients send a
+        // bare CR or a bare LF. Whichever comes first ends the line; waiting
+        // for a LF after a CR would hang a client that never sends one.
+        const auto end = buffer_.find_first_of("\r\n");
+        if (end != std::string::npos) {
+            // A line longer than the limit is cut there even when its end
+            // arrived in the same read; the part past the limit is dropped.
+            line = buffer_.substr(0, std::min(end, limits::kMaxTelnetLine));
+            after_cr_ = buffer_[end] == '\r';
+            buffer_.erase(0, end + 1);
+            while (!line.empty() && line.back() == '\0') {
                 line.pop_back();
+            }
+            if (discarding_) {
+                discarding_ = false;  // the tail of a line already cut
+                continue;
             }
             apply_line_edits(line);
             line_received_ = chunk_received_;
@@ -298,10 +318,16 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
         }
 
         // A line that never ends is cut, so a peer that never sends a newline
-        // cannot grow the buffer without bound.
+        // cannot grow the buffer without bound. The rest of that line, when it
+        // comes, is dropped, not run as a second command.
         if (buffer_.size() >= limits::kMaxTelnetLine) {
+            if (discarding_) {
+                buffer_.clear();
+                continue;
+            }
             line = buffer_.substr(0, limits::kMaxTelnetLine);
             buffer_.clear();
+            discarding_ = true;
             return true;
         }
 

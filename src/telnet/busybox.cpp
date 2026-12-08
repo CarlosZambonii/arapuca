@@ -143,41 +143,53 @@ CommandOutcome cmd_busybox(ShellContext& /*context*/, const std::vector<std::str
 // is not in the arguments, so the host and file are stitched into a tftp URL
 // and handed to the same capture path wget uses.
 CommandOutcome cmd_tftp(ShellContext& context, const std::vector<std::string>& argv) {
+    // tftp [OPTIONS] HOST [PORT]: -r and -l name the remote and local files,
+    // -b takes a block size, and HOST is the first operand, not the last.
     CommandOutcome outcome;
     std::string remote;
+    std::string local;
     std::string host;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& token = argv[i];
-        if (token == "-r" && i + 1 < argv.size()) {
-            remote = argv[++i];
-        } else if (token == "-g" || token == "-l" || token == "-p") {
+        if ((token == "-r" || token == "-l" || token == "-b") && i + 1 < argv.size()) {
+            const std::string& value = argv[++i];
+            if (token == "-r") {
+                remote = value;
+            } else if (token == "-l") {
+                local = value;
+            }
+        } else if (is_flag(token)) {
             continue;
-        } else if (!is_flag(token)) {
-            host = token;  // the trailing operand is the server
+        } else if (host.empty()) {
+            host = token;
         }
     }
     if (!host.empty() && !remote.empty()) {
-        const std::string url = "tftp://" + host + "/" + remote;
-        outcome.urls.push_back(url);
-        (void)context.create_file(context.resolve(basename_of(remote)), "");
+        outcome.urls.push_back("tftp://" + host + "/" + remote);
+        (void)context.create_file(context.resolve(local.empty() ? basename_of(remote) : local), "");
     }
     return outcome;
 }
 
-// ftpget host local remote, likewise.
+// ftpget [OPTIONS] HOST [LOCAL_FILE] REMOTE_FILE. -u, -p and -P take a
+// value (user, password, port), which is not an operand.
 CommandOutcome cmd_ftpget(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
     std::vector<std::string> operands;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if (!is_flag(argv[i])) {
-            operands.push_back(argv[i]);
+        const std::string& token = argv[i];
+        if (token == "-u" || token == "-p" || token == "-P") {
+            ++i;
+        } else if (!is_flag(token)) {
+            operands.push_back(token);
         }
     }
     if (operands.size() >= 2) {
         const std::string& host = operands[0];
-        const std::string& remote = operands.size() >= 3 ? operands[2] : operands[1];
+        const std::string& remote = operands.back();
+        const std::string local = operands.size() >= 3 ? operands[1] : basename_of(remote);
         outcome.urls.push_back("ftp://" + host + "/" + remote);
-        (void)context.create_file(context.resolve(basename_of(operands[1])), "");
+        (void)context.create_file(context.resolve(local), "");
     }
     return outcome;
 }
