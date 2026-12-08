@@ -8,7 +8,9 @@
 //
 // The pipeline is: refuse obvious nonsense, fetch with the isolated
 // downloader, hash, quarantine, then look the hash up on VirusTotal. Every
-// stage can fail, and every failure is an event.
+// stage can fail, and every failure is an event. The lookup runs on a
+// second worker with its own bounded queue, so a VirusTotal call that takes
+// its whole timeout never holds the next download.
 #pragma once
 
 #include <arapuca/capture/downloader.hpp>
@@ -39,6 +41,13 @@ struct CaptureJob {
     std::uint16_t source_port = 0;
     std::uint16_t local_port = 0;
     std::optional<core::Geo> geo;
+};
+
+/// A stored sample waiting for its VirusTotal lookup, with the session it
+/// came from so the lookup event carries the same envelope.
+struct VtJob {
+    std::string sha256;
+    CaptureJob origin;
 };
 
 class CaptureEngine {
@@ -72,6 +81,17 @@ public:
         return processed_;
     }
 
+    /// Replace the VirusTotal client, before start(). Tests use it to put in
+    /// a lookup they control; null disables lookups.
+    void set_hash_lookup(std::unique_ptr<HashLookup> lookup) {
+        virustotal_ = std::move(lookup);
+    }
+
+    /// Hand a stored sample to the lookup worker. A full queue or a stopped
+    /// engine publishes the lookup event at once with the reason. process()
+    /// calls it after a sample is quarantined.
+    void request_lookup(VtJob job);
+
     /// How long stop() lets queued jobs run. Tests shorten it.
     void set_drain_budget(std::chrono::milliseconds budget) {
         drain_budget_ = budget;
@@ -81,7 +101,9 @@ public:
     /// worker drains.
 private:
     void worker_loop();
+    void lookup_loop();
     void process(const CaptureJob& job);
+    void publish_lookup(const VtJob& job, const VtReport& report);
 
     const core::Config* config_;
     core::EventBus* bus_;
@@ -90,12 +112,20 @@ private:
 
     Downloader downloader_;
     std::unique_ptr<Quarantine> quarantine_;
-    std::unique_ptr<VirusTotalClient> virustotal_;
+    std::unique_ptr<HashLookup> virustotal_;
 
     mutable std::mutex mutex_;
     std::condition_variable work_;
     std::condition_variable drained_;
     bool worker_done_ = false;
+    bool lookup_done_ = false;
+    // True while the lookup worker takes work. Guarded by mutex_.
+    bool lookup_open_ = false;
+    // Lookups run on their own thread: a VirusTotal call can take its whole
+    // timeout, and a download queued behind it should not wait.
+    std::condition_variable lookup_work_;
+    std::deque<VtJob> lookup_queue_;
+    std::thread lookup_worker_;
     std::atomic<bool> cancel_{false};
     std::chrono::milliseconds drain_budget_{std::chrono::seconds(limits::kCaptureDrainSeconds)};
     std::deque<CaptureJob> queue_;

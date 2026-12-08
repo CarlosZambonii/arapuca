@@ -270,6 +270,11 @@ inline constexpr long kCaptureDrainSeconds = 20;
 /// Capture jobs waiting for the worker. Past this a URL is refused and counted.
 inline constexpr std::size_t kCaptureQueueCapacity = 256;
 
+/// Hashes waiting for a VirusTotal lookup. The free tier answers four a
+/// minute, so this is about a quarter of an hour of backlog; past it a hash
+/// gets a rate_limited lookup event instead of a place in the queue.
+inline constexpr std::size_t kVtQueueCapacity = 64;
+
 /// Longest Content-Type kept from a download. The attacker's server chose it.
 inline constexpr std::size_t kMaxCaptureContentType = 256;
 

@@ -12,9 +12,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -183,6 +187,128 @@ TEST_F(QuarantineTest, CaptureStopDropsWhatTheDrainBudgetCannotCover) {
     engine.stop();
     EXPECT_EQ(0U, engine.queued());
     EXPECT_EQ(kJobs, engine.processed() + engine.dropped());
+}
+
+namespace {
+
+/// A lookup that holds every caller until released, or until cancelled.
+class GatedLookup final : public arapuca::capture::HashLookup {
+public:
+    arapuca::capture::VtReport lookup(const std::string& /*sha256*/,
+                                      const std::atomic<bool>* cancel) override {
+        std::unique_lock lock(mutex_);
+        ++started_;
+        changed_.notify_all();
+        // Polled, as the real client's progress callback polls it: nothing
+        // signals this condition variable when the engine cancels.
+        while (!open_ && (cancel == nullptr || !cancel->load())) {
+            changed_.wait_for(lock, std::chrono::milliseconds(5));
+        }
+        arapuca::capture::VtReport report;
+        report.status = open_ ? VtStatus::NotFound : VtStatus::Error;
+        return report;
+    }
+
+    void open() {
+        const std::lock_guard lock(mutex_);
+        open_ = true;
+        changed_.notify_all();
+    }
+
+    bool wait_started(int count) {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(5), [&] { return started_ >= count; });
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool open_ = false;
+    int started_ = 0;
+};
+
+std::vector<arapuca::core::Event> lookups_in(arapuca::core::EventBus& bus) {
+    std::vector<arapuca::core::Event> all;
+    std::vector<arapuca::core::Event> batch;
+    while (bus.consume(batch, 1024, std::chrono::milliseconds(0)) > 0) {
+        for (auto& event : batch) {
+            if (event.type == arapuca::core::EventType::CaptureVtLookup) {
+                all.push_back(std::move(event));
+            }
+        }
+        batch.clear();
+    }
+    return all;
+}
+
+}  // namespace
+
+// A VirusTotal call can take its whole timeout. It ran on the download
+// worker, so every capture queued behind it waited too.
+TEST_F(QuarantineTest, ASlowLookupDoesNotHoldTheNextDownload) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(4096);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+    auto gate = std::make_unique<GatedLookup>();
+    auto* gated = gate.get();
+    engine.set_hash_lookup(std::move(gate));
+    engine.start();
+
+    engine.request_lookup({std::string(64, 'a'), job_for("http://example.invalid/a")});
+    ASSERT_TRUE(gated->wait_started(1));
+    ASSERT_TRUE(engine.submit(job_for("file:///dev/null")));
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (engine.processed() == 0 && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(1U, engine.processed()) << "the download waited for the lookup";
+
+    gated->open();
+    engine.stop();
+    const auto lookups = lookups_in(bus);
+    ASSERT_EQ(1U, lookups.size());
+    EXPECT_EQ("not_found", lookups[0].detail.at("vt_status").get<std::string>());
+}
+
+// Every stored sample keeps its lookup event: past the queue, and when the
+// drain budget cuts the lookups at shutdown.
+TEST_F(QuarantineTest, EveryLookupRequestGetsItsEvent) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(4096);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+    auto gate = std::make_unique<GatedLookup>();
+    auto* gated = gate.get();
+    engine.set_hash_lookup(std::move(gate));
+    engine.set_drain_budget(std::chrono::milliseconds(0));
+    engine.start();
+
+    const std::size_t requests = arapuca::limits::kVtQueueCapacity + 6;
+    for (std::size_t i = 0; i < requests; ++i) {
+        engine.request_lookup({std::string(64, 'b'), job_for("http://example.invalid/b")});
+        if (i == 0) {
+            ASSERT_TRUE(gated->wait_started(1));
+        }
+    }
+    engine.stop();
+    engine.request_lookup({std::string(64, 'c'), job_for("http://example.invalid/c")});
+
+    const auto lookups = lookups_in(bus);
+    ASSERT_EQ(requests + 1, lookups.size());
+    std::size_t full = 0;
+    std::size_t stopping = 0;
+    for (const auto& event : lookups) {
+        const auto error = event.detail.value("error", std::string());
+        full += error.find("queue was full") != std::string::npos ? 1U : 0U;
+        stopping += error.find("was stopping") != std::string::npos ? 1U : 0U;
+    }
+    EXPECT_EQ(5U, full);
+    EXPECT_EQ(arapuca::limits::kVtQueueCapacity + 1, stopping);
 }
 
 TEST(Downloader, CancelledFetchReturnsWithoutConnecting) {
@@ -504,7 +630,7 @@ TEST(VirusTotalClientTest, WithoutAKeyItIsDisabledAndNeverCalls) {
     const arapuca::capture::VirusTotalConfig config;
     arapuca::capture::VirusTotalClient client(config);
     EXPECT_FALSE(client.enabled());
-    EXPECT_EQ(VtStatus::Disabled, client.lookup(std::string(64, 'a')).status);
+    EXPECT_EQ(VtStatus::Disabled, client.lookup(std::string(64, 'a'), nullptr).status);
 }
 
 TEST(VirusTotalClientTest, NonHashInputIsRefusedWithoutARequest) {
@@ -512,7 +638,7 @@ TEST(VirusTotalClientTest, NonHashInputIsRefusedWithoutARequest) {
     config.api_key = "not-a-real-key";
     arapuca::capture::VirusTotalClient client(std::move(config));
 
-    const auto report = client.lookup("../../etc/passwd");
+    const auto report = client.lookup("../../etc/passwd", nullptr);
     EXPECT_EQ(VtStatus::Error, report.status);
     EXPECT_NE(std::string::npos, report.error.find("sha256"));
     // Nothing was spent on a request that could not have been valid.

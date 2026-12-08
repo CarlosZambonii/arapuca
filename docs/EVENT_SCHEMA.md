@@ -246,12 +246,13 @@ download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 
 Emitted once for every sample that reached the quarantine, so each stored
 `capture.download` has one. Before 8 December 2026 none was emitted for a
-duplicate or with VirusTotal disabled.
+duplicate or with VirusTotal disabled. Lookups run on their own worker, so
+the event can come well after its download; join the two by `sha256`.
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `sha256` | string | |
-| `vt_status` | string | `ok`; `not_found` (VirusTotal has never seen the hash); `pending` (known, no analysis yet, the counts are 0 and mean nothing); `disabled` (no key, nothing asked); `duplicate` (already held and looked up then, nothing asked); `rate_limited`; `error` |
+| `vt_status` | string | `ok`; `not_found` (VirusTotal has never seen the hash); `pending` (known, no analysis yet, the counts are 0 and mean nothing); `disabled` (no key, nothing asked); `duplicate` (already held and looked up then, nothing asked); `rate_limited` (over the VirusTotal budget, or more than 64 hashes already waiting, which `error` says); `error` (including a lookup the shutdown cut, which `error` says) |
 | `vt_detections` | integer | Always present. Malicious plus suspicious. Meaningful only with `ok`; `0` otherwise |
 | `vt_total_engines` | integer | Always present. Meaningful only with `ok`; `0` otherwise |
 | `vt_popular_label` | string | Present when VirusTotal gave one, so only with `ok`. For example `trojan.mirai/gafgyt` |

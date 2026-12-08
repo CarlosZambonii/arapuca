@@ -72,6 +72,8 @@ void CaptureEngine::start() {
     {
         const std::lock_guard lock(mutex_);
         worker_done_ = false;
+        lookup_done_ = false;
+        lookup_open_ = true;
     }
     try {
         worker_ = std::thread([this] { worker_loop(); });
@@ -79,6 +81,18 @@ void CaptureEngine::start() {
         // No thread, no worker: leave the engine stopped, so submit() refuses
         // instead of queueing for nobody and a later start() can try again.
         running_ = false;
+        throw;
+    }
+    try {
+        lookup_worker_ = std::thread([this] { lookup_loop(); });
+    } catch (...) {
+        // The download worker exits once it sees the engine stopped.
+        {
+            const std::lock_guard lock(mutex_);
+            running_ = false;
+        }
+        work_.notify_all();
+        worker_.join();
         throw;
     }
 }
@@ -91,20 +105,40 @@ void CaptureEngine::stop() {
         }
     }
     work_.notify_all();
+    lookup_work_.notify_all();
     if (!worker_.joinable()) {
         return;
     }
+    std::deque<VtJob> unlooked;
     {
         std::unique_lock lock(mutex_);
-        if (!drained_.wait_for(lock, drain_budget_, [this] { return worker_done_; })) {
+        if (!drained_.wait_for(
+                lock, drain_budget_, [this] { return worker_done_ && lookup_done_; })) {
             const auto abandoned = queue_.size();
-            core::log().warn("capture drain budget spent, dropping {} queued job(s)", abandoned);
+            core::log().warn(
+                "capture drain budget spent, dropping {} queued job(s) and {} "
+                "lookup(s)",
+                abandoned,
+                lookup_queue_.size());
             dropped_ += abandoned;
             queue_.clear();
+            unlooked.swap(lookup_queue_);
+            lookup_open_ = false;
             cancel_ = true;
         }
     }
+    lookup_work_.notify_all();
     worker_.join();
+    if (lookup_worker_.joinable()) {
+        lookup_worker_.join();
+    }
+    // A stored sample keeps its lookup event even when shutdown cut it.
+    for (const auto& job : unlooked) {
+        VtReport report;
+        report.status = VtStatus::Error;
+        report.error = "not looked up: the honeypot was stopping";
+        publish_lookup(job, report);
+    }
 }
 
 bool CaptureEngine::submit(CaptureJob job) {
@@ -137,6 +171,7 @@ void CaptureEngine::worker_loop() {
             if (queue_.empty()) {
                 worker_done_ = true;
                 drained_.notify_all();
+                lookup_work_.notify_all();
                 return;
             }
             job = std::move(queue_.front());
@@ -237,22 +272,78 @@ void CaptureEngine::process(const CaptureJob& job) {
     // Every stored sample gets a vt_lookup event, so the two always pair up,
     // and one that was not looked up says why. A duplicate was looked up the
     // first time, and the free tier is too small to spend twice on one hash.
-    VtReport report;
+    VtJob lookup{sha256, job};
     if (virustotal_ == nullptr) {
+        VtReport report;
         report.status = VtStatus::Disabled;
+        publish_lookup(lookup, report);
     } else if (stored.duplicate) {
+        VtReport report;
         report.status = VtStatus::Duplicate;
+        publish_lookup(lookup, report);
     } else {
-        report = virustotal_->lookup(sha256, &cancel_);
+        request_lookup(std::move(lookup));
     }
+}
 
+void CaptureEngine::request_lookup(VtJob job) {
+    VtReport report;
+    {
+        const std::lock_guard lock(mutex_);
+        if (!lookup_open_) {
+            report.status = VtStatus::Error;
+            report.error = "not looked up: the honeypot was stopping";
+        } else if (lookup_queue_.size() >= limits::kVtQueueCapacity) {
+            report.status = VtStatus::RateLimited;
+            report.error = "not looked up: the lookup queue was full";
+        } else {
+            lookup_queue_.push_back(std::move(job));
+            lookup_work_.notify_one();
+            return;
+        }
+    }
+    publish_lookup(job, report);
+}
+
+void CaptureEngine::lookup_loop() {
+    for (;;) {
+        VtJob job;
+        {
+            std::unique_lock lock(mutex_);
+            // Runs until the download worker has finished, since that worker
+            // can still hand it work, and the queue is empty.
+            lookup_work_.wait(lock, [this] { return !lookup_queue_.empty() || worker_done_; });
+            if (lookup_queue_.empty()) {
+                lookup_done_ = true;
+                lookup_open_ = false;
+                drained_.notify_all();
+                return;
+            }
+            job = std::move(lookup_queue_.front());
+            lookup_queue_.pop_front();
+        }
+        VtReport report;
+        report.status = VtStatus::Disabled;
+        try {
+            if (virustotal_ != nullptr) {
+                report = virustotal_->lookup(job.sha256, &cancel_);
+            }
+        } catch (const std::exception& error) {
+            report.status = VtStatus::Error;
+            report.error = error.what();
+        }
+        publish_lookup(job, report);
+    }
+}
+
+void CaptureEngine::publish_lookup(const VtJob& job, const VtReport& report) {
     Event vt_event = Event::make(EventType::CaptureVtLookup, config_->sensor_name);
-    vt_event.session_id = job.session_id;
-    vt_event.src_ip = job.source_ip;
-    vt_event.src_port = job.source_port;
-    vt_event.dst_port = job.local_port;
-    vt_event.geo = job.geo;
-    vt_event.detail = {{"sha256", sha256},
+    vt_event.session_id = job.origin.session_id;
+    vt_event.src_ip = job.origin.source_ip;
+    vt_event.src_port = job.origin.source_port;
+    vt_event.dst_port = job.origin.local_port;
+    vt_event.geo = job.origin.geo;
+    vt_event.detail = {{"sha256", job.sha256},
                        {"vt_status", std::string(to_string(report.status))},
                        {"vt_detections", report.detections},
                        {"vt_total_engines", report.total_engines}};

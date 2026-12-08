@@ -96,7 +96,23 @@ struct VirusTotalConfig {
     long timeout_seconds = 15;
 };
 
-class VirusTotalClient {
+/// Something that can say what is known about a hash. VirusTotal is the
+/// only real one; tests put in their own.
+class HashLookup {
+public:
+    HashLookup() = default;
+    HashLookup(const HashLookup&) = delete;
+    HashLookup& operator=(const HashLookup&) = delete;
+    HashLookup(HashLookup&&) = delete;
+    HashLookup& operator=(HashLookup&&) = delete;
+    virtual ~HashLookup() = default;
+
+    /// Never throws. A set `cancel` must make it return promptly.
+    [[nodiscard]] virtual VtReport lookup(const std::string& sha256,
+                                          const std::atomic<bool>* cancel) = 0;
+};
+
+class VirusTotalClient final : public HashLookup {
 public:
     explicit VirusTotalClient(VirusTotalConfig config);
 
@@ -104,7 +120,7 @@ public:
     /// A set `cancel` aborts the request in flight, so shutdown does not wait
     /// out the request timeout.
     [[nodiscard]] VtReport lookup(const std::string& sha256,
-                                  const std::atomic<bool>* cancel = nullptr);
+                                  const std::atomic<bool>* cancel) override;
 
     [[nodiscard]] bool enabled() const {
         return !config_.api_key.empty();
