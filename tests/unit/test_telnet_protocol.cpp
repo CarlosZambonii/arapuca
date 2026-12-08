@@ -42,14 +42,14 @@ TEST(TelnetProtocol, EscapedIacBecomesOneLiteralByte) {
 TEST(TelnetProtocol, NegotiationIsStrippedAndRefused) {
     Decoder decoder;
     using namespace arapuca::telnet;
-    // IAC DO ECHO, around some data.
-    const auto out = decoder.feed(bytes({'h', kIac, kDo, 1, 'i'}));
+    // IAC DO TERMINAL-TYPE, around some data.
+    const auto out = decoder.feed(bytes({'h', kIac, kDo, 24, 'i'}));
     EXPECT_EQ(out.clean, "hi");
     // DO is answered WONT, so the peer stays in line mode.
     ASSERT_EQ(out.response.size(), 3U);
     EXPECT_EQ(static_cast<unsigned char>(out.response[0]), kIac);
     EXPECT_EQ(static_cast<unsigned char>(out.response[1]), kWont);
-    EXPECT_EQ(static_cast<unsigned char>(out.response[2]), 1U);
+    EXPECT_EQ(static_cast<unsigned char>(out.response[2]), 24U);
     EXPECT_EQ(decoder.negotiations(), 1U);
 }
 
@@ -75,12 +75,12 @@ TEST(TelnetProtocol, SubnegotiationIsSwallowed) {
 TEST(TelnetProtocol, SequenceSplitAcrossChunks) {
     Decoder decoder;
     using namespace arapuca::telnet;
-    // IAC then, in the next read, DO ECHO. The decoder must remember it is
-    // mid sequence.
+    // IAC then, in the next read, DO TERMINAL-TYPE. The decoder must
+    // remember it is mid sequence.
     auto first = decoder.feed(bytes({'x', kIac}));
     EXPECT_EQ(first.clean, "x");
     EXPECT_TRUE(first.response.empty());
-    auto second = decoder.feed(bytes({kDo, 1, 'y'}));
+    auto second = decoder.feed(bytes({kDo, 24, 'y'}));
     EXPECT_EQ(second.clean, "y");
     EXPECT_EQ(second.response.size(), 3U);
 }
@@ -103,7 +103,7 @@ TEST(TelnetProtocol, ResponsesAreBoundedByTheNegotiationCap) {
     for (std::size_t i = 0; i < many; ++i) {
         flood.push_back(static_cast<char>(kIac));
         flood.push_back(static_cast<char>(kDo));
-        flood.push_back(static_cast<char>(1));
+        flood.push_back(static_cast<char>(24));
     }
     const auto out = decoder.feed(flood);
     // Past the cap the decoder keeps parsing but stops replying, so the peer
@@ -114,3 +114,37 @@ TEST(TelnetProtocol, ResponsesAreBoundedByTheNegotiationCap) {
 }
 
 }  // namespace
+
+TEST(TelnetProtocol, TheGreetingIsBusyboxTelnetds) {
+    using namespace arapuca::telnet;
+    // DO ECHO, DO NAWS, WILL ECHO, WILL SGA, in the order telnetd sends them.
+    EXPECT_EQ(Decoder::greeting(),
+              bytes({kIac, kDo, 1, kIac, kDo, 31, kIac, kWill, 1, kIac, kWill, 3}));
+}
+
+TEST(TelnetProtocol, AnswersToTheGreetingAreTakenNotAnsweredAgain) {
+    Decoder decoder;
+    using namespace arapuca::telnet;
+    // A client's reply to our own requests: answering it would start a loop.
+    const auto out = decoder.feed(bytes({kIac, kWill, 1, kIac, kDo, 3, kIac, kDo, 1}));
+    EXPECT_TRUE(out.response.empty());
+    EXPECT_TRUE(decoder.echo());
+    (void)decoder.feed(bytes({kIac, kDont, 1}));
+    EXPECT_FALSE(decoder.echo());
+}
+
+TEST(TelnetProtocol, NawsGivesTheWidth) {
+    Decoder decoder;
+    using namespace arapuca::telnet;
+    EXPECT_EQ(decoder.columns(), 0U);
+    // IAC SB NAWS 0 132 0 43 IAC SE: 132 columns, 43 rows.
+    const auto out = decoder.feed(bytes({'a', kIac, kSb, 31, 0, 132, 0, 43, kIac, kSe, 'b'}));
+    EXPECT_EQ(out.clean, "ab");
+    EXPECT_EQ(decoder.columns(), 132U);
+    // A width of 255 travels as IAC IAC inside the subnegotiation.
+    (void)decoder.feed(bytes({kIac, kSb, 31, 0, kIac, kIac, 0, 24, kIac, kSe}));
+    EXPECT_EQ(decoder.columns(), 255U);
+    // A silly width is ignored.
+    (void)decoder.feed(bytes({kIac, kSb, 31, 0, 2, 0, 24, kIac, kSe}));
+    EXPECT_EQ(decoder.columns(), 255U);
+}

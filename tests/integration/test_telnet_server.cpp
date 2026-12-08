@@ -402,3 +402,56 @@ TEST(TelnetServer, CapturesADownloadUrl) {
 }
 
 }  // namespace
+
+TEST(TelnetServer, NegotiatesLikeBusyboxTelnetdAndEchoesWhenAsked) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+
+    // The device opens with DO ECHO, DO NAWS, WILL ECHO, WILL SGA.
+    const std::string greeting = client.read_until("login: ");
+    const std::string expected = {'\xff',
+                                  '\xfd',
+                                  '\x01',
+                                  '\xff',
+                                  '\xfd',
+                                  '\x1f',
+                                  '\xff',
+                                  '\xfb',
+                                  '\x01',
+                                  '\xff',
+                                  '\xfb',
+                                  '\x03'};
+    EXPECT_EQ(greeting.substr(0, expected.size()), expected);
+
+    // A real client agrees and reports a 132 column window. It now types in
+    // character mode and sees only what the device echoes.
+    client.send(std::string{'\xff',
+                            '\xfd',
+                            '\x01',
+                            '\xff',
+                            '\xfd',
+                            '\x03',
+                            '\xff',
+                            '\xfb',
+                            '\x1f',
+                            '\xff',
+                            '\xfa',
+                            '\x1f',
+                            '\x00',
+                            '\x84',
+                            '\x00',
+                            '\x2b',
+                            '\xff',
+                            '\xf0'});
+    client.send(std::string("root\r\0", 6));
+    EXPECT_NE(client.read_until("Password: ").find("root\r\n"), std::string::npos);
+    client.send(std::string("xc3511\r\0", 8));
+    const std::string shell = client.read_until("# ");
+    EXPECT_EQ(shell.find("xc3511"), std::string::npos);  // the password is not echoed
+
+    client.send(std::string("echo hi\r\0", 9));
+    const std::string reply = client.read_until("# ");
+    EXPECT_NE(reply.find("echo hi\r\nhi"), std::string::npos);  // echo, then output
+    client.send(std::string("exit\r\0", 6));
+}

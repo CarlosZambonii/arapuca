@@ -142,6 +142,15 @@ private:
     /// The last line was cut at the length limit: the rest of it, up to its
     /// end, is dropped rather than read as the next command.
     bool discarding_ = false;
+    /// Echo what is typed back to a client that let the server echo (it
+    /// sent DO ECHO), as the device's pty does. Off while the password is
+    /// read, as login turns it off.
+    bool echo_input_ = true;
+    /// The last echoed byte was a CR: a LF or NUL after it is not echoed.
+    bool echo_after_cr_ = false;
+    /// The echo of `clean` as a terminal shows it: a line end as CR LF,
+    /// backspace and DEL as a rubout, other control bytes as nothing.
+    std::string echo_of(std::string_view clean);
 
     std::string id_;
     core::TimePoint started_;
@@ -359,8 +368,31 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
         if (!decoded.response.empty()) {
             send(decoded.response);
         }
+        if (decoder_.echo() && echo_input_ && !decoded.clean.empty()) {
+            if (const std::string echoed = echo_of(decoded.clean); !echoed.empty()) {
+                send(echoed);
+            }
+        }
         buffer_ += decoded.clean;
     }
+}
+
+std::string TelnetService::Session::echo_of(std::string_view clean) {
+    std::string out;
+    for (const char c : clean) {
+        const bool after_cr = echo_after_cr_;
+        echo_after_cr_ = c == '\r';
+        if (c == '\r' || (c == '\n' && !after_cr)) {
+            out += "\r\n";
+        } else if (c == '\n' || c == '\0') {
+            // the second byte of a CR LF or CR NUL, already echoed
+        } else if (c == '\b' || c == '\x7f') {
+            out += "\b \b";
+        } else if (c == '\t' || static_cast<unsigned char>(c) >= 0x20) {
+            out += c;
+        }
+    }
+    return out;
 }
 
 bool TelnetService::Session::authenticate(core::TimePoint deadline) {
@@ -379,8 +411,15 @@ bool TelnetService::Session::authenticate(core::TimePoint deadline) {
         }
         send("Password: ");
         std::string password;
-        if (!read_line(password, deadline)) {
+        echo_input_ = false;
+        const bool got_password = read_line(password, deadline);
+        echo_input_ = true;
+        if (!got_password) {
             return false;
+        }
+        // login prints the line end the unechoed password did not.
+        if (decoder_.echo()) {
+            send("\r\n");
         }
 
         const ssh::AuthDecision decision = service_.deps_.auth->evaluate(user, password);
@@ -433,6 +472,10 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
             continue;
         }
 
+        // A client may report its window again when it is resized.
+        if (decoder_.columns() != 0) {
+            shell_->context().terminal_columns = decoder_.columns();
+        }
         const ssh::Shell::Result result = shell_->execute(line);
         emit_command(line, result, line_received_);
 
@@ -490,6 +533,10 @@ void TelnetService::Session::run() {
     Event start = make_event(EventType::TelnetSessionStart);
     start.session_id = id_;
     publish(std::move(start));
+
+    // BusyBox telnetd opens with its option requests; a client that
+    // understands them goes to character mode and lets the device echo.
+    send(Decoder::greeting());
 
     if (authenticate(deadline)) {
         interactive(deadline);

@@ -17,13 +17,16 @@ namespace arapuca::telnet {
 
 // The Telnet command bytes this honeypot recognises. The rest of the protocol
 // is swallowed rather than interpreted.
-inline constexpr unsigned char kIac = 255;   // interpret as command
-inline constexpr unsigned char kSe = 240;    // end of subnegotiation
-inline constexpr unsigned char kSb = 250;    // begin subnegotiation
-inline constexpr unsigned char kWill = 251;  // peer will enable an option
-inline constexpr unsigned char kWont = 252;  // peer will not
-inline constexpr unsigned char kDo = 253;    // peer asks us to enable
-inline constexpr unsigned char kDont = 254;  // peer asks us not to
+inline constexpr unsigned char kIac = 255;     // interpret as command
+inline constexpr unsigned char kSe = 240;      // end of subnegotiation
+inline constexpr unsigned char kSb = 250;      // begin subnegotiation
+inline constexpr unsigned char kWill = 251;    // peer will enable an option
+inline constexpr unsigned char kWont = 252;    // peer will not
+inline constexpr unsigned char kDo = 253;      // peer asks us to enable
+inline constexpr unsigned char kDont = 254;    // peer asks us not to
+inline constexpr unsigned char kOptEcho = 1;   // the server echoes what is typed
+inline constexpr unsigned char kOptSga = 3;    // suppress go ahead: character mode
+inline constexpr unsigned char kOptNaws = 31;  // the client reports its window size
 
 /// Decodes a Telnet byte stream across arbitrary chunk boundaries. One decoder
 /// per session: an IAC sequence split between two reads is remembered here.
@@ -45,6 +48,22 @@ public:
         return negotiations_;
     }
 
+    /// What BusyBox telnetd sends as a connection opens: it asks the client
+    /// to echo and to report its window, and offers to echo itself and to
+    /// drop go ahead, which puts a real client in character mode.
+    [[nodiscard]] static std::string greeting();
+
+    /// The client accepted the server's echo (it sent DO ECHO): from now on
+    /// what it types is echoed by the server, as a pty would.
+    [[nodiscard]] bool echo() const {
+        return echo_;
+    }
+
+    /// The width the client reported with NAWS, 0 until it does.
+    [[nodiscard]] unsigned columns() const {
+        return columns_;
+    }
+
 private:
     enum class State : std::uint8_t {
         Data,       ///< ordinary bytes
@@ -57,6 +76,10 @@ private:
     State state_ = State::Data;
     unsigned char command_ = 0;
     std::size_t negotiations_ = 0;
+    bool echo_ = false;
+    unsigned columns_ = 0;
+    /// The start of the current subnegotiation, enough for NAWS.
+    std::string subneg_;
 };
 
 }  // namespace arapuca::telnet
