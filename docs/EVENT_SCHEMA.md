@@ -203,20 +203,20 @@ download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 |-------|------|-------|
 | `url` | string | What the attacker asked for |
 | `outcome` | string | `ok`, `bad_scheme`, `blocked_address`, `too_large`, `timeout`, `connect_failed`, `http_error`, `empty`, `internal_error` |
-| `http_status` | integer | |
+| `http_status` | integer | Always present. `0` when no HTTP response arrived: a refused or blocked address, a timeout, a connection failure, a bad scheme |
 | `content_type` | string | When supplied by the server |
 | `tls_unverified` | boolean | True when certificate verification failed and the download was retried without it |
 | `final_url` | string | Present when redirects moved it |
 | `blocked_range` | string | Present when `outcome` is `blocked_address`: `loopback`, `private`, `link_local`, `carrier_grade_nat`, `multicast`, `reserved`, `unspecified`, `benchmark`, `unique_local`, `unsupported_family` |
 | `size_bytes` | integer | Present after a successful download |
-| `sha256` | string | |
-| `md5` | string | |
-| `quarantined` | boolean | |
-| `duplicate` | boolean | True when this exact sample was already held |
-| `stored_bytes` | integer | Size of the encrypted archive |
-| `evicted` | integer | Samples removed to stay within the retention caps |
-| `quarantine_path` | string | Archive file name, present when quarantine succeeds |
-| `error` | string | |
+| `sha256` | string | Present after a successful download, when the quarantine is enabled |
+| `md5` | string | Same condition as `sha256` |
+| `quarantined` | boolean | Present after a successful download. `false` when the quarantine is disabled or the store failed |
+| `duplicate` | boolean | Same condition as `sha256`. True when this exact sample was already held |
+| `stored_bytes` | integer | Same condition as `sha256`. Size of the encrypted archive, `0` when nothing was written |
+| `evicted` | integer | Present when samples were removed to stay within the retention caps |
+| `quarantine_path` | string | Archive file name, present when a new sample was quarantined |
+| `error` | string | Present when something failed and said why: always with `blocked_address`, usually with the other failures. Absent for `empty`, which is its own explanation, and for `ok` unless the store failed |
 
 ### `capture.vt_lookup`
 

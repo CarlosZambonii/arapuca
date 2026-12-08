@@ -144,6 +144,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }} ccache
           if [ "${{ matrix.compiler }}" = "clang" ]; then
             sudo apt-get install -y --no-install-recommends clang
+            # The fuzz jobs pin libclang-rt-18-dev; this keeps the compiler
+            # on the same major version and says so when the runner moves.
+            clang --version | grep -q 'version 18\.' || { clang --version; echo "expected clang 18"; exit 1; }
           fi
 
       - name: Confirm the libssh version is the supported one
@@ -324,6 +327,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${{ env.APT_PACKAGES }} clang clang-tidy
+          # Pinned by assertion: a newer clang-tidy brings new checks, and the
+          # gate should change by a commit, not by a runner image update.
+          clang-tidy --version | grep -q 'version 18\.' || { clang-tidy --version; echo "expected clang-tidy 18"; exit 1; }
 
       - name: Configure
         run: cmake --preset tidy

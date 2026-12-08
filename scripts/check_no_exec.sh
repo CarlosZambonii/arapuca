@@ -48,7 +48,9 @@ def blank_out(match: re.Match) -> str:
 failed = False
 checked = 0
 
-for root in ("src", "include"):
+# tests/ too: a test helper that spawned a process would run in CI with
+# the same toolchain and the same fixtures as the daemon.
+for root in ("src", "include", "tests"):
     for path in sorted(pathlib.Path(root).rglob("*")):
         if path.suffix not in (".cpp", ".hpp", ".cc", ".h", ".in"):
             continue

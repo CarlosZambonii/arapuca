@@ -89,15 +89,14 @@ services:
 
     # Writing to the event log is the honeypot's whole purpose, so a process
     # that cannot write is a dead process even if it still answers.
+    # The image's own check, at the image's cadence. The two used to differ
+    # (a shell command here, another in the Dockerfile, 60 s against 30 s).
     healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          kill -0 1 && test -n "$$(find /var/log/arapuca/events.jsonl -type f -mmin -2 -print)"
-      interval: 60s
+      test: ["CMD", "/usr/local/bin/arapucad", "--health-check", "--config", "/etc/arapuca/arapuca.yaml"]
+      interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 30s
 
     logging:
       driver: json-file

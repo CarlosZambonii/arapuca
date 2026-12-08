@@ -1,0 +1,21 @@
+# Line endings are LF in the repository whatever the platform that checks it
+# out. Shell scripts and the cloud-init template break with CRLF.
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.tmpl text eol=lf
+
+# Never diffed or normalised.
+*.png binary
+*.jpg binary
+*.ico binary
+*.gz binary
+*.zip binary
+*.mmdb binary
+
+# The IoC CSVs end lines with CRLF, as RFC 4180 and Python's csv module do.
+# Published files are kept byte for byte as written.
+*.csv -text
+
+# Fuzz inputs are raw protocol bytes; a CR in them is data.
+tests/fuzz/corpus/** -text

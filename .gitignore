@@ -50,3 +50,12 @@ oci_cli_rc
 __pycache__/
 .venv/
 *.pyc
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+
+# Any local environment variant, not only .env and .env.local
+.env.*
+!.env.example

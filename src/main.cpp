@@ -28,10 +28,12 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <filesystem>
 #include <iostream>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -65,6 +67,9 @@ void print_usage(std::ostream& out) {
            "Options:\n"
            "  -c, --config <path>   Path to arapuca.yaml (default: config/arapuca.yaml)\n"
            "  -v, --version         Print the version and exit\n"
+           "      --health-check    Exit 0 if the event log was written in the last\n"
+           "                        two minutes, 1 otherwise. For container health\n"
+           "                        checks, which then need no shell\n"
            "  -h, --help            Print this help and exit\n"
            "\n"
            "Signals:\n"
@@ -156,11 +161,39 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
     }
 }
 
+/// The container health check: the daemon writes a heartbeat every 30
+/// seconds, so an event log untouched for two minutes means the process is
+/// stuck or cannot write. Reads the configuration only to find the log; it
+/// starts nothing and runs nothing.
+int check_health(const std::string& config_path) {
+    try {
+        const auto config = arapuca::core::Config::load(config_path);
+        std::error_code error;
+        const auto written = std::filesystem::last_write_time(config.events.path, error);
+        if (error) {
+            std::cerr << "unhealthy: cannot read " << config.events.path << ": " << error.message()
+                      << "\n";
+            return 1;
+        }
+        const auto age = std::filesystem::file_time_type::clock::now() - written;
+        if (age > std::chrono::minutes{2}) {
+            std::cerr << "unhealthy: " << config.events.path << " not written for "
+                      << std::chrono::duration_cast<std::chrono::seconds>(age).count() << " s\n";
+            return 1;
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "unhealthy: " << error.what() << "\n";
+        return 1;
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::span<char*> raw(argv, static_cast<std::size_t>(argc));
     std::string config_path = "config/arapuca.yaml";
+    bool health_check = false;
 
     for (std::size_t i = 1; i < raw.size(); ++i) {
         const std::string_view argument(raw[i]);
@@ -176,9 +209,17 @@ int main(int argc, char** argv) {
             config_path = raw[++i];
             continue;
         }
+        if (argument == "--health-check") {
+            health_check = true;
+            continue;
+        }
         std::cerr << "unknown option: " << argument << "\n";
         print_usage(std::cerr);
         return 2;
+    }
+
+    if (health_check) {
+        return check_health(config_path);
     }
 
     try {
