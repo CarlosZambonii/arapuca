@@ -59,3 +59,9 @@ def test_report_writes_zeros_only_when_told_to(monkeypatch, tmp_path):
 
     assert weekly_report.main() == 0
     assert (tmp_path / "latest.md").exists()
+
+
+def test_plural_says_one_sample_and_many_samples():
+    assert weekly_report.plural(1, "new sample") == "1 new sample"
+    assert weekly_report.plural(0, "new sample") == "0 new samples"
+    assert weekly_report.plural(1200, "new sample") == "1,200 new samples"

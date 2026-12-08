@@ -174,6 +174,66 @@ resource "newrelic_nrql_alert_condition" "sensor_silent" {
   close_violations_on_expiration = true
 }
 
+resource "newrelic_nrql_alert_condition" "pipeline_losing_events" {
+  policy_id = newrelic_alert_policy.arapuca.id
+  type      = "static"
+  name      = "Sensor is losing events"
+  enabled   = true
+
+  description = <<-EOT
+    The heartbeat counters for dropped or unwritten events went up.
+
+    dropped_events counts events the bounded bus refused or evicted, and
+    write_failures counts short writes to the event log, usually a full disk.
+    Both are cumulative since the process started, so the condition looks at
+    how much they grew inside the window, not at their value. Either growing
+    means the dashboards undercount what happened.
+  EOT
+
+  nrql {
+    query = "SELECT (max(dropped_events) - min(dropped_events)) + (max(write_failures) - min(write_failures)) FROM Log WHERE ${local.scope} AND event_type = 'honeypot.lifecycle' AND phase = 'heartbeat'"
+  }
+
+  critical {
+    operator              = "above"
+    threshold             = 0
+    threshold_duration    = 300
+    threshold_occurrences = "AT_LEAST_ONCE"
+  }
+
+  aggregation_window = 300
+  aggregation_method = "event_flow"
+  aggregation_delay  = 120
+}
+
+resource "newrelic_nrql_alert_condition" "http_listener_down" {
+  policy_id = newrelic_alert_policy.arapuca.id
+  type      = "static"
+  name      = "HTTP trap stopped listening"
+  enabled   = true
+
+  description = <<-EOT
+    A heartbeat says the HTTP listener stopped on its own (http_listen_failed).
+    The process and the SSH and Telnet traps are still up, so the sensor
+    silent condition does not fire; the HTTP decoys are simply gone.
+  EOT
+
+  nrql {
+    query = "SELECT count(*) FROM Log WHERE ${local.scope} AND event_type = 'honeypot.lifecycle' AND http_listen_failed IS TRUE"
+  }
+
+  critical {
+    operator              = "above"
+    threshold             = 0
+    threshold_duration    = 300
+    threshold_occurrences = "AT_LEAST_ONCE"
+  }
+
+  aggregation_window = 300
+  aggregation_method = "event_flow"
+  aggregation_delay  = 120
+}
+
 # --- notification ----------------------------------------------------------
 
 resource "newrelic_notification_destination" "email" {

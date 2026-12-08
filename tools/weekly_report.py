@@ -28,6 +28,15 @@ SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
 # kMinimumCommandsForVerdict in include/arapuca/enrich/session_classifier.hpp.
 MIN_COMMANDS_FOR_VERDICT = 3
 
+# The samples table is capped, and the summary says so when the cap is hit.
+SAMPLE_LIMIT = 25
+
+
+def plural(count: int, noun: str) -> str:
+    """'1 new sample', '3 new samples'."""
+    return f"{count:,} {noun}" + ("" if count == 1 else "s")
+
+
 QUERIES: OrderedDict[str, str] = OrderedDict(
     totals=f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
     f"filter(uniqueCount(session_id), WHERE service IN ('ssh', 'telnet')) AS sessions "
@@ -43,7 +52,7 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"FACET decoy LIMIT 15 {{window}}",
     samples=f"SELECT latest(size_bytes) AS size FROM Log WHERE {SCOPE} AND "
     f"event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE "
-    f"FACET sha256 LIMIT 25 {{window}}",
+    f"FACET sha256 LIMIT {SAMPLE_LIMIT} {{window}}",
     verdicts=f"SELECT latest(vt_popular_label) AS label FROM Log WHERE {SCOPE} "
     f"AND event_type = 'capture.vt_lookup' FACET sha256 LIMIT MAX {{window}}",
     blocked=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
@@ -133,7 +142,12 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
         "",
         f"- **{events:,} events** from **{attackers:,} distinct addresses** "
         f"across **{sessions:,} sessions** ({change(events, int(before.get('events') or 0))}).",
-        f"- **{len(samples)} new samples** captured and quarantined.",
+        f"- **{plural(len(samples), 'new sample')}** captured and quarantined"
+        + (
+            f" (the {SAMPLE_LIMIT} most recent are listed below)."
+            if len(samples) >= SAMPLE_LIMIT
+            else "."
+        ),
         f"- **{sum(first_number(row) for row in blocked)} download attempts refused** "
         "by the address policy.",
         "",
@@ -162,7 +176,9 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
         "",
         "## Sessions",
         "",
-        "Shell sessions with at least one command, grouped by protocol.",
+        f"Shell sessions with at least one command, grouped by protocol. The "
+        f"{sessions:,} sessions in the summary also count logins that never ran a "
+        "command, so the two numbers differ on purpose.",
         "",
         "| Protocol | Sessions | One command | Mean commands |",
         "|---|---:|---:|---:|",
