@@ -948,3 +948,27 @@ TEST(TelnetDevice, WhoNamesNoHostWhenThePeerIsUnknown) {
     EXPECT_EQ(out.find("198.51.100"), std::string::npos) << out;
     EXPECT_EQ(out.find(':', out.rfind("  ")), std::string::npos) << out;  // no host:port
 }
+
+TEST(TelnetDevice, InterfaceChangesStayForTheSession) {
+    Shell shell = make_session();
+    // A new address gets its class's mask, a netmask after it wins, and
+    // the broadcast follows.
+    EXPECT_EQ(run(shell, "ifconfig eth0 10.1.2.3; ifconfig eth0 | grep inet"),
+              "          inet addr:10.1.2.3  Bcast:10.255.255.255  Mask:255.0.0.0\n");
+    EXPECT_EQ(run(shell,
+                  "ifconfig eth0 10.1.2.3 netmask 255.255.255.0; ip -4 addr show eth0 | "
+                  "grep inet"),
+              "    inet 10.1.2.3/24 brd 10.1.2.255 scope global eth0\n");
+    // ip addr add shows as a second address; adding it twice fails.
+    EXPECT_EQ(run(shell, "ip addr add 192.0.2.5/24 dev eth0; ip addr show eth0 | grep -c inet"),
+              "2\n");
+    EXPECT_EQ(run(shell, "ip addr add 192.0.2.5/24 dev eth0; echo $?"),
+              "ip: RTNETLINK answers: File exists\n2\n");
+    EXPECT_EQ(run(shell, "ip addr del 192.0.2.5/24 dev eth0; ip addr del 192.0.2.5/24 dev eth0"),
+              "ip: RTNETLINK answers: Cannot assign requested address\n");
+    // A link set down loses UP, and plain ifconfig no longer lists it.
+    EXPECT_EQ(run(shell, "ip link set eth0 down; ip link show eth0 | head -n 1"),
+              "2: eth0: <BROADCAST,MULTICAST> mtu 1500 qdisc pfifo_fast state DOWN qlen 1000\n");
+    EXPECT_EQ(run(shell, "ifconfig | grep -c '^eth0'; ifconfig -a | grep -c '^eth0'"), "0\n1\n");
+    EXPECT_EQ(run(shell, "ifconfig eth0 up; ifconfig | grep -c '^eth0'"), "1\n");
+}

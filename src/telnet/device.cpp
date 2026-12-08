@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -708,6 +709,14 @@ struct TopOptions {
     int frames = 1;
 };
 
+/// A failure that exits with `status`, as iproute's RTNETLINK errors do.
+CommandOutcome failure(std::string message, int status) {
+    CommandOutcome outcome;
+    outcome.error = std::move(message);
+    outcome.status = status;
+    return outcome;
+}
+
 CommandOutcome refusal(std::string message) {
     CommandOutcome refused;
     refused.error = std::move(message);
@@ -1284,19 +1293,76 @@ CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& ar
     return ok(std::move(out));
 }
 
-std::string ifconfig_block(const Interface& iface) {
+/// Dotted quad to a number and back, for masks and broadcasts.
+std::optional<std::uint32_t> quad_value(std::string_view text) {
+    std::uint32_t value = 0;
+    std::size_t start = 0;
+    for (int k = 0; k < 4; ++k) {
+        const std::size_t end = k < 3 ? text.find('.', start) : text.size();
+        if (end == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const std::string_view piece = text.substr(start, end - start);
+        const int part = number(piece, -1);
+        if (part < 0 || part > 255 || piece.empty() || piece.size() > 3) {
+            return std::nullopt;
+        }
+        value = (value << 8U) | static_cast<std::uint32_t>(part);
+        start = end + 1;
+    }
+    return value;
+}
+
+std::string quad_text(std::uint32_t value) {
+    return std::format(
+        "{}.{}.{}.{}", value >> 24U, (value >> 16U) & 0xFFU, (value >> 8U) & 0xFFU, value & 0xFFU);
+}
+
+/// The state of `name` as the session sees it: what it changed, or the
+/// values the firmware brings up.
+ssh::ShellContext::InterfaceState interface_state(const ShellContext& context,
+                                                  std::string_view name) {
+    if (const auto found = context.interfaces.find(std::string(name));
+        found != context.interfaces.end()) {
+        return found->second;
+    }
+    if (name == "lo") {
+        return {"127.0.0.1", "255.0.0.0", true, {}};
+    }
+    return {"192.168.1.10", "255.255.255.0", true, {}};
+}
+
+ssh::ShellContext::InterfaceState& changed_interface(ShellContext& context, std::string_view name) {
+    const auto found = context.interfaces.find(std::string(name));
+    if (found != context.interfaces.end()) {
+        return found->second;
+    }
+    return context.interfaces.emplace(std::string(name), interface_state(context, name))
+        .first->second;
+}
+
+std::string ifconfig_block(const ShellContext& context, const Interface& iface) {
+    const auto state = interface_state(context, iface.name);
+    const std::uint32_t address = quad_value(state.address).value_or(0);
+    const std::uint32_t mask = quad_value(state.netmask).value_or(0);
     const bool loopback = iface.name == "lo";
-    std::string out = loopback
-                          ? std::string(
-                                "lo        Link encap:Local Loopback  \n"
-                                "          inet addr:127.0.0.1  Mask:255.0.0.0\n"
-                                "          UP LOOPBACK RUNNING  MTU:16436  Metric:1\n")
-                          : std::format(
-                                "eth0      Link encap:Ethernet  HWaddr {}  \n"
-                                "          inet addr:192.168.1.10  Bcast:192.168.1.255  "
-                                "Mask:255.255.255.0\n"
-                                "          UP BROADCAST RUNNING MULTICAST  MTU:1500  Metric:1\n",
-                                kMac);
+    std::string out =
+        loopback ? std::format(
+                       "lo        Link encap:Local Loopback  \n"
+                       "          inet addr:{}  Mask:{}\n"
+                       "          {}  MTU:16436  Metric:1\n",
+                       state.address,
+                       state.netmask,
+                       state.up ? "UP LOOPBACK RUNNING" : "LOOPBACK")
+                 : std::format(
+                       "eth0      Link encap:Ethernet  HWaddr {}  \n"
+                       "          inet addr:{}  Bcast:{}  Mask:{}\n"
+                       "          {}  MTU:1500  Metric:1\n",
+                       kMac,
+                       state.address,
+                       quad_text(address | ~mask),
+                       state.netmask,
+                       state.up ? "UP BROADCAST RUNNING MULTICAST" : "BROADCAST MULTICAST");
     out += std::format(
         "          RX packets:{} errors:0 dropped:{} overruns:0 frame:0\n"
         "          TX packets:{} errors:0 dropped:0 overruns:0 carrier:0\n"
@@ -1317,14 +1383,24 @@ std::string ifconfig_block(const Interface& iface) {
 CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string>& argv) {
     const auto all = interfaces();
     std::vector<std::string> operands;
+    bool every = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if (argv[i] != "-a") {
+        if (argv[i] == "-a") {
+            every = true;
+        } else {
             operands.push_back(argv[i]);
         }
     }
     if (operands.empty()) {
-        // ifconfig keeps its interfaces sorted by name: eth0, then lo.
-        return ok(ifconfig_block(all[1]) + ifconfig_block(all[0]));
+        // ifconfig keeps its interfaces sorted by name: eth0, then lo. A
+        // down one shows only with -a.
+        std::string out;
+        for (const auto* iface : {&all[1], &all[0]}) {
+            if (every || interface_state(context, iface->name).up) {
+                out += ifconfig_block(context, *iface);
+            }
+        }
+        return ok(std::move(out));
     }
     const auto* const found = std::ranges::find(all, operands.front(), &Interface::name);
     if (found == all.end()) {
@@ -1335,7 +1411,7 @@ CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string
         return outcome;
     }
     if (operands.size() == 1) {
-        return ok(ifconfig_block(*found));
+        return ok(ifconfig_block(context, *found));
     }
     // Setting an address or a flag: root may, and nothing prints.
     if (context.username != "root") {
@@ -1344,6 +1420,33 @@ CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string
         outcome.status = 1;
         return outcome;
     }
+    auto state = interface_state(context, found->name);
+    for (std::size_t k = 1; k < operands.size(); ++k) {
+        const std::string& word = operands[k];
+        if (word == "up") {
+            state.up = true;
+        } else if (word == "down") {
+            state.up = false;
+        } else if ((word == "netmask" || word == "broadcast") && k + 1 < operands.size()) {
+            const auto value = quad_value(operands[++k]);
+            if (!value) {
+                return refusal("ifconfig: bad address '" + operands[k] + "'\n");
+            }
+            if (word == "netmask") {
+                state.netmask = quad_text(*value);
+            }
+        } else if (const auto value = quad_value(word)) {
+            // SIOCSIFADDR gives the new address its class's mask; a netmask
+            // after it on the line overrides that. Class D and E are refused.
+            const std::uint32_t top = *value >> 24U;
+            if (top >= 224) {
+                return refusal("ifconfig: SIOCSIFADDR: Invalid argument\n");
+            }
+            state.address = quad_text(*value);
+            state.netmask = top < 128 ? "255.0.0.0" : top < 192 ? "255.255.0.0" : "255.255.255.0";
+        }
+    }
+    changed_interface(context, found->name) = std::move(state);
     return ok({});
 }
 
@@ -1355,30 +1458,60 @@ bool is_show(std::string_view word) {
 struct Link {
     std::string_view name;
     std::string link;
-    std::string_view inet;
+    std::string inet;
 };
 
-std::array<Link, 2> ip_links() {
+std::string prefix_of(std::string_view netmask) {
+    return std::to_string(std::popcount(quad_value(netmask).value_or(0)));
+}
+
+std::array<Link, 2> ip_links(const ShellContext& context) {
+    const auto lo = interface_state(context, "lo");
+    const auto eth0 = interface_state(context, "eth0");
+    const auto inet_lines =
+        [](const ssh::ShellContext::InterfaceState& state, std::string_view name, bool loopback) {
+            const std::uint32_t address = quad_value(state.address).value_or(0);
+            const std::uint32_t mask = quad_value(state.netmask).value_or(0);
+            std::string out = loopback ? std::format("    inet {}/{} scope host lo\n",
+                                                     state.address,
+                                                     prefix_of(state.netmask))
+                                       : std::format("    inet {}/{} brd {} scope global {}\n",
+                                                     state.address,
+                                                     prefix_of(state.netmask),
+                                                     quad_text(address | ~mask),
+                                                     name);
+            for (const auto& extra : state.extra) {
+                out += std::format("    inet {} scope global {}\n", extra, name);
+            }
+            return out;
+        };
     std::string mac(kMac);
     std::ranges::transform(mac, mac.begin(), [](char c) {
         return c >= 'A' && c <= 'F' ? static_cast<char>(c - 'A' + 'a') : c;
     });
     return {{
         {"lo",
-         "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 16436 qdisc noqueue state UNKNOWN \n"
-         "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n",
-         "    inet 127.0.0.1/8 scope host lo\n"},
+         std::string(lo.up
+                         ? "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 16436 qdisc noqueue state UNKNOWN \n"
+                         : "1: lo: <LOOPBACK> mtu 16436 qdisc noqueue state DOWN \n") +
+             "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n",
+         inet_lines(lo, "lo", true)},
         {"eth0",
-         "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen "
-         "1000\n    link/ether " +
-             mac + " brd ff:ff:ff:ff:ff:ff\n",
-         "    inet 192.168.1.10/24 brd 192.168.1.255 scope global eth0\n"},
+         std::string(eth0.up ? "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc "
+                               "pfifo_fast state UP qlen 1000\n"
+                             : "2: eth0: <BROADCAST,MULTICAST> mtu 1500 qdisc pfifo_fast state "
+                               "DOWN qlen 1000\n") +
+             "    link/ether " + mac + " brd ff:ff:ff:ff:ff:ff\n",
+         inet_lines(eth0, "eth0", false)},
     }};
 }
 
 /// `ip addr` and `ip link`: every device, or the one `ip addr show eth0`
 /// or `ip addr show dev eth0` names.
-CommandOutcome ip_show_links(const std::vector<std::string>& rest, bool address, bool inet_only) {
+CommandOutcome ip_show_links(const ShellContext& context,
+                             const std::vector<std::string>& rest,
+                             bool address,
+                             bool inet_only) {
     std::string device;
     for (std::size_t k = 1; k < rest.size(); ++k) {
         if (rest[k] == "dev" && k + 1 < rest.size()) {
@@ -1387,7 +1520,7 @@ CommandOutcome ip_show_links(const std::vector<std::string>& rest, bool address,
             device = rest[k];
         }
     }
-    const auto links = ip_links();
+    const auto links = ip_links(context);
     if (!device.empty() && std::ranges::find(links, device, &Link::name) == links.end()) {
         return refusal("ip: can't find device '" + device + "'\n");
     }
@@ -1444,7 +1577,65 @@ CommandOutcome ip_route(const std::vector<std::string>& rest) {
         "192.168.1.0/24 dev eth0  src 192.168.1.10 \n");
 }
 
-CommandOutcome cmd_ip(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+/// `ip link set [dev] NAME up|down` and `ip addr add|del A/N dev NAME`.
+CommandOutcome ip_change(ShellContext& context,
+                         const std::vector<std::string>& rest,
+                         bool address) {
+    if (context.username != "root") {
+        return failure("ip: RTNETLINK answers: Operation not permitted\n", 2);
+    }
+    const std::string& action = rest.front();
+    std::string device;
+    std::string prefix;
+    std::optional<bool> up;
+    for (std::size_t k = 1; k < rest.size(); ++k) {
+        if (rest[k] == "dev" && k + 1 < rest.size()) {
+            device = rest[++k];
+        } else if (rest[k] == "up" || rest[k] == "down") {
+            up = rest[k] == "up";
+        } else if (device.empty() && !address) {
+            device = rest[k];
+        } else if (prefix.empty() && address) {
+            prefix = rest[k];
+        }
+    }
+    if (device != "lo" && device != "eth0") {
+        return refusal("ip: can't find device '" + device + "'\n");
+    }
+    auto state = interface_state(context, device);
+    if (!address) {
+        if (action == "set" && up) {
+            state.up = *up;
+        }
+    } else if (!prefix.empty()) {
+        const auto slash = prefix.find('/');
+        const auto quad = quad_value(std::string_view(prefix).substr(0, slash));
+        const int bits = slash == std::string::npos
+                             ? 32
+                             : number(std::string_view(prefix).substr(slash + 1), -1);
+        if (!quad || bits < 0 || bits > 32) {
+            return refusal("ip: an inet prefix is expected rather than \"" + prefix + "\"\n");
+        }
+        const std::string entry = quad_text(*quad) + "/" + std::to_string(bits);
+        const auto known = std::ranges::find(state.extra, entry);
+        if (action == "add" || action == "a") {
+            if (known != state.extra.end() ||
+                entry == state.address + "/" + prefix_of(state.netmask)) {
+                return failure("ip: RTNETLINK answers: File exists\n", 2);
+            }
+            state.extra.push_back(entry);
+        } else if (action == "del" || action == "delete" || action == "d") {
+            if (known == state.extra.end()) {
+                return failure("ip: RTNETLINK answers: Cannot assign requested address\n", 2);
+            }
+            state.extra.erase(known);
+        }
+    }
+    changed_interface(context, device) = std::move(state);
+    return ok({});
+}
+
+CommandOutcome cmd_ip(ShellContext& context, const std::vector<std::string>& argv) {
     bool inet_only = false;
     std::size_t i = 1;
     for (; i < argv.size() && argv[i].starts_with('-'); ++i) {
@@ -1463,9 +1654,9 @@ CommandOutcome cmd_ip(ShellContext& /*context*/, const std::vector<std::string>&
     const bool address = std::string_view("address").starts_with(object);
     if (address || std::string_view("link").starts_with(object)) {
         if (!rest.empty() && !is_show(rest.front())) {
-            return ok({});  // add, del, set: root may, and nothing prints
+            return ip_change(context, rest, address);  // add, del, set: nothing prints
         }
-        return ip_show_links(rest, address, inet_only);
+        return ip_show_links(context, rest, address, inet_only);
     }
     if (std::string_view("route").starts_with(object)) {
         return ip_route(rest);

@@ -142,6 +142,17 @@ struct ShellContext {
     };
 
     std::vector<Daemon> daemons;
+
+    /// An interface as the session left it with ifconfig or ip. Kept only
+    /// once a command changes it; the device's own values come first.
+    struct InterfaceState {
+        std::string address;  ///< dotted quad
+        std::string netmask;  ///< dotted quad
+        bool up = true;
+        std::vector<std::string> extra;  ///< address/prefix added with ip
+    };
+
+    std::map<std::string, InterfaceState> interfaces;
     /// Runs before each command, to rewrite the files a host generates as
     /// time passes, such as /proc/uptime. Empty for a host whose files hold
     /// still.
