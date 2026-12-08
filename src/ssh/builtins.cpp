@@ -10,6 +10,7 @@
 #include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/interpreter.hpp>
 #include <arapuca/ssh/printf_format.hpp>
+#include <arapuca/ssh/regex.hpp>
 #include <arapuca/ssh/shell_text.hpp>
 #include <arapuca/ssh/text_input.hpp>
 #include <arapuca/telnet/device.hpp>
@@ -631,6 +632,8 @@ public:
         std::function<std::optional<bool>(const std::string&, std::string_view, const std::string&)>
             binary;
         std::function<void()> charge;
+        /// [[ =~ ]]: 0 matched, 1 not, 2 a pattern that does not compile.
+        std::function<int(const std::string&, const std::string&)> regex;
     };
 
     ConditionalParser(const std::vector<std::string>& raw, Hooks hooks)
@@ -695,7 +698,8 @@ private:
             }
             return value;
         }
-        if (pos_ + 2 < end_ && is_test_binary(at(pos_ + 1))) {
+        // =~ exists only inside [[, so test and [ never see it.
+        if (pos_ + 2 < end_ && (is_test_binary(at(pos_ + 1)) || at(pos_ + 1) == "=~")) {
             return binary(live);
         }
         if (pos_ + 1 < end_ && is_unary(word)) {
@@ -723,33 +727,13 @@ private:
             return op == "!=" ? !matched : matched;
         }
         if (op == "=~") {
-            return regex_like(left, hooks_.expand(right_raw));
+            const int matched = hooks_.regex(left, hooks_.expand(right_raw));
+            if (matched == 2) {
+                malformed_ = true;
+            }
+            return matched == 0;
         }
         return hooks_.binary(left, op, hooks_.expand(right_raw)).value_or(false);
-    }
-
-    /// A regular expression engine on attacker input is a denial of service
-    /// waiting to happen. Anchors and a literal body cover the checks bots
-    /// write; anything else is a substring test.
-    static bool regex_like(const std::string& left, std::string pattern) {
-        const bool anchored_start = pattern.starts_with('^');
-        const bool anchored_end = pattern.ends_with('$');
-        if (anchored_start) {
-            pattern.erase(0, 1);
-        }
-        if (anchored_end && !pattern.empty()) {
-            pattern.pop_back();
-        }
-        if (anchored_start && anchored_end) {
-            return left == pattern;
-        }
-        if (anchored_start) {
-            return left.starts_with(pattern);
-        }
-        if (anchored_end) {
-            return left.ends_with(pattern);
-        }
-        return left.find(pattern) != std::string::npos;
     }
 
     static bool is_unary(std::string_view op) {
@@ -870,6 +854,22 @@ int Interpreter::run_double_bracket(const std::vector<std::string>& raw, Io& io)
         return test_binary(left, op, right, io, true, status);
     };
     hooks.charge = [this] { charge(1); };
+    // A real ERE, on the bounded Pike VM grep uses: linear in the text and
+    // the pattern, and charged to the same budget. bash sets BASH_REMATCH to
+    // the match; this shell has no arrays, so it holds what $BASH_REMATCH
+    // gives in bash, the whole match.
+    hooks.regex = [this, &io, &budget](const std::string& left, const std::string& pattern) {
+        try {
+            const Regex regex(pattern, Regex::Flavor::Extended);
+            const auto found = regex.search(left, 0, budget);
+            (void)set_var("BASH_REMATCH",
+                          found ? left.substr(found->begin(), found->end() - found->begin()) : "",
+                          io);
+            return found ? 0 : 1;
+        } catch (const RegexError&) {
+            return 2;
+        }
+    };
     ConditionalParser parser(raw, std::move(hooks));
     const int result = parser.run();
     if (result == 2 || status != 0) {
@@ -3183,7 +3183,7 @@ int Interpreter::b_shell(Args& argv, Io& io) {
     }
     const std::string script(io.input->rest());
     io.input->pos = io.input->data.size();
-    if (script.find_first_not_of(" \\t\\n") == std::string::npos) {
+    if (script.find_first_not_of(" \t\n") == std::string::npos) {
         return 0;
     }
     return run_text(
@@ -3247,24 +3247,24 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
     std::size_t i = wrapped_command(argv);
     if (self == "timeout") {
         if (i >= argv.size()) {
-            err(io, "timeout: missing operand\\nTry 'timeout --help' for more information.\\n");
+            err(io, "timeout: missing operand\nTry 'timeout --help' for more information.\n");
             return 125;
         }
         if (!valid_duration(argv[i])) {
             err(io,
                 "timeout: invalid time interval '" + argv[i] +
-                    "'\\nTry 'timeout --help' for more information.\\n");
+                    "'\nTry 'timeout --help' for more information.\n");
             return 125;
         }
         ++i;
     }
     if (i >= argv.size()) {
         if (self == "nohup") {
-            err(io, "nohup: missing operand\\nTry 'nohup --help' for more information.\\n");
+            err(io, "nohup: missing operand\nTry 'nohup --help' for more information.\n");
             return 125;
         }
         if (self == "sudo") {
-            err(io, "usage: sudo -h | -K | -k | -V\\n");
+            err(io, "usage: sudo -h | -K | -k | -V\n");
             return 1;
         }
         return 0;

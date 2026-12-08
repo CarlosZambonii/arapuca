@@ -1,4 +1,5 @@
 #include <arapuca/core/limits.hpp>
+#include <arapuca/core/logging.hpp>
 #include <arapuca/ssh/interpreter.hpp>
 #include <arapuca/ssh/shell.hpp>
 
@@ -507,6 +508,14 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
             }
             streams.err += syntax_message(error, source, context_);
             context_.last_status = 2;
+        } catch (const std::exception& error) {
+            // Every control signal is caught inside run(), so this is a
+            // fault: memory, a filesystem limit, a bug. It fails the one
+            // command, as a shell reports a failed command, instead of ending
+            // a session that is still recording.
+            account();
+            core::log().warn("shell command failed: {}", error.what());
+            context_.last_status = 1;
         }
     }
 

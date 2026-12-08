@@ -670,6 +670,12 @@ CommandOutcome cmd_tr(ShellContext& context, const std::vector<std::string>& arg
     if (!remove && !squeeze && sets.size() < 2) {
         return usage_error("tr", "missing operand after '" + sets[0] + "'");
     }
+    if (remove && squeeze && sets.size() < 2) {
+        return usage_error("tr",
+                           "missing operand after '" + sets[0] +
+                               "'\nTwo strings must be given when both deleting and squeezing "
+                               "repeats.");
+    }
     const std::string first = expand_set(sets[0]);
     const std::string second = sets.size() > 1 ? expand_set(sets[1]) : std::string();
     const auto in_first = membership(first, complement);
@@ -683,7 +689,8 @@ CommandOutcome cmd_tr(ShellContext& context, const std::vector<std::string>& arg
             map.at(static_cast<unsigned char>(first[k])) = second[std::min(k, second.size() - 1)];
         }
     }
-    const auto squeeze_set = membership(remove || second.empty() ? first : second, false);
+    // GNU squeezes SET2 whenever there is one, deleting or not.
+    const auto squeeze_set = membership(second.empty() ? first : second, false);
 
     CommandOutcome outcome;
     char last = '\0';

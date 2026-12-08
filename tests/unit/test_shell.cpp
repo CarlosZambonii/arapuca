@@ -513,3 +513,32 @@ TEST(CommandRegistryTest, UnknownNameHasNoHandler) {
 }
 
 }  // namespace
+
+TEST(Shell, WrapperUsageMessagesBreakTheLine) {
+    auto sh = shell();
+    const auto timeout = sh.execute("timeout");
+    EXPECT_EQ(125, timeout.status);
+    EXPECT_NE(std::string::npos,
+              timeout.output.find("timeout: missing operand\nTry 'timeout --help'"));
+    EXPECT_EQ(std::string::npos, timeout.output.find("\\n"));
+    EXPECT_EQ(std::string::npos, sh.execute("nohup").output.find("\\n"));
+}
+
+TEST(Shell, ConditionalRegexMatchesAndSetsTheMatch) {
+    auto sh = shell();
+    EXPECT_EQ(0, sh.execute("[[ abc =~ ^a.c$ ]]").status);
+    EXPECT_EQ(1, sh.execute("[[ abc =~ ^b ]]").status);
+    EXPECT_EQ(1, sh.execute("[[ abc =~ x ]]").status);
+    EXPECT_EQ("123\n", run(sh, "[[ abc123def =~ [0-9]+ ]] && echo $BASH_REMATCH"));
+    EXPECT_EQ(2, sh.execute("[[ abc =~ '(' ]]").status);
+    // =~ belongs to [[ only.
+    EXPECT_EQ(2, sh.execute("test abc =~ a").status);
+}
+
+TEST(Shell, TrDeletesSetOneAndSqueezesSetTwo) {
+    auto sh = shell();
+    EXPECT_EQ("bcc\n", run(sh, "echo aabbcc | tr -d -s a b"));
+    const auto missing = sh.execute("echo aa | tr -d -s a");
+    EXPECT_EQ(1, missing.status);
+    EXPECT_NE(std::string::npos, missing.output.find("Two strings must be given"));
+}
