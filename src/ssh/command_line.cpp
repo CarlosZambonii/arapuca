@@ -144,6 +144,8 @@ ParsedCommandLine parse_command_line(std::string_view line) {
     std::size_t start = 0;
     Separator pending = Separator::None;
     Quote quote = Quote::None;
+    std::size_t substitution_depth = 0;
+    bool in_backticks = false;
 
     const auto flush = [&](std::size_t end, Separator next_separator, std::size_t skip) {
         const std::string_view raw = line.substr(start, end - start);
@@ -171,10 +173,31 @@ ParsedCommandLine parse_command_line(std::string_view line) {
             ++index;  // an escaped separator is not a separator
             continue;
         }
+        // A command substitution is one word of the command around it:
+        // `echo $(id; uname)` is one segment, not "echo $(id" and "uname)".
+        if (quote != Quote::Single) {
+            if (character == '`') {
+                in_backticks = !in_backticks;
+                continue;
+            }
+            if (character == '$' && index + 1 < line.size() && line[index + 1] == '(') {
+                ++substitution_depth;
+                ++index;
+                continue;
+            }
+            if (substitution_depth > 0 && character == '(') {
+                ++substitution_depth;
+                continue;
+            }
+            if (substitution_depth > 0 && character == ')') {
+                --substitution_depth;
+                continue;
+            }
+        }
         if (toggle_quote(quote, character)) {
             continue;
         }
-        if (quote != Quote::None) {
+        if (quote != Quote::None || substitution_depth > 0 || in_backticks) {
             continue;
         }
 

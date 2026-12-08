@@ -206,4 +206,12 @@ TEST(ParseLine, SeparatorNamesAreStableForTheSchema) {
     EXPECT_EQ("&", std::string(arapuca::ssh::to_string(Separator::Background)));
 }
 
+TEST(ParseLine, ACommandSubstitutionIsOneWordOfItsCommand) {
+    const auto parsed = parse_command_line("echo $(id; uname -a) `w; who`; whoami");
+    ASSERT_EQ(2U, parsed.segments.size());
+    EXPECT_EQ("echo", parsed.segments[0].argv[0]);
+    EXPECT_EQ("whoami", parsed.segments[1].argv[0]);
+    EXPECT_EQ(2U, parse_command_line("echo $((1+2)); id").segments.size());
+}
+
 }  // namespace
