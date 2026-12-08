@@ -38,6 +38,18 @@ struct QuarantineEntry {
     std::filesystem::file_time_type stored_at;
 };
 
+/// Where a sample came from, written into its sidecar. The sidecar is what
+/// an analyst, or a later exporter, reads beside the archive, and a sample
+/// that can only be attributed by joining its hash against the event log is
+/// lost to attribution the day that event is.
+struct SampleOrigin {
+    std::string sensor;
+    std::string session_id;
+    std::string source_ip;
+    std::string url;  ///< already redacted and sanitized by the caller
+    bool tls_unverified = false;
+};
+
 struct StoreResult {
     bool stored = false;
     /// True when this exact sample was already held. A dropper fetched from a
@@ -64,7 +76,9 @@ public:
     /// Store a sample. Returns what happened, never throws for an expected
     /// condition: a full disk and a duplicate are both results worth
     /// recording, not exceptions.
-    StoreResult store(std::string_view data, std::string_view original_name);
+    StoreResult store(std::string_view data,
+                      std::string_view original_name,
+                      const SampleOrigin& origin = {});
 
     [[nodiscard]] bool holds(std::string_view sha256) const;
     [[nodiscard]] std::uint64_t total_bytes() const;

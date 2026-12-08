@@ -294,14 +294,34 @@ std::vector<QuarantineEntry> Quarantine::scan_locked() const {
     std::error_code ec;
 
     for (const auto& item : std::filesystem::directory_iterator(config_.directory, ec)) {
-        if (!item.is_regular_file() || item.path().extension() != ".zip") {
+        // symlink_status, not is_regular_file: the latter follows a link, and
+        // a link planted in the quarantine would be counted, sized and
+        // evicted as if it were a sample.
+        std::error_code status_error;
+        if (!std::filesystem::is_regular_file(item.symlink_status(status_error)) ||
+            item.path().extension() != ".zip") {
             continue;
+        }
+        // Only what store() itself writes: <64 hex digits>.zip. Anything else
+        // in the directory is not a sample and is neither counted nor evicted.
+        const std::string stem = item.path().stem().string();
+        if (stem.size() != 64 || !std::all_of(stem.begin(), stem.end(), [](char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            })) {
+            continue;
+        }
+        std::error_code size_error;
+        const std::uintmax_t size = item.file_size(size_error);
+        std::error_code time_error;
+        const auto written = item.last_write_time(time_error);
+        if (size_error || time_error) {
+            continue;  // gone between the listing and the stat
         }
         QuarantineEntry entry;
         entry.path = item.path();
-        entry.sha256 = item.path().stem().string();
-        entry.stored_bytes = item.file_size(ec);
-        entry.stored_at = item.last_write_time(ec);
+        entry.sha256 = stem;
+        entry.stored_bytes = size;
+        entry.stored_at = written;
         out.push_back(std::move(entry));
     }
 
@@ -325,12 +345,20 @@ std::size_t Quarantine::enforce_limits() {
     // Oldest first: the list is already sorted by modification time.
     while (index < held.size() &&
            (total > config_.max_total_bytes || held.size() - index > config_.max_files)) {
-        std::error_code ec;
-        std::filesystem::remove(held[index].path, ec);
-        std::filesystem::remove(held[index].path.string() + ".json", ec);
-        if (!ec) {
+        // The archive decides whether the sample is gone. A sidecar that
+        // will not go is logged, but it does not make a removed sample count
+        // as still held, which kept the loop evicting past the cap.
+        std::error_code archive_error;
+        const bool removed = std::filesystem::remove(held[index].path, archive_error);
+        if (removed && !archive_error) {
             total -= std::min(total, held[index].stored_bytes);
             ++evicted;
+            std::error_code sidecar_error;
+            std::filesystem::remove(held[index].path.string() + ".json", sidecar_error);
+            if (sidecar_error) {
+                core::log().warn("evicted {} but could not remove its metadata",
+                                 held[index].sha256);
+            }
         }
         ++index;
     }
@@ -341,7 +369,9 @@ std::size_t Quarantine::enforce_limits() {
     return evicted;
 }
 
-StoreResult Quarantine::store(std::string_view data, std::string_view original_name) {
+StoreResult Quarantine::store(std::string_view data,
+                              std::string_view original_name,
+                              const SampleOrigin& origin) {
     StoreResult result;
     const Digests digests = digests_of(data);
     result.sha256 = digests.sha256;
@@ -362,11 +392,13 @@ StoreResult Quarantine::store(std::string_view data, std::string_view original_n
         if (std::filesystem::exists(target, ec)) {
             // Seen before. One file and a counter, rather than one file per
             // session that fetched the same dropper.
+            // The modification time is left alone. It is when the sample was
+            // first stored, which is the order eviction goes by; touching it
+            // here made a popular dropper outlive every newer sample.
             result.duplicate = true;
             result.stored = true;
-            result.stored_bytes = std::filesystem::file_size(target, ec);
-            std::filesystem::last_write_time(
-                target, std::filesystem::file_time_type::clock::now(), ec);
+            const std::uintmax_t size = std::filesystem::file_size(target, ec);
+            result.stored_bytes = ec ? 0 : size;
             return result;
         }
 
@@ -391,14 +423,28 @@ StoreResult Quarantine::store(std::string_view data, std::string_view original_n
             std::filesystem::remove(temporary, ec);
             return result;
         }
-        result.stored_bytes = std::filesystem::file_size(target, ec);
+        const std::uintmax_t size = std::filesystem::file_size(target, ec);
+        result.stored_bytes = ec ? 0 : size;
         result.stored = true;
 
-        const nlohmann::json metadata = {{"sha256", result.sha256},
-                                         {"md5", result.md5},
-                                         {"original_name", std::string(original_name)},
-                                         {"original_bytes", result.original_bytes},
-                                         {"stored_bytes", result.stored_bytes}};
+        nlohmann::json metadata = {{"sha256", result.sha256},
+                                   {"md5", result.md5},
+                                   {"original_name", std::string(original_name)},
+                                   {"original_bytes", result.original_bytes},
+                                   {"stored_bytes", result.stored_bytes},
+                                   {"stored_at", core::to_rfc3339_millis(core::Clock::now())}};
+        const auto put = [&metadata](const char* key, const std::string& value) {
+            if (!value.empty()) {
+                metadata[key] = value;
+            }
+        };
+        put("sensor", origin.sensor);
+        put("session_id", origin.session_id);
+        put("src_ip", origin.source_ip);
+        put("url", origin.url);
+        if (origin.tls_unverified) {
+            metadata["tls_unverified"] = true;
+        }
         const auto sidecar = target.string() + ".json";
         const auto staged_sidecar = sidecar + ".tmp";
         std::ofstream output(staged_sidecar);

@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -41,6 +42,11 @@ struct CaptureRequest {
     std::string url;
     std::string session_id;
     std::string source_ip;
+    std::uint16_t source_port = 0;
+    std::uint16_t local_port = 0;
+    /// The session's own lookup, so the capture events carry the same place
+    /// as the commands that asked for the download.
+    std::optional<core::Geo> geo;
 };
 
 /// Collaborators the service borrows. All must outlive it.

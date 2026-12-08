@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <memory>
 #include <mutex>
 
@@ -192,8 +193,17 @@ DownloadResult Downloader::fetch(const std::string& url, const std::atomic<bool>
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &transfer);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
+    // One budget for the whole job, both attempts included. The retry used
+    // to get a full timeout of its own, so one URL could hold the single
+    // capture worker for twice the documented limit.
+    const auto job_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds{limits_.total_timeout_seconds};
     CURLcode code = curl_easy_perform(curl);
-    if (detail::mark_tls_unverified_for_retry(result, static_cast<int>(code))) {
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        job_deadline - std::chrono::steady_clock::now());
+    if (remaining.count() > 1000 &&
+        detail::mark_tls_unverified_for_retry(result, static_cast<int>(code))) {
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, remaining.count());
         transfer = Transfer{};
         transfer.max_bytes = limits_.max_bytes;
         transfer.cancel = cancel;

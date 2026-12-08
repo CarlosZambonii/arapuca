@@ -4,6 +4,9 @@
 
 #include <curl/curl.h>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -38,6 +41,11 @@ struct ListDeleter {
     }
 };
 
+int cancel_callback(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto* cancel = static_cast<const std::atomic<bool>*>(user);
+    return cancel != nullptr && cancel->load() ? 1 : 0;
+}
+
 std::size_t append_callback(char* data, std::size_t size, std::size_t count, void* user) {
     auto* out = static_cast<std::string*>(user);
     const std::size_t incoming = size * count;
@@ -56,7 +64,9 @@ std::string_view to_string(VtStatus status) {
     switch (status) {
         case VtStatus::Ok:          return "ok";
         case VtStatus::NotFound:    return "not_found";
+        case VtStatus::Pending:     return "pending";
         case VtStatus::Disabled:    return "disabled";
+        case VtStatus::Duplicate:   return "duplicate";
         case VtStatus::RateLimited: return "rate_limited";
         case VtStatus::Error:       return "error";
     }
@@ -97,40 +107,48 @@ bool RateLimiter::try_acquire(core::TimePoint now) {
     }
     ++minute_count_;
     ++day_count_;
-
-    if (!state_file_.empty()) {
-        const nlohmann::json state = {{"minute_epoch", minute_epoch_},
-                                      {"minute_count", minute_count_},
-                                      {"day_epoch", day_epoch_},
-                                      {"day_count", day_count_}};
-        std::ofstream out(state_file_);
-        if (out) {
-            out << state.dump() << "\n";
-        }
-    }
+    persist_locked();
     return true;
 }
 
 void RateLimiter::persist() const {
     const std::lock_guard<std::mutex> lock(mutex_);
+    persist_locked();
+}
+
+void RateLimiter::persist_locked() const {
     if (state_file_.empty()) {
         return;
     }
-    const nlohmann::json state = {{"minute_epoch", minute_epoch_},
-                                  {"minute_count", minute_count_},
-                                  {"day_epoch", day_epoch_},
-                                  {"day_count", day_count_}};
-    const auto temporary = state_file_.string() + ".tmp";
-    std::ofstream out(temporary);
-    out << state.dump() << '\n';
-    out.close();
+    const std::string state = nlohmann::json{{"minute_epoch", minute_epoch_},
+                                             {"minute_count", minute_count_},
+                                             {"day_epoch", day_epoch_},
+                                             {"day_count", day_count_}}
+                                  .dump() +
+                              "\n";
+    // Written in place it was truncated first, so a crash mid write left an
+    // empty file, load() started from zero, and the day's budget was spent a
+    // second time against the key.
+    const std::string temporary = state_file_.string() + ".tmp";
+    bool ok = false;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        ok = ::write(fd, state.data(), state.size()) == static_cast<ssize_t>(state.size()) &&
+             ::fsync(fd) == 0;
+        ok = (::close(fd) == 0) && ok;
+    }
     std::error_code error;
-    if (out) {
+    if (ok) {
         std::filesystem::rename(temporary, state_file_, error);
     }
-    if (!out || error) {
-        core::log().warn("could not persist the VirusTotal rate limit state");
+    if (!ok || error) {
         std::filesystem::remove(temporary, error);
+        if (!persist_warned_) {
+            persist_warned_ = true;
+            core::log().warn("could not persist the VirusTotal rate limit state to {}",
+                             state_file_.string());
+        }
     }
 }
 
@@ -185,7 +203,14 @@ VtReport parse_file_report(const nlohmann::json& body) {
     }
 
     const auto& attributes = data.at("attributes");
-    if (attributes.contains("last_analysis_stats")) {
+    if (!attributes.is_object() || !attributes.contains("last_analysis_stats")) {
+        // Known, but not analysed yet (a submission still queued). Reported
+        // as such, rather than as Ok with zero detections, which reads
+        // exactly like a sample every engine called clean.
+        report.status = VtStatus::Pending;
+        return report;
+    }
+    {
         const auto& stats = attributes.at("last_analysis_stats");
         const int malicious = stats.value("malicious", 0);
         const int suspicious = stats.value("suspicious", 0);
@@ -219,7 +244,7 @@ VirusTotalClient::VirusTotalClient(VirusTotalConfig config)
     : config_(std::move(config)),
       limiter_(config_.requests_per_minute, config_.requests_per_day, config_.state_file) {}
 
-VtReport VirusTotalClient::lookup(const std::string& sha256) {
+VtReport VirusTotalClient::lookup(const std::string& sha256, const std::atomic<bool>* cancel) {
     VtReport report;
 
     if (!enabled()) {
@@ -263,8 +288,16 @@ VtReport VirusTotalClient::lookup(const std::string& sha256) {
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "arapuca-honeypot");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_callback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancel_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, cancel);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, cancel != nullptr ? 0L : 1L);
 
     const CURLcode code = curl_easy_perform(curl);
+    if (code == CURLE_ABORTED_BY_CALLBACK) {
+        report.status = VtStatus::Error;
+        report.error = "cancelled at shutdown";
+        return report;
+    }
     if (code != CURLE_OK) {
         report.status = VtStatus::Error;
         report.error = curl_easy_strerror(code);

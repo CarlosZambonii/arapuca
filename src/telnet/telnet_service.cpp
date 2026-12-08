@@ -104,6 +104,15 @@ private:
                       std::chrono::steady_clock::time_point received);
     void emit_session_end();
 
+    [[nodiscard]] ssh::CaptureRequest capture_request(std::string url) const {
+        return {std::move(url),
+                id_,
+                source_ip_,
+                source_port_,
+                service_.deps_.config->telnet.port,
+                geo_};
+    }
+
     void send(std::string_view text) const;
     [[nodiscard]] bool read_line(std::string& line, core::TimePoint deadline);
     /// A client in character mode sends its keystrokes raw, corrections
@@ -374,7 +383,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
 
         for (const auto& url : result.urls) {
             if (service_.deps_.on_capture) {
-                service_.deps_.on_capture({safe(url, limits::kMaxCaptureUrl), id_, source_ip_});
+                service_.deps_.on_capture(capture_request(safe(url, limits::kMaxCaptureUrl)));
             }
         }
 

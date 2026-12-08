@@ -227,7 +227,10 @@ int main(int argc, char** argv) {
                 }
                 (void)capture.submit({std::move(request.url),
                                       std::move(request.session_id),
-                                      std::move(request.source_ip)});
+                                      std::move(request.source_ip),
+                                      request.source_port,
+                                      request.local_port,
+                                      std::move(request.geo)});
             };
         if (config.capture.enabled) {
             capture.start();

@@ -170,7 +170,9 @@ ingress tool transfer is the same whatever the transport.
 ### `capture.download`
 
 Emitted whatever the outcome, because a refused download is often more
-interesting than a successful one.
+interesting than a successful one. Since 8 December 2026 the envelope
+carries the `src_port`, `dst_port` and `geo` of the session that asked for the
+download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -193,10 +195,14 @@ interesting than a successful one.
 
 ### `capture.vt_lookup`
 
+Emitted once for every sample that reached the quarantine, so each stored
+`capture.download` has one. Before 8 December 2026 none was emitted for a
+duplicate or with VirusTotal disabled.
+
 | Field | Type | Notes |
 |-------|------|-------|
 | `sha256` | string | |
-| `vt_status` | string | `ok`, `not_found`, `disabled`, `rate_limited`, `error` |
+| `vt_status` | string | `ok`; `not_found` (VirusTotal has never seen the hash); `pending` (known, no analysis yet, the counts are 0 and mean nothing); `disabled` (no key, nothing asked); `duplicate` (already held and looked up then, nothing asked); `rate_limited`; `error` |
 | `vt_detections` | integer | Malicious plus suspicious |
 | `vt_total_engines` | integer | |
 | `vt_popular_label` | string | For example `trojan.mirai/gafgyt` |

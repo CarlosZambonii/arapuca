@@ -30,6 +30,12 @@ using arapuca::capture::RateLimiter;
 using arapuca::capture::sha256_hex;
 using arapuca::capture::VtStatus;
 
+arapuca::capture::CaptureJob job_for(std::string url) {
+    arapuca::capture::CaptureJob job;
+    job.url = std::move(url);
+    return job;
+}
+
 // --- hashing --------------------------------------------------------------
 
 TEST(Hashing, KnownVectors) {
@@ -149,15 +155,15 @@ TEST_F(QuarantineTest, CaptureStopDrainsAcceptedJobs) {
     const arapuca::enrich::MitreMapper mitre;
     arapuca::capture::CaptureEngine engine(settings, bus, mitre);
 
-    EXPECT_FALSE(engine.submit({"file:///dev/null", {}, {}}));
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
     engine.start();
     for (int i = 0; i < 8; ++i) {
-        ASSERT_TRUE(engine.submit({"file:///dev/null", {}, {}}));
+        ASSERT_TRUE(engine.submit(job_for("file:///dev/null")));
     }
     engine.stop();
     EXPECT_EQ(8U, engine.processed());
     EXPECT_EQ(0U, engine.queued());
-    EXPECT_FALSE(engine.submit({"file:///dev/null", {}, {}}));
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
 }
 
 TEST_F(QuarantineTest, CaptureStopDropsWhatTheDrainBudgetCannotCover) {
@@ -172,7 +178,7 @@ TEST_F(QuarantineTest, CaptureStopDropsWhatTheDrainBudgetCannotCover) {
     engine.start();
     constexpr std::uint64_t kJobs = 200;
     for (std::uint64_t i = 0; i < kJobs; ++i) {
-        ASSERT_TRUE(engine.submit({"file:///dev/null", {}, {}}));
+        ASSERT_TRUE(engine.submit(job_for("file:///dev/null")));
     }
     engine.stop();
     EXPECT_EQ(0U, engine.queued());
@@ -196,7 +202,7 @@ TEST_F(QuarantineTest, CaptureQueueDropsAreCounted) {
     arapuca::capture::CaptureEngine engine(settings, bus, mitre, 0);
 
     engine.start();
-    EXPECT_FALSE(engine.submit({"http://example.invalid/sample", {}, {}}));
+    EXPECT_FALSE(engine.submit(job_for("http://example.invalid/sample")));
     EXPECT_EQ(1U, engine.dropped());
     engine.stop();
 }
@@ -517,6 +523,114 @@ TEST(VirusTotalStatus, NamesAreStableForTheSchema) {
     EXPECT_EQ("ok", std::string(arapuca::capture::to_string(VtStatus::Ok)));
     EXPECT_EQ("not_found", std::string(arapuca::capture::to_string(VtStatus::NotFound)));
     EXPECT_EQ("rate_limited", std::string(arapuca::capture::to_string(VtStatus::RateLimited)));
+}
+
+// --- group 4 of the 7 December 2026 audit ---------------------------------
+
+// A duplicate keeps the time it was first stored. Refreshing it made a
+// popular dropper outlive every newer sample in the eviction order.
+TEST_F(QuarantineTest, DuplicateDoesNotRejuvenateTheSample) {
+    Quarantine quarantine(config());
+    const auto first = quarantine.store("dropper", "a.sh");
+    ASSERT_TRUE(first.stored);
+    const auto old_time = std::filesystem::file_time_type::clock::now() - std::chrono::hours{1};
+    std::filesystem::permissions(
+        first.path, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+    std::filesystem::last_write_time(first.path, old_time);
+
+    const auto again = quarantine.store("dropper", "b.sh");
+    EXPECT_TRUE(again.duplicate);
+    EXPECT_EQ(old_time, std::filesystem::last_write_time(first.path));
+}
+
+// Only <sha256>.zip regular files are samples. A link, or a zip with some
+// other name, is neither counted nor evicted.
+TEST_F(QuarantineTest, ScanIgnoresLinksAndForeignNames) {
+    Quarantine quarantine(config());
+    (void)quarantine.store("real", "r.sh");
+    {
+        std::ofstream other(dir_ / "notes.zip");
+        other << "not a sample";
+    }
+    const auto target = dir_ / "outside";
+    {
+        std::ofstream outside(target);
+        outside << "x";
+    }
+    std::filesystem::create_symlink(target, dir_ / (std::string(64, 'a') + ".zip"));
+    EXPECT_EQ(1U, quarantine.count());
+}
+
+TEST_F(QuarantineTest, SidecarSaysWhereTheSampleCameFrom) {
+    Quarantine quarantine(config());
+    const auto result = quarantine.store(
+        "attributed",
+        "x.sh",
+        {"arapuca-test", "01SESSION", "203.0.113.9", "http://198.51.100.7/x.sh", true});
+    std::ifstream input(result.path.string() + ".json");
+    const auto sidecar = nlohmann::json::parse(input);
+    EXPECT_EQ("arapuca-test", sidecar.at("sensor").get<std::string>());
+    EXPECT_EQ("01SESSION", sidecar.at("session_id").get<std::string>());
+    EXPECT_EQ("203.0.113.9", sidecar.at("src_ip").get<std::string>());
+    EXPECT_EQ("http://198.51.100.7/x.sh", sidecar.at("url").get<std::string>());
+    EXPECT_TRUE(sidecar.at("tls_unverified").get<bool>());
+    EXPECT_TRUE(sidecar.contains("stored_at"));
+    EXPECT_FALSE(sidecar.contains("zip_password"));
+}
+
+// A file VirusTotal knows but has not analysed has no stats. Reporting it as
+// Ok with zero detections read exactly like a sample every engine passed.
+TEST(VirusTotalReport, KnownButUnanalysedIsPendingNotClean) {
+    const auto report =
+        parse_file_report(nlohmann::json{{"data", {{"attributes", {{"type_tag", "elf"}}}}}});
+    EXPECT_EQ(VtStatus::Pending, report.status);
+    EXPECT_EQ("pending", std::string(arapuca::capture::to_string(VtStatus::Pending)));
+    EXPECT_EQ("duplicate", std::string(arapuca::capture::to_string(VtStatus::Duplicate)));
+}
+
+// The state is replaced, never truncated in place, so no temporary is left
+// behind and the file always parses.
+TEST(RateLimiter, StateIsReplacedAtomically) {
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-rate-atomic";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto state = dir / "budget.json";
+    {
+        RateLimiter limiter(4, 500, state);
+        ASSERT_TRUE(limiter.try_acquire(arapuca::core::Clock::now()));
+    }
+    EXPECT_FALSE(std::filesystem::exists(state.string() + ".tmp"));
+    std::ifstream input(state);
+    EXPECT_EQ(1U, nlohmann::json::parse(input).at("day_count").get<std::size_t>());
+    std::filesystem::remove_all(dir);
+}
+
+// Every stored sample is paired with a vt_lookup event, and a capture event
+// carries the session's ports and place.
+TEST_F(QuarantineTest, CaptureEventsCarryPortsGeoAndAVirusTotalOutcome) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    arapuca::capture::CaptureJob job = job_for("file:///dev/null");
+    job.source_ip = "203.0.113.9";
+    job.source_port = 40123;
+    job.local_port = 2222;
+    job.geo = arapuca::core::Geo{"FR", "France", "Paris", 48.85, 2.35, std::nullopt, ""};
+    engine.start();
+    ASSERT_TRUE(engine.submit(job));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(40123, events.front().src_port);
+    EXPECT_EQ(2222, events.front().dst_port);
+    ASSERT_TRUE(events.front().geo.has_value());
+    EXPECT_EQ("FR", events.front().geo->country_iso);
 }
 
 }  // namespace

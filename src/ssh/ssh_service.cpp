@@ -179,6 +179,11 @@ private:
                       std::string_view stdin_data = {});
     void emit_session_end();
 
+    [[nodiscard]] CaptureRequest capture_request(std::string url) const {
+        return {
+            std::move(url), id_, source_ip_, source_port_, service_.deps_.config->ssh.port, geo_};
+    }
+
     bool authenticate();
     bool open_channel();
     bool accept_session_channel();
@@ -610,7 +615,7 @@ void SshService::Session::run_once(const std::string& command) {
 
     for (const auto& url : result.urls) {
         if (service_.deps_.on_capture) {
-            service_.deps_.on_capture(CaptureRequest{url, id_, source_ip_});
+            service_.deps_.on_capture(capture_request(url));
         }
     }
 
@@ -682,7 +687,7 @@ bool SshService::Session::handle_line(const std::string& line,
 
     for (const auto& url : result.urls) {
         if (service_.deps_.on_capture) {
-            service_.deps_.on_capture(CaptureRequest{url, id_, source_ip_});
+            service_.deps_.on_capture(capture_request(url));
         }
     }
 

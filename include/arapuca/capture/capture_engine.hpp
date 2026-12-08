@@ -26,6 +26,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -35,6 +36,9 @@ struct CaptureJob {
     std::string url;
     std::string session_id;
     std::string source_ip;
+    std::uint16_t source_port = 0;
+    std::uint16_t local_port = 0;
+    std::optional<core::Geo> geo;
 };
 
 class CaptureEngine {

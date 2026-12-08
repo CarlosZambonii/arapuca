@@ -73,7 +73,14 @@ void CaptureEngine::start() {
         const std::lock_guard lock(mutex_);
         worker_done_ = false;
     }
-    worker_ = std::thread([this] { worker_loop(); });
+    try {
+        worker_ = std::thread([this] { worker_loop(); });
+    } catch (...) {
+        // No thread, no worker: leave the engine stopped, so submit() refuses
+        // instead of queueing for nobody and a later start() can try again.
+        running_ = false;
+        throw;
+    }
 }
 
 void CaptureEngine::stop() {
@@ -149,7 +156,12 @@ void CaptureEngine::process(const CaptureJob& job) {
     Event event = Event::make(EventType::CaptureDownload, config_->sensor_name);
     event.session_id = job.session_id;
     event.src_ip = job.source_ip;
-    event.detail["url"] = util::sanitize(util::redact_url(job.url), limits::kMaxCaptureUrl).text;
+    event.src_port = job.source_port;
+    event.dst_port = job.local_port;
+    event.geo = job.geo;
+    const std::string public_url =
+        util::sanitize(util::redact_url(job.url), limits::kMaxCaptureUrl).text;
+    event.detail["url"] = public_url;
     event.mitre = mitre_->match(EventType::CaptureDownload, job.url);
 
     const DownloadResult download = downloader_.fetch(job.url, &cancel_);
@@ -194,8 +206,13 @@ void CaptureEngine::process(const CaptureJob& job) {
         return;
     }
 
-    const StoreResult stored =
-        quarantine_->store(download.body, name_from_url(util::redact_url(job.url)));
+    const StoreResult stored = quarantine_->store(download.body,
+                                                  name_from_url(util::redact_url(job.url)),
+                                                  SampleOrigin{config_->sensor_name,
+                                                               job.session_id,
+                                                               job.source_ip,
+                                                               public_url,
+                                                               download.tls_unverified});
     event.detail["sha256"] = stored.sha256;
     event.detail["md5"] = stored.md5;
     event.detail["quarantined"] = stored.stored;
@@ -212,21 +229,29 @@ void CaptureEngine::process(const CaptureJob& job) {
     }
 
     const std::string sha256 = stored.sha256;
-    const std::string session = job.session_id;
-    const std::string source = job.source_ip;
     (void)bus_->publish(std::move(event));
-
-    // A duplicate has already been looked up once, and the free tier budget
-    // is small enough that spending it twice on the same hash is wasteful.
-    if (virustotal_ == nullptr || sha256.empty() || stored.duplicate) {
+    if (sha256.empty()) {
         return;
     }
 
-    const VtReport report = virustotal_->lookup(sha256);
+    // Every stored sample gets a vt_lookup event, so the two always pair up,
+    // and one that was not looked up says why. A duplicate was looked up the
+    // first time, and the free tier is too small to spend twice on one hash.
+    VtReport report;
+    if (virustotal_ == nullptr) {
+        report.status = VtStatus::Disabled;
+    } else if (stored.duplicate) {
+        report.status = VtStatus::Duplicate;
+    } else {
+        report = virustotal_->lookup(sha256, &cancel_);
+    }
 
     Event vt_event = Event::make(EventType::CaptureVtLookup, config_->sensor_name);
-    vt_event.session_id = session;
-    vt_event.src_ip = source;
+    vt_event.session_id = job.session_id;
+    vt_event.src_ip = job.source_ip;
+    vt_event.src_port = job.source_port;
+    vt_event.dst_port = job.local_port;
+    vt_event.geo = job.geo;
     vt_event.detail = {{"sha256", sha256},
                        {"vt_status", std::string(to_string(report.status))},
                        {"vt_detections", report.detections},
