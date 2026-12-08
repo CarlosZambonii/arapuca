@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <type_traits>
 
 namespace arapuca::core {
 namespace {
@@ -68,6 +71,36 @@ std::string env(const char* name) {
     return value != nullptr ? std::string(value) : std::string();
 }
 
+/// Report keys a section does not know. A misspelled limit or port is
+/// otherwise silently ignored and the default applies instead.
+void check_keys(const YAML::Node& node,
+                const std::string& section,
+                std::initializer_list<std::string_view> known,
+                std::vector<std::string>& warnings) {
+    if (!node) {
+        return;
+    }
+    if (!node.IsMap()) {
+        throw ConfigError("'" + section + "' must be a mapping");
+    }
+    for (const auto& item : node) {
+        const auto key = item.first.as<std::string>();
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            warnings.emplace_back("unknown key '" + (section.empty() ? key : section + "." + key) +
+                                  "' ignored");
+        }
+    }
+}
+
+/// A count of seconds or milliseconds from the file, bounded before it is
+/// cast to the signed type chrono uses: a value above LONG_MAX made the cast
+/// implementation defined. The bound is above every ceiling, so the clamp
+/// that follows still reports a value that was too high.
+long bounded(std::size_t value, long ceiling) {
+    const auto limit = static_cast<std::size_t>(ceiling) + 1;
+    return static_cast<long>(std::min(value, limit));
+}
+
 template<typename T>
 bool clamp_to(T& value, T ceiling, const char* label, std::vector<std::string>& clamped) {
     if (value > ceiling) {
@@ -82,6 +115,16 @@ bool clamp_to(T& value, T ceiling, const char* label, std::vector<std::string>& 
 }  // namespace
 
 Config Config::parse(const std::string& yaml_text) {
+    try {
+        return parse_checked(yaml_text);
+    } catch (const YAML::Exception& error) {
+        // A wrong type deep in a section (a list where a mapping belongs)
+        // surfaced as a raw YAML exception, which main() did not name.
+        throw ConfigError(std::string("invalid configuration: ") + error.what());
+    }
+}
+
+Config Config::parse_checked(const std::string& yaml_text) {
     Config config;
 
     YAML::Node root;
@@ -98,18 +141,41 @@ Config Config::parse(const std::string& yaml_text) {
         throw ConfigError("configuration root must be a mapping");
     }
 
+    auto& warnings = config.warnings;
+    check_keys(
+        root,
+        "",
+        {"sensor_name", "events", "ssh", "telnet", "http", "capture", "geo", "mitre", "logging"},
+        warnings);
     read(root, "sensor_name", config.sensor_name);
 
     if (const YAML::Node events = root["events"]) {
+        check_keys(events,
+                   "events",
+                   {"path", "flush_every", "bus_capacity", "flush_interval_ms"},
+                   warnings);
         read_path(events, "path", config.events.path);
         read(events, "flush_every", config.events.flush_every);
         read(events, "bus_capacity", config.events.bus_capacity);
         auto interval_ms = static_cast<std::size_t>(config.events.flush_interval.count());
         read(events, "flush_interval_ms", interval_ms);
-        config.events.flush_interval = std::chrono::milliseconds(static_cast<long>(interval_ms));
+        config.events.flush_interval =
+            std::chrono::milliseconds(bounded(interval_ms, limits::kMaxFlushIntervalMillis));
     }
 
     if (const YAML::Node ssh = root["ssh"]) {
+        check_keys(ssh,
+                   "ssh",
+                   {"enabled",
+                    "port",
+                    "banner",
+                    "host_key",
+                    "credentials_file",
+                    "filesystem_file",
+                    "max_sessions",
+                    "max_sessions_per_ip",
+                    "session_timeout_seconds"},
+                   warnings);
         read(ssh, "enabled", config.ssh.enabled);
         read_port(ssh, "port", config.ssh.port);
         read(ssh, "banner", config.ssh.banner);
@@ -120,10 +186,23 @@ Config Config::parse(const std::string& yaml_text) {
         read(ssh, "max_sessions_per_ip", config.ssh.max_sessions_per_ip);
         auto timeout = static_cast<std::size_t>(config.ssh.session_timeout.count());
         read(ssh, "session_timeout_seconds", timeout);
-        config.ssh.session_timeout = std::chrono::seconds(static_cast<long>(timeout));
+        config.ssh.session_timeout =
+            std::chrono::seconds(bounded(timeout, limits::kMaxConfigTimeoutSeconds));
     }
 
     if (const YAML::Node telnet = root["telnet"]) {
+        check_keys(telnet,
+                   "telnet",
+                   {"enabled",
+                    "port",
+                    "banner",
+                    "hostname",
+                    "credentials_file",
+                    "filesystem_file",
+                    "max_sessions",
+                    "max_sessions_per_ip",
+                    "session_timeout_seconds"},
+                   warnings);
         read(telnet, "enabled", config.telnet.enabled);
         read_port(telnet, "port", config.telnet.port);
         read(telnet, "banner", config.telnet.banner);
@@ -134,10 +213,15 @@ Config Config::parse(const std::string& yaml_text) {
         read(telnet, "max_sessions_per_ip", config.telnet.max_sessions_per_ip);
         auto telnet_timeout = static_cast<std::size_t>(config.telnet.session_timeout.count());
         read(telnet, "session_timeout_seconds", telnet_timeout);
-        config.telnet.session_timeout = std::chrono::seconds(static_cast<long>(telnet_timeout));
+        config.telnet.session_timeout =
+            std::chrono::seconds(bounded(telnet_timeout, limits::kMaxConfigTimeoutSeconds));
     }
 
     if (const YAML::Node http = root["http"]) {
+        check_keys(http,
+                   "http",
+                   {"enabled", "port", "decoy_dir", "server_header", "max_body_recorded"},
+                   warnings);
         read(http, "enabled", config.http.enabled);
         read_port(http, "port", config.http.port);
         read_path(http, "decoy_dir", config.http.decoy_dir);
@@ -146,6 +230,16 @@ Config Config::parse(const std::string& yaml_text) {
     }
 
     if (const YAML::Node capture = root["capture"]) {
+        check_keys(capture,
+                   "capture",
+                   {"enabled",
+                    "quarantine_dir",
+                    "zip_password",
+                    "max_sample_bytes",
+                    "quarantine_max_total_bytes",
+                    "quarantine_max_files",
+                    "virustotal"},
+                   warnings);
         read(capture, "enabled", config.capture.enabled);
         read_path(capture, "quarantine_dir", config.capture.quarantine_dir);
         read(capture, "zip_password", config.capture.zip_password);
@@ -153,6 +247,10 @@ Config Config::parse(const std::string& yaml_text) {
         read(capture, "quarantine_max_total_bytes", config.capture.quarantine_max_total_bytes);
         read(capture, "quarantine_max_files", config.capture.quarantine_max_files);
         if (const YAML::Node vt = capture["virustotal"]) {
+            check_keys(vt,
+                       "capture.virustotal",
+                       {"enabled", "requests_per_minute", "requests_per_day", "api_key"},
+                       warnings);
             read(vt, "enabled", config.capture.virustotal_enabled);
             read(vt, "requests_per_minute", config.capture.vt_requests_per_minute);
             read(vt, "requests_per_day", config.capture.vt_requests_per_day);
@@ -167,15 +265,18 @@ Config Config::parse(const std::string& yaml_text) {
     }
 
     if (const YAML::Node geo = root["geo"]) {
+        check_keys(geo, "geo", {"city_db", "asn_db"}, warnings);
         read_path(geo, "city_db", config.geo.city_db);
         read_path(geo, "asn_db", config.geo.asn_db);
     }
 
     if (const YAML::Node mitre = root["mitre"]) {
+        check_keys(mitre, "mitre", {"rules_file"}, warnings);
         read_path(mitre, "rules_file", config.mitre.rules_file);
     }
 
     if (const YAML::Node logging = root["logging"]) {
+        check_keys(logging, "logging", {"level", "file"}, warnings);
         std::string level = std::string(to_string(config.logging.level));
         read(logging, "level", level);
         config.logging.level = parse_log_level(level);
@@ -244,6 +345,27 @@ std::vector<std::string> Config::validate_and_clamp() {
         throw ConfigError("capture.quarantine_dir must not be empty");
     }
 
+    // Zero is never a stricter limit here, it is a broken one: a zero timeout
+    // ends every session at once, a zero sample cap refuses every download,
+    // a zero quarantine cap evicts every sample on arrival, and a zero
+    // VirusTotal budget refuses every lookup while looking enabled.
+    const auto require_positive = [](auto value, const char* name) {
+        if (value <= decltype(value){0}) {
+            throw ConfigError(std::string(name) + " must be greater than zero");
+        }
+    };
+    require_positive(ssh.session_timeout.count(), "ssh.session_timeout_seconds");
+    require_positive(telnet.session_timeout.count(), "telnet.session_timeout_seconds");
+    if (capture.enabled) {
+        require_positive(capture.max_sample_bytes, "capture.max_sample_bytes");
+        require_positive(capture.quarantine_max_total_bytes, "capture.quarantine_max_total_bytes");
+        require_positive(capture.quarantine_max_files, "capture.quarantine_max_files");
+    }
+    if (capture.virustotal_enabled) {
+        require_positive(capture.vt_requests_per_minute, "capture.virustotal.requests_per_minute");
+        require_positive(capture.vt_requests_per_day, "capture.virustotal.requests_per_day");
+    }
+
     if (events.flush_every == 0) {
         events.flush_every = 1;
     }
@@ -266,6 +388,18 @@ std::vector<std::string> Config::validate_and_clamp() {
         http.max_body_recorded, limits::kMaxHttpBodyRecorded, "http.max_body_recorded", clamped);
     clamp_to(
         capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
+    const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {
+        auto count = value.count();
+        if (clamp_to(count, static_cast<decltype(count)>(ceiling), label, clamped)) {
+            value = std::remove_reference_t<decltype(value)>(count);
+        }
+    };
+    clamp_duration(
+        ssh.session_timeout, limits::kMaxConfigTimeoutSeconds, "ssh.session_timeout_seconds");
+    clamp_duration(
+        telnet.session_timeout, limits::kMaxConfigTimeoutSeconds, "telnet.session_timeout_seconds");
+    clamp_duration(
+        events.flush_interval, limits::kMaxFlushIntervalMillis, "events.flush_interval_ms");
 
     if (telnet.max_sessions_per_ip > telnet.max_sessions) {
         telnet.max_sessions_per_ip = telnet.max_sessions;
@@ -315,7 +449,9 @@ Config Config::load(const std::filesystem::path& path) {
     Config config = parse(buffer.str());
     config.resolve_paths_against(std::filesystem::absolute(path).parent_path());
     config.apply_environment();
-    (void)config.validate_and_clamp();
+    for (auto& note : config.validate_and_clamp()) {
+        config.warnings.push_back("clamped: " + std::move(note));
+    }
     return config;
 }
 

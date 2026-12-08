@@ -118,11 +118,6 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
                        arapuca::core::JsonlFileSink& sink,
                        arapuca::capture::CaptureEngine& capture,
                        const arapuca::http::HttpService& http) {
-    (void)std::signal(SIGINT, handle_stop);
-    (void)std::signal(SIGTERM, handle_stop);
-    (void)std::signal(SIGHUP, handle_reopen);
-    (void)std::signal(SIGPIPE, SIG_IGN);
-
     publish_lifecycle(bus, config, "start", &sink, capture.dropped(), &http);
     arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
 
@@ -171,13 +166,25 @@ int main(int argc, char** argv) {
     }
 
     try {
+        // Before any service starts. Installed after them, a SIGTERM during
+        // startup took the default action and killed the process with
+        // sessions open and the event log unflushed. The handlers only set a
+        // flag, which the wait loop reads as soon as it is reached.
+        (void)std::signal(SIGINT, handle_stop);
+        (void)std::signal(SIGTERM, handle_stop);
+        (void)std::signal(SIGHUP, handle_reopen);
+        (void)std::signal(SIGPIPE, SIG_IGN);
+
         auto config = arapuca::core::Config::load(config_path);
         arapuca::core::init_logging(config.logging.level, config.logging.file);
         arapuca::core::log().info("{}", arapuca::build_banner());
         arapuca::core::log().info("configuration: {}", config_path);
 
-        for (const auto& note : config.validate_and_clamp()) {
-            arapuca::core::log().warn("configuration clamped: {}", note);
+        // load() already validated and clamped; this is what it found, logged
+        // now that logging is up. Calling validate_and_clamp() again here
+        // returned nothing, because the values were already clamped.
+        for (const auto& note : config.warnings) {
+            arapuca::core::log().warn("configuration: {}", note);
         }
 
         // --- the event pipeline ------------------------------------------
@@ -303,7 +310,7 @@ int main(int argc, char** argv) {
             http.start();
         }
 
-        // Installs signals once, at startup, and waits for the shutdown signal.
+        // Waits for the shutdown signal; the handlers were installed first.
         wait_for_shutdown(bus, config, sink, capture, http);
 
         arapuca::core::log().info("shutting down");

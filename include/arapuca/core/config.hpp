@@ -107,6 +107,11 @@ struct Config {
     /// Secrets, never read from the YAML.
     std::string virustotal_api_key;
 
+    /// What load() and parse() noticed and changed: unknown keys, and every
+    /// value validate_and_clamp() reduced. Kept so startup can log them once
+    /// logging is up; load() used to throw the list away.
+    std::vector<std::string> warnings;
+
     /// Load from a file. Throws ConfigError on a malformed or invalid file.
     [[nodiscard]] static Config load(const std::filesystem::path& path);
 
@@ -127,6 +132,9 @@ struct Config {
     /// zero port. Returns the list of values that were clamped, so startup
     /// can log them instead of silently disagreeing with the file.
     std::vector<std::string> validate_and_clamp();
+
+private:
+    [[nodiscard]] static Config parse_checked(const std::string& yaml_text);
 };
 
 class ConfigError : public std::runtime_error {

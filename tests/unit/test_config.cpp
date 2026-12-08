@@ -254,4 +254,62 @@ TEST(ConfigLoad, ReadsFromDisk) {
     std::filesystem::remove(path);
 }
 
+// --- validation found by the 7 December 2026 audit -------------------------
+
+TEST(ConfigKeys, AMisspelledKeyIsReportedNotSilentlyIgnored) {
+    const Config config = Config::parse("ssh:\n  max_sesions: 4\n");
+    ASSERT_EQ(1U, config.warnings.size());
+    EXPECT_NE(std::string::npos, config.warnings.front().find("ssh.max_sesions"));
+}
+
+TEST(ConfigKeys, ASectionThatIsNotAMappingIsAnError) {
+    EXPECT_THROW((void)Config::parse("ssh: 5\n"), ConfigError);
+    EXPECT_THROW((void)Config::parse("capture:\n  virustotal: [1, 2]\n"), ConfigError);
+}
+
+// The files that ship are read by the real parser, so a key renamed in the
+// code and not in the file shows up here instead of on the sensor.
+TEST(ConfigKeys, TheShippedFilesHaveNoUnknownKey) {
+    for (const char* name : {"/arapuca.yaml", "/arapuca.dev.yaml"}) {
+        const Config config = Config::load(std::string(ARAPUCA_CONFIG_DIR) + name);
+        for (const auto& warning : config.warnings) {
+            EXPECT_EQ(std::string::npos, warning.find("unknown key")) << name << ": " << warning;
+        }
+    }
+}
+
+TEST(ConfigValidate, ZeroLimitsAreRefused) {
+    for (const char* yaml : {"ssh:\n  session_timeout_seconds: 0\n",
+                             "telnet:\n  session_timeout_seconds: 0\n",
+                             "capture:\n  max_sample_bytes: 0\n",
+                             "capture:\n  quarantine_max_files: 0\n",
+                             "capture:\n  quarantine_max_total_bytes: 0\n"}) {
+        Config config = Config::parse(yaml);
+        EXPECT_THROW((void)config.validate_and_clamp(), ConfigError) << yaml;
+    }
+    Config vt = Config::parse("capture:\n  virustotal:\n    requests_per_day: 0\n");
+    vt.capture.virustotal_enabled = true;
+    EXPECT_THROW((void)vt.validate_and_clamp(), ConfigError);
+}
+
+TEST(ConfigValidate, AnAbsurdTimeoutIsClampedAndReported) {
+    Config config = Config::parse("ssh:\n  session_timeout_seconds: 9999999999999999999\n");
+    const auto clamped = config.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMaxConfigTimeoutSeconds, config.ssh.session_timeout.count());
+    ASSERT_FALSE(clamped.empty());
+    EXPECT_NE(std::string::npos, clamped.front().find("ssh.session_timeout_seconds"));
+}
+
+TEST(ConfigValidate, LoadKeepsWhatItClampedForTheLog) {
+    const auto path = std::filesystem::temp_directory_path() / "arapuca-config-clamp.yaml";
+    {
+        std::ofstream out(path);
+        out << "ssh:\n  max_sessions: 999999\n";
+    }
+    const Config config = Config::load(path);
+    std::filesystem::remove(path);
+    ASSERT_FALSE(config.warnings.empty());
+    EXPECT_NE(std::string::npos, config.warnings.front().find("ssh.max_sessions"));
+}
+
 }  // namespace
