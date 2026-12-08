@@ -800,6 +800,10 @@ void SshService::Session::interactive() {
     ShellContext context = new_context();
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
 
+    // The last login is fixed on purpose: it is the "Accepted publickey for
+    // deploy from 10.0.3.9" line in the fake /var/log/auth.log, and the
+    // files' mtimes tell the same story. A date that moved with the clock
+    // would contradict the log an intruder reads next.
     send(
         "Welcome to Ubuntu 22.04.3 LTS (GNU/Linux 5.15.0-91-generic x86_64)\r\n"
         "\r\n"

@@ -516,7 +516,10 @@ int Interpreter::run_list(const Node& node, Io& io) {
             const int id = ctx_->next_job_id++;
             ctx_->background_jobs.emplace(
                 id, ShellContext::BackgroundJob{ctx_->last_background_pid, job_status});
-            if (ctx_->interactive && depth_ == 0 && ctx_->persona == Persona::Bash) {
+            // bash and BusyBox ash on a terminal both announce the job; a
+            // telnetd login has one. dash only runs scripts here.
+            if (ctx_->interactive && depth_ == 0 &&
+                (ctx_->persona == Persona::Bash || ctx_->persona == Persona::Busybox)) {
                 err(io,
                     "[" + std::to_string(id) + "] " + std::to_string(ctx_->last_background_pid) +
                         "\n");

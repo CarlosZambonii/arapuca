@@ -845,3 +845,10 @@ TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
     EXPECT_NE(set.find("PS1='\\w \\$ '\n"), std::string::npos) << set;
     EXPECT_NE(set.find("HOME='/'\n"), std::string::npos) << set;
 }
+
+TEST(TelnetDevice, AshAnnouncesABackgroundJob) {
+    auto shell = make_session();
+    const auto started = shell.execute("sleep 5 &");
+    EXPECT_EQ(started.status, 0);
+    EXPECT_TRUE(started.output.starts_with("[1] ")) << started.output;
+}

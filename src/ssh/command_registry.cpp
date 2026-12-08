@@ -643,6 +643,10 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
     return outcome;
 }
 
+// The echo builtin always runs first, so this handler is not what prints.
+// The registration is what matters: it is the /bin/echo that which, type -a
+// and busybox --list report. Removing it as dead code would take echo out
+// of all three.
 CommandOutcome cmd_echo(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     std::string out;
     const bool no_newline = argv.size() > 1 && argv[1] == "-n";
