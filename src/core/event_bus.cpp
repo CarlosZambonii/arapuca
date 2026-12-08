@@ -11,10 +11,14 @@ EventBus::EventBus(std::size_t capacity) : capacity_(capacity == 0 ? 1 : capacit
 namespace {
 
 /// Events that wait for room instead of being dropped at once, and that are
-/// never displaced: what the alerts and the capture pipeline depend on.
+/// never displaced: what the alerts and the capture pipeline depend on. The
+/// lifecycle events are here because the sensor_silent alert and the drop
+/// counters live in them: a stop lost to a full bus is a shutdown nobody can
+/// tell from a crash.
 bool preserved(EventType type) {
     return service_of(type) == "capture" || type == EventType::SshAuthAttempt ||
-           type == EventType::TelnetAuthAttempt || type == EventType::HttpLoginAttempt;
+           type == EventType::TelnetAuthAttempt || type == EventType::HttpLoginAttempt ||
+           type == EventType::HoneypotLifecycle;
 }
 
 /// Plain HTTP requests are the first thing given up under pressure.
@@ -26,7 +30,10 @@ bool displaceable(EventType type) {
 
 bool EventBus::publish(Event event) {
     constexpr std::size_t kMaxBytes = limits::kMaxEventBusBytes;
-    const std::size_t bytes = sizeof(Event) + event.to_jsonl().size();
+    // An estimate, not the serialized line. The writer serializes every event
+    // anyway, and doing it here as well doubled the work for each event,
+    // including the ones about to be dropped.
+    const std::size_t bytes = sizeof(Event) + event.approximate_bytes();
     const bool preserve = preserved(event.type);
     const bool may_displace = !displaceable(event.type);
     const auto deadline = std::chrono::steady_clock::now() +

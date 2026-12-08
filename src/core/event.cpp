@@ -66,6 +66,12 @@ nlohmann::json Event::to_json() const {
     // The detail object goes in first and the envelope is written over it, so
     // a producer cannot accidentally shadow a schema field such as src_ip.
     nlohmann::json out = detail.is_object() ? detail : nlohmann::json::object();
+    // geo, mitre and session_id are envelope fields as well, but only written
+    // when the event has them. A producer value under those names would
+    // otherwise survive unenriched and look like the sensor's own.
+    out.erase("geo");
+    out.erase("mitre");
+    out.erase("session_id");
 
     out["schema_version"] = kEventSchemaVersion;
     out["event_id"] = event_id;
@@ -108,6 +114,55 @@ nlohmann::json Event::to_json() const {
     }
 
     return out;
+}
+
+namespace {
+
+/// Bytes a JSON value takes once dumped, near enough: exact for strings
+/// without escapes, generous for numbers, never below the string content.
+std::size_t json_bytes(const nlohmann::json& value) {
+    switch (value.type()) {
+        case nlohmann::json::value_t::string:
+            return value.get_ref<const std::string&>().size() + 2;
+        case nlohmann::json::value_t::object: {
+            std::size_t total = 2;
+            for (const auto& [key, item] : value.items()) {
+                total += key.size() + 4 + json_bytes(item);
+            }
+            return total;
+        }
+        case nlohmann::json::value_t::array: {
+            std::size_t total = 2;
+            for (const auto& item : value) {
+                total += json_bytes(item) + 1;
+            }
+            return total;
+        }
+        case nlohmann::json::value_t::null:
+        case nlohmann::json::value_t::boolean:
+        case nlohmann::json::value_t::number_integer:
+        case nlohmann::json::value_t::number_unsigned:
+        case nlohmann::json::value_t::number_float:
+        case nlohmann::json::value_t::binary:
+        case nlohmann::json::value_t::discarded:
+            break;
+    }
+    return 24;
+}
+
+}  // namespace
+
+std::size_t Event::approximate_bytes() const {
+    // The fixed envelope: names, the timestamp, the id and the numbers.
+    std::size_t total = 256 + event_id.size() + session_id.size() + sensor.size() + src_ip.size();
+    if (geo.has_value()) {
+        total += 160 + geo->country_iso.size() + geo->country.size() + geo->city.size() +
+                 geo->as_org.size();
+    }
+    if (mitre.has_value()) {
+        total += 64 + mitre->technique_id.size() + mitre->technique.size() + mitre->tactic.size();
+    }
+    return total + json_bytes(detail);
 }
 
 std::string Event::to_jsonl() const {

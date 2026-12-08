@@ -61,6 +61,19 @@ TEST(EventSchema, DetailCannotShadowEnvelopeFields) {
     EXPECT_EQ("ssh.command", json.at("event_type").get<std::string>());
 }
 
+// geo, mitre and session_id are written only when the event has them, so a
+// detail value under one of those names used to survive in their place.
+TEST(EventSchema, DetailCannotSupplyOptionalEnvelopeFields) {
+    Event event = Event::make(EventType::SshCommand, "arapuca-test");
+    event.detail = {{"geo", {{"country", "Nowhere"}}},
+                    {"mitre", {{"technique_id", "T0000"}}},
+                    {"session_id", "forged"}};
+    const auto json = event.to_json();
+    EXPECT_FALSE(json.contains("geo"));
+    EXPECT_FALSE(json.contains("mitre"));
+    EXPECT_FALSE(json.contains("session_id"));
+}
+
 TEST(EventSchema, SessionIdIsOmittedWhenEmpty) {
     const Event event = Event::make(EventType::HoneypotLifecycle, "arapuca-test");
     EXPECT_FALSE(event.to_json().contains("session_id"));

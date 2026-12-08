@@ -18,8 +18,13 @@ void FileCloser::operator()(std::FILE* file) const noexcept {
     if (std::fclose(file) != 0) {
         // Close is where buffered data is finally written, so a failure here
         // can mean events that were accepted never reached the disk. It cannot
-        // be thrown from, but it must not be invisible either.
-        log().error("closing the event log failed, buffered events may be lost");
+        // be thrown from, but it must not be invisible either. The logger can
+        // throw (a full disk, an allocation), and this is noexcept: a throw
+        // here would be std::terminate inside a destructor.
+        try {
+            log().error("closing the event log failed, buffered events may be lost");
+        } catch (...) {  // NOLINT(bugprone-empty-catch)
+        }
     }
 }
 
@@ -106,12 +111,19 @@ void JsonlFileSink::write(const Event& event) {
 }
 
 void JsonlFileSink::flush_locked() {
+    // last_flush_ moves on either way, so a failing disk is retried once per
+    // interval rather than on every event. since_flush_ is cleared only on
+    // success: it is what tells flush_if_due there is still something in the
+    // stdio buffer, and clearing it after a failure left those events
+    // unwritten until another event happened to arrive.
+    last_flush_ = Clock::now();
     if (std::fflush(file_.get()) != 0 || ::fdatasync(::fileno(file_.get())) != 0) {
         ++write_failures_;
-        log().error("flushing the event log failed");
+        std::clearerr(file_.get());
+        log().error("flushing the event log failed, {} event(s) still pending", since_flush_);
+        return;
     }
     since_flush_ = 0;
-    last_flush_ = Clock::now();
 }
 
 void JsonlFileSink::flush() {

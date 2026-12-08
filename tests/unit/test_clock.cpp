@@ -37,4 +37,11 @@ TEST(ClockMillis, RoundTrips) {
     EXPECT_EQ(1762091467482, to_unix_millis(when));
 }
 
+// A time before 1970 floors to the second below it. Truncating toward zero
+// gave a negative millisecond part and printed the wrong second.
+TEST(ClockFormat, BeforeTheEpochFloorsToTheSecondBelow) {
+    EXPECT_EQ("1969-12-31T23:59:59.999Z",
+              to_rfc3339_millis(Clock::time_point{} - std::chrono::milliseconds{1}));
+}
+
 }  // namespace

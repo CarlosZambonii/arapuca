@@ -19,7 +19,14 @@ constexpr std::size_t kRandomChars = 16;  // 80 bits of randomness
 std::mt19937_64& rng() {
     // One generator per thread: sessions run on their own threads and a shared
     // generator would need a lock on a path taken for every single event.
-    thread_local std::mt19937_64 generator{std::random_device{}()};
+    // Seeded with eight draws from the device, not one: a single 32 bit seed
+    // gives a 64 bit generator only four billion possible streams.
+    thread_local std::mt19937_64 generator = [] {
+        std::random_device device;
+        std::seed_seq seed{
+            device(), device(), device(), device(), device(), device(), device(), device()};
+        return std::mt19937_64{seed};
+    }();
     return generator;
 }
 

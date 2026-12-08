@@ -83,6 +83,10 @@ struct Event {
     /// Serialize to exactly one line, newline included. This is what the sink
     /// writes and what the New Relic agent reads.
     [[nodiscard]] std::string to_jsonl() const;
+
+    /// About the size of to_jsonl(), without building it. Never smaller than
+    /// the strings it holds, which is what the event bus byte cap needs.
+    [[nodiscard]] std::size_t approximate_bytes() const;
 };
 
 /// Attach queue-drop metrics to lifecycle events using the schema's stable

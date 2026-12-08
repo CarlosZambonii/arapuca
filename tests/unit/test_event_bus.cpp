@@ -165,4 +165,28 @@ TEST(EventBus, ManyProducersOneConsumerLoseNothing) {
     EXPECT_EQ(0U, bus.dropped());
 }
 
+// The lifecycle carries the drop counters and the stop the sensor_silent
+// alert reads. It waits for room like a login does, instead of being refused
+// at once and lost.
+TEST(EventBus, LifecycleEventsWaitForRoomInsteadOfDropping) {
+    EventBus bus(1);
+    ASSERT_TRUE(bus.publish(Event::make(EventType::SshCommand, "arapuca-test")));
+
+    std::thread consumer([&bus] {
+        std::this_thread::sleep_for(50ms);
+        std::vector<Event> out;
+        (void)bus.consume(out, 1, 10ms);
+    });
+    EXPECT_TRUE(bus.publish(Event::make(EventType::HoneypotLifecycle, "arapuca-test")));
+    consumer.join();
+    EXPECT_EQ(0U, bus.dropped());
+}
+
+TEST(EventBus, ByteEstimateIsNeverBelowTheStringsItCarries) {
+    Event event = Event::make(EventType::SshCommand, "arapuca-test");
+    event.src_ip = "203.0.113.45";
+    event.detail = {{"command", std::string(5000, 'x')}, {"seq", 1}, {"args", {"a", "b"}}};
+    EXPECT_GE(event.approximate_bytes(), event.to_jsonl().size());
+}
+
 }  // namespace

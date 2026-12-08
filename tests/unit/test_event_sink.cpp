@@ -171,4 +171,20 @@ TEST_F(SinkTest, ThrowsWhenThePathCannotBeOpened) {
     EXPECT_THROW({ const JsonlFileSink sink(bad); }, std::runtime_error);
 }
 
+// /dev/full accepts the buffered write and fails the flush with ENOSPC. The
+// failed flush must leave the events pending, so the next due flush tries
+// again instead of treating the buffer as written.
+TEST_F(SinkTest, FailedFlushStaysPendingAndIsRetried) {
+    if (!std::filesystem::exists("/dev/full")) {
+        GTEST_SKIP() << "no /dev/full on this system";
+    }
+    JsonlFileSink sink("/dev/full", 1000, std::chrono::milliseconds{0});
+    sink.write(make_event("id"));
+    const auto after_write = sink.write_failures();
+    EXPECT_GE(after_write, 1U);
+
+    sink.flush_if_due();
+    EXPECT_GT(sink.write_failures(), after_write);
+}
+
 }  // namespace
