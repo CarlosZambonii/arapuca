@@ -71,7 +71,9 @@ in the order the honeypot can safely accept them:
 |------|---------------|-----|
 | operator SSH (high, non standard) | at provisioning | the only management path |
 | 22 | only once the honeypot container is running | this is the trap, never the real sshd |
+| 23 | only once the honeypot container is running | the Telnet trap, a BusyBox camera |
 | 80 | only once the honeypot container is running | the fake admin panel |
+| 8080 | only once the honeypot container is running | the same HTTP trap, for scanners that only probe the alt-HTTP port |
 
 Safety invariant S6: the real sshd is moved off port 22 before port 22 is ever
 reachable. The security list does not open 22 at provisioning time at all, so

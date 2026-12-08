@@ -41,9 +41,8 @@ struct SshConfig {
 };
 
 struct TelnetConfig {
-    // Off by default: Telnet shares port numbering with nothing a developer
-    // runs locally, but the service is only wanted on the public sensor, so
-    // the dev configuration leaves it off and the deployed one turns it on.
+    // Off when a configuration file does not mention it. Both shipped files,
+    // the deployed one and the dev one, turn it on.
     bool enabled = false;
     std::uint16_t port = 2323;
     std::string banner;  // sent before the login prompt; empty sends none

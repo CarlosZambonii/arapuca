@@ -101,11 +101,12 @@ flowchart TB
     TEL --> SHELL
     SHELL -.->|"URL seen, never fetched here"| CAP
     CAP -->|"sha256 only"| VT
-    SSH --> BUS
-    TEL --> BUS
-    HTTP --> BUS
-    CAP --> BUS
-    BUS --> ENR --> SINK
+    SSH --> ENR
+    TEL --> ENR
+    HTTP --> ENR
+    CAP --> ENR
+    ENR -->|"each service enriches before it publishes"| BUS
+    BUS -->|"one writer thread"| SINK
     SINK --> NRA --> NR
     SINK --> LR
     NR --> GH --> OUT
@@ -231,8 +232,9 @@ One JSON object per line, documented field by field in
 [`docs/EVENT_SCHEMA.md`](docs/EVENT_SCHEMA.md):
 
 ```json
-{"schema_version":1,"event_type":"ssh.command","timestamp":"2026-11-02T14:31:07.482Z",
- "service":"ssh","sensor":"arapuca-sa-saopaulo-1","src_ip":"203.0.113.45","session_id":"01JBQ3...",
+{"schema_version":1,"event_id":"01JBQ3...","event_type":"ssh.command",
+ "timestamp":"2026-11-02T14:31:07.482Z","service":"ssh","sensor":"arapuca-sa-saopaulo-1",
+ "src_ip":"203.0.113.45","src_port":51234,"dst_port":22,"session_id":"01JBQ3...",
  "geo":{"country_iso":"CN","country":"China","asn":37963,"as_org":"Alibaba"},
  "mitre":{"technique_id":"T1105","technique":"Ingress Tool Transfer",
           "tactic":"Command and Control"},
@@ -242,7 +244,7 @@ One JSON object per line, documented field by field in
 
 ### Dashboards
 
-Two dashboards and an alert policy with four conditions, defined in
+Two dashboards and an alert policy with six conditions, defined in
 [`deploy/terraform/newrelic/`](deploy/terraform/newrelic/) and created by
 `terraform apply`, never by hand in the console.
 

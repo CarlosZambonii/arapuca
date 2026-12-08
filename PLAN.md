@@ -473,10 +473,14 @@ Phases 1 to 5 are the core of the project. Phases 6 to 10 are deployment and pre
 
 1. ~~**Dependency management**~~ **Resolved**: distro packages for compiled libraries, pinned
    `FetchContent` for header only libraries. See section 5.
-2. **Sensor identity in events**: publish the sensor name and region in the IoC feed, or keep
-   the sensor anonymous? Affects the schema and the public repository.
-3. **Real deployment**: will the OCI and New Relic resources actually be applied during this
-   project, or is the IaC validated only with `terraform validate` and `ansible-lint`?
+2. ~~**Sensor identity in events**~~ **Resolved, 8 December 2026**: the sensor name is
+   published, and the name carries the region (`arapuca-sa-saopaulo-1`). Every event has it,
+   and since 8 December so do `live.json`, the IoC JSON files and the weekly report, so a
+   second sensor's data cannot be mistaken for the first's. The address is never published:
+   the page gets it at deploy time from a variable, and `check_text_rules.sh` refuses it in
+   committed data.
+3. ~~**Real deployment**~~ **Resolved**: applied. The sensor has run in São Paulo since
+   2 November 2026, and the New Relic dashboards and alerts are applied with Terraform.
 
 ---
 
@@ -546,6 +550,14 @@ so a defect found once stays found even where libFuzzer is unavailable.
 writable inside the checkout. The production file writes to `/var/log/arapuca`
 and fails on a developer machine, which is correct behaviour and a bad first
 experience.
+
+**After the plan.** Three things the plan never described are now part of
+the design: the Telnet service on port 23 with a BusyBox camera persona
+(`src/telnet/`), a byte budget on the event bus as well as a count, so a
+flood of large events cannot exhaust memory before the count is reached
+(`event_bus.hpp`), and a sink that flushes on a timer as well as on volume
+(`flush_if_due`), so a quiet sensor's last events still reach the agent.
+The alert policy has six conditions, not four.
 
 ### Defects the gates caught
 

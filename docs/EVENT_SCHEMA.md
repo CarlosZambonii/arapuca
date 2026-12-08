@@ -28,13 +28,18 @@ Present in every event, whatever its type.
 | `src_port` | integer | Attacker source port |
 | `dst_port` | integer | Port on the honeypot that was reached |
 | `session_id` | string | ULID. Present on everything that belongs to a session, absent otherwise |
-| `geo` | object | Absent when the GeoLite2 databases are not installed |
+| `geo` | object | Absent when no GeoIP database is installed or the address has no entry |
 | `mitre` | object | Absent when no rule matched, which is normal |
 
 ### `geo`
 
-Absent entirely rather than present and empty. A honeypot with no GeoLite2
-database still collects everything else.
+Absent entirely rather than present and empty: it appears only when the
+database had a country, a city or a coordinate for the address. A honeypot
+with no database still collects everything else. The databases are DB-IP
+Lite by default and MaxMind GeoLite2 when an account is configured; both are
+read from the `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` paths whichever
+one it is. Inside a present `geo`, a string field is `""` when the database
+had a coordinate but no name for it.
 
 | Field | Type |
 |-------|------|
@@ -48,7 +53,25 @@ database still collects everything else.
 
 ### `mitre`
 
-Populated by the first matching rule in `config/mitre.yaml`.
+Populated by the first matching rule in `config/mitre.yaml`. Each rule
+names event types and a pattern, and the pattern is tested against one
+field of the event, its subject:
+
+| Event type | Subject |
+|------------|---------|
+| `ssh.auth_attempt`, `telnet.auth_attempt` | `username` |
+| `ssh.command`, `telnet.command` | `command`, the whole line |
+| `ssh.channel_denied` | `request_type` |
+| `http.request` | `path` |
+| `http.login_attempt` | `username` |
+| `capture.download` | `url` |
+
+The session start and end events, `capture.vt_lookup` and
+`honeypot.lifecycle` are not mapped.
+
+The rule file is checked at startup: a `technique_id` must be `T` and four
+digits with an optional `.` and three, every rule needs a `tactic`, and two
+rules may not share an `id`.
 
 | Field | Type | Example |
 |-------|------|---------|
@@ -120,7 +143,7 @@ probing for a SOCKS proxy is telling you what they wanted the machine for.
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `request_type` | string | `direct-tcpip`, `forwarded-tcpip`, `tcpip-forward`, `x11`, `x11-req`, `subsystem` |
+| `request_type` | string | Channel opens: `direct-tcpip` (a forward, as `ssh -L` and SOCKS do), `forwarded-tcpip`, `x11`, or `channel-open` for any other kind. Global requests: `tcpip-forward` (`ssh -R`), or `global-request` for any other. Requests on the session channel: `subsystem` (SFTP among them), `x11-req`, or `channel-request` for any other. `unknown` should never appear. Recorded whether the request came before or after the session channel opened; before 8 December 2026 the ones after it were refused without an event |
 | `target_host` | string | Where a forward was aimed, when the request carried one |
 | `target_port` | integer | |
 
@@ -155,11 +178,12 @@ differences:
 * `telnet.session_end` has `duration_ms`, `command_count`, `username`, the
   classification fields and `command_limit_reached`.
 
-The MITRE mapping reuses the SSH rules, since a technique like brute force or
-ingress tool transfer is the same whatever the transport. The Telnet service
-asks the mapper with the SSH event types, so a rule listing only
-`telnet.auth_attempt` or `telnet.command` in its `event_types` loads but never
-fires; list the `ssh.*` type instead.
+The MITRE mapping asks with the Telnet event types. A rule that lists an
+`ssh.*` type also covers its `telnet.*` counterpart, since a technique like
+brute force or ingress tool transfer is the same whatever the transport, and
+a rule that lists only a `telnet.*` type fires on Telnet alone. Before
+8 December 2026 Telnet was mapped with the SSH types, and a Telnet only rule
+loaded but never fired.
 
 ### `http.request`
 
@@ -228,11 +252,11 @@ duplicate or with VirusTotal disabled.
 |-------|------|-------|
 | `sha256` | string | |
 | `vt_status` | string | `ok`; `not_found` (VirusTotal has never seen the hash); `pending` (known, no analysis yet, the counts are 0 and mean nothing); `disabled` (no key, nothing asked); `duplicate` (already held and looked up then, nothing asked); `rate_limited`; `error` |
-| `vt_detections` | integer | Malicious plus suspicious |
-| `vt_total_engines` | integer | |
-| `vt_popular_label` | string | For example `trojan.mirai/gafgyt` |
-| `vt_first_seen` | string | When VirusTotal first saw this hash |
-| `error` | string | |
+| `vt_detections` | integer | Always present. Malicious plus suspicious. Meaningful only with `ok`; `0` otherwise |
+| `vt_total_engines` | integer | Always present. Meaningful only with `ok`; `0` otherwise |
+| `vt_popular_label` | string | Present when VirusTotal gave one, so only with `ok`. For example `trojan.mirai/gafgyt` |
+| `vt_first_seen` | string | Present when VirusTotal gave one, with `ok` or `pending` |
+| `error` | string | Present with `error` and `rate_limited` when there is a reason to give |
 
 `not_found` is the interesting outcome: nobody has seen that sample yet.
 
@@ -271,8 +295,9 @@ A refused login:
 A download refused because it aimed at the cloud metadata service:
 
 ```json
-{"schema_version":1,"event_type":"capture.download","service":"capture",
- "timestamp":"2026-11-02T14:32:10.004Z","src_ip":"203.0.113.45",
+{"schema_version":1,"event_id":"01JBQ4...","event_type":"capture.download",
+ "timestamp":"2026-11-02T14:32:10.004Z","service":"capture","sensor":"arapuca-sa-saopaulo-1",
+ "src_ip":"203.0.113.45","src_port":54122,"dst_port":2222,"session_id":"01JBQ3...",
  "url":"http://169.254.169.254/opc/v2/instance/","outcome":"blocked_address",
  "blocked_range":"link_local","http_status":0,
  "error":"refused to connect to a link_local address",
@@ -283,18 +308,24 @@ A download refused because it aimed at the cloud metadata service:
 ## Useful NRQL
 
 ```sql
--- Passwords being sprayed right now
+-- Passwords being sprayed right now, on SSH and Telnet (HTTP passwords
+-- are never recorded)
 SELECT count(*) FROM Log
-WHERE logtype = 'arapuca' AND event_type IN ('ssh.auth_attempt', 'http.login_attempt')
-FACET password SINCE 7 days ago
+WHERE logtype = 'arapuca' AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt')
+FACET service, password SINCE 7 days ago
 
--- Sessions that got in, and what they did
-SELECT timestamp, src_ip, command FROM Log
-WHERE logtype = 'arapuca' AND event_type = 'ssh.command'
+-- Sessions that got in, and what they did, on either shell
+SELECT timestamp, service, src_ip, command FROM Log
+WHERE logtype = 'arapuca' AND event_type IN ('ssh.command', 'telnet.command')
 AND session_id IN (
   SELECT uniques(session_id) FROM Log
-  WHERE logtype = 'arapuca' AND event_type = 'ssh.auth_attempt' AND accepted IS TRUE
+  WHERE logtype = 'arapuca' AND event_type IN ('ssh.auth_attempt', 'telnet.auth_attempt')
+  AND accepted IS TRUE
 ) SINCE 1 day ago
+
+-- Everything, split by door
+SELECT count(*) FROM Log WHERE logtype = 'arapuca'
+FACET service SINCE 1 day ago
 
 -- Attackers who tried to use the honeypot as a proxy
 SELECT count(*) FROM Log
@@ -329,5 +360,8 @@ reaches an event:
 * Every field is length capped, and truncation never splits a UTF-8 sequence
   or a half written escape.
 
-Passwords are the exception to nothing: they are recorded in full, because
-they are what the honeypot is for.
+SSH and Telnet passwords go through the same sanitizing and the same cap,
+`kMaxPassword` (512 bytes), as every other attacker string. What sets them
+apart is that they are not redacted: the password an attacker tries is what
+the honeypot is for. HTTP passwords are the opposite, never recorded, since
+a person can type a real one into a login form by mistake.

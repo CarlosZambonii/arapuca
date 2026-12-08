@@ -74,6 +74,7 @@ flowchart TB
     subgraph VPS["Instância Oracle Cloud Always Free"]
         subgraph C["Container: sem root, read-only, sem capabilities"]
             SSH["Honeypot SSH<br/>libssh, porta 2222"]
+            TEL["Honeypot Telnet<br/>persona BusyBox, porta 2323"]
             HTTP["Honeypot HTTP<br/>cpp-httplib, porta 8080"]
             SHELL["Shell falso<br/>sistema de arquivos virtual<br/>40+ comandos"]
             CAP["Worker de captura<br/>download isolado<br/>quarentena"]
@@ -91,14 +92,18 @@ flowchart TB
     OUT["iocs/ e reports/"]
 
     A -->|"porta 22"| SSH
-    A -->|"porta 80"| HTTP
+    A -->|"porta 23"| TEL
+    A -->|"portas 80 e 8080"| HTTP
     SSH --> SHELL
+    TEL --> SHELL
     SHELL -.->|"URL vista, nunca baixada aqui"| CAP
     CAP -->|"só o sha256"| VT
-    SSH --> BUS
-    HTTP --> BUS
-    CAP --> BUS
-    BUS --> ENR --> SINK
+    SSH --> ENR
+    TEL --> ENR
+    HTTP --> ENR
+    CAP --> ENR
+    ENR -->|"cada serviço enriquece antes de publicar"| BUS
+    BUS -->|"uma thread de escrita"| SINK
     SINK --> NRA --> NR
     SINK --> LR
     NR --> GH --> OUT
@@ -202,8 +207,9 @@ Um objeto JSON por linha, documentado campo a campo em
 [`docs/EVENT_SCHEMA.md`](docs/EVENT_SCHEMA.md):
 
 ```json
-{"schema_version":1,"event_type":"ssh.command","timestamp":"2026-11-02T14:31:07.482Z",
- "service":"ssh","sensor":"arapuca-sa","src_ip":"203.0.113.45","session_id":"01JBQ3...",
+{"schema_version":1,"event_id":"01JBQ3...","event_type":"ssh.command",
+ "timestamp":"2026-11-02T14:31:07.482Z","service":"ssh","sensor":"arapuca-sa-saopaulo-1",
+ "src_ip":"203.0.113.45","src_port":51234,"dst_port":22,"session_id":"01JBQ3...",
  "geo":{"country_iso":"CN","country":"China","asn":37963,"as_org":"Alibaba"},
  "mitre":{"technique_id":"T1105","technique":"Ingress Tool Transfer",
           "tactic":"Command and Control"},
@@ -217,7 +223,7 @@ Um objeto JSON por linha, documentado campo a campo em
      na legenda. Nada de imagem inventada: um dashboard com números
      fabricados representaria mal o que o projeto produz. -->
 
-Dois dashboards e uma política de alertas com quatro condições, definidos em
+Dois dashboards e uma política de alertas com seis condições, definidos em
 [`deploy/terraform/newrelic/`](deploy/terraform/newrelic/) e criados por
 `terraform apply`, nunca na mão pelo console.
 

@@ -35,7 +35,13 @@ a VirusTotal verdict is present it is a lookup by hash: no sample is ever
 uploaded anywhere.
 
 An empty `vt_detections` means VirusTotal has never seen that hash, which is
-the most interesting case in the file.
+the most interesting case in the file. The two counts are integers. Before
+8 December 2026 the JSON feed wrote them as floats, `23.0`.
+
+`latest-ips.csv` and `latest-hashes.csv` are full copies of the day's files,
+not links, so a raw URL to them works without following anything. Each
+JSON file names the sensor it came from, in its `sensor` key, since 8
+December 2026.
 
 ## Known gaps
 

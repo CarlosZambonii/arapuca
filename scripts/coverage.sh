@@ -15,7 +15,8 @@ cd "$ROOT"
 
 # Floors, not targets. They exist to catch a change that deletes tests, not to
 # be chased upwards with tests that assert nothing.
-# Measured at 74.6% line and 65.0% branch when these were set. The floors sit
+# Measured at 74.6% line and 65.0% branch on 3 November 2026, when these
+# were set. gcovr is pinned in CI (ci.yml) and in tools/requirements-dev.txt. The floors sit
 # a little under that: enough slack that an ordinary change does not trip them,
 # tight enough that deleting a test suite does.
 MIN_LINE="${MIN_LINE:-70}"
