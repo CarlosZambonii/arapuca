@@ -30,6 +30,9 @@ struct SessionSignals {
     /// Milliseconds between the arrival of consecutive commands, on the
     /// monotonic clock (see gap_ms). One entry per command after the first,
     /// so a session of N commands has N-1 gaps.
+    /// One entry per recorded command after the first. Bounded by
+    /// limits::kMaxCommandsPerSession, since both services end a session at
+    /// that cap and record nothing past it.
     std::vector<std::int64_t> inter_command_gaps_ms;
     std::size_t command_count = 0;
     std::int64_t duration_ms = 0;

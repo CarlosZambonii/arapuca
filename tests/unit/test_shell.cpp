@@ -133,6 +133,27 @@ TEST(Shell, CutOutputIsFlagged) {
     EXPECT_FALSE(sh.execute("echo small").output_truncated);
 }
 
+// --include used to be split into letters and turned on -i, -n, -c, -l and
+// -x at once. Long options are read whole, and an unknown one is refused.
+TEST(Shell, GrepReadsLongOptionsWhole) {
+    auto sh = shell();
+    EXPECT_EQ("root:x:0:0:root:/root:/bin/bash\n",
+              run(sh, "grep --include='*.txt' ^root /etc/passwd"));
+    EXPECT_EQ("1\n", run(sh, "grep --count ^root: /etc/passwd"));
+    const auto unknown = sh.execute("grep --frobnicate x /etc/passwd");
+    EXPECT_EQ(2, unknown.status);
+    EXPECT_NE(std::string::npos, unknown.output.find("unrecognized option '--frobnicate'"));
+}
+
+// A file that cannot be read makes the status 2 even when another matched,
+// except with -q and a match.
+TEST(Shell, GrepKeepsTheErrorStatus) {
+    auto sh = shell();
+    EXPECT_EQ(2, sh.execute("grep root /etc/passwd /nope").status);
+    EXPECT_EQ(0, sh.execute("grep -q root /etc/passwd /nope").status);
+    EXPECT_EQ(1, sh.execute("grep zzzz-not-there /etc/passwd").status);
+}
+
 TEST(Shell, FailglobAbortsExpansionAndCanBeDisabled) {
     auto sh = shell();
     EXPECT_EQ(0, sh.execute("shopt -s failglob").status);

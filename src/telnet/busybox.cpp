@@ -130,8 +130,11 @@ CommandOutcome cmd_busybox(ShellContext& /*context*/, const std::vector<std::str
         }
         return outcome;
     }
+    // On standard error, as BusyBox 1.36 writes it. A terminal shows both
+    // streams, so the Mirai probe reads it either way; `2>/dev/null` hides
+    // it, as on a real device.
     const std::string& applet = argv[1];
-    outcome.output = applet + ": applet not found\n";
+    outcome.error = applet + ": applet not found\n";
     outcome.status = 127;
     return outcome;
 }

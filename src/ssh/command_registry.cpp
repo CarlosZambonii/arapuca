@@ -2121,6 +2121,48 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
     }
 }
 
+/// A GNU long option. Each one maps to the short flag it spells out; the
+/// file filters and colour are accepted and do nothing here. Anything else is
+/// refused as grep refuses it. Long words used to be split into letters, so
+/// --include='*.txt' turned on -i, -n, -c, -l and -x at once.
+void grep_long_option(std::string_view word, GrepOptions& options) {
+    const auto eq = word.find('=');
+    const std::string_view name = word.substr(0, eq);
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 18> kFlags = {{
+        {"--ignore-case", "i"},
+        {"--invert-match", "v"},
+        {"--count", "c"},
+        {"--quiet", "q"},
+        {"--silent", "q"},
+        {"--line-number", "n"},
+        {"--only-matching", "o"},
+        {"--files-with-matches", "l"},
+        {"--no-filename", "h"},
+        {"--with-filename", "H"},
+        {"--extended-regexp", "E"},
+        {"--fixed-strings", "F"},
+        {"--basic-regexp", ""},
+        {"--word-regexp", "w"},
+        {"--line-regexp", "x"},
+        {"--recursive", "r"},
+        {"--dereference-recursive", "R"},
+        {"--text", ""},
+    }};
+    for (const auto& [long_name, flags] : kFlags) {
+        if (name == long_name && eq == std::string_view::npos) {
+            grep_flags(flags, options);
+            return;
+        }
+    }
+    if (name == "--include" || name == "--exclude" || name == "--exclude-dir" ||
+        name == "--color" || name == "--colour" || name == "--binary-files" || name == "--label") {
+        return;
+    }
+    options.argument_error = "grep: unrecognized option '" + std::string(word) +
+                             "'\nUsage: grep [OPTION]... PATTERNS [FILE]...\n"
+                             "Try 'grep --help' for more information.\n";
+}
+
 /// The number after -m, or nothing when it is not one: grep then refuses
 /// with "invalid max count". A very long number is no limit at all.
 std::optional<std::size_t> grep_count(std::string_view value) {
@@ -2202,6 +2244,8 @@ GrepOptions parse_grep(const ShellContext& context, const std::vector<std::strin
             set_max_count(options, std::string_view(word).substr(12));
         } else if (parse_options && word.size() > 2 && word.starts_with("-m")) {
             set_max_count(options, std::string_view(word).substr(2));
+        } else if (parse_options && word.starts_with("--")) {
+            grep_long_option(word, options);
         } else if (parse_options && word.size() > 1 && word[0] == '-' && word != "-") {
             grep_flags(std::string_view(word).substr(1), options);
         } else if (!options.pattern_specified) {
@@ -2577,7 +2621,12 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
             outcome.error.clear();
         }
     }
-    if (outcome.status == 0 || matched_any) {
+    // grep's rule: 2 when a file could not be read, even if another one
+    // matched, except that -q with a match is 0. A missing file used to be
+    // forgotten as soon as any other file matched.
+    if (outcome.status != 0) {
+        outcome.status = options.quiet && matched_any ? 0 : 2;
+    } else {
         outcome.status = matched_any ? 0 : 1;
     }
     return outcome;
