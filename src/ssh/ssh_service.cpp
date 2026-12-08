@@ -562,6 +562,21 @@ bool SshService::Session::wait_for_shell_or_exec() {
         const int subtype = ssh_message_subtype(message);
 
         if (type != SSH_REQUEST_CHANNEL) {
+            // A forward or a second channel asked for once the session
+            // channel is open is the same S10 refusal as before it, and was
+            // refused here without an event until 8 December 2026.
+            if (type == SSH_REQUEST_CHANNEL_OPEN) {
+                std::string host;
+                int port = 0;
+                if (subtype == SSH_CHANNEL_DIRECT_TCPIP) {
+                    const char* destination = ssh_message_channel_request_open_destination(message);
+                    host = destination == nullptr ? std::string() : destination;
+                    port = ssh_message_channel_request_open_destination_port(message);
+                }
+                emit_denied(denied_name(type, subtype), host, port);
+            } else if (type == SSH_REQUEST_GLOBAL) {
+                emit_denied(denied_name(type, subtype), "", 0);
+            }
             ssh_message_reply_default(message);
             ssh_message_free(message);
             continue;

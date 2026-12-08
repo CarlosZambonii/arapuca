@@ -24,6 +24,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -215,6 +216,12 @@ public:
             ssh_channel_open_forward(channel, host.c_str(), port, "127.0.0.1", 1234) == SSH_OK;
         ssh_channel_free(channel);
         return opened;
+    }
+
+    /// Ask the server to listen and forward back, as ssh -R does.
+    bool listen_forward(int port) {
+        int bound = 0;
+        return ssh_channel_listen_forward(session_, "127.0.0.1", port, &bound) == SSH_OK;
     }
 
     bool request_subsystem(const std::string& name) {
@@ -426,6 +433,29 @@ TEST(SshServer, PortForwardingIsRefusedAndRecorded) {
     EXPECT_EQ("direct-tcpip", denied.front().detail.at("request_type").get<std::string>());
     EXPECT_EQ("198.51.100.1", denied.front().detail.at("target_host").get<std::string>());
     EXPECT_EQ(25, denied.front().detail.at("target_port").get<int>());
+}
+
+// Once the session channel is open the honeypot waits for a shell or exec
+// request. A forward asked for then, as ssh -L and ssh -R do after login,
+// was refused there without an event.
+TEST(SshServer, ForwardsAfterTheSessionChannelAreRecorded) {
+    Honeypot honeypot;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
+        ASSERT_TRUE(client.open_session_channel());
+        EXPECT_FALSE(client.open_forward("198.51.100.1", 25));
+        EXPECT_FALSE(client.listen_forward(8022));
+    }
+
+    const auto denied = Honeypot::of_type(honeypot.events(), EventType::SshChannelDenied);
+    std::vector<std::string> types;
+    for (const auto& event : denied) {
+        types.push_back(event.detail.at("request_type").get<std::string>());
+    }
+    EXPECT_NE(types.end(), std::find(types.begin(), types.end(), "direct-tcpip"));
+    EXPECT_NE(types.end(), std::find(types.begin(), types.end(), "tcpip-forward"));
 }
 
 TEST(SshServer, SubsystemsAreRefusedAndRecorded) {
