@@ -96,7 +96,9 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
                        std::string_view phase,
                        const arapuca::core::JsonlFileSink* sink,
                        std::uint64_t capture_drops,
-                       const arapuca::http::HttpService* http) {
+                       const arapuca::http::HttpService* http,
+                       const arapuca::ssh::SshService* ssh = nullptr,
+                       const arapuca::telnet::TelnetService* telnet = nullptr) {
     auto event =
         arapuca::core::Event::make(arapuca::core::EventType::HoneypotLifecycle, config.sensor_name);
     event.detail = {{"phase", std::string(phase)}, {"version", std::string(arapuca::kVersion)}};
@@ -111,6 +113,12 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
             event.detail["http_listen_failed"] = true;
         }
     }
+    if (ssh != nullptr) {
+        event.detail["ssh_refused_connections"] = ssh->refused();
+    }
+    if (telnet != nullptr) {
+        event.detail["telnet_refused_connections"] = telnet->refused();
+    }
     if (sink != nullptr) {
         event.detail["written_events"] = sink->written();
         event.detail["write_failures"] = sink->write_failures();
@@ -122,8 +130,10 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
                        const arapuca::core::Config& config,
                        arapuca::core::JsonlFileSink& sink,
                        arapuca::capture::CaptureEngine& capture,
-                       const arapuca::http::HttpService& http) {
-    publish_lifecycle(bus, config, "start", &sink, capture.dropped(), &http);
+                       const arapuca::http::HttpService& http,
+                       const arapuca::ssh::SshService& ssh,
+                       const arapuca::telnet::TelnetService& telnet) {
+    publish_lifecycle(bus, config, "start", &sink, capture.dropped(), &http, &ssh, &telnet);
     arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
 
     constexpr auto kHeartbeatInterval = std::chrono::seconds{30};
@@ -132,7 +142,8 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
         std::this_thread::sleep_for(std::chrono::milliseconds{250});
         const auto now = std::chrono::steady_clock::now();
         if (now >= next_heartbeat) {
-            publish_lifecycle(bus, config, "heartbeat", &sink, capture.dropped(), &http);
+            publish_lifecycle(
+                bus, config, "heartbeat", &sink, capture.dropped(), &http, &ssh, &telnet);
             next_heartbeat = now + kHeartbeatInterval;
         }
         if (g_reopen.exchange(false)) {
@@ -258,7 +269,13 @@ int main(int argc, char** argv) {
                                   credentials.size(),
                                   filesystem.node_count());
 
+        // One count of failed logins per address for SSH and Telnet, so a
+        // brute forcer alternating between the ports reaches the threshold.
+        arapuca::ssh::AttemptTracker shared_attempts(
+            credentials.accept_after_failures(), arapuca::ssh::AttemptTracker::kDefaultMaxTracked);
+
         arapuca::ssh::SshDependencies ssh_deps;
+        ssh_deps.attempts = &shared_attempts;
         ssh_deps.config = &config;
         ssh_deps.bus = &bus;
         ssh_deps.registry = &registry;
@@ -293,6 +310,16 @@ int main(int argc, char** argv) {
         telnet_deps.bus = &bus;
         telnet_deps.registry = &telnet_registry;
         telnet_deps.auth = &telnet_credentials;
+        // Shared only when both files ask for the same threshold. With two
+        // different thresholds there is no single count that honours both,
+        // so each service keeps its own, as before.
+        if (telnet_credentials.accept_after_failures() == credentials.accept_after_failures()) {
+            telnet_deps.attempts = &shared_attempts;
+        } else {
+            arapuca::core::log().info(
+                "SSH and Telnet use different accept_after_failures; failed logins are "
+                "counted per service");
+        }
         telnet_deps.filesystem = &telnet_filesystem;
         telnet_deps.mitre = &mitre;
         telnet_deps.geo = &geo;
@@ -316,7 +343,7 @@ int main(int argc, char** argv) {
         }
 
         // Waits for the shutdown signal; the handlers were installed first.
-        wait_for_shutdown(bus, config, sink, capture, http);
+        wait_for_shutdown(bus, config, sink, capture, http, ssh, telnet);
 
         arapuca::core::log().info("shutting down");
 
@@ -324,7 +351,7 @@ int main(int argc, char** argv) {
         telnet.stop();
         ssh.stop();
         capture.stop();
-        publish_lifecycle(bus, config, "stop", &sink, capture.dropped(), &http);
+        publish_lifecycle(bus, config, "stop", &sink, capture.dropped(), &http, &ssh, &telnet);
 
         // Run the guard now rather than at scope exit, so everything queued
         // is on disk before the counters below are read. Resetting leaves it

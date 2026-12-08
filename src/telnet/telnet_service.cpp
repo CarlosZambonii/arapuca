@@ -42,9 +42,11 @@ std::string peer_address(int fd, std::uint16_t& port) {
     socklen_t length = sizeof(address);
     // The POSIX API is defined in terms of this cast.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    // An address that cannot be read is "", as on the SSH side. It was the
+    // string "unknown", which the exporters faceted as one busy attacker.
     if (::getpeername(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
         port = 0;
-        return "unknown";
+        return "";
     }
 
     std::array<char, INET6_ADDRSTRLEN> text{};
@@ -60,7 +62,7 @@ std::string peer_address(int fd, std::uint16_t& port) {
         ::inet_ntop(AF_INET6, &v6->sin6_addr, text.data(), text.size());
     } else {
         port = 0;
-        return "unknown";
+        return "";
     }
     return {text.data()};
 }
@@ -138,6 +140,8 @@ private:
 
     std::string id_;
     core::TimePoint started_;
+    /// When the peer last sent anything; the idle timeout runs from here.
+    core::TimePoint last_activity_;
     std::chrono::steady_clock::time_point last_received_;
     std::string source_ip_;
     std::uint16_t source_port_ = 0;
@@ -147,6 +151,8 @@ private:
     std::unique_ptr<ssh::Shell> shell_;
     enrich::SessionSignals signals_;
     std::size_t command_count_ = 0;
+    /// Set when the session ended at the per session command cap.
+    bool command_limit_reached_ = false;
 };
 
 Event TelnetService::Session::make_event(EventType type) {
@@ -201,9 +207,16 @@ void TelnetService::Session::emit_command(const std::string& line,
                     {"seq", command_count_},
                     {"since_prev_ms", since},
                     {"response_bytes", result.output.size()},
+                    // Always 0: a Telnet session is interactive, and its
+                    // error output reaches the terminal with the rest. Kept
+                    // so the two services' command events have one shape.
+                    {"stderr_bytes", result.error.size()},
                     {"status", result.status},
                     {"unknown", !result.unknown_commands.empty()},
                     {"segments", result.segments.size()}};
+    if (result.output_truncated) {
+        event.detail["output_truncated"] = true;
+    }
     event.mitre = service_.deps_.mitre->match(EventType::SshCommand, line);
     publish(std::move(event));
 }
@@ -226,6 +239,9 @@ void TelnetService::Session::emit_session_end() {
                     {"classification", std::string(enrich::to_string(classification.verdict))},
                     {"classification_score", classification.score},
                     {"classification_reason", classification.reason}};
+    if (command_limit_reached_) {
+        event.detail["command_limit_reached"] = true;
+    }
     publish(std::move(event));
 }
 
@@ -289,7 +305,12 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
             return true;
         }
 
-        if (core::Clock::now() >= deadline) {
+        // Two limits: the hard one passed in, and the idle one, which moves
+        // with every byte the peer sends. A session used to end at
+        // session_timeout after it started however active it was.
+        const auto now = core::Clock::now();
+        if (now >= deadline ||
+            now >= last_activity_ + service_.deps_.config->telnet.session_timeout) {
             return false;
         }
 
@@ -306,6 +327,7 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
         }
 
         chunk_received_ = std::chrono::steady_clock::now();
+        last_activity_ = core::Clock::now();
         const Decoder::Output decoded =
             decoder_.feed(std::string_view(chunk.data(), static_cast<std::size_t>(got)));
         if (!decoded.response.empty()) {
@@ -337,11 +359,14 @@ bool TelnetService::Session::authenticate(core::TimePoint deadline) {
 
         const ssh::AuthDecision decision = service_.deps_.auth->evaluate(user, password);
         const bool forced =
-            !decision.accepted && service_.tracker_.record_failure_and_check(source_ip_);
+            !decision.accepted && service_.attempts().record_failure_and_check(source_ip_);
         const bool accepted = decision.accepted || forced;
-        emit_auth(user, password, accepted, forced ? "accept_after_failures" : decision.rule);
+        // The same rule name as SSH. It was accept_after_failures here, so a
+        // query for forced logins on one service missed the other.
+        emit_auth(user, password, accepted, forced ? "after_failures" : decision.rule);
 
         if (accepted) {
+            service_.attempts().forget(source_ip_);
             username_ = safe(user, limits::kMaxUsername);
             return true;
         }
@@ -371,6 +396,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     std::string line;
     while (read_line(line, deadline)) {
         if (command_count_ >= limits::kMaxCommandsPerSession) {
+            command_limit_reached_ = true;
             break;
         }
         if (line.empty()) {
@@ -401,6 +427,7 @@ void TelnetService::Session::run() {
     source_ip_ = peer_address(fd_, source_port_);
 
     if (!service_.admit(source_ip_)) {
+        ++service_.refused_;
         core::log().debug("refusing Telnet connection from {}, limit reached", source_ip_);
         return;
     }
@@ -422,7 +449,10 @@ void TelnetService::Session::run() {
     // every Telnet event would otherwise share a blank session.
     id_ = core::new_id();
     started_ = core::Clock::now();
-    const auto deadline = started_ + service_.deps_.config->telnet.session_timeout;
+    last_activity_ = started_;
+    // The idle timeout is checked in read_line; this is the ceiling no
+    // activity extends, the same as on the SSH side.
+    const auto deadline = started_ + std::chrono::seconds{limits::kMaxSshSessionSeconds};
 
     if (service_.deps_.geo != nullptr) {
         geo_ = service_.deps_.geo->lookup(source_ip_);
@@ -497,7 +527,16 @@ void TelnetService::start() {
 
     listen_fd_ = fd;
     running_ = true;
-    acceptor_ = std::thread([this] { accept_loop(); });
+    try {
+        acceptor_ = std::thread([this] { accept_loop(); });
+    } catch (...) {
+        // Without this running_ stayed true, the listener leaked and a
+        // second start() was refused as already running.
+        running_ = false;
+        listen_fd_ = -1;
+        ::close(fd);
+        throw;
+    }
 
     core::log().info("Telnet honeypot listening on port {}", bound_port_.load());
 }
@@ -524,7 +563,17 @@ void TelnetService::stop() {
     for (const int descriptor : workers_) {
         (void)::shutdown(descriptor, SHUT_RDWR);
     }
-    workers_done_.wait(lock, [this] { return workers_.empty(); });
+    // Sessions hold a reference to this service, so returning early would
+    // leave them using a destroyed object. The grace period only makes a
+    // stuck session visible in the log; the wait itself goes on.
+    if (!workers_done_.wait_for(lock, std::chrono::seconds{limits::kStopGraceSeconds}, [this] {
+            return workers_.empty();
+        })) {
+        core::log().error("{} Telnet sessions did not finish within {} s of stop, still waiting",
+                          workers_.size(),
+                          limits::kStopGraceSeconds);
+        workers_done_.wait(lock, [this] { return workers_.empty(); });
+    }
 }
 
 bool TelnetService::admit(const std::string& source_ip) {

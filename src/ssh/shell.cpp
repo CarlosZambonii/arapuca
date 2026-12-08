@@ -519,6 +519,10 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     result.output = std::move(streams.out);
     if (result.output.size() > kMaxOutputBytes) {
         result.output.resize(kMaxOutputBytes);
+        result.output_truncated = true;
+    }
+    if (streams.truncated) {
+        result.output_truncated = true;
     }
     result.error = std::move(streams.err);
     if (result.error.size() > kMaxOutputBytes) {

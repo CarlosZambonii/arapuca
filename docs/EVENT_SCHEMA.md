@@ -83,7 +83,9 @@ Populated by the first matching rule in `config/mitre.yaml`.
 |-------|------|-------|
 | `username` | string | As sent, sanitized and capped |
 | `password` | string | Recorded as sent, not redacted: this is the product. Control bytes escaped and capped at `kMaxPassword` (512) bytes like every attacker string, so "in full" means unredacted, not unbounded |
-| `auth_method` | string | `password`, `publickey` or `none` |
+| `auth_method` | string | `password`, `publickey`, `keyboard-interactive` or `none`. Before 8 December 2026 keyboard interactive was recorded as `none` |
+| `key_type` | string | Present for `publickey`: the offered key's type, as `ssh-ed25519` |
+| `key_fingerprint` | string | Present for `publickey`: `SHA256:` and the base64 digest, as `ssh-keygen -l` prints it. The key identifies an operator across addresses |
 | `accepted` | boolean | Whether the session reached the fake shell |
 | `rule` | string | Which rule decided: `exact`, `any_password`, `any_username`, `after_failures`, `no_match`, `method_not_offered` |
 | `client_version` | string | The attacker's SSH client banner, a good fingerprint of their tooling |
@@ -109,6 +111,7 @@ Populated by the first matching rule in `config/mitre.yaml`.
 | `status` | integer | Exit status the fake shell reported |
 | `unknown` | boolean | True when no handler claimed the command. High signal: automated traffic repeats itself |
 | `segments` | integer | Commands on the line, so `a; b && c` is three |
+| `output_truncated` | boolean | Present, `true`, when the answer was cut at the 64 KiB per line cap. The attacker's terminal shows no marker |
 
 ### `ssh.channel_denied`
 
@@ -131,16 +134,32 @@ probing for a SOCKS proxy is telling you what they wanted the machine for.
 | `classification` | string | `bot`, `likely_human` or `unknown` |
 | `classification_score` | number | Negative leans bot, positive leans human, clamped to [-1, 1] |
 | `classification_reason` | string | Which signals fired, in words |
+| `command_limit_reached` | boolean | Present, `true`, when the session was ended at the 2000 command cap. Until 8 December 2026 an SSH session went on answering past the cap with nothing recorded |
+
+`username` is `""` when no login succeeded.
 
 ### `telnet.*`
 
-The Telnet events carry the same fields as their SSH counterparts.
-`telnet.auth_attempt` has `username`, `password`, `accepted` and `rule`;
-`telnet.command` has `command`, `command_argv0`, `seq`, `since_prev_ms`,
-`response_bytes`, `status` and `unknown`; `telnet.session_end` has
-`duration_ms`, `command_count`, `username` and the classification fields. The
-MITRE mapping reuses the SSH rules, since a technique like brute force or
-ingress tool transfer is the same whatever the transport.
+The Telnet events carry the fields of their SSH counterparts, with these
+differences:
+
+* `telnet.auth_attempt` has `username`, `password`, `auth_method` (always
+  `password`), `accepted` and `rule`, and no `client_version`: Telnet has no
+  client banner. A forced login is `after_failures`, as on SSH; before
+  8 December 2026 the Telnet service wrote `accept_after_failures`.
+* `telnet.command` has `command`, `command_argv0`, `seq`, `since_prev_ms`,
+  `response_bytes`, `stderr_bytes` (always `0`, since a Telnet session is
+  interactive and its errors reach the terminal with the rest, present from
+  8 December 2026), `status`, `unknown`, `segments` and `output_truncated`.
+  There is no `stdin`.
+* `telnet.session_end` has `duration_ms`, `command_count`, `username`, the
+  classification fields and `command_limit_reached`.
+
+The MITRE mapping reuses the SSH rules, since a technique like brute force or
+ingress tool transfer is the same whatever the transport. The Telnet service
+asks the mapper with the SSH event types, so a rule listing only
+`telnet.auth_attempt` or `telnet.command` in its `event_types` loads but never
+fires; list the `ssh.*` type instead.
 
 ### `http.request`
 
@@ -227,6 +246,9 @@ duplicate or with VirusTotal disabled.
 | `dropped_capture_jobs` | integer | Jobs refused because the capture queue was full |
 | `http_rate_limited` | integer | HTTP requests answered 429 and not recorded |
 | `http_refused_connections` | integer | HTTP connections closed unanswered: per-address cap or full worker queue |
+| `http_listen_failed` | boolean | Present, `true`, once the HTTP listener has stopped on its own |
+| `ssh_refused_connections` | integer | SSH connections turned away by the per address rate, the per address cap or the session cap |
+| `telnet_refused_connections` | integer | The same for Telnet |
 | `written_events` | integer | |
 | `write_failures` | integer | Short writes, usually a full disk |
 

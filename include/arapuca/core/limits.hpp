@@ -51,6 +51,10 @@ inline constexpr std::size_t kMaxAuthAttemptsPerConnection = 10;
 // one key a minute holds a session slot for ever.
 inline constexpr long kMaxSshSessionSeconds = 3600;
 
+// How long stop() waits for sessions to finish after their sockets were shut
+// down. Past it the process logs and goes on shutting down rather than hang.
+inline constexpr long kStopGraceSeconds = 10;
+
 // Ceilings for the idle and session timeouts and the flush interval a
 // configuration file may set. A day of idling is already absurd for a
 // honeypot session; above it the value is a mistake.

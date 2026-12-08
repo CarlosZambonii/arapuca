@@ -338,6 +338,9 @@ public:
         /// URLs seen anywhere in the line.
         std::vector<std::string> urls;
         int status = 0;
+        /// True when the output was cut at the per line cap. The attacker
+        /// sees no marker, as a real pipe gives none; the event records it.
+        bool output_truncated = false;
     };
 
     /// Run one line, or one script for a one shot command. Nothing is

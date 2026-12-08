@@ -57,6 +57,10 @@ struct SshDependencies {
     core::EventBus* bus = nullptr;
     const CommandRegistry* registry = nullptr;
     const AuthPolicy* auth = nullptr;
+    /// Failed logins per address, shared with the Telnet service so a brute
+    /// forcer alternating between ports is counted once. Optional: without
+    /// it the service keeps its own count.
+    AttemptTracker* attempts = nullptr;
     /// Copied into every session, so each attacker gets a private machine.
     const Vfs* filesystem = nullptr;
     const enrich::MitreMapper* mitre = nullptr;
@@ -94,6 +98,13 @@ public:
 
     [[nodiscard]] std::size_t active_sessions() const;
 
+    /// Connections turned away by the rate or the session limits since
+    /// start. They leave no event of their own, so the lifecycle event
+    /// carries the count.
+    [[nodiscard]] std::uint64_t refused() const {
+        return refused_;
+    }
+
     [[nodiscard]] bool running() const {
         return running_;
     }
@@ -120,12 +131,19 @@ private:
     std::thread acceptor_;
     std::thread reaper_;
     std::atomic<bool> running_{false};
+    std::atomic<std::uint64_t> refused_{0};
     std::atomic<std::uint16_t> bound_port_{0};
 
     mutable std::mutex sessions_mutex_;
     std::size_t active_ = 0;
     std::unordered_map<std::string, std::size_t> per_ip_;
     AttemptTracker tracker_;
+
+    /// The shared tracker when one was supplied, this service's own otherwise.
+    [[nodiscard]] AttemptTracker& attempts() {
+        return deps_.attempts != nullptr ? *deps_.attempts : tracker_;
+    }
+
     util::RateBuckets connect_rate_{limits::kMaxConnectionsPerMinutePerIp,
                                     limits::kMaxConnectionRateKeys};
 

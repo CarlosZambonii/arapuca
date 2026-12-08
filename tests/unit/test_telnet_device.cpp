@@ -423,6 +423,14 @@ TEST(TelnetDevice, PsReadsNoOptionsAndCutsAt79Columns) {
 TEST(TelnetDevice, EveryProcessPsShowsHasItsProcDirectory) {
     Shell shell = make_session();
     const auto lines = lines_of(run(shell, "ps"));
+    // The last line is ps itself. Its directory exists while it runs and is
+    // gone once it has exited, as on a real device; the loop used to skip
+    // it without saying why. Both halves are checked here.
+    ASSERT_GE(lines.size(), 2U);
+    EXPECT_TRUE(lines.back().ends_with(" ps"));
+    const std::string ps_pid = std::to_string(std::stoi(lines.back().substr(0, 5)));
+    EXPECT_EQ("", run(shell, "cat /proc/" + ps_pid + "/comm 2>/dev/null"));
+    EXPECT_EQ("cat\n", run(shell, "cat /proc/self/comm"));
     for (std::size_t i = 1; i + 1 < lines.size(); ++i) {
         const std::string pid = std::to_string(std::stoi(lines[i].substr(0, 5)));
         const std::string comm = run(shell, "cat /proc/" + pid + "/comm");

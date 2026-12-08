@@ -180,6 +180,21 @@ public:
         return ssh_connect(session_) == SSH_OK;
     }
 
+    /// Offer a fresh Ed25519 key, as a bot with a stolen key would.
+    int offer_key(const std::string& user) {
+        ssh_options_set(session_, SSH_OPTIONS_USER, user.c_str());
+        ssh_key key = nullptr;
+        if (ssh_pki_generate(SSH_KEYTYPE_ED25519, 0, &key) != SSH_OK) {
+            return SSH_AUTH_ERROR;
+        }
+        ssh_key pub = nullptr;
+        (void)ssh_pki_export_privkey_to_pubkey(key, &pub);
+        const int result = ssh_userauth_try_publickey(session_, nullptr, pub);
+        ssh_key_free(pub);
+        ssh_key_free(key);
+        return result;
+    }
+
     int authenticate(const std::string& user, const std::string& password) {
         ssh_options_set(session_, SSH_OPTIONS_USER, user.c_str());
         return ssh_userauth_password(session_, nullptr, password.c_str());
@@ -303,6 +318,24 @@ TEST(SshServer, OneConnectionGetsALimitedNumberOfPasswords) {
     const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
     EXPECT_LE(attempts.size(), arapuca::limits::kMaxAuthAttemptsPerConnection);
     EXPECT_GE(attempts.size(), 3U);
+}
+
+// A refused public key is still recorded with its type and fingerprint:
+// the key identifies the operator across addresses.
+TEST(SshServer, AnOfferedKeyIsRecordedByItsFingerprint) {
+    Honeypot honeypot;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        EXPECT_NE(SSH_AUTH_SUCCESS, client.offer_key("root"));
+    }
+    const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
+    const auto key = std::ranges::find_if(attempts, [](const auto& attempt) {
+        return attempt.detail.at("auth_method").template get<std::string>() == "publickey";
+    });
+    ASSERT_NE(attempts.end(), key);
+    EXPECT_EQ("ssh-ed25519", key->detail.at("key_type").get<std::string>());
+    EXPECT_TRUE(key->detail.at("key_fingerprint").get<std::string>().starts_with("SHA256:"));
 }
 
 TEST(SshServer, RefusedLoginIsRecorded) {
@@ -515,7 +548,9 @@ TEST(SshServer, SeveralSessionsAtOnce) {
 // A client that connects and says nothing must not hold a session slot for as
 // long as it likes. The server sends its banner, then waits for the client's
 // key exchange; with no bytes arriving, it has to hang up within the
-// pre-auth bound. Slow, so it runs with the rest of the integration suite.
+// pre-auth bound: 30 seconds, or the configured session timeout when that
+// is shorter. The fixture configures five seconds, which the bound used to
+// ignore.
 TEST(SshServer, SilentClientIsDisconnectedBeforeLogin) {
     const Honeypot pot;
 
@@ -546,8 +581,8 @@ TEST(SshServer, SilentClientIsDisconnectedBeforeLogin) {
     ::close(fd);
 
     EXPECT_EQ(0, received) << "the server kept a silent client open";
-    EXPECT_GE(waited, 20s);
-    EXPECT_LT(waited, 50s);
+    EXPECT_GE(waited, 4s);
+    EXPECT_LT(waited, 20s);
 }
 
 TEST(SshServer, StopDisconnectsAnOpenSession) {

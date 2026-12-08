@@ -363,10 +363,11 @@ void Interpreter::write(std::string* target, std::string_view text) {
         return;
     }
     charge(1 + text.size() / 16);
-    if (target->size() >= limits::kMaxPipeBytes) {
-        return;
+    const std::size_t room =
+        limits::kMaxPipeBytes - std::min(limits::kMaxPipeBytes, target->size());
+    if (text.size() > room && (target == &streams_->out || target == &streams_->err)) {
+        streams_->truncated = true;
     }
-    const std::size_t room = limits::kMaxPipeBytes - target->size();
     target->append(text.substr(0, room));
 }
 

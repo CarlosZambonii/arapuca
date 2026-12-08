@@ -124,6 +124,32 @@ std::string_view denied_name(int type, int subtype) {
     return "unknown";
 }
 
+/// The type and SHA256 fingerprint of the public key a client offered, as
+/// ssh-keygen -l prints it. Null when the message carries no key.
+nlohmann::json public_key_of(ssh_message message) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    ssh_key key = ssh_message_auth_pubkey(message);
+#pragma GCC diagnostic pop
+    if (key == nullptr) {
+        return nullptr;
+    }
+    nlohmann::json out = nlohmann::json::object();
+    const char* type = ssh_key_type_to_char(ssh_key_type(key));
+    out["key_type"] = type == nullptr ? "" : type;
+    unsigned char* hash = nullptr;
+    std::size_t length = 0;
+    if (ssh_get_publickey_hash(key, SSH_PUBLICKEY_HASH_SHA256, &hash, &length) == 0) {
+        char* text = ssh_get_fingerprint_hash(SSH_PUBLICKEY_HASH_SHA256, hash, length);
+        if (text != nullptr) {
+            out["key_fingerprint"] = std::string(text);
+            ssh_string_free_char(text);
+        }
+        ssh_clean_pubkey_hash(&hash);
+    }
+    return out;
+}
+
 /// Longest a client may stay connected without logging in. Matches the
 /// authentication deadline in authenticate(), so a client is never cut off
 /// while it is still allowed to try.
@@ -167,7 +193,8 @@ private:
                    std::string_view password,
                    std::string_view method,
                    bool accepted,
-                   std::string_view rule);
+                   std::string_view rule,
+                   const nlohmann::json& key = nullptr);
     void emit_denied(std::string_view request, std::string_view target_host, int target_port);
     /// `received` is when the line reached the sensor, on the monotonic
     /// clock. The gap between two of them is the attacker's rhythm; a time
@@ -222,6 +249,8 @@ private:
     LineEditor editor_;
     enrich::SessionSignals signals_;
     std::size_t command_count_ = 0;
+    /// Set when the session ended at the per session command cap.
+    bool command_limit_reached_ = false;
     /// The status the channel reports when it closes: the one shot command's,
     /// or the interactive shell's last.
     int exit_status_ = -1;
@@ -245,7 +274,8 @@ void SshService::Session::emit_auth(std::string_view user,
                                     std::string_view password,
                                     std::string_view method,
                                     bool accepted,
-                                    std::string_view rule) {
+                                    std::string_view rule,
+                                    const nlohmann::json& key) {
     Event event = make_event(EventType::SshAuthAttempt);
     event.detail = {{"username", safe(user, limits::kMaxUsername)},
                     {"password", safe(password, limits::kMaxPassword)},
@@ -253,6 +283,11 @@ void SshService::Session::emit_auth(std::string_view user,
                     {"accepted", accepted},
                     {"rule", std::string(rule)},
                     {"client_version", client_version_}};
+    // The key a bot offers identifies the operator across addresses better
+    // than anything else it sends, and it used to be dropped.
+    if (key.is_object()) {
+        event.detail.update(key);
+    }
     event.mitre = service_.deps_.mitre->match(EventType::SshAuthAttempt, user);
     publish(std::move(event));
 }
@@ -297,6 +332,9 @@ void SshService::Session::emit_command(const std::string& line,
                     {"status", result.status},
                     {"unknown", !result.unknown_commands.empty()},
                     {"segments", result.segments.size()}};
+    if (result.output_truncated) {
+        event.detail["output_truncated"] = true;
+    }
     if (!stdin_data.empty()) {
         // `ssh host sh < script` sends the commands on standard input. They
         // are the session's real content, so they are recorded with it.
@@ -323,6 +361,9 @@ void SshService::Session::emit_session_end() {
                     {"classification", std::string(enrich::to_string(classification.verdict))},
                     {"classification_score", classification.score},
                     {"classification_reason", classification.reason}};
+    if (command_limit_reached_) {
+        event.detail["command_limit_reached"] = true;
+    }
     publish(std::move(event));
 }
 
@@ -341,6 +382,7 @@ void SshService::Session::run() {
     source_port_ = port;
 
     if (!service_.admit(source_ip_)) {
+        ++service_.refused_;
         core::log().debug("refusing connection from {}, limit reached", source_ip_);
         return;
     }
@@ -424,7 +466,7 @@ bool SshService::Session::authenticate() {
             const std::string password = raw_password == nullptr ? std::string() : raw_password;
 
             AuthDecision decision = service_.deps_.auth->evaluate(user, password);
-            if (!decision.accepted && service_.tracker_.record_failure_and_check(source_ip_)) {
+            if (!decision.accepted && service_.attempts().record_failure_and_check(source_ip_)) {
                 // The persistent brute forcer is let through, which is where
                 // the interesting sessions come from.
                 decision = {true, "after_failures"};
@@ -434,7 +476,7 @@ bool SshService::Session::authenticate() {
 
             if (decision.accepted) {
                 username_ = safe(user, limits::kMaxUsername);
-                service_.tracker_.forget(source_ip_);
+                service_.attempts().forget(source_ip_);
                 ssh_message_auth_reply_success(message, 0);
                 ssh_message_free(message);
                 return true;
@@ -448,8 +490,13 @@ bool SshService::Session::authenticate() {
         // honeypot that accepted a key would have to fake a shell for a
         // client that never sends a password, and the attempt itself is the
         // interesting part.
-        const std::string method = subtype == SSH_AUTH_METHOD_PUBLICKEY ? "publickey" : "none";
-        emit_auth(user, "", method, false, "method_not_offered");
+        std::string method = "none";
+        if (subtype == SSH_AUTH_METHOD_PUBLICKEY) {
+            method = "publickey";
+        } else if (subtype == SSH_AUTH_METHOD_INTERACTIVE) {
+            method = "keyboard-interactive";
+        }
+        emit_auth(user, "", method, false, "method_not_offered", public_key_of(message));
         ssh_message_reply_default(message);
         ssh_message_free(message);
     }
@@ -684,10 +731,11 @@ void SshService::Session::finish_channel() {
 bool SshService::Session::handle_line(const std::string& line,
                                       std::chrono::steady_clock::time_point received) {
     if (command_count_ >= limits::kMaxCommandsPerSession) {
-        // The session keeps answering but stops being recorded, so a bot in a
-        // loop cannot grow the transcript without bound.
-        send(shell_->prompt());
-        return true;
+        // The session ends, as the Telnet one does, and the end event says
+        // why. It used to keep answering without recording anything, so the
+        // transcript stopped with no sign that the session had gone on.
+        command_limit_reached_ = true;
+        return false;
     }
 
     const Shell::Result result = shell_->execute(line);
@@ -889,8 +937,24 @@ void SshService::start() {
     bound_port_ = bound_port_of(bind);
     bind_ = bind;
     running_ = true;
-    acceptor_ = std::thread([this] { accept_loop(); });
-    reaper_ = std::thread([this] { reap_pre_auth(); });
+    try {
+        acceptor_ = std::thread([this] { accept_loop(); });
+        reaper_ = std::thread([this] { reap_pre_auth(); });
+    } catch (...) {
+        // Without this running_ stayed true, the listener leaked and a
+        // second start() was refused as already running.
+        running_ = false;
+        const socket_t descriptor = ssh_bind_get_fd(bind);
+        if (descriptor >= 0) {
+            ::shutdown(descriptor, SHUT_RDWR);
+        }
+        if (acceptor_.joinable()) {
+            acceptor_.join();
+        }
+        ssh_bind_free(bind);
+        bind_ = nullptr;
+        throw;
+    }
 
     core::log().info("SSH honeypot listening on port {}", bound_port_.load());
 }
@@ -921,7 +985,17 @@ void SshService::stop() {
         for (const auto& entry : pre_auth_) {
             (void)::shutdown(entry.first, SHUT_RDWR);
         }
-        workers_done_.wait(lock, [this] { return pre_auth_.empty(); });
+        // Sessions hold a reference to this service, so the wait goes on
+        // past the grace period; the grace period only makes a stuck session
+        // visible in the log.
+        if (!workers_done_.wait_for(lock, std::chrono::seconds{limits::kStopGraceSeconds}, [this] {
+                return pre_auth_.empty();
+            })) {
+            core::log().error("{} SSH sessions did not finish within {} s of stop, still waiting",
+                              pre_auth_.size(),
+                              limits::kStopGraceSeconds);
+            workers_done_.wait(lock, [this] { return pre_auth_.empty(); });
+        }
     }
     if (bind_ != nullptr) {
         ssh_bind_free(static_cast<ssh_bind>(bind_));
@@ -967,7 +1041,11 @@ bool SshService::track_worker(int descriptor) {
     if (pre_auth_.size() >= deps_.config->ssh.max_sessions) {
         return false;
     }
-    pre_auth_.emplace(descriptor, std::chrono::steady_clock::now() + kPreAuthTimeout);
+    // Never longer than the configured session timeout, which used to be
+    // ignored before login.
+    const auto timeout =
+        std::min<std::chrono::seconds>(kPreAuthTimeout, deps_.config->ssh.session_timeout);
+    pre_auth_.emplace(descriptor, std::chrono::steady_clock::now() + timeout);
     return true;
 }
 
@@ -980,7 +1058,12 @@ void SshService::finish_worker(int descriptor) {
 
 void SshService::mark_authenticated(int descriptor) {
     const std::lock_guard<std::mutex> lock(pre_auth_mutex_);
-    pre_auth_.at(descriptor) = std::chrono::steady_clock::time_point::max();
+    // Past the login the interactive loop keeps its own deadlines. This one,
+    // a minute past the session ceiling, is for a session stuck where those
+    // are not checked: a blocking write to a peer that never reads. Shutting
+    // the socket down is the one thing that unblocks it.
+    pre_auth_.at(descriptor) =
+        std::chrono::steady_clock::now() + std::chrono::seconds{limits::kMaxSshSessionSeconds + 60};
 }
 
 void SshService::reap_pre_auth() {
@@ -990,7 +1073,7 @@ void SshService::reap_pre_auth() {
             const auto now = std::chrono::steady_clock::now();
             for (auto& [descriptor, deadline] : pre_auth_) {
                 if (now >= deadline) {
-                    core::log().debug("closing a connection that never logged in");
+                    core::log().debug("closing a connection past its deadline");
                     (void)::shutdown(descriptor, SHUT_RDWR);
                     deadline = std::chrono::steady_clock::time_point::max();
                 }

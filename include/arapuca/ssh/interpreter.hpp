@@ -44,6 +44,8 @@ public:
         std::string err;
         std::vector<std::string> urls;
         std::vector<std::string> unknown;
+        /// Set when output for the terminal was dropped at the pipe cap.
+        bool truncated = false;
     };
 
     Interpreter(const CommandRegistry& registry, ShellContext& context, Streams& streams);

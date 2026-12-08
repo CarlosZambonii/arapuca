@@ -124,6 +124,15 @@ TEST(Shell, HistoryIsCappedInBytes) {
     EXPECT_EQ(0U, sh.context().history_bytes);
 }
 
+// Output past the per line cap is cut without a marker on the terminal, as
+// a pipe would be, but the result says so for the event.
+TEST(Shell, CutOutputIsFlagged) {
+    auto sh = shell();
+    const auto big = sh.execute("seq 1 40000");
+    EXPECT_TRUE(big.output_truncated);
+    EXPECT_FALSE(sh.execute("echo small").output_truncated);
+}
+
 TEST(Shell, FailglobAbortsExpansionAndCanBeDisabled) {
     auto sh = shell();
     EXPECT_EQ(0, sh.execute("shopt -s failglob").status);

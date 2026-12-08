@@ -139,6 +139,10 @@ credentials:
         return service_->bound_port();
     }
 
+    [[nodiscard]] const arapuca::telnet::TelnetService& service() const {
+        return *service_;
+    }
+
     std::vector<Event> events() {
         std::vector<Event> out;
         for (int i = 0; i < 80; ++i) {
@@ -246,6 +250,42 @@ TEST(TelnetServer, BackspaceCorrectsTheLineAndCountsAsEditing) {
     EXPECT_NE(
         std::string::npos,
         ends.front().detail.at("classification_reason").get<std::string>().find("line editing"));
+}
+
+// The timeout is an idle timeout. It used to run from the start of the
+// session, so a session typing steadily was cut off at five seconds here and
+// at the configured 120 on the sensor.
+TEST(TelnetServer, AnActiveSessionOutlivesTheIdleTimeout) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+    (void)client.read_until("login: ");
+    client.send("root\r\n");
+    (void)client.read_until("Password: ");
+    client.send("xc3511\r\n");
+    (void)client.read_until("# ");
+
+    for (int i = 0; i < 4; ++i) {
+        std::this_thread::sleep_for(2s);
+        client.send("echo alive" + std::to_string(i) + "\r\n");
+        EXPECT_NE(client.read_until("# ").find("alive" + std::to_string(i)), std::string::npos)
+            << "cut off after " << (i + 1) * 2 << " s";
+    }
+    client.send("exit\r\n");
+}
+
+// A connection over the per address limit is turned away without an event;
+// the count is what the lifecycle event reports.
+TEST(TelnetServer, RefusedConnectionsAreCounted) {
+    TelnetHoneypot honeypot;
+    std::vector<std::unique_ptr<RawClient>> clients;
+    for (int i = 0; i < 8; ++i) {
+        clients.push_back(std::make_unique<RawClient>(honeypot.port()));
+        (void)clients.back()->read_until("login: ");
+    }
+    const RawClient extra(honeypot.port());
+    (void)extra.read_until("login: ");
+    EXPECT_EQ(1U, honeypot.service().refused());
 }
 
 TEST(TelnetServer, StopDisconnectsAnOpenSession) {

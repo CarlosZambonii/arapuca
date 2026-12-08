@@ -36,6 +36,8 @@ struct TelnetDependencies {
     core::EventBus* bus = nullptr;
     const ssh::CommandRegistry* registry = nullptr;
     const ssh::AuthPolicy* auth = nullptr;
+    /// Failed logins per address, shared with the SSH service. Optional.
+    ssh::AttemptTracker* attempts = nullptr;
     const ssh::Vfs* filesystem = nullptr;
     const enrich::MitreMapper* mitre = nullptr;
     const enrich::GeoIp* geo = nullptr;
@@ -71,6 +73,13 @@ public:
 
     [[nodiscard]] std::size_t active_sessions() const;
 
+    /// Connections turned away by the rate or the session limits since
+    /// start. They leave no event of their own, so the lifecycle event
+    /// carries the count.
+    [[nodiscard]] std::uint64_t refused() const {
+        return refused_;
+    }
+
 private:
     class Session;
     friend class Session;
@@ -84,7 +93,13 @@ private:
     TelnetDependencies deps_;
     ssh::AttemptTracker tracker_;
 
+    /// The shared tracker when one was supplied, this service's own otherwise.
+    [[nodiscard]] ssh::AttemptTracker& attempts() {
+        return deps_.attempts != nullptr ? *deps_.attempts : tracker_;
+    }
+
     std::atomic<bool> running_{false};
+    std::atomic<std::uint64_t> refused_{0};
     std::atomic<std::uint16_t> bound_port_{0};
     std::atomic<int> listen_fd_{-1};
     std::thread acceptor_;
