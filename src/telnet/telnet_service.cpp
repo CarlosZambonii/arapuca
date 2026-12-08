@@ -386,6 +386,9 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
         context.client_address = source_ip_;
         context.client_port = source_port_;
     }
+    // The port the attacker dialled. The host maps public 23 onto the
+    // container's 2323, so bound_port_ is the wrong answer here: a device
+    // reporting 2323 in netstat would be lying about its own telnetd.
     context.local_port = 23;
     start_device_session(context);
     shell_ = std::make_unique<ssh::Shell>(*service_.deps_.registry, std::move(context));

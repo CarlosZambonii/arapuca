@@ -371,7 +371,17 @@ void SshService::Session::send(std::string_view text) {
     if (channel_ == nullptr || text.empty()) {
         return;
     }
-    (void)ssh_channel_write(channel_, text.data(), static_cast<std::uint32_t>(text.size()));
+    // ssh_channel_write waits, with no time limit, for the peer to open its
+    // window, and a peer that stops reading never does: the session thread
+    // would hang until the reaper. A command's output is capped at 64 KiB
+    // and clients open windows of megabytes, so only a peer that stopped
+    // reading meets a short window. It gets what fits and loses the rest.
+    const std::uint32_t window = ssh_channel_window_size(channel_);
+    const auto size = static_cast<std::uint32_t>(std::min<std::size_t>(text.size(), window));
+    if (size == 0) {
+        return;
+    }
+    (void)ssh_channel_write(channel_, text.data(), size);
 }
 
 void SshService::Session::run() {
@@ -692,8 +702,12 @@ void SshService::Session::run_once(const std::string& command) {
     send(result.output);
     if (channel_ != nullptr) {
         if (!result.error.empty()) {
-            (void)ssh_channel_write_stderr(
-                channel_, result.error.data(), static_cast<std::uint32_t>(result.error.size()));
+            // The same window rule as send(): never wait on a peer that stopped reading.
+            const auto size = static_cast<std::uint32_t>(
+                std::min<std::size_t>(result.error.size(), ssh_channel_window_size(channel_)));
+            if (size > 0) {
+                (void)ssh_channel_write_stderr(channel_, result.error.data(), size);
+            }
         }
         // A real sshd reports how the command ended. Without it, a client such
         // as Go's x/crypto/ssh returns "exited without exit status", which no
