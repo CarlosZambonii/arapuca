@@ -253,7 +253,10 @@ std::string remove_directory(ShellContext& context, std::string_view operand) {
         return "Directory not empty";
     }
     const std::string parent = canonical(context, dir_name(real));
-    if (!ssh::may_write(context, parent) || ssh::is_private(context, parent)) {
+    if (const auto denial = ssh::write_denial(context, parent); !denial.empty()) {
+        return std::string(denial);
+    }
+    if (ssh::is_private(context, parent)) {
         return "Permission denied";
     }
     if (context.vfs.remove(real) != ssh::Vfs::RemoveResult::Ok) {
@@ -1163,7 +1166,10 @@ std::string delete_failure(ShellContext& context, const std::string& real) {
         return "Operation not permitted";
     }
     const std::string parent = canonical(context, dir_name(real));
-    if (!ssh::may_write(context, parent) || ssh::is_private(context, parent)) {
+    if (const auto denial = ssh::write_denial(context, parent); !denial.empty()) {
+        return std::string(denial);
+    }
+    if (ssh::is_private(context, parent)) {
         return "Permission denied";
     }
     if (node->is_directory && !node->is_link() && !node->children.empty()) {

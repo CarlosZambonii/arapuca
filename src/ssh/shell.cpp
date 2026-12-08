@@ -85,22 +85,100 @@ std::string ShellContext::missing_reason(std::string_view operand) const {
     return vfs.missing_reason(path);
 }
 
-bool may_write(const ShellContext& context, std::string_view path) {
-    if (path == "/dev/null") {
-        return true;
+namespace {
+
+/// Undo the kernel's octal escapes in a /proc/mounts field.
+std::string unescape_mount_field(std::string_view text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\\' && i + 3 < text.size() &&
+            text.substr(i + 1, 3).find_first_not_of("01234567") == std::string_view::npos) {
+            out += static_cast<char>((text[i + 1] - '0') * 64 + (text[i + 2] - '0') * 8 +
+                                     (text[i + 3] - '0'));
+            i += 3;
+        } else {
+            out += text[i];
+        }
     }
-    if (path.starts_with("/proc") || path.starts_with("/sys")) {
+    return out;
+}
+
+/// Whether the mount holding `path` is read only: the longest mount point
+/// that contains it, the last one listed when two share a point, as the
+/// kernel stacks them. No /proc/mounts means nothing is read only.
+bool on_read_only_mount(const ShellContext& context, std::string_view path) {
+    const VfsNode* mounts = context.vfs.find("/proc/mounts");
+    if (mounts == nullptr || mounts->is_directory) {
         return false;
     }
+    std::size_t best = 0;
+    bool read_only = false;
+    std::string_view text = mounts->content;
+    while (!text.empty()) {
+        const auto newline = text.find('\n');
+        const std::string_view line = text.substr(0, newline);
+        text = newline == std::string_view::npos ? std::string_view() : text.substr(newline + 1);
+        std::array<std::string_view, 4> fields{};
+        std::size_t count = 0;
+        std::size_t at = 0;
+        while (count < fields.size() && at < line.size()) {
+            const auto start = line.find_first_not_of(' ', at);
+            if (start == std::string_view::npos) {
+                break;
+            }
+            const auto end = line.find(' ', start);
+            fields.at(count++) = line.substr(start, end - start);
+            at = end == std::string_view::npos ? line.size() : end;
+        }
+        if (count < 4) {
+            continue;
+        }
+        const std::string dir = unescape_mount_field(fields[1]);
+        const bool contains =
+            dir == "/" || path == dir ||
+            (path.starts_with(dir) && path.size() > dir.size() && path[dir.size()] == '/');
+        if (contains && dir.size() >= best) {
+            best = dir.size();
+            const std::string_view options = fields[3];
+            read_only = options == "ro" || options.starts_with("ro,");
+        }
+    }
+    return read_only;
+}
+
+}  // namespace
+
+bool may_write(const ShellContext& context, std::string_view path) {
+    return write_denial(context, path).empty();
+}
+
+std::string_view write_denial(const ShellContext& context, std::string_view path) {
+    if (path == "/dev/null") {
+        return {};
+    }
+    if (path.starts_with("/proc") || path.starts_with("/sys")) {
+        return "Permission denied";
+    }
+    // The kernel finds the parent first: a missing directory is ENOENT,
+    // and only a write that would really reach the filesystem is EROFS.
+    const auto slash = path.find_last_of('/');
+    const std::string_view parent = slash == 0 ? "/" : path.substr(0, slash);
+    if ((context.vfs.find(path) != nullptr || context.vfs.find(parent) != nullptr) &&
+        on_read_only_mount(context, path)) {
+        return "Read-only file system";
+    }
     if (context.username == "root") {
-        return true;
+        return {};
     }
     const std::string home = context.home();
     const auto under = [&](std::string_view dir) {
         return path == dir ||
                (path.starts_with(dir) && path.size() > dir.size() && path[dir.size()] == '/');
     };
-    return under(home) || under("/tmp") || under("/var/tmp") || under("/dev/shm");
+    if (under(home) || under("/tmp") || under("/var/tmp") || under("/dev/shm")) {
+        return {};
+    }
+    return "Permission denied";
 }
 
 bool is_private(const ShellContext& context, std::string_view path) {

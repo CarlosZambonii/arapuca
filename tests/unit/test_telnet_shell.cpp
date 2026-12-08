@@ -85,7 +85,7 @@ TEST(BusyboxShell, TftpOptionValuesAreNotTheHost) {
     Shell shell = make_shell();
     // -l names the local file and a trailing operand is the port: neither is
     // the server.
-    const auto result = shell.execute("tftp -g -l x.bin -r mirai.arm 203.0.113.9 69");
+    const auto result = shell.execute("cd /tmp; tftp -g -l x.bin -r mirai.arm 203.0.113.9 69");
     ASSERT_EQ(result.urls.size(), 1U);
     EXPECT_EQ(result.urls.front(), "tftp://203.0.113.9/mirai.arm");
     EXPECT_EQ(shell.execute("ls x.bin").status, 0);
@@ -93,7 +93,7 @@ TEST(BusyboxShell, TftpOptionValuesAreNotTheHost) {
 
 TEST(BusyboxShell, FtpgetCredentialsAreNotTheHost) {
     Shell shell = make_shell();
-    const auto result = shell.execute("ftpget -u anon -p x 203.0.113.9 bot /pub/bot.arm");
+    const auto result = shell.execute("cd /tmp; ftpget -u anon -p x 203.0.113.9 bot /pub/bot.arm");
     ASSERT_EQ(result.urls.size(), 1U);
     EXPECT_EQ(result.urls.front(), "ftp://203.0.113.9//pub/bot.arm");
     EXPECT_EQ(shell.execute("ls bot").status, 0);

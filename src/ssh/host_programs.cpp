@@ -226,8 +226,8 @@ struct CopyJob {
 /// write, or a directory carrying chattr +i. Empty when it may be made.
 std::string creation_denied(const ShellContext& context, const std::string& target) {
     const std::string real = context.vfs.canonical(target, false).value_or(target);
-    if (!may_write(context, real)) {
-        return "Permission denied";
+    if (const auto denial = write_denial(context, real); !denial.empty()) {
+        return std::string(denial);
     }
     if (const VfsNode* parent = context.vfs.find(real + "/..");
         parent != nullptr && parent->has_attribute('i')) {

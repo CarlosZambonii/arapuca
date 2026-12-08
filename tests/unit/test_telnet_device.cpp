@@ -891,3 +891,19 @@ TEST(TelnetDevice, ProcSelfIsALinkToTheReadersOwnProcess) {
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/self/stat").find("(cat) R"));
     EXPECT_EQ(0, shell.execute("cat /proc/self/cmdline").status);
 }
+
+TEST(TelnetDevice, TheReadOnlyRootRefusesWritesEvenToRoot) {
+    Shell shell = make_session();
+    // / is cramfs, mounted ro: a write there is EROFS, root or not, and a
+    // remount does not change that. /var is tmpfs and takes the write.
+    EXPECT_EQ(run(shell, "echo x > /etc/x; echo $?"),
+              "-sh: can't create /etc/x: Read-only file system\n1\n");
+    EXPECT_EQ(run(shell, "mount -o remount,rw /; echo x > /etc/x; echo $?"),
+              "-sh: can't create /etc/x: Read-only file system\n1\n");
+    EXPECT_EQ(run(shell, "mkdir /new; echo $?"),
+              "mkdir: can't create directory '/new': Read-only file system\n1\n");
+    // A missing directory is still ENOENT: the kernel looks it up first.
+    EXPECT_EQ(run(shell, "echo x > /nx/y; echo $?"),
+              "-sh: can't create /nx/y: nonexistent directory\n1\n");
+    EXPECT_EQ(run(shell, "echo x > /var/x; echo $?"), "0\n");
+}

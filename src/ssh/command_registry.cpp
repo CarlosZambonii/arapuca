@@ -1550,8 +1550,9 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
             context.vfs.canonical(path, true).value_or(path)) {
         return fail("ln: '" + target + "' and '" + name + "' are the same file\n");
     }
-    if (!may_write(context, real_name)) {
-        return fail("ln: failed to create " + kind + " '" + name + "': Permission denied\n");
+    if (const auto denial = write_denial(context, real_name); !denial.empty()) {
+        return fail("ln: failed to create " + kind + " '" + name + "': " + std::string(denial) +
+                    "\n");
     }
     if (!symbolic) {
         CommandOutcome check = hard_link(context, target, name, path);
@@ -1585,11 +1586,12 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
 /// their own places. Empty when it may be made.
 std::string denied_reason(const ShellContext& context, const std::string& path) {
     const std::string real = context.vfs.canonical(path, false).value_or(path);
-    if (may_write(context, real)) {
+    const auto denial = write_denial(context, real);
+    if (denial.empty()) {
         return {};
     }
     return real.starts_with("/proc") || real.starts_with("/sys") ? "No such file or directory"
-                                                                 : "Permission denied";
+                                                                 : std::string(denial);
 }
 
 /// mkdir -p: each missing directory on the way is made, and one that is

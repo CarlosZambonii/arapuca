@@ -944,8 +944,8 @@ bool Interpreter::open_output(RedirectScope& scope,
         sink = nullptr;
         return true;
     }
-    if (!can_write(path)) {
-        return open_failure(scope, target, "Permission denied", false);
+    if (const auto denial = write_denial(*ctx_, path); !denial.empty()) {
+        return open_failure(scope, target, std::string(denial), false);
     }
     // The file exists, empty unless appending, before the command writes
     // anything, as open(2) with O_CREAT leaves it.

@@ -219,6 +219,10 @@ struct KnownProgram {
 /// (no links in it): root anywhere but /proc and /sys, anyone else only in
 /// their home and the world writable directories.
 [[nodiscard]] bool may_write(const ShellContext& context, std::string_view path);
+/// Why a write to `path` fails, as the kernel words it: "Read-only file
+/// system" when the mount holding it is read only in /proc/mounts (for root
+/// too), "Permission denied" for the rules above, empty when it may write.
+[[nodiscard]] std::string_view write_denial(const ShellContext& context, std::string_view path);
 
 /// Whether the session's user is kept out of `path`, which must be
 /// canonical: /root is closed to everyone but root.

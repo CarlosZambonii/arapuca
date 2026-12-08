@@ -1955,6 +1955,9 @@ Shell make_device() {
     context.interactive = false;
     context.persona = Persona::Busybox;
     context.cwd = "/root";
+    // The goldens were recorded on a BusyBox whose root was writable; the
+    // camera's read only cramfs is tested on its own, not through them.
+    context.vfs.set_generated("/proc/mounts", "rootfs / rootfs rw 0 0\n");
     return {kRegistry, std::move(context)};
 }
 
