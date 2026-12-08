@@ -40,10 +40,10 @@ std::string safe(std::string_view value, std::size_t limit) {
 std::string peer_address(int fd, std::uint16_t& port) {
     sockaddr_storage address{};
     socklen_t length = sizeof(address);
-    // The POSIX API is defined in terms of this cast.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     // An address that cannot be read is "", as on the SSH side. It was the
     // string "unknown", which the exporters faceted as one busy attacker.
+    // The POSIX API is defined in terms of this cast.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     if (::getpeername(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
         port = 0;
         return "";
@@ -131,9 +131,9 @@ private:
     std::string buffer_;  ///< decoded bytes not yet split into a line
     /// When the newest chunk arrived, on the monotonic clock. A line split
     /// out of the buffer reached the sensor no later than this.
-    std::chrono::steady_clock::time_point chunk_received_{};
+    std::chrono::steady_clock::time_point chunk_received_;
     /// When the line read_line returned last reached the sensor.
-    std::chrono::steady_clock::time_point line_received_{};
+    std::chrono::steady_clock::time_point line_received_;
     /// Backspace or DEL seen in a line: the client sent its raw keystrokes
     /// and somebody corrected one.
     bool line_edited_ = false;

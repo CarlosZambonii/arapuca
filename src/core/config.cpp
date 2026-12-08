@@ -86,8 +86,12 @@ void check_keys(const YAML::Node& node,
     for (const auto& item : node) {
         const auto key = item.first.as<std::string>();
         if (std::find(known.begin(), known.end(), key) == known.end()) {
-            warnings.emplace_back("unknown key '" + (section.empty() ? key : section + "." + key) +
-                                  "' ignored");
+            std::string note = "unknown key '";
+            if (!section.empty()) {
+                note.append(section).append(".");
+            }
+            note.append(key).append("' ignored");
+            warnings.push_back(std::move(note));
         }
     }
 }
@@ -309,21 +313,30 @@ void Config::apply_environment() {
     }
 }
 
+namespace {
+
+/// The export tools splice the name into NRQL and refuse anything else, so a
+/// sensor that accepted it would ship events no tool can read. A letter or
+/// digit, then letters, digits, '-' and '_', at most 128 characters. ASCII
+/// only, whatever the locale.
+bool valid_sensor_name(const std::string& name) {
+    const auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    };
+    const auto name_char = [&alnum](char c) { return alnum(c) || c == '-' || c == '_'; };
+    return !name.empty() && name.size() <= 128 && alnum(name.front()) &&
+           std::all_of(name.begin(), name.end(), name_char);
+}
+
+}  // namespace
+
 std::vector<std::string> Config::validate_and_clamp() {
     std::vector<std::string> clamped;
 
     if (sensor_name.empty()) {
         throw ConfigError("sensor_name must not be empty");
     }
-    // The export tools splice the name into NRQL and refuse anything else,
-    // so a sensor that accepted it would ship events no tool can read.
-    // ASCII only, whatever the locale.
-    const auto alnum = [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-    };
-    const auto name_char = [&alnum](char c) { return alnum(c) || c == '-' || c == '_'; };
-    if (sensor_name.size() > 128 || !alnum(sensor_name.front()) ||
-        !std::all_of(sensor_name.begin(), sensor_name.end(), name_char)) {
+    if (!valid_sensor_name(sensor_name)) {
         throw ConfigError(
             "sensor_name must be a letter or digit followed by letters, digits, "
             "'-' or '_', at most 128 characters");
