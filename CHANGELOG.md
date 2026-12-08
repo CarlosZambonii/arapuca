@@ -89,6 +89,16 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Changed
 
+* `arapucad --health-check` is the container health check in the image and in
+  Compose, so neither needs a shell. The alert policy has six conditions: a
+  pipeline losing events and a dead HTTP listener were added.
+* Telnet commands and logins are mapped to ATT&CK with the Telnet event types.
+  A rule written for an SSH type covers Telnet too, and the rule file is
+  checked for technique id format, a tactic and repeated ids.
+* `live.json`, the IoC JSON files and the weekly report name their sensor.
+  `ARAPUCA_SENSOR_ALIASES` adds older names of a sensor to its queries.
+* The 0.1.0 entry below said the alert policy had eight conditions. It had
+  four.
 * The public page moved from Netlify to GitHub Pages. Netlify's credit based
   pricing charges 15 credits per production deploy out of 300 a month, which
   is 20 deploys, and the hourly live map refresh alone wants 720. Pages has no
@@ -101,6 +111,17 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Fixed
 
+* Second audit, 7 December 2026: connection rate and password caps per
+  address, a hard session deadline, private host key permissions, bidi and C1
+  controls escaped in recorded text, HTTP logins read from the fields real
+  products use, a 405 with `Allow` for unsupported methods, a session id per
+  HTTP connection, decoys that refuse links and oversized files, unknown
+  configuration keys reported, the shell history capped in bytes, `kill`
+  that ends only a fatal signal's job, and `grep` long options read whole.
+  Each has a regression test.
+* Intermittent `ctest --preset dev` failures in the shell parity tests. The
+  unoptimised build kept the release time budget per line and ran out of it
+  under parallel load; it now gets ten times the budget.
 * The service filter chips on the public page did nothing. They set `hidden`
   on a feed row, but the row's own `display: grid` beat the user agent's
   `[hidden]` rule, so every row stayed on screen.
@@ -133,7 +154,7 @@ First public release: the sensor is live on a public address and collecting.
   YAML, and a session classifier that reads typing rhythm.
 * **Observability**: one JSON object per line on a documented schema, shipped
   by the New Relic Infrastructure Agent, with two dashboards and an alert
-  policy of eight conditions defined in Terraform.
+  policy of four conditions defined in Terraform.
 * **Infrastructure**: Terraform for Oracle Cloud, Ansible that moves the real
   SSH daemon before it opens port 22, a multi architecture container that
   runs unprivileged on a read only filesystem with no capabilities.

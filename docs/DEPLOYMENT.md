@@ -36,6 +36,32 @@ region and a distinct key. Use `terraform init -backend-config=bucket=<STATE_BUC
 substituting your values. For an existing local deployment, use
 `terraform init -migrate-state` with those same backend settings.
 
+## A second sensor
+
+Nothing here creates the Sydney infrastructure; this is what a second
+sensor needs from the code, which is ready for it.
+
+- **Name.** `sensor_name` (or `ARAPUCA_SENSOR_NAME`) must be a letter or
+  digit followed by letters, digits, `-` or `_`, at most 128 characters.
+  The daemon refuses anything else at startup, because the export tools
+  splice the name into NRQL and refuse it there too.
+- **One source for the name.** Compose passes `ARAPUCA_SENSOR_NAME` only
+  when the host's `.env` sets it, which Ansible does from `sensor_name`.
+  Otherwise the configuration file's `sensor_name` applies. Set the same
+  value as the `ARAPUCA_SENSOR_NAME` repository variable, or pass
+  `--sensor`, for the export jobs of that sensor.
+- **Renames.** A sensor that shipped under an older name keeps its history
+  when the run sets `ARAPUCA_SENSOR_ALIASES` to the old names, comma
+  separated. The built-in alias of the São Paulo sensor stays.
+- **Outputs.** `live.json`, the IoC JSON files and the weekly report all
+  name the sensor they describe. They are still written to the same paths;
+  give a second sensor its own with `--output`.
+- **VirusTotal.** `capture.virustotal.requests_per_day` is a budget per
+  sensor, but VirusTotal counts per key. Two sensors on one key must split
+  the key's quota between them.
+- **Health.** The image, Compose and Ansible use the same check,
+  `arapucad --health-check`, and Ansible waits for every published port.
+
 ## Network
 
 The VCN carries one public subnet and a single security list. Ports are opened

@@ -18,6 +18,13 @@
 
 namespace arapuca::core {
 
+/// The integration point for any other destination. A new one implements
+/// this interface and is fed by the writer thread in main.cpp, which is the
+/// only caller of write() and flush(), so an implementation needs no locking
+/// of its own against the daemon. It must not block that thread for long:
+/// a slow destination queues and drops, as the bus does, and reports what it
+/// dropped. The JSONL file stays the record of truth that the New Relic agent
+/// tails; nothing else is wired in today.
 class EventSink {
 public:
     EventSink() = default;
