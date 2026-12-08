@@ -457,6 +457,9 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     context.local_port = 23;
     start_device_session(context);
     shell_ = std::make_unique<ssh::Shell>(*service_.deps_.registry, std::move(context));
+    // The device's -sh is a login shell: /etc/profile sets its PATH and its
+    // stack limit before the first prompt.
+    shell_->source_login_profile("/etc/profile");
 
     send(busybox_shell_banner());
     send(shell_->prompt());

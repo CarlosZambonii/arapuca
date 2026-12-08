@@ -920,10 +920,8 @@ bool Interpreter::redirect_failure(RedirectScope& scope, const std::string& mess
     return false;
 }
 
-bool Interpreter::open_output(RedirectScope& scope,
-                              const std::string& target,
-                              bool append,
-                              std::string*& sink) {
+bool Interpreter::open_output(
+    RedirectScope& scope, const std::string& target, bool append, std::string*& sink, bool force) {
     if (target == "/dev/null") {
         sink = nullptr;
         return true;
@@ -952,6 +950,18 @@ bool Interpreter::open_output(RedirectScope& scope,
     }
     if (const auto denial = write_denial(*ctx_, path); !denial.empty()) {
         return open_failure(scope, target, std::string(denial), false);
+    }
+    // set -C: an existing regular file is not truncated, unless by >|.
+    if (ctx_->noclobber && !append && !force) {
+        if (const VfsNode* node = ctx_->vfs.find(path);
+            node != nullptr && !node->is_directory && !node->is_link()) {
+            if (ash()) {
+                return open_failure(scope, target, "File exists", false);
+            }
+            return redirect_failure(scope,
+                                    dash() ? "cannot create " + target + ": File exists"
+                                           : target + ": cannot overwrite existing file");
+        }
     }
     // The file exists, empty unless appending, before the command writes
     // anything, as open(2) with O_CREAT leaves it.
@@ -998,6 +1008,8 @@ bool Interpreter::redirect_input(const Redirect& redirect,
     }
     if (redirect.fd <= 0) {
         scope.io.input = std::move(input);
+    } else if (redirect.fd >= 3) {
+        scope.io.inputs.at(static_cast<std::size_t>(redirect.fd)) = std::move(input);
     }
     return true;
 }
@@ -1027,6 +1039,43 @@ bool Interpreter::redirect_duplicate(const Redirect& redirect,
     }
     scope.io.fds[1] = sink;
     scope.io.fds[2] = sink;
+    return true;
+}
+
+bool Interpreter::redirect_duplicate_input(const std::string& target,
+                                           std::size_t fd,
+                                           RedirectScope& scope) {
+    if (fd != 0 && fd < 3) {
+        return true;  // 1<&0 and the like: nothing here reads those
+    }
+    std::shared_ptr<Input> source;
+    if (target == "-") {
+        source = fd == 0 ? std::make_shared<Input>() : nullptr;
+    } else if (all_digits(target) && target.size() == 1) {
+        const auto from = static_cast<std::size_t>(target[0] - '0');
+        if (from == 0) {
+            source = scope.io.input;
+        } else if (from >= 3) {
+            source = scope.io.inputs.at(from);
+            if (source == nullptr && scope.io.fds.at(from) == nullptr) {
+                return redirect_failure(scope, target + ": Bad file descriptor");
+            }
+            if (source == nullptr) {
+                source = std::make_shared<Input>();  // open for writing: reads nothing
+            }
+        } else {
+            source = std::make_shared<Input>();
+        }
+    } else if (all_digits(target)) {
+        return redirect_failure(scope, target + ": Bad file descriptor");
+    } else {
+        source = std::make_shared<Input>();
+    }
+    if (fd == 0) {
+        scope.io.input = std::move(source);
+    } else {
+        scope.io.inputs.at(fd) = std::move(source);
+    }
     return true;
 }
 
@@ -1066,7 +1115,7 @@ bool Interpreter::apply_redirect(const Redirect& redirect, RedirectScope& scope)
         case Op::AppendBoth: {
             std::string* sink = nullptr;
             const bool append = redirect.op == Op::Append || redirect.op == Op::AppendBoth;
-            if (!open_output(scope, target, append, sink)) {
+            if (!open_output(scope, target, append, sink, redirect.force)) {
                 return false;
             }
             if (redirect.op == Op::OutputBoth || redirect.op == Op::AppendBoth) {
@@ -1080,13 +1129,10 @@ bool Interpreter::apply_redirect(const Redirect& redirect, RedirectScope& scope)
         case Op::DupOutput:
             return redirect_duplicate(redirect, target, fd, scope);
         case Op::DupInput:
-            if (fd == 0 && target != "0") {
-                scope.io.input = std::make_shared<Input>();
-            }
-            return true;
+            return redirect_duplicate_input(target, fd, scope);
         case Op::Input:
         case Op::ReadWrite:
-            return fd != 0 || redirect_input(redirect, target, scope);
+            return (fd != 0 && fd < 3) || redirect_input(redirect, target, scope);
         case Op::HereString: {
             if (fd == 0) {
                 auto input = std::make_shared<Input>();
@@ -1826,6 +1872,9 @@ std::string Interpreter::option_flags() const {
     if (ctx_->xtrace) {
         flags += 'x';
     }
+    if (ctx_->noclobber) {
+        flags += 'C';
+    }
     return flags;
 }
 
@@ -2035,8 +2084,10 @@ Interpreter::Snapshot Interpreter::snapshot() {
     saved.noglob = ctx_->noglob;
     saved.xtrace = ctx_->xtrace;
     saved.pipefail = ctx_->pipefail;
+    saved.noclobber = ctx_->noclobber;
     saved.braceexpand = ctx_->braceexpand;
     saved.nullglob = ctx_->nullglob;
+    saved.globstar = ctx_->globstar;
     saved.dotglob = ctx_->dotglob;
     saved.failglob = ctx_->failglob;
     saved.background_jobs = ctx_->background_jobs;
@@ -2046,10 +2097,12 @@ Interpreter::Snapshot Interpreter::snapshot() {
     saved.resource_limits = ctx_->resource_limits;
     saved.exit_requested = ctx_->exit_requested;
     saved.traps = ctx_->traps;
+    saved.pipe_status = pipe_status_;
     return saved;
 }
 
 void Interpreter::restore(Snapshot saved) {
+    pipe_status_ = std::move(saved.pipe_status);
     ctx_->env = std::move(saved.env);
     ctx_->vars = std::move(saved.vars);
     ctx_->positional = std::move(saved.positional);
@@ -2062,8 +2115,10 @@ void Interpreter::restore(Snapshot saved) {
     ctx_->noglob = saved.noglob;
     ctx_->xtrace = saved.xtrace;
     ctx_->pipefail = saved.pipefail;
+    ctx_->noclobber = saved.noclobber;
     ctx_->braceexpand = saved.braceexpand;
     ctx_->nullglob = saved.nullglob;
+    ctx_->globstar = saved.globstar;
     ctx_->dotglob = saved.dotglob;
     ctx_->failglob = saved.failglob;
     ctx_->background_jobs = std::move(saved.background_jobs);
@@ -2241,6 +2296,7 @@ Pattern Interpreter::expand_pattern(std::string_view raw, Io& io) {
         pattern.text.push_back(built.text[i]);
         pattern.literal.push_back(built.mask[i] == 'q');
     }
+    pattern.multibyte = !dash();
     return pattern;
 }
 
@@ -3031,15 +3087,61 @@ void Interpreter::glob_step(const Pattern& component, GlobCandidates& candidates
     candidates = std::move(next);
 }
 
+void Interpreter::glob_recurse(GlobCandidates& candidates, bool last) {
+    GlobCandidates next;
+    for (const auto& start : candidates) {
+        if (!last) {
+            next.push_back(start);  // ** may be no directory at all
+        }
+        std::vector<std::pair<std::string, std::string>> pending{start};
+        while (!pending.empty() && next.size() < limits::kMaxGlobMatches) {
+            const auto [shown, path] = std::move(pending.back());
+            pending.pop_back();
+            const std::string join_shown =
+                shown.empty() || shown.back() == '/' ? shown : shown + "/";
+            const std::string join_path = path == "/" ? "/" : path + "/";
+            for (const auto& name : ctx_->vfs.list(path)) {
+                charge(1);
+                if (name.front() == '.' && !ctx_->dotglob) {
+                    continue;
+                }
+                const VfsNode* node = ctx_->vfs.find_link(join_path + name);
+                // bash does not follow a link to a directory while it walks.
+                const bool directory = node != nullptr && node->is_directory && !node->is_link();
+                if (last || directory) {
+                    next.emplace_back(join_shown + name, join_path + name);
+                    if (next.size() >= limits::kMaxGlobMatches) {
+                        break;
+                    }
+                }
+                if (directory) {
+                    pending.emplace_back(join_shown + name, join_path + name);
+                }
+            }
+        }
+    }
+    candidates = std::move(next);
+}
+
 Interpreter::Args Interpreter::glob(const std::string& word, const std::string& mask) {
     const bool absolute = !word.empty() && word.front() == '/';
     // Each candidate: the text to show, and the absolute path behind it.
     GlobCandidates candidates = {{absolute ? "/" : "", absolute ? "/" : ctx_->cwd}};
-    for (const auto& component : glob_components(word, mask)) {
+    auto components = glob_components(word, mask);
+    for (std::size_t index = 0; index < components.size(); ++index) {
+        Pattern& component = components[index];
         if (component.text.empty()) {
             continue;  // a doubled or leading slash
         }
-        glob_step(component, candidates);
+        component.multibyte = !dash();
+        // shopt -s globstar: ** alone is any number of directories, and as
+        // the last component every file under them as well.
+        if (ctx_->globstar && component.text == "**" && !component.literal[0] &&
+            !component.literal[1]) {
+            glob_recurse(candidates, index + 1 == components.size());
+        } else {
+            glob_step(component, candidates);
+        }
         if (candidates.empty()) {
             return {};
         }

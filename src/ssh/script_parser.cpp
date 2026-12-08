@@ -1011,6 +1011,7 @@ private:
             redirect.op = Redirect::Op::Input;
         } else if (text == ">" || text == ">|") {
             redirect.op = Redirect::Op::Output;
+            redirect.force = text == ">|";
         } else if (text == ">>") {
             redirect.op = Redirect::Op::Append;
         } else if (text == ">&") {

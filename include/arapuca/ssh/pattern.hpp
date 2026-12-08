@@ -20,6 +20,10 @@ struct Pattern {
     std::string text;
     /// One entry per byte of text: true when the byte was quoted.
     std::vector<bool> literal;
+    /// Match by UTF-8 character, as bash in a UTF-8 locale does: ? and a
+    /// bracket take a whole multibyte character. dash and BusyBox ash match
+    /// by byte.
+    bool multibyte = false;
 
     /// A pattern with no quoting at all, or with everything quoted.
     [[nodiscard]] static Pattern plain(std::string_view text, bool all_literal = false);

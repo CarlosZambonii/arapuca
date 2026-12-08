@@ -542,3 +542,90 @@ TEST(Shell, TrDeletesSetOneAndSqueezesSetTwo) {
     EXPECT_EQ(1, missing.status);
     EXPECT_NE(std::string::npos, missing.output.find("Two strings must be given"));
 }
+
+// A background job and a subshell run their own pipelines; PIPESTATUS
+// still names the last foreground one of the shell that started them.
+TEST(Shell, PipestatusIsNotChangedByABackgroundJob) {
+    ShellContext ctx = context();
+    ctx.interactive = false;
+    Shell sh(registry(), std::move(ctx));
+    EXPECT_EQ("0 1\n", run(sh, "true | false; false | true & echo ${PIPESTATUS[@]}"));
+}
+
+// With every pid in a long run taken, allocation still finds a free one.
+TEST(ShellContext, PidAllocationNeverReturnsATakenPid) {
+    ShellContext context;
+    context.persona = arapuca::ssh::Persona::Busybox;
+    context.pid = 100;
+    context.next_pid = 1000;
+    for (int pid = 1000; pid < 3000; ++pid) {
+        context.reserved_pids.push_back(pid);
+    }
+    EXPECT_EQ(3000, context.allocate_pid());
+}
+
+TEST(Shell, ReadsThroughAnInputDescriptorOpenedOnAFile) {
+    Shell sh = shell();
+    EXPECT_EQ("ab\n",
+              run(sh,
+                  "printf 'a\\nb\\n' > /tmp/fd3; exec 3</tmp/fd3; read x <&3; read y <&3; "
+                  "echo $x$y"));
+    EXPECT_EQ("first\n", run(sh, "echo first > /tmp/fd4; cat 4</tmp/fd4 <&4"));
+    EXPECT_EQ("bash: 5: Bad file descriptor\n1\n", run(sh, "cat <&5; echo $?"));
+}
+
+TEST(Shell, NoclobberKeepsAnExistingFileUnlessForced) {
+    Shell sh = shell();
+    EXPECT_EQ("bash: /tmp/kept: cannot overwrite existing file\n1\na\n",
+              run(sh, "echo a > /tmp/kept; set -C; echo b > /tmp/kept; echo $?; cat /tmp/kept"));
+    EXPECT_EQ("c\n", run(sh, "echo c >| /tmp/kept; cat /tmp/kept"));
+    EXPECT_EQ("d\n", run(sh, "echo d > /tmp/new-file; cat /tmp/new-file"));
+    EXPECT_EQ("noclobber      \ton\n", run(sh, "set -o | grep noclobber"));
+    EXPECT_EQ("x\n", run(sh, "set +C; echo x > /tmp/kept; cat /tmp/kept"));
+}
+
+TEST(Shell, SetDashOListsEveryBashOption) {
+    Shell sh = shell();
+    EXPECT_EQ("27\n", run(sh, "set -o | wc -l"));
+    EXPECT_EQ("pipefail       \ton\n", run(sh, "set -o pipefail; set -o | grep pipefail"));
+}
+
+TEST(Shell, GlobstarCrossesDirectories) {
+    Shell sh = shell();
+    (void)run(sh, "mkdir -p /tmp/g/a/b; touch /tmp/g/a/b/x.txt /tmp/g/y.txt; cd /tmp/g");
+    EXPECT_EQ("**/*.txt\n", run(sh, "echo **/*.txt"));
+    EXPECT_EQ("a/b/x.txt y.txt\n", run(sh, "shopt -s globstar; echo **/*.txt"));
+    EXPECT_EQ("a a/b a/b/x.txt y.txt\n", run(sh, "echo **"));
+}
+
+TEST(Shell, GlobQuestionMarkTakesOneUtf8Character) {
+    Shell sh = shell();
+    EXPECT_EQ("one\n", run(sh, "case \xc3\xa9 in ?) echo one;; *) echo more;; esac"));
+    EXPECT_EQ("in\n",
+              run(sh, "case \xc3\xa9 in [\xc3\xa0-\xc3\xbf]) echo in;; *) echo out;; esac"));
+}
+
+TEST(Shell, PromptFollowsPs1AndPs2) {
+    Shell sh = shell();
+    (void)run(sh, "PS1='[\\u@\\h \\W]\\$ '; PS2='more> '");
+    EXPECT_EQ("[root@" + sh.context().hostname.substr(0, sh.context().hostname.find('.')) + " ~]# ",
+              sh.prompt());
+    (void)run(sh, "cd /var/log");
+    EXPECT_EQ(
+        "[root@" + sh.context().hostname.substr(0, sh.context().hostname.find('.')) + " log]# ",
+        sh.prompt());
+    (void)sh.execute("if true");
+    EXPECT_EQ("more> ", sh.prompt());
+}
+
+// Past the tree's depth bound mkdir said nothing and returned 0, having
+// made nothing; it now says why, as the kernel does for a path too long.
+TEST(Shell, MkdirPastTheDepthBoundSaysSo) {
+    Shell sh = shell();
+    std::string deep = "/tmp";
+    for (int i = 0; i < 70; ++i) {
+        deep += "/d";
+    }
+    EXPECT_EQ("mkdir: cannot create directory '" + deep + "': File name too long\n1\n",
+              run(sh, "mkdir -p " + deep + "; echo $?"));
+}

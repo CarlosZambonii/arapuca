@@ -22,10 +22,11 @@ int ShellContext::max_pid() const {
 }
 
 int ShellContext::allocate_pid() {
-    // Reserved pids and daemons number a few dozen at most, so a free pid is
-    // always found well inside this bound.
-    constexpr int kMostAttempts = 1024;
-    for (int attempt = 0; attempt < kMostAttempts; ++attempt) {
+    // One more try than there are taken pids always meets a free one, while
+    // the range is larger than that; the range is tens of thousands, and
+    // the taken pids a few dozen.
+    const std::size_t attempts = reserved_pids.size() + daemons.size() + 2;
+    for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
         const int candidate = next_pid;
         next_pid = candidate >= max_pid() ? kFirstUserPid : candidate + 1;
         const bool taken = candidate == pid ||
@@ -420,11 +421,95 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
     }
 }
 
+namespace {
+
+/// A variable of the session, the shell's own first, then the environment.
+const std::string* session_variable(const ShellContext& context, const std::string& name) {
+    if (const auto var = context.vars.find(name); var != context.vars.end()) {
+        return &var->second;
+    }
+    if (const auto env = context.env.find(name); env != context.env.end()) {
+        return &env->second;
+    }
+    return nullptr;
+}
+
+/// PS1 or PS2 with the backslash escapes bash and BusyBox ash decode: \u
+/// user, \h and \H host, \w and \W directory, \$ # for root, \n, \\,
+/// and \[ \] dropped. Parameter expansion in a prompt is not done; the
+/// text is shown as written, cut to a sane length.
+std::string render_prompt(const ShellContext& context, std::string_view text) {
+    constexpr std::size_t kMaxPrompt = 256;
+    const bool is_root = context.username == "root";
+    std::string directory = context.cwd;
+    const std::string home = context.home();
+    if (context.persona != Persona::Busybox) {
+        if (directory == home) {
+            directory = "~";
+        } else if (directory.starts_with(home + "/")) {
+            directory = "~" + directory.substr(home.size());
+        }
+    }
+    std::string out;
+    for (std::size_t i = 0; i < text.size() && out.size() < kMaxPrompt; ++i) {
+        if (text[i] != '\\' || i + 1 == text.size()) {
+            out += text[i];
+            continue;
+        }
+        const char c = text[++i];
+        switch (c) {
+            case 'u':
+                out += context.username;
+                break;
+            case 'h':
+                out += context.hostname.substr(0, context.hostname.find('.'));
+                break;
+            case 'H':
+                out += context.hostname;
+                break;
+            case 'w':
+                out += directory;
+                break;
+            case 'W':
+                out += directory == "/" || directory == "~"
+                           ? directory
+                           : directory.substr(directory.find_last_of('/') + 1);
+                break;
+            case '$':
+                out += is_root ? '#' : '$';
+                break;
+            case 'n':
+                out += '\n';
+                break;
+            case '\\':
+                out += '\\';
+                break;
+            case '[':
+            case ']':
+                break;
+            default:
+                out += '\\';
+                out += c;
+        }
+    }
+    out.resize(std::min(out.size(), kMaxPrompt));
+    return out;
+}
+
+}  // namespace
+
 std::string Shell::prompt() const {
     // A command still waiting for its closing keyword or quote gets the
     // continuation prompt, PS2, in both bash and ash.
     if (!pending_.empty()) {
+        if (const std::string* ps2 = session_variable(context_, "PS2")) {
+            return render_prompt(context_, *ps2);
+        }
         return "> ";
+    }
+    // A PS1 the session set is used as it is; without one, the login's own.
+    if (const std::string* ps1 = session_variable(context_, "PS1")) {
+        return render_prompt(context_, *ps1);
     }
 
     const bool is_root = context_.username == "root";
@@ -515,6 +600,21 @@ std::string syntax_message(const script::SyntaxError& error,
 }
 
 }  // namespace
+
+void Shell::source_login_profile(const std::string& path) {
+    const VfsNode* file = context_.vfs.find(path);
+    if (file == nullptr || file->is_directory) {
+        return;
+    }
+    // Run as the login shell reads it: what it prints goes nowhere, and it
+    // is not a line the attacker typed, so it leaves no history.
+    const std::size_t lines = context_.history.size();
+    (void)execute(". " + path);
+    while (context_.history.size() > lines) {
+        context_.history_bytes -= context_.history.back().size();
+        context_.history.pop_back();
+    }
+}
 
 Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data) {
     Result result;

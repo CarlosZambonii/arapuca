@@ -908,8 +908,46 @@ std::string option_table(const ShellContext& context) {
         line += on ? "\ton\n" : "\toff\n";
         return line;
     };
-    return row("errexit", context.errexit) + row("noglob", context.noglob) +
-           row("nounset", context.nounset) + row("xtrace", context.xtrace);
+    if (context.persona != Persona::Bash) {
+        return row("errexit", context.errexit) + row("noglob", context.noglob) +
+               row("nounset", context.nounset) + row("xtrace", context.xtrace);
+    }
+    // bash 5.1 lists every option, in name order; the ones this shell does
+    // not model show bash's defaults for an interactive login or a -c text.
+    const bool tty = context.interactive;
+    const bool brace = context.braceexpand.value_or(true);
+    std::string out;
+    for (const auto& [name, on] :
+         std::initializer_list<std::pair<std::string_view, bool>>{{"allexport", false},
+                                                                  {"braceexpand", brace},
+                                                                  {"emacs", tty},
+                                                                  {"errexit", context.errexit},
+                                                                  {"errtrace", false},
+                                                                  {"functrace", false},
+                                                                  {"hashall", true},
+                                                                  {"histexpand", tty},
+                                                                  {"history", tty},
+                                                                  {"ignoreeof", false},
+                                                                  {"interactive-comments", true},
+                                                                  {"keyword", false},
+                                                                  {"monitor", tty},
+                                                                  {"noclobber", context.noclobber},
+                                                                  {"noexec", false},
+                                                                  {"noglob", context.noglob},
+                                                                  {"nolog", false},
+                                                                  {"notify", false},
+                                                                  {"nounset", context.nounset},
+                                                                  {"onecmd", false},
+                                                                  {"physical", false},
+                                                                  {"pipefail", context.pipefail},
+                                                                  {"posix", false},
+                                                                  {"privileged", false},
+                                                                  {"verbose", false},
+                                                                  {"vi", false},
+                                                                  {"xtrace", context.xtrace}}) {
+        out += row(name, on);
+    }
+    return out;
 }
 
 /// set -o name and set +o name. False for a name bash does not know.
@@ -926,6 +964,8 @@ bool set_named_option(ShellContext& context, std::string_view option, bool on) {
         context.pipefail = on;
     } else if (option == "xtrace") {
         context.xtrace = on;
+    } else if (option == "noclobber") {
+        context.noclobber = on;
     } else {
         static const std::set<std::string, std::less<>> kAccepted = {"posix",
                                                                      "vi",
@@ -967,6 +1007,9 @@ std::optional<char> set_flags(ShellContext& context, std::string_view flags, boo
                 break;
             case 'x':
                 context.xtrace = on;
+                break;
+            case 'C':
+                context.noclobber = on;
                 break;
             default:
                 if (std::string_view("abhkmnpvtBCHPT").find(flag) == std::string_view::npos) {
@@ -2591,8 +2634,10 @@ void Interpreter::print_shopt(
 }
 
 int Interpreter::b_shopt(Args& argv, Io& io) {
-    const std::map<std::string_view, bool*> options{
-        {"dotglob", &ctx_->dotglob}, {"failglob", &ctx_->failglob}, {"nullglob", &ctx_->nullglob}};
+    const std::map<std::string_view, bool*> options{{"dotglob", &ctx_->dotglob},
+                                                    {"failglob", &ctx_->failglob},
+                                                    {"globstar", &ctx_->globstar},
+                                                    {"nullglob", &ctx_->nullglob}};
     std::size_t first = 1;
     const auto parsed_flags = shopt_flags(argv, first);
     if (!parsed_flags) {

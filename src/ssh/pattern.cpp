@@ -3,9 +3,45 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <utility>
 
 namespace arapuca::ssh {
 namespace {
+
+/// One character of `text` at `at`: a whole UTF-8 sequence when `multibyte`
+/// and the bytes form a valid one, else the single byte. Returns the code
+/// point and how many bytes it took.
+std::pair<char32_t, std::size_t> unit_at(std::string_view text, std::size_t at, bool multibyte) {
+    const auto lead = static_cast<unsigned char>(text[at]);
+    if (!multibyte || lead < 0x80) {
+        return {lead, 1};
+    }
+    std::size_t length = 0;
+    char32_t value = 0;
+    if ((lead & 0xE0U) == 0xC0U) {
+        length = 2;
+        value = lead & 0x1FU;
+    } else if ((lead & 0xF0U) == 0xE0U) {
+        length = 3;
+        value = lead & 0x0FU;
+    } else if ((lead & 0xF8U) == 0xF0U) {
+        length = 4;
+        value = lead & 0x07U;
+    } else {
+        return {lead, 1};
+    }
+    if (at + length > text.size()) {
+        return {lead, 1};
+    }
+    for (std::size_t k = 1; k < length; ++k) {
+        const auto next = static_cast<unsigned char>(text[at + k]);
+        if ((next & 0xC0U) != 0x80U) {
+            return {lead, 1};
+        }
+        value = (value << 6U) | (next & 0x3FU);
+    }
+    return {value, length};
+}
 
 bool special(const Pattern& pattern, std::size_t index, char wanted) {
     return pattern.text[index] == wanted && !pattern.literal[index];
@@ -55,7 +91,7 @@ bool in_class(std::string_view name, unsigned char c) {
 /// Match one character against the bracket expression starting at `start`
 /// (the index of the opening [). Returns the index past the closing ], or
 /// zero when the bracket is not closed, in which case [ is a literal.
-std::size_t match_bracket(const Pattern& pattern, std::size_t start, char c, bool& matched) {
+std::size_t match_bracket(const Pattern& pattern, std::size_t start, char32_t c, bool& matched) {
     std::size_t i = start + 1;
     bool negate = false;
     if (i < pattern.text.size() && (special(pattern, i, '!') || special(pattern, i, '^'))) {
@@ -77,7 +113,10 @@ std::size_t match_bracket(const Pattern& pattern, std::size_t start, char c, boo
             if (close != std::string::npos) {
                 const std::string_view name =
                     std::string_view(pattern.text).substr(i + 2, close - (i + 2));
-                if (in_class(name, static_cast<unsigned char>(c))) {
+                // A multibyte letter counts as a letter, as in a UTF-8 locale.
+                if (c < 0x80 ? in_class(name, static_cast<unsigned char>(c))
+                             : name == "alpha" || name == "alnum" || name == "print" ||
+                                   name == "graph") {
                     found = true;
                 }
                 i = close + 2;
@@ -85,21 +124,21 @@ std::size_t match_bracket(const Pattern& pattern, std::size_t start, char c, boo
             }
         }
 
-        const char low = pattern.text[i];
-        if (i + 2 < pattern.text.size() && special(pattern, i + 1, '-') &&
-            !special(pattern, i + 2, ']')) {
-            const char high = pattern.text[i + 2];
-            if (static_cast<unsigned char>(c) >= static_cast<unsigned char>(low) &&
-                static_cast<unsigned char>(c) <= static_cast<unsigned char>(high)) {
+        const auto [low, low_size] = unit_at(pattern.text, i, pattern.multibyte);
+        const std::size_t dash = i + low_size;
+        if (dash + 1 < pattern.text.size() && special(pattern, dash, '-') &&
+            !special(pattern, dash + 1, ']')) {
+            const auto [high, high_size] = unit_at(pattern.text, dash + 1, pattern.multibyte);
+            if (c >= low && c <= high) {
                 found = true;
             }
-            i += 3;
+            i = dash + 1 + high_size;
             continue;
         }
         if (c == low) {
             found = true;
         }
-        ++i;
+        i += low_size;
     }
     return 0;
 }
@@ -145,23 +184,29 @@ bool pattern_match(const Pattern& pattern, std::string_view text, const Charge& 
         if (p < size) {
             bool ok = false;
             std::size_t next = p + 1;
+            // ? and a bracket take one character: in a UTF-8 locale, all the
+            // bytes of a multibyte one.
+            std::size_t taken = 1;
             if (special(pattern, p, '?')) {
                 ok = true;
+                taken = unit_at(text, t, pattern.multibyte).second;
             } else if (special(pattern, p, '[')) {
+                const auto [unit, unit_size] = unit_at(text, t, pattern.multibyte);
                 bool matched = false;
-                const std::size_t end = match_bracket(pattern, p, text[t], matched);
+                const std::size_t end = match_bracket(pattern, p, unit, matched);
                 if (end == 0) {
                     ok = text[t] == '[';
                 } else {
                     ok = matched;
                     next = end;
+                    taken = unit_size;
                 }
             } else {
                 ok = pattern.text[p] == text[t];
             }
             if (ok) {
                 p = next;
-                ++t;
+                t += taken;
                 continue;
             }
         }
@@ -169,7 +214,8 @@ bool pattern_match(const Pattern& pattern, std::string_view text, const Charge& 
             return false;
         }
         p = star;
-        t = ++resume;
+        resume += unit_at(text, resume, pattern.multibyte).second;
+        t = resume;
     }
     while (p < size && special(pattern, p, '*')) {
         ++p;

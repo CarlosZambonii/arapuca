@@ -1638,6 +1638,15 @@ CommandOutcome cmd_mkdir(ShellContext& context, const std::vector<std::string>& 
     std::string out;
     int status = 0;
     for (const auto& target : operands(argv)) {
+        // A path past Vfs::kMaxDepth does not resolve, and resolve() then
+        // gives the working directory, which exists: mkdir -p reported
+        // success and made nothing. The kernel's word for a path it will not
+        // take is ENAMETOOLONG.
+        if (!target.empty() && !Vfs::resolve(context.cwd, target)) {
+            out += "mkdir: cannot create directory '" + target + "': File name too long\n";
+            status = 1;
+            continue;
+        }
         const std::string path = context.resolve(target);
         if (parents && !target.empty()) {
             if (const std::string error = make_parents(context, target); !error.empty()) {

@@ -54,6 +54,8 @@ struct Redirect {
     std::string target;
     /// The body of a here document.
     std::string here_body;
+    /// >|: write even with noclobber set.
+    bool force = false;
     /// False when the delimiter was quoted, which turns expansion off in the
     /// body.
     bool here_expand = true;

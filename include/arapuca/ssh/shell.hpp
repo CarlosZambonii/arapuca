@@ -95,8 +95,12 @@ struct ShellContext {
     bool noglob = false;
     bool xtrace = false;
     bool pipefail = false;
+    /// set -C: > refuses to truncate an existing file; >| still does.
+    bool noclobber = false;
     std::optional<bool> braceexpand;
     bool nullglob = false;
+    /// shopt -s globstar: ** in a glob crosses directories.
+    bool globstar = false;
     bool dotglob = false;
     bool failglob = false;
     unsigned file_mask = 0022;
@@ -366,6 +370,10 @@ public:
     /// output. `stdin_data` is what the client sent on standard input, for
     /// `ssh host sh < script`.
     Result execute(std::string_view line, std::string_view stdin_data = {});
+
+    /// Read a login script such as /etc/profile into this session, as a
+    /// login shell does before its first prompt. Nothing when it is missing.
+    void source_login_profile(const std::string& path);
 
     [[nodiscard]] std::string prompt() const;
 

@@ -83,6 +83,10 @@ private:
     struct Io {
         std::shared_ptr<Input> input;
         std::array<std::string*, 10> fds{};
+        /// Descriptors 3 to 9 opened for reading, `3<file`, which `<&3`
+        /// reads from. Shared, so two reads through one descriptor go on
+        /// where the other stopped.
+        std::array<std::shared_ptr<Input>, 10> inputs{};
     };
 
     // Control flow, unwound with exceptions so that break and return work
@@ -123,8 +127,10 @@ private:
         bool noglob = false;
         bool xtrace = false;
         bool pipefail = false;
+        bool noclobber = false;
         std::optional<bool> braceexpand;
         bool nullglob = false;
+        bool globstar = false;
         bool dotglob = false;
         bool failglob = false;
         std::map<int, ShellContext::BackgroundJob> background_jobs;
@@ -134,6 +140,9 @@ private:
         std::map<char, std::string> resource_limits;
         bool exit_requested = false;
         std::map<int, std::string> traps;
+        /// PIPESTATUS names the last foreground pipeline: a background job
+        /// or a subshell does not change it for the shell that started it.
+        std::vector<int> pipe_status;
     };
 
     /// Expansion output before field splitting: each byte carries how it got
@@ -197,7 +206,8 @@ private:
     bool open_output(RedirectScope& scope,
                      const std::string& target,
                      bool append,
-                     std::string*& sink);
+                     std::string*& sink,
+                     bool force = false);
     bool redirect_input(const script::Redirect& redirect,
                         const std::string& target,
                         RedirectScope& scope);
@@ -205,6 +215,7 @@ private:
                             const std::string& target,
                             std::size_t fd,
                             RedirectScope& scope);
+    bool redirect_duplicate_input(const std::string& target, std::size_t fd, RedirectScope& scope);
     bool apply_redirect(const script::Redirect& redirect, RedirectScope& scope);
 
     int with_redirects(const std::vector<script::Redirect>& redirects,
@@ -295,6 +306,7 @@ private:
     Args split_fields(const Builder& built, Io& io);
     using GlobCandidates = std::vector<std::pair<std::string, std::string>>;
     void glob_step(const Pattern& component, GlobCandidates& candidates);
+    void glob_recurse(GlobCandidates& candidates, bool last);
     Args glob(const std::string& word, const std::string& mask);
     std::int64_t arithmetic(std::string_view expression, Io& io);
     /// ash's few words for an arithmetic error bash describes at length.

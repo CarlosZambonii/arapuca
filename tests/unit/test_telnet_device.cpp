@@ -983,4 +983,11 @@ TEST(TelnetDevice, DateReadsAndSetsTheClock) {
     EXPECT_EQ(run(shell, "date -d yesterday; echo $?"), "date: invalid date 'yesterday'\n1\n");
     // Setting it moves the session's clock, which the next date shows.
     EXPECT_EQ(run(shell, "date 010100002030 >/dev/null; date +%Y"), "2030\n");
+
+TEST(TelnetDevice, TheLoginReadsEtcProfile) {
+    Shell shell = make_session();
+    shell.source_login_profile("/etc/profile");
+    EXPECT_EQ("4096\n", run(shell, "ulimit -s"));
+    EXPECT_TRUE(shell.context().history.empty() ||
+                shell.context().history.back().find("profile") == std::string::npos);
 }
