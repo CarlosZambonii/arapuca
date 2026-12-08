@@ -197,6 +197,15 @@ void Config::apply_environment() {
     if (!sensor.empty()) {
         sensor_name = sensor;
     }
+
+    // The quarantine password is a public convention, not a secret (see
+    // capture/quarantine.hpp and SECURITY.md), so the file may carry it. An
+    // operator who wants a private one sets it here instead, and keeps it out
+    // of the file, the image and the repository.
+    const std::string zip_password = env("ARAPUCA_QUARANTINE_PASSWORD");
+    if (!zip_password.empty()) {
+        capture.zip_password = zip_password;
+    }
 }
 
 std::vector<std::string> Config::validate_and_clamp() {

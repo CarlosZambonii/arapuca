@@ -175,6 +175,20 @@ TEST(ConfigEnvironment, SensorNameCanBeOverridden) {
     EXPECT_EQ("arapuca-from-env", config.sensor_name);
 }
 
+TEST(ConfigEnvironment, QuarantinePasswordCanComeFromTheEnvironment) {
+    const ScopedEnv password("ARAPUCA_QUARANTINE_PASSWORD", "from-env");
+    Config config = Config::parse("capture:\n  zip_password: from-file\n");
+    config.apply_environment();
+    EXPECT_EQ("from-env", config.capture.zip_password);
+}
+
+TEST(ConfigEnvironment, QuarantinePasswordKeepsTheFileValueWithoutTheVariable) {
+    const ScopedEnv password("ARAPUCA_QUARANTINE_PASSWORD", nullptr);
+    Config config = Config::parse("capture:\n  zip_password: from-file\n");
+    config.apply_environment();
+    EXPECT_EQ("from-file", config.capture.zip_password);
+}
+
 // A configuration file may ask for stricter limits and gets them. It may not
 // ask for looser ones than the audited compile time bound.
 TEST(ConfigClamp, CeilingIsEnforcedAndReported) {

@@ -8,8 +8,15 @@
 # Secrets never appear in this file. They come from the environment, which is
 # why this file can live in a public repository:
 #
-#   VT_API_KEY              VirusTotal, enables hash lookups when present
-#   ARAPUCA_SENSOR_NAME     overrides sensor_name below
+#   VT_API_KEY                    VirusTotal, enables hash lookups when present
+#   ARAPUCA_SENSOR_NAME           overrides sensor_name below
+#   ARAPUCA_QUARANTINE_PASSWORD   overrides capture.zip_password below
+#
+# capture.zip_password is the one password in this file, and it is not a
+# secret: it is the convention every malware analyst uses for sample archives,
+# so that a shared zip opens anywhere. It keeps antivirus from deleting a
+# sample on sight and nothing more. An operator who wants a private one sets
+# ARAPUCA_QUARANTINE_PASSWORD instead.
 #
 # A VirusTotal key written here is refused at startup rather than ignored:
 # silently dropping a key an operator believed was in use is the worse failure.
@@ -72,8 +79,10 @@ http:
 capture:
   enabled: true
   quarantine_dir: /var/lib/arapuca/quarantine
-  # Not a security boundary. It stops antivirus on an analyst's machine from
-  # deleting the sample on sight, and stops an accidental double click.
+  # Not a security boundary and not a secret: the public malware sharing
+  # convention. It stops antivirus on an analyst's machine from deleting the
+  # sample on sight, and stops an accidental double click. The archive is
+  # ZipCrypto, see SECURITY.md. ARAPUCA_QUARANTINE_PASSWORD overrides it.
   zip_password: infected
   max_sample_bytes: 33554432
   # Retention is a safety control: an attacker downloading in a loop must not

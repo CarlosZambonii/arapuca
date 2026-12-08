@@ -66,6 +66,9 @@ services:
       # Absent, VirusTotal enrichment is simply disabled. Never written into
       # the compose file or the image.
       - VT_API_KEY=${VT_API_KEY:-}
+      # Empty keeps capture.zip_password from the configuration file, the
+      # public convention. Set it only for a private quarantine password.
+      - ARAPUCA_QUARANTINE_PASSWORD=${ARAPUCA_QUARANTINE_PASSWORD:-}
 
     security_opt:
       # A setuid binary inside the container cannot gain anything.

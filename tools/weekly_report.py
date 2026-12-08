@@ -186,7 +186,8 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str) -> str:
         parts += [
             "",
             "Each one is in quarantine as `<sha256>.zip`, encrypted with the",
-            "password `infected`, stored read only, and never executed. A hash",
+            "sensor's quarantine password (`capture.zip_password`, see SECURITY.md),",
+            "stored read only, and never executed. A hash",
             "VirusTotal does not recognise is the most interesting outcome: nobody",
             "has seen that sample yet.",
         ]

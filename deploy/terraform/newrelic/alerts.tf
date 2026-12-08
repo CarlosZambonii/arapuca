@@ -108,8 +108,9 @@ resource "newrelic_nrql_alert_condition" "malware_captured" {
     A sample was downloaded and quarantined.
 
     The file is at /var/lib/arapuca/quarantine/
-    named <sha256>.zip, encrypted with the password "infected". It is stored
-    read only and was never executed.
+    named <sha256>.zip, encrypted with the quarantine password set in
+    capture.zip_password or ARAPUCA_QUARANTINE_PASSWORD (see SECURITY.md).
+    It is stored read only and was never executed.
 
     Check the VirusTotal verdict on the overview dashboard. A hash VirusTotal
     does not know is the most interesting outcome: nobody has seen that

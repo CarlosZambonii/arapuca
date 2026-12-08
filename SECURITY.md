@@ -51,8 +51,23 @@ changelog is what is on offer.
 `main` only. Each release is a tag and a container image on GHCR; fixes land
 on `main` and go out in the next tag rather than being backported.
 
-The current minizip dependency writes ZipCrypto archives. Treat quarantine
-as sensitive storage and restrict access to the host and the quarantine mount.
+## Quarantine encryption
+
+Captured samples are stored as `<sha256>.zip`, encrypted with
+`capture.zip_password`. That password is the public malware sharing
+convention and is published in `config/arapuca.yaml` on purpose: it is not a
+secret and is not meant to be one. The encryption has two jobs only, to keep
+antivirus on an analyst's machine from deleting a sample on sight and to stop
+an accidental double click. An operator who wants a private password sets
+`ARAPUCA_QUARANTINE_PASSWORD`, which overrides the file and keeps the value
+out of the image.
+
+The minizip dependency writes legacy PKWARE ZipCrypto, which is weak by
+modern standards and is chosen because every unzip tool reads it. It is not a
+confidentiality control. Treat the quarantine as sensitive storage and
+restrict access to the host and to the quarantine mount. Moving to AES-256
+waits on a minizip-ng build that writes it and on the analysis tools that
+read the samples.
 
 On startup, Arapuca removes legacy passwords from canonical quarantine
 sidecars and the historical password comment from canonical ZIP archives.
