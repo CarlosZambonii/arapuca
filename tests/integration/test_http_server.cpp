@@ -381,4 +381,110 @@ TEST(HttpServer, ConcurrentScannersAreAllServed) {
     EXPECT_EQ(6, ok.load());
 }
 
+// --- found by the 7 December 2026 audit -------------------------------------
+
+TEST(HttpServer, UnsupportedMethodsGetA405WithAllow) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    for (const char* method : {"PROPFIND", "TRACE"}) {
+        httplib::Request request;
+        request.method = method;
+        request.path = "/webdav/";
+        const auto response = client.send(request);
+        ASSERT_TRUE(response) << method;
+        EXPECT_EQ(405, response->status) << method;
+        EXPECT_FALSE(response->get_header_value("Allow").empty()) << method;
+    }
+    const auto put = client.Put("/login", "x", "text/plain");
+    ASSERT_TRUE(put);
+    EXPECT_EQ(405, put->status);
+}
+
+// The form fields real products use, a JSON body and HTTP Basic all count as
+// a login, and the login shares the session id of the request carrying it.
+TEST(HttpServer, LoginsAreReadFromTheFieldsRealProductsUse) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+
+    ASSERT_TRUE(
+        client.Post("/wp-login.php", "log=wpadmin&pwd=x", "application/x-www-form-urlencoded"));
+    ASSERT_TRUE(client.Post(
+        "/phpmyadmin/", "pma_username=pma&pma_password=x", "application/x-www-form-urlencoded"));
+    ASSERT_TRUE(client.Post(
+        "/admin/login", R"({"email":"ops@example.invalid","password":"x"})", "application/json"));
+    // "tomcat:s3cret" in base64.
+    const auto manager = client.Get(
+        "/manager/html", httplib::Headers{{"Authorization", "Basic dG9tY2F0OnMzY3JldA=="}});
+    ASSERT_TRUE(manager);
+    EXPECT_EQ(401, manager->status);
+    EXPECT_NE(std::string::npos, manager->get_header_value("WWW-Authenticate").find("Basic"));
+
+    const auto events = honeypot.events();
+    const auto attempts = Honeypot::of_type(events, EventType::HttpLoginAttempt);
+    ASSERT_EQ(4U, attempts.size());
+    EXPECT_EQ("wpadmin", attempts.at(0).detail.at("username").get<std::string>());
+    EXPECT_EQ("form", attempts.at(0).detail.at("credential_source").get<std::string>());
+    EXPECT_EQ("pma", attempts.at(1).detail.at("username").get<std::string>());
+    EXPECT_EQ("ops@example.invalid", attempts.at(2).detail.at("username").get<std::string>());
+    EXPECT_EQ("json", attempts.at(2).detail.at("credential_source").get<std::string>());
+    EXPECT_EQ("tomcat", attempts.at(3).detail.at("username").get<std::string>());
+    EXPECT_EQ("basic", attempts.at(3).detail.at("credential_source").get<std::string>());
+    for (const auto& attempt : attempts) {
+        EXPECT_EQ("[redacted]", attempt.detail.at("password").get<std::string>());
+        EXPECT_EQ(std::string::npos, attempt.detail.dump().find("s3cret"));
+    }
+
+    const auto requests = Honeypot::of_type(events, EventType::HttpRequest);
+    ASSERT_FALSE(requests.empty());
+    EXPECT_EQ(requests.front().session_id, attempts.front().session_id);
+}
+
+// The library refused url-encoded bodies over 8 KiB, so a padded login was
+// a 413 and its credentials were lost.
+TEST(HttpServer, ALargeLoginPostIsStillALogin) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    const std::string body = "username=padded&password=x&pad=" + std::string(20000, 'a');
+    const auto response = client.Post("/login", body, "application/x-www-form-urlencoded");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(200, response->status);
+    const auto attempts = Honeypot::of_type(honeypot.events(), EventType::HttpLoginAttempt);
+    ASSERT_EQ(1U, attempts.size());
+    EXPECT_EQ("padded", attempts.front().detail.at("username").get<std::string>());
+}
+
+TEST(HttpServer, ABodyOverTheReadCapIsA413) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    const std::string body(arapuca::limits::kMaxHttpBodyRead + 1, 'a');
+    const auto response = client.Post("/upload", body, "application/octet-stream");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(413, response->status);
+}
+
+// The query field is the query string only; a form body no longer shows up
+// in it as if it had been sent in the URL.
+TEST(HttpServer, TheQueryIsTheQueryStringOnly) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    ASSERT_TRUE(
+        client.Post("/search?q=1&token=abc", "field=body", "application/x-www-form-urlencoded"));
+    const auto requests = Honeypot::of_type(honeypot.events(), EventType::HttpRequest);
+    ASSERT_EQ(1U, requests.size());
+    const auto query = requests.front().detail.at("query").get<std::string>();
+    EXPECT_EQ("q=1&token=[redacted]", query);
+}
+
+TEST(HttpServer, ServerStatusCountsTheRequestsItServed) {
+    Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    const auto first = client.Get("/server-status");
+    const auto second = client.Get("/server-status");
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_NE(first->body, second->body);
+    EXPECT_NE(std::string::npos, second->body.find("Server Version: Apache/2.4.52 (Ubuntu)"));
+    EXPECT_NE(std::string::npos, second->body.find("Total accesses: 184223"));
+}
+
 }  // namespace

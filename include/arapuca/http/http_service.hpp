@@ -68,6 +68,11 @@ public:
         return running_;
     }
 
+    /// True once the listener has stopped without stop() being called.
+    [[nodiscard]] bool listen_failed() const {
+        return listen_failed_;
+    }
+
     [[nodiscard]] const DecoyStore& decoys() const {
         return decoys_;
     }
@@ -87,6 +92,9 @@ private:
                                   const std::string& decoy_label,
                                   int status,
                                   const std::string& server_header) const;
+    /// Publish an http.login_attempt for whatever credentials the request
+    /// carried: form fields, a JSON body or an Authorization header.
+    void record_login(const httplib::Request& request) const;
     void register_login_routes(const std::string& server_header);
     void register_catch_all(const std::string& server_header);
 
@@ -96,6 +104,7 @@ private:
     std::thread server_;
     std::atomic<bool> running_{false};
     std::atomic<std::uint16_t> bound_port_{0};
+    std::atomic<bool> listen_failed_{false};
 };
 
 }  // namespace arapuca::http

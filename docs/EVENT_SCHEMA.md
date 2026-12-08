@@ -82,7 +82,7 @@ Populated by the first matching rule in `config/mitre.yaml`.
 | Field | Type | Notes |
 |-------|------|-------|
 | `username` | string | As sent, sanitized and capped |
-| `password` | string | **Recorded in full.** This is the product |
+| `password` | string | Recorded as sent, not redacted: this is the product. Control bytes escaped and capped at `kMaxPassword` (512) bytes like every attacker string, so "in full" means unredacted, not unbounded |
 | `auth_method` | string | `password`, `publickey` or `none` |
 | `accepted` | boolean | Whether the session reached the fake shell |
 | `rule` | string | Which rule decided: `exact`, `any_password`, `any_username`, `after_failures`, `no_match`, `method_not_offered` |
@@ -144,28 +144,34 @@ ingress tool transfer is the same whatever the transport.
 
 ### `http.request`
 
+The `session_id` of an HTTP event names the TCP connection: the requests of
+one keep-alive connection, and the `http.login_attempt` one of them carried,
+share it. Before 8 December 2026 every request had a new id, so an HTTP
+"session" was one request and could not be joined to its login.
+
 | Field | Type | Notes |
 |-------|------|-------|
 | `method` | string | |
-| `path` | string | Recorded exactly as sent, including traversal attempts. Nothing resolves it |
-| `query` | string | Present when there were parameters |
-| `status` | integer | What the honeypot answered |
-| `user_agent` | string | Pulled out of the headers for convenience |
+| `path` | string | The request path with credentials in it redacted (`redact_url`) and control bytes escaped (`sanitize`). Traversal sequences are kept; nothing resolves the path |
+| `query` | string | The query string from the request line, sensitive keys redacted. Present when the URL had one. Until 8 December 2026 it was rebuilt from the parsed parameters and also held the fields of a url-encoded POST body |
+| `status` | integer | What the honeypot answered. 405 for a method the server does not allow (TRACE, PROPFIND, CONNECT, and anything but GET and POST on a login page) |
+| `user_agent` | string | Pulled out of the headers for convenience. Always present, `""` when the client sent none |
 | `headers` | object | Name to value. `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` are replaced with `[redacted]` |
 | `headers_dropped` | integer | Present when the header count was capped |
 | `body_bytes` | integer | Full size, even when the stored copy was cut |
-| `body` | string | Up to `http.max_body_recorded` bytes |
-| `body_truncated` | boolean | |
-| `decoy` | string | Present when a decoy answered: `env`, `git-config`, `config-php`, `backup-sql`, `aws-credentials`, `docker-compose`, `server-status`, `login-form` |
+| `body` | string | Present when the request had a body. Up to `http.max_body_recorded` bytes of it, except that a JSON, multipart or XML body is stored as `[redacted]` as a whole: those carry credentials and tokens in places the redaction cannot find reliably |
+| `body_truncated` | boolean | Present with `body` |
+| `decoy` | string | Present when a decoy answered: `env`, `git-config`, `config-php`, `backup-sql`, `aws-credentials`, `docker-compose`, `server-status`, `login-form`, `tomcat-manager`. A file in `http.decoy_dir` with no built in counterpart adds its own name up to the first dot |
 
 ### `http.login_attempt`
 
-| Field | Type |
-|-------|------|
-| `username` | string |
-| `password` | string, always `[redacted]` |
-| `path` | string |
-| `accepted` | boolean, always false |
+| Field | Type | Notes |
+|-------|------|-------|
+| `username` | string | From the first of `username`, `user`, `log`, `login`, `pma_username`, `email`, `uname`, `user_login`, `j_username` in the form, the top level of a JSON body, or an HTTP Basic header. `""` when none was sent |
+| `password` | string | `[redacted]` when a password was supplied, `""` when none was. HTTP passwords are never recorded, unlike SSH and Telnet ones |
+| `credential_source` | string | `form`, `json`, `basic` or `none` |
+| `path` | string | |
+| `accepted` | boolean | Always false |
 
 ### `capture.download`
 

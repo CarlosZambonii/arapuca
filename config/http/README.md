@@ -12,12 +12,18 @@ paths cannot be file names in a repository checkout:
 | File name | Request paths |
 |-----------|---------------|
 | `dot-env` | `/.env`, `/.env.local`, `/.env.production`, `/api/.env` |
-| `git-config` | `/.git/config`, `/.git/HEAD` |
+| `git-config` | `/.git/config` (`/.git/HEAD` stays the built in ref line) |
 | `backup.sql` | `/backup.sql`, `/dump.sql`, `/db.sql`, `/database.sql` |
 | `config.php` | `/config.php`, `/wp-config.php`, `/configuration.php` |
 | `aws-credentials` | `/.aws/credentials`, `/credentials` |
 | `docker-compose.yml` | `/docker-compose.yml`, `/docker-compose.yaml` |
 | anything else | `/<file name>` |
+
+A file that replaces a built in decoy keeps that decoy's label and content
+type. Any other file is labelled with its name up to the first dot and served
+with the content type of its extension (`text/plain` when there is none).
+An empty or unreadable file, a file over 1 MiB, and a symbolic link are not
+served; each is logged at startup. At most 64 files are loaded.
 
 ## Writing a decoy
 

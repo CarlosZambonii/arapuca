@@ -215,4 +215,34 @@ TEST(Decoys, LinksAndOversizedFilesAreNotServed) {
     EXPECT_EQ(nullptr, store.find("/big.txt"));
 }
 
+// Every path the decoy README promises is served by the built in set, and a
+// file that replaces a built in decoy keeps its label and content type.
+TEST(Decoys, TheBuiltInSetServesEveryPromisedPath) {
+    const DecoyStore store = DecoyStore::from_directory({});
+    for (const char* path : {"/credentials", "/docker-compose.yaml", "/.git/HEAD"}) {
+        EXPECT_NE(nullptr, store.find(path)) << path;
+    }
+    EXPECT_EQ("ref: refs/heads/main\n", store.find("/.git/HEAD")->body);
+}
+
+TEST(Decoys, AFileKeepsTheBuiltInLabelAndContentType) {
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("arapuca-decoy-label-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "backup.sql") << "-- dump\n";
+    std::ofstream(dir / "extra.json") << "{}\n";
+    const DecoyStore store = DecoyStore::from_directory(dir);
+    std::filesystem::remove_all(dir);
+
+    const auto* backup = store.find("/backup.sql");
+    ASSERT_NE(nullptr, backup);
+    EXPECT_EQ("-- dump\n", backup->body);
+    EXPECT_EQ("backup-sql", backup->label);
+    EXPECT_EQ("application/sql", backup->content_type);
+    const auto* extra = store.find("/extra.json");
+    ASSERT_NE(nullptr, extra);
+    EXPECT_EQ("application/json", extra->content_type);
+    EXPECT_EQ("extra", extra->label);
+}
+
 }  // namespace

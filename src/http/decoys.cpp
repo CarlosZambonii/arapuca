@@ -36,7 +36,9 @@ std::vector<std::string> request_paths_for(const std::string& filename) {
         return {"/.env", "/.env.local", "/.env.production", "/api/.env"};
     }
     if (filename == "git-config") {
-        return {"/.git/config", "/.git/HEAD"};
+        // Not /.git/HEAD: a HEAD file holds one ref line, and serving the
+        // config there is what a scanner that checks both would notice.
+        return {"/.git/config"};
     }
     if (filename == "backup.sql") {
         return {"/backup.sql", "/dump.sql", "/db.sql", "/database.sql"};
@@ -53,18 +55,36 @@ std::vector<std::string> request_paths_for(const std::string& filename) {
     return {"/" + filename};
 }
 
+/// The label of a decoy with no built in counterpart: its name without the
+/// extension, the dot replaced the way the built in labels spell it.
 std::string label_for(const std::string& filename) {
-    if (filename == "dot-env") {
-        return "env";
-    }
-    if (filename == "git-config") {
-        return "git-config";
-    }
-    if (filename == "aws-credentials") {
-        return "aws-credentials";
-    }
     const auto dot = filename.find('.');
     return dot == std::string::npos ? filename : filename.substr(0, dot);
+}
+
+/// The content type a web server would send for the file's extension.
+std::string content_type_for(const std::string& filename) {
+    const auto dot = filename.rfind('.');
+    const std::string extension = dot == std::string::npos ? "" : filename.substr(dot + 1);
+    if (extension == "php") {
+        return "text/x-php";
+    }
+    if (extension == "sql") {
+        return "application/sql";
+    }
+    if (extension == "yml" || extension == "yaml") {
+        return "text/yaml";
+    }
+    if (extension == "json") {
+        return "application/json";
+    }
+    if (extension == "xml") {
+        return "application/xml";
+    }
+    if (extension == "html" || extension == "htm") {
+        return "text/html";
+    }
+    return "text/plain";
 }
 
 }  // namespace
@@ -122,8 +142,15 @@ DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory) {
             continue;
         }
         ++loaded;
+        // A file that replaces a built in decoy keeps that decoy's label and
+        // content type, so the events and the response headers are the same
+        // whichever source the body came from.
         for (const auto& path : request_paths_for(filename)) {
-            store.add(path, Decoy{body, "text/plain", label_for(filename)});
+            const Decoy* built_in = store.find(path);
+            store.add(path,
+                      built_in != nullptr
+                          ? Decoy{body, built_in->content_type, built_in->label}
+                          : Decoy{body, content_type_for(filename), label_for(filename)});
         }
     }
 
@@ -219,24 +246,26 @@ DecoyStore default_decoys() {
         "text/plain",
         "aws-credentials"};
     store.add("/.aws/credentials", aws);
+    store.add("/credentials", aws);
 
-    store.add("/docker-compose.yml",
-              Decoy{"services:\n"
-                    "  web:\n"
-                    "    image: registry.internal/app:1.8.2\n"
-                    "    environment:\n"
-                    "      - DB_PASSWORD=Pr0d-Db-9fK2mQ7x\n"
-                    "    ports:\n"
-                    "      - \"8000:8000\"\n",
-                    "text/yaml",
-                    "docker-compose"});
+    const Decoy compose{
+        "services:\n"
+        "  web:\n"
+        "    image: registry.internal/app:1.8.2\n"
+        "    environment:\n"
+        "      - DB_PASSWORD=Pr0d-Db-9fK2mQ7x\n"
+        "    ports:\n"
+        "      - \"8000:8000\"\n",
+        "text/yaml",
+        "docker-compose"};
+    store.add("/docker-compose.yml", compose);
+    store.add("/docker-compose.yaml", compose);
 
     store.add("/server-status",
-              Decoy{"Apache Server Status for srv-web-03\n"
-                    "Server Version: Apache/2.4.52 (Ubuntu)\n"
-                    "Total accesses: 184221 - Total Traffic: 2.9 GB\n",
-                    "text/plain",
-                    "server-status"});
+              // Only the heading. The server version, the clock, the uptime
+              // and the counters are added per request by the HTTP service,
+              // so they move the way a live server's do.
+              Decoy{"Apache Server Status for srv-web-03\n", "text/plain", "server-status"});
 
     return store;
 }

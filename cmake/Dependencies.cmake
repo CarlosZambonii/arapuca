@@ -78,6 +78,13 @@ FetchContent_Declare(httplib
 
 FetchContent_MakeAvailable(nlohmann_json spdlog httplib)
 
+# The library refuses a url-encoded body over 8 KiB with a 413 before any
+# handler runs, so a padded login post lost its credentials. The cap is
+# raised to the body read limit (limits::kMaxHttpBodyRead), which is already
+# enforced by set_payload_max_length; past it the 413 still applies.
+target_compile_definitions(httplib INTERFACE
+    CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH=1048576)
+
 if(ARAPUCA_BUILD_TESTS)
     set(BUILD_GMOCK ON CACHE INTERNAL "")
     set(INSTALL_GTEST OFF CACHE INTERNAL "")

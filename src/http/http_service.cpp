@@ -9,9 +9,13 @@
 #include <httplib.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <mutex>
+#include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -42,7 +46,6 @@ button{width:100%;padding:9px;background:#1b74c4;color:#fff;border:0;border-radi
 cursor:pointer}
 .err{background:#fdecea;color:#b3261e;padding:9px;border-radius:3px;font-size:13px;
 margin-bottom:14px}
-.foot{margin-top:18px;font-size:11px;color:#999;text-align:center}
 </style>
 </head>
 <body>
@@ -56,10 +59,21 @@ __ERROR__
 <input id="password" name="password" type="password" autocomplete="current-password">
 <button type="submit">Sign in</button>
 </form>
-<div class="foot">v2.4.11</div>
 </div>
 </body>
 </html>
+)HTML";
+
+constexpr std::string_view kMethodNotAllowed =
+    R"HTML(<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">
+<html><head>
+<title>405 Method Not Allowed</title>
+</head><body>
+<h1>Method Not Allowed</h1>
+<p>The requested method is not allowed for this URL.</p>
+<hr>
+<address>Apache/2.4.52 (Ubuntu) Server at srv-web-03 Port 80</address>
+</body></html>
 )HTML";
 
 constexpr std::string_view kNotFound = R"HTML(<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">
@@ -110,6 +124,160 @@ std::string not_found_page(const std::string& host) {
     return page;
 }
 
+/// The methods the catch all answers. Anything else is a 405, as Apache
+/// gives for TRACE with TraceEnable off and for WebDAV methods without
+/// mod_dav, instead of the library's 400.
+constexpr std::string_view kAllow = "GET,POST,OPTIONS,HEAD";
+
+bool is_method_token(const std::string& method) {
+    return !method.empty() && method.size() <= 32 &&
+           std::all_of(method.begin(), method.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+}
+
+std::optional<std::string> base64_decode(std::string_view text) {
+    std::string out;
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    for (const char c : text) {
+        int value = 0;
+        if (c >= 'A' && c <= 'Z') {
+            value = c - 'A';
+        } else if (c >= 'a' && c <= 'z') {
+            value = c - 'a' + 26;
+        } else if (c >= '0' && c <= '9') {
+            value = c - '0' + 52;
+        } else if (c == '+') {
+            value = 62;
+        } else if (c == '/') {
+            value = 63;
+        } else if (c == '=') {
+            break;
+        } else {
+            return std::nullopt;
+        }
+        buffer = (buffer << 6U) | static_cast<std::uint32_t>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((buffer >> static_cast<unsigned>(bits)) & 0xFFU));
+        }
+    }
+    return out;
+}
+
+/// What a login request carried, wherever it carried it.
+struct Credentials {
+    std::string username;
+    bool password_supplied = false;
+    /// `form`, `json`, `basic` or `none`.
+    std::string source = "none";
+};
+
+// The field names real login forms use. A scanner aiming at WordPress posts
+// log and pwd, one aiming at phpMyAdmin posts pma_username and pma_password,
+// and Tomcat's form posts j_username. Reading only username and user missed
+// all of them.
+constexpr std::array<std::string_view, 9> kUserFields = {"username",
+                                                         "user",
+                                                         "log",
+                                                         "login",
+                                                         "pma_username",
+                                                         "email",
+                                                         "uname",
+                                                         "user_login",
+                                                         "j_username"};
+constexpr std::array<std::string_view, 7> kPasswordFields = {
+    "password", "pass", "pwd", "passwd", "pma_password", "user_password", "j_password"};
+
+Credentials credentials_of(const httplib::Request& request) {
+    Credentials found;
+    const std::string authorization = request.get_header_value("Authorization");
+    if (authorization.size() > 6 && authorization.compare(0, 6, "Basic ") == 0) {
+        if (const auto decoded = base64_decode(std::string_view(authorization).substr(6))) {
+            const auto colon = decoded->find(':');
+            found.username = decoded->substr(0, colon);
+            found.password_supplied = colon != std::string::npos;
+            found.source = "basic";
+            return found;
+        }
+    }
+    for (const auto field : kUserFields) {
+        const std::string name(field);
+        if (request.has_param(name)) {
+            found.username = request.get_param_value(name);
+            found.source = "form";
+            break;
+        }
+    }
+    for (const auto field : kPasswordFields) {
+        if (request.has_param(std::string(field))) {
+            found.password_supplied = true;
+            found.source = "form";
+            break;
+        }
+    }
+    if (found.source != "none") {
+        return found;
+    }
+    // A JSON login, as single page panels send it. Only the top level keys
+    // are read, and only when the whole body parses.
+    if (request.get_header_value("Content-Type").find("json") != std::string::npos) {
+        const auto body = nlohmann::json::parse(request.body, nullptr, false);
+        if (body.is_object()) {
+            for (const auto field : kUserFields) {
+                const auto value = body.find(std::string(field));
+                if (value != body.end() && value->is_string()) {
+                    found.username = value->get<std::string>();
+                    found.source = "json";
+                    break;
+                }
+            }
+            for (const auto field : kPasswordFields) {
+                if (body.contains(std::string(field))) {
+                    found.password_supplied = true;
+                    found.source = "json";
+                    break;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+/// The query string as sent, from the request target. It used to be rebuilt
+/// from the parsed parameters, which mix in the fields of a url-encoded
+/// POST body, so a form post looked like a GET with a query.
+std::string query_of(const httplib::Request& request) {
+    const auto mark = request.target.find('?');
+    if (mark == std::string::npos) {
+        return {};
+    }
+    std::string out;
+    std::string_view rest = std::string_view(request.target).substr(mark + 1);
+    const auto hash = rest.find('#');
+    rest = rest.substr(0, hash);
+    while (!rest.empty()) {
+        const auto amp = rest.find('&');
+        const std::string_view pair = rest.substr(0, amp);
+        rest = amp == std::string_view::npos ? std::string_view{} : rest.substr(amp + 1);
+        if (pair.empty()) {
+            continue;
+        }
+        const auto eq = pair.find('=');
+        const std::string key(pair.substr(0, eq));
+        if (!out.empty()) {
+            out += "&";
+        }
+        out += key;
+        if (eq != std::string_view::npos) {
+            out += "=";
+            out += util::sensitive_key(key) ? std::string("[redacted]")
+                                            : std::string(pair.substr(eq + 1));
+        }
+    }
+    return out;
+}
+
 Headers headers_of(const httplib::Request& request) {
     Headers out;
     out.reserve(request.headers.size());
@@ -149,9 +317,11 @@ const std::vector<std::string>& HttpService::login_paths() {
         "/admin.php",
         "/wp-login.php",
         "/wp-admin",
+        "/wp-admin/",
+        "/administrator/",
+        "/admin/login",
         "/phpmyadmin",
         "/phpmyadmin/",
-        "/manager/html",
         "/cpanel",
         "/webadmin",
         "/user/login",
@@ -265,6 +435,47 @@ public:
     };
 
     LimitedServer server;
+
+    /// One session id per TCP connection, keyed by the peer's address and
+    /// port, so the requests of one keep-alive connection and the login
+    /// they carry share an id. An entry idle for longer than the keep-alive
+    /// timeout belongs to a closed connection and is replaced.
+    std::string session_for(const std::string& address, int port) {
+        using std::chrono::steady_clock;
+        const auto idle = std::chrono::seconds{30};
+        const auto now = steady_clock::now();
+        const std::string key = address + "|" + std::to_string(port);
+        const std::lock_guard lock(sessions_mutex_);
+        auto found = sessions_.find(key);
+        if (found != sessions_.end() && now - found->second.last_seen < idle) {
+            found->second.last_seen = now;
+            return found->second.id;
+        }
+        if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
+            std::erase_if(sessions_, [now, idle](const auto& entry) {
+                return now - entry.second.last_seen >= idle;
+            });
+            if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
+                sessions_.erase(sessions_.begin());
+            }
+        }
+        std::string id = core::new_id();
+        sessions_.insert_or_assign(key, Connection{id, now});
+        return id;
+    }
+
+    /// Requests answered since start, for the server-status page.
+    std::atomic<std::uint64_t> served{0};
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+
+private:
+    struct Connection {
+        std::string id;
+        std::chrono::steady_clock::time_point last_seen;
+    };
+
+    std::mutex sessions_mutex_;
+    std::unordered_map<std::string, Connection> sessions_;
 };
 
 namespace {
@@ -307,24 +518,14 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
     raw.remote_port = static_cast<std::uint16_t>(request.remote_port);
     raw.headers = headers_of(request);
 
-    if (!request.params.empty()) {
-        std::string query;
-        for (const auto& [key, value] : request.params) {
-            if (!query.empty()) {
-                query += "&";
-            }
-            query += key;
-            query += "=";
-            query += util::sensitive_key(key) ? "[redacted]" : value;
-        }
-        raw.query = query;
-    }
+    raw.query = query_of(request);
 
     RequestSummary summary = summarize(raw, deps_.config->http.max_body_recorded);
     t_recorded = true;
+    ++impl_->served;
 
     Event event = Event::make(EventType::HttpRequest, deps_.config->sensor_name);
-    event.session_id = core::new_id();
+    event.session_id = impl_->session_for(request.remote_addr, request.remote_port);
     event.src_ip = raw.remote_address;
     event.src_port = raw.remote_port;
     event.dst_port = deps_.config->http.port;
@@ -343,8 +544,46 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
     return summary;
 }
 
+void HttpService::record_login(const httplib::Request& request) const {
+    const Credentials credentials = credentials_of(request);
+
+    Event event = Event::make(EventType::HttpLoginAttempt, deps_.config->sensor_name);
+    event.session_id = impl_->session_for(request.remote_addr, request.remote_port);
+    event.src_ip = request.remote_addr;
+    event.src_port = static_cast<std::uint16_t>(request.remote_port);
+    event.dst_port = deps_.config->http.port;
+    event.detail = {{"username", util::sanitize(credentials.username, limits::kMaxUsername).text},
+                    {"password", credentials.password_supplied ? "[redacted]" : ""},
+                    {"credential_source", credentials.source},
+                    {"path", util::sanitize(request.path, limits::kMaxHttpUrl).text},
+                    {"accepted", false}};
+    if (deps_.geo != nullptr) {
+        event.geo = deps_.geo->lookup(request.remote_addr);
+    }
+    event.mitre = deps_.mitre->match(EventType::HttpLoginAttempt, credentials.username);
+    (void)deps_.bus->publish(std::move(event));
+}
+
 void HttpService::register_login_routes(const std::string& server_header) {
     auto& server = impl_->server;
+
+    // Tomcat's manager asks for HTTP Basic credentials instead of showing a
+    // form, and scanners for it send an Authorization header straight away.
+    const auto manager = [this, server_header](const httplib::Request& request,
+                                               httplib::Response& response) {
+        (void)record_request(request, response, "tomcat-manager", 401, server_header);
+        if (request.has_header("Authorization")) {
+            record_login(request);
+        }
+        response.status = 401;
+        response.set_header("WWW-Authenticate", "Basic realm=\"Tomcat Manager Application\"");
+        response.set_content(
+            "<html><head><title>401 Unauthorized</title></head><body>"
+            "<h1>401 Unauthorized</h1></body></html>\n",
+            "text/html; charset=UTF-8");
+    };
+    server.Get("/manager/html", manager);
+    server.Post("/manager/html", manager);
 
     for (const auto& path : login_paths()) {
         server.Get(
@@ -358,24 +597,7 @@ void HttpService::register_login_routes(const std::string& server_header) {
             path,
             [this, server_header](const httplib::Request& request, httplib::Response& response) {
                 (void)record_request(request, response, "login-form", 200, server_header);
-
-                const std::string username = request.has_param("username")
-                                                 ? request.get_param_value("username")
-                                                 : request.get_param_value("user");
-
-                Event event = Event::make(EventType::HttpLoginAttempt, deps_.config->sensor_name);
-                event.src_ip = request.remote_addr;
-                event.src_port = static_cast<std::uint16_t>(request.remote_port);
-                event.dst_port = deps_.config->http.port;
-                event.detail = {{"username", util::sanitize(username, limits::kMaxUsername).text},
-                                {"password", "[redacted]"},
-                                {"path", util::sanitize(request.path, limits::kMaxHttpUrl).text},
-                                {"accepted", false}};
-                if (deps_.geo != nullptr) {
-                    event.geo = deps_.geo->lookup(request.remote_addr);
-                }
-                event.mitre = deps_.mitre->match(EventType::HttpLoginAttempt, username);
-                (void)deps_.bus->publish(std::move(event));
+                record_login(request);
 
                 // Always a failure. Letting an attacker through would mean
                 // building a second fake application behind the form.
@@ -394,15 +616,33 @@ void HttpService::register_catch_all(const std::string& server_header) {
     // recording.
     const auto handler = [this, server_header](const httplib::Request& request,
                                                httplib::Response& response) {
+        const auto& logins = login_paths();
+        if (std::find(logins.begin(), logins.end(), request.path) != logins.end() ||
+            request.path == "/manager/html") {
+            // A login page answers GET and POST only; PUT and the rest used
+            // to fall through to a 404 that said the page did not exist.
+            (void)record_request(request, response, "", 405, server_header);
+            response.status = 405;
+            response.set_header("Allow", "GET,POST,HEAD");
+            response.set_content(std::string(kMethodNotAllowed), "text/html; charset=iso-8859-1");
+            return;
+        }
         const Decoy* decoy = decoys_.find(request.path);
         if (decoy != nullptr) {
             (void)record_request(request, response, decoy->label, 200, server_header);
             response.status = 200;
             if (decoy->label == "server-status") {
-                response.set_content(decoy->body + "Current Time: " +
-                                         core::to_rfc3339_millis(std::chrono::system_clock::now()) +
-                                         "\n",
-                                     decoy->content_type);
+                const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+                                        std::chrono::steady_clock::now() - impl_->started)
+                                        .count();
+                const std::uint64_t accesses = 184221 + impl_->served.load();
+                response.set_content(
+                    decoy->body + "Server Version: " + server_header + "\nCurrent Time: " +
+                        core::to_rfc3339_millis(std::chrono::system_clock::now()) +
+                        "\nServer uptime: " + std::to_string(uptime) +
+                        " seconds\nTotal accesses: " + std::to_string(accesses) +
+                        " - Total Traffic: " + std::to_string(accesses / 64) + " kB\n",
+                    decoy->content_type);
             } else {
                 response.set_content(decoy->body, decoy->content_type);
             }
@@ -422,20 +662,28 @@ void HttpService::register_catch_all(const std::string& server_header) {
     server.Delete(".*", handler);
     server.Options(".*", handler);
 
-    server.set_error_handler(
-        [this, server_header](const httplib::Request& request, httplib::Response& response) {
-            // A 429 is the rate limiter's answer, already counted. Recording it
-            // would hand the flood the bus it was refused.
-            const bool admitted = t_screened || impl_->server.admit_unscreened(request.remote_addr);
-            if (!t_recorded && response.status != 429 && admitted) {
-                (void)record_request(request, response, "", response.status, server_header);
-            }
-            if (response.status == 404 && response.body.empty()) {
-                response.set_content(not_found_page(request.get_header_value("Host")),
-                                     "text/html; charset=iso-8859-1");
-            }
-            return httplib::Server::HandlerResponse::Handled;
-        });
+    server.set_error_handler([this, server_header](const httplib::Request& request,
+                                                   httplib::Response& response) {
+        // A 429 is the rate limiter's answer, already counted. Recording it
+        // would hand the flood the bus it was refused.
+        const bool admitted = t_screened || impl_->server.admit_unscreened(request.remote_addr);
+        // The library answers a method it has no route table for with a
+        // 400. A well formed method token is a method this server does not
+        // allow, which Apache reports as a 405.
+        if (response.status == 400 && is_method_token(request.method) && !t_recorded) {
+            response.status = 405;
+            response.set_header("Allow", std::string(kAllow));
+            response.set_content(std::string(kMethodNotAllowed), "text/html; charset=iso-8859-1");
+        }
+        if (!t_recorded && response.status != 429 && admitted) {
+            (void)record_request(request, response, "", response.status, server_header);
+        }
+        if (response.status == 404 && response.body.empty()) {
+            response.set_content(not_found_page(request.get_header_value("Host")),
+                                 "text/html; charset=iso-8859-1");
+        }
+        return httplib::Server::HandlerResponse::Handled;
+    });
     server.set_post_routing_handler([](const httplib::Request&, httplib::Response&) {
         t_recorded = false;
         t_screened = false;
@@ -488,23 +736,39 @@ void HttpService::start() {
     }
 
     running_ = true;
-    server_ = std::thread([this] {
-        if (!impl_->server.listen_after_bind()) {
-            core::log().warn("HTTP honeypot stopped listening");
-        }
-    });
+    try {
+        server_ = std::thread([this] {
+            if (!impl_->server.listen_after_bind() && running_) {
+                // Not a stop() we asked for: the listener failed on its own.
+                // running_ and the port are cleared so health and the
+                // lifecycle events stop reporting a listener that is gone.
+                core::log().error("HTTP honeypot stopped listening on port {}", bound_port_.load());
+                listen_failed_ = true;
+                running_ = false;
+                bound_port_ = 0;
+            }
+        });
+    } catch (...) {
+        running_ = false;
+        bound_port_ = 0;
+        impl_->server.stop();
+        throw;
+    }
 
     core::log().info("HTTP honeypot listening on port {}", bound_port_.load());
 }
 
 void HttpService::stop() {
-    if (!running_.exchange(false)) {
-        return;
+    const bool was_running = running_.exchange(false);
+    if (was_running) {
+        impl_->server.stop();
     }
-    impl_->server.stop();
+    // Joined even when the listener already failed on its own and cleared
+    // running_, so the thread is never left joinable.
     if (server_.joinable()) {
         server_.join();
     }
+    bound_port_ = 0;
 }
 
 }  // namespace arapuca::http

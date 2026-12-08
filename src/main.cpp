@@ -105,6 +105,11 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
         const auto rejected = http->rejections();
         event.detail["http_rate_limited"] = rejected.rate_limited;
         event.detail["http_refused_connections"] = rejected.refused_connections;
+        // Present only when the listener died on its own, so a heartbeat says
+        // the HTTP trap is gone instead of the process looking healthy.
+        if (http->listen_failed()) {
+            event.detail["http_listen_failed"] = true;
+        }
     }
     if (sink != nullptr) {
         event.detail["written_events"] = sink->written();
