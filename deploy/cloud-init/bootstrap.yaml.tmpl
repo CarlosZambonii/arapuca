@@ -86,8 +86,22 @@ bootcmd:
     systemctl unmask ssh.service || true
     systemctl enable ssh.service || true
 
-    # 3. Open the new port. Harmless when the chain is empty.
-    iptables -I INPUT 1 -p tcp --dport "${PORT}" -m conntrack --ctstate NEW -j ACCEPT || true
+    # 3. The host firewall, default deny from the first boot. Ansible sets
+    #    the same policy at its end, but until it runs the INPUT policy was
+    #    ACCEPT, and the only filter was the security list outside the host.
+    #    Each rule is checked before it is added, because bootcmd runs on
+    #    every boot and the rules come back from netfilter-persistent too.
+    #    The policy is set only after the operator port is allowed, so no
+    #    order of failures here can shut the operator out.
+    for ipt in iptables ip6tables; do
+      allow() { "$ipt" -w -C INPUT "$@" -j ACCEPT 2>/dev/null || "$ipt" -w -I INPUT 1 "$@" -j ACCEPT; }
+      allow -i lo &&
+        allow -m conntrack --ctstate ESTABLISHED,RELATED &&
+        allow -p tcp --dport "${PORT}" -m conntrack --ctstate NEW &&
+        { [ "$ipt" = iptables ] || allow -p ipv6-icmp; } &&
+        "$ipt" -w -P INPUT DROP ||
+        echo "$(date -Is) bootcmd: ${ipt} default deny not applied" >> /var/log/arapuca-bootstrap.log
+    done
 
     # 4. A report on every boot, written to the serial console. The console is
     #    readable through the OCI console history with no open port at all,
@@ -138,7 +152,7 @@ write_files:
       APT::Periodic::Unattended-Upgrade "1";
 
 runcmd:
-  # Persist the firewall rule now that the package exists.
+  # Persist the firewall rules and the drop policy now that the package exists.
   - [ sh, -c, "netfilter-persistent save || true" ]
   - [ sh, -c, "date -Is >> /var/log/arapuca-bootstrap.log" ]
 

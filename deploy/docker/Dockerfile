@@ -5,6 +5,12 @@
 # Ubuntu 24.04 is the only supported base, in the builder and at runtime, and
 # it is what the VPS runs. libssh 0.10.6 comes from it.
 #
+# Both stages pin the multi-architecture index by digest, read from Docker
+# Hub on 8 December 2026, so a rebuild gets the same base until the digest is
+# changed on purpose. Dependabot proposes the new digest each week, as one
+# reviewable pull request; the tag stays beside it so a reader knows the
+# release.
+#
 # The runtime stage carries no compiler, no package manager cache and no shell
 # utilities beyond what the daemon links against. A honeypot is a machine
 # attackers reach on purpose, so the blast radius of a hypothetical escape is
@@ -13,7 +19,7 @@
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
-FROM ubuntu:24.04 AS build
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS build
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -54,7 +60,7 @@ RUN cmake -S . -B build \
 # ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 

@@ -1,3 +1,9 @@
+# public_ip and instance_id stay plain. They are not secrets: the address is
+# what attackers connect to, and the OCID is useless without credentials.
+# Marking them sensitive would only hide them from the operator who needs
+# them after an apply. operator_ssh_command is different: it names the
+# operator's SSH port, which is the one thing the honeypot ports are there to
+# draw attention away from.
 output "public_ip" {
   description = "Public address of the sensor. Never commit this value."
   value       = oci_core_public_ip.arapuca.ip_address
@@ -10,6 +16,7 @@ output "instance_id" {
 
 output "operator_ssh_command" {
   description = "How to reach the operator account once cloud-init has finished."
+  sensitive   = true
   value       = "ssh -p ${var.operator_ssh_port} ubuntu@${oci_core_public_ip.arapuca.ip_address}"
 }
 

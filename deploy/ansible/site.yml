@@ -388,14 +388,32 @@
           # Refresh the DB-IP Lite databases. They are published monthly under
           # a dated URL, so this falls back to the previous month during the
           # first days of a new one, before that month's file exists.
+          #
+          # DB-IP publishes no checksum or signature for the Lite files, so
+          # the download cannot be verified against the publisher. What is
+          # checked instead: HTTPS only, including redirects; the gzip CRC;
+          # a plausible size; and the MaxMind DB metadata marker that every
+          # .mmdb file ends with. A file failing any of them is not installed
+          # and the previous database stays. The residual risk, a compromised
+          # db-ip.com serving a well formed but wrong database, is accepted:
+          # the honeypot only reads it to label events.
           set -euo pipefail
 
           target=/var/lib/arapuca/geoip
           for db in city asn; do
             for month in "$(date -u +%Y-%m)" "$(date -u -d '1 month ago' +%Y-%m)"; do
               url="https://download.db-ip.com/free/dbip-${db}-lite-${month}.mmdb.gz"
-              if curl -sfL --max-time 300 -o "${target}/.${db}.gz" "$url"; then
+              if curl -sfL --proto '=https' --proto-redir '=https' --max-time 300 \
+                   -o "${target}/.${db}.gz" "$url" &&
+                 gunzip -t "${target}/.${db}.gz"; then
                 gunzip -cf "${target}/.${db}.gz" > "${target}/.${db}.mmdb"
+                size=$(stat -c %s "${target}/.${db}.mmdb")
+                if [ "$size" -lt 1000000 ] ||
+                   ! tail -c 200000 "${target}/.${db}.mmdb" | grep -ac 'MaxMind.com' >/dev/null; then
+                  echo "rejected ${db} from ${month}: not a MaxMind DB file" >&2
+                  rm -f "${target}/.${db}.gz" "${target}/.${db}.mmdb"
+                  continue
+                fi
                 # Moved into place only once the whole file is on disk, so the
                 # honeypot never opens a half written database.
                 mv -f "${target}/.${db}.mmdb" "${target}/dbip-${db}.mmdb"
