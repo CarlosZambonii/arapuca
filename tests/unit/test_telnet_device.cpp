@@ -812,6 +812,18 @@ TEST(TelnetDevice, MountWritesNamesAndOptionsAsTheKernel) {
               "x /var/c tmpfs ro,relatime,size=8192k 0 0\n");
 }
 
+TEST(TelnetDevice, DfShowsATmpfsTheSessionMounted) {
+    auto shell = make_session();
+    // The kernel's default size and an explicit one, the second under a
+    // name with a space that /proc/mounts escapes and df shows unescaped.
+    EXPECT_EQ(run(shell, "mkdir /var/t; mount -t tmpfs t /var/t; df | grep -c ' /var/t$'"), "1\n");
+    // Half the RAM in whole pages, the same as /dev.
+    EXPECT_NE(std::string::npos, run(shell, "df /var/t").find(" 18292 "));
+    EXPECT_NE(std::string::npos,
+              run(shell, "mkdir '/var/a b'; mount -t tmpfs -o size=1m none '/var/a b'; df")
+                  .find(" 1024         0      1024   0% /var/a b\n"));
+}
+
 TEST(TelnetDevice, FindRejectsExec) {
     auto shell = make_session();
     EXPECT_EQ("find: unrecognized: -exec\n", run(shell, "find /tmp -exec echo {} \\;"));

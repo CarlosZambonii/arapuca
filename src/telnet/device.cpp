@@ -941,7 +941,29 @@ std::string human(std::uint64_t bytes, std::uint64_t unit, bool fraction = true)
 struct Mount {
     std::string device;
     std::string dir;
+    std::string type;
+    std::string options;
 };
+
+/// The kernel writes a space, tab, newline or backslash in /proc/mounts as
+/// a three digit octal escape; getmntent() turns it back, and so does this.
+std::string unmangle(std::string_view text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const bool escape =
+            text[i] == '\\' && i + 3 < text.size() &&
+            text.substr(i + 1, 3).find_first_not_of("01234567") == std::string_view::npos;
+        if (escape) {
+            const int value =
+                (text[i + 1] - '0') * 64 + (text[i + 2] - '0') * 8 + (text[i + 3] - '0');
+            out += static_cast<char>(value);
+            i += 3;
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
 
 std::vector<Mount> mounts(const ShellContext& context) {
     std::vector<Mount> out;
@@ -949,10 +971,63 @@ std::vector<Mount> mounts(const ShellContext& context) {
         std::istringstream in(line);
         Mount mount;
         if (in >> mount.device >> mount.dir) {
+            in >> mount.type >> mount.options;
+            mount.device = unmangle(mount.device);
+            mount.dir = unmangle(mount.dir);
             out.push_back(std::move(mount));
         }
     }
     return out;
+}
+
+/// A tmpfs the session mounted has the size the kernel gives it: size= from
+/// its options, or by default half the camera's 36588 KiB, which is also
+/// what /dev has. Its inode count is the kernel's default either way.
+/// Anything else not in the table reports nothing, and df leaves it out,
+/// as BusyBox does for a filesystem with no blocks (ramfs, for one).
+FsUsage usage_of(const Mount& mount) {
+    FsUsage usage = usage_of(mount.dir);
+    if (usage.blocks != 0 || mount.type != "tmpfs") {
+        return usage;
+    }
+    constexpr std::uint64_t kRamKib = 36588;
+    // Half the RAM in whole 4 KiB pages, as the kernel rounds it.
+    std::uint64_t kib = kRamKib / 4 / 2 * 4;
+    const auto at = mount.options.find("size=");
+    if (at != std::string::npos) {
+        const std::string_view value = std::string_view(mount.options).substr(at + 5);
+        std::uint64_t number = 0;
+        const auto [end, error] =
+            std::from_chars(value.data(), value.data() + value.size(), number);
+        if (error == std::errc{} && number > 0) {
+            const char suffix = end < value.data() + value.size() ? *end : '\0';
+            switch (suffix) {
+                case 'k':
+                case 'K':
+                    kib = number;
+                    break;
+                case 'm':
+                case 'M':
+                    kib = number * 1024;
+                    break;
+                case 'g':
+                case 'G':
+                    kib = number * 1024 * 1024;
+                    break;
+                case '%':
+                    kib = kRamKib * std::min<std::uint64_t>(number, 100) / 100;
+                    break;
+                default:
+                    kib = (number + 1023) / 1024;
+                    break;
+            }
+        }
+    }
+    usage.blocks = kib;
+    usage.available = kib;
+    usage.inodes = 4573;
+    usage.inodes_free = 4572;
+    return usage;
 }
 
 struct DfOptions {
@@ -1031,7 +1106,7 @@ std::string df_line(const Mount& mount, const DfOptions& options) {
     if (mount.device == "rootfs") {
         return {};  // BusyBox skips it, as GNU df does
     }
-    FsUsage usage = usage_of(mount.dir);
+    FsUsage usage = usage_of(mount);
     const std::uint64_t scale = options.inodes ? 1 : 1024;
     if (options.inodes) {
         usage.blocks = usage.inodes;
@@ -1075,7 +1150,7 @@ CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& arg
     const auto table = mounts(context);
     if (options.operands.empty()) {
         for (const auto& mount : table) {
-            if (usage_of(mount.dir).blocks > 0 || options.all) {
+            if (usage_of(mount).blocks > 0 || options.all) {
                 outcome.output += df_line(mount, options);
             }
         }
