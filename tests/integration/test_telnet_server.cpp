@@ -14,6 +14,7 @@
 #include <arapuca/ssh/vfs.hpp>
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/telnet_service.hpp>
+#include <arapuca/util/peer_address.hpp>
 
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
@@ -40,13 +41,25 @@ using namespace std::chrono_literals;
 /// A raw TCP client, the bot's end of the conversation.
 class RawClient {
 public:
-    explicit RawClient(std::uint16_t port) : fd_(::socket(AF_INET, SOCK_STREAM, 0)) {
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_port = htons(port);
-        ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        connected_ = ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+    explicit RawClient(std::uint16_t port, bool ipv6 = false)
+        : fd_(::socket(ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0)) {
+        if (ipv6) {
+            sockaddr_in6 address{};
+            address.sin6_family = AF_INET6;
+            address.sin6_port = htons(port);
+            address.sin6_addr = in6addr_loopback;
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+            connected_ =
+                ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+        } else {
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_port = htons(port);
+            ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+            connected_ =
+                ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+        }
         timeval timeout{};
         timeout.tv_sec = 3;
         (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
@@ -89,6 +102,22 @@ private:
     int fd_ = -1;
     bool connected_ = false;
 };
+
+/// Whether ::1 exists here: a host can listen on [::] with IPv6 turned
+/// off on its loopback, and then no client reaches ::1.
+bool loopback_ipv6() {
+    const int fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = in6addr_loopback;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    const bool bound = ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+    ::close(fd);
+    return bound;
+}
 
 class TelnetHoneypot {
 public:
@@ -454,4 +483,41 @@ TEST(TelnetServer, NegotiatesLikeBusyboxTelnetdAndEchoesWhenAsked) {
     const std::string reply = client.read_until("# ");
     EXPECT_NE(reply.find("echo hi\r\nhi"), std::string::npos);  // echo, then output
     client.send(std::string("exit\r\0", 6));
+}
+
+TEST(TelnetServer, TakesIpv4AndIpv6AndNamesAnIpv4PeerPlainly) {
+    if (!loopback_ipv6()) {
+        GTEST_SKIP() << "this host has no ::1";
+    }
+    TelnetHoneypot honeypot;
+    {
+        const RawClient v4(honeypot.port());
+        ASSERT_TRUE(v4.connected());
+        (void)v4.read_until("login: ");
+        const RawClient v6(honeypot.port(), true);
+        ASSERT_TRUE(v6.connected());  // the listener was IPv4 only
+        (void)v6.read_until("login: ");
+    }
+    std::vector<std::string> sources;
+    for (int i = 0; i < 50 && sources.size() < 2; ++i) {
+        sources.clear();
+        for (const auto& event : honeypot.events()) {
+            if (event.type == EventType::TelnetSessionStart) {
+                sources.push_back(event.src_ip);
+            }
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    std::ranges::sort(sources);
+    // The IPv4 peer is 127.0.0.1, not the ::ffff:127.0.0.1 the socket saw.
+    EXPECT_EQ(sources, (std::vector<std::string>{"127.0.0.1", "::1"}));
+}
+
+TEST(PeerAddress, AnIpv4MappedAddressIsWrittenAsIpv4) {
+    using arapuca::util::unmapped_address;
+    EXPECT_EQ(unmapped_address("::ffff:203.0.113.5"), "203.0.113.5");
+    EXPECT_EQ(unmapped_address("203.0.113.5"), "203.0.113.5");
+    EXPECT_EQ(unmapped_address("2001:db8::1"), "2001:db8::1");
+    EXPECT_EQ(unmapped_address("::ffff:2001"), "::ffff:2001");  // not a mapped IPv4
+    EXPECT_EQ(unmapped_address(""), "");
 }

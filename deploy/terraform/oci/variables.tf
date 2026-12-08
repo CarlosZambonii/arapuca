@@ -136,7 +136,10 @@ variable "enable_ipv6" {
     changes nothing in a plan. Before turning it on, check two things the
     IPv4 path already has: that Docker publishes the container ports on IPv6
     (the daemon's ip6tables setting), and that the playbook's IPv6 firewall
-    rules still let only the operator port reach the host itself.
+    rules still let only the operator port reach the host itself. The
+    listeners in the container are dual stack, but the compose network is
+    IPv4 only: give it IPv6 (enable_ipv6 and a subnet) too, or docker-proxy
+    hands every IPv6 attacker over as the bridge gateway's address.
   EOT
   type        = bool
   default     = false

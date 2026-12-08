@@ -8,6 +8,7 @@
 #include <arapuca/telnet/device.hpp>
 #include <arapuca/telnet/protocol.hpp>
 #include <arapuca/telnet/telnet_service.hpp>
+#include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
 
 #include <arpa/inet.h>
@@ -18,7 +19,6 @@
 
 #include <array>
 #include <chrono>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <system_error>
@@ -64,7 +64,7 @@ std::string peer_address(int fd, std::uint16_t& port) {
         port = 0;
         return "";
     }
-    return {text.data()};
+    return util::unmapped_address(text.data());
 }
 
 }  // namespace
@@ -499,6 +499,9 @@ void TelnetService::Session::run() {
     source_ip_ = peer_address(fd_, source_port_);
 
     if (!service_.admit(source_ip_)) {
+        // Counted, not published: the heartbeat carries the count, and an
+        // event per refusal would let a connection flood make events without
+        // bound, which is what the limit is there to stop.
         ++service_.refused_;
         core::log().debug("refusing Telnet connection from {}, limit reached", source_ip_);
         return;
@@ -567,23 +570,39 @@ void TelnetService::start() {
         throw TelnetError("TelnetService started without its dependencies");
     }
 
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        throw TelnetError("cannot create the Telnet socket");
-    }
-
+    // One dual stack socket takes IPv4 and IPv6, as the SSH and HTTP
+    // listeners do; a host with no IPv6 gets the IPv4 socket it had before.
     const int one = 1;
-    (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons(deps_.config->telnet.port);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-        ::close(fd);
-        throw TelnetError("cannot bind the Telnet port");
+    const int zero = 0;
+    int fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        (void)::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof(zero));
+        sockaddr_in6 address{};
+        address.sin6_family = AF_INET6;
+        address.sin6_addr = in6addr_any;
+        address.sin6_port = htons(deps_.config->telnet.port);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+    if (fd < 0) {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            throw TelnetError("cannot create the Telnet socket");
+        }
+        (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_ANY);
+        address.sin_port = htons(deps_.config->telnet.port);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+            ::close(fd);
+            throw TelnetError("cannot bind the Telnet port");
+        }
     }
     if (::listen(fd, 64) != 0) {
         ::close(fd);
@@ -592,11 +611,13 @@ void TelnetService::start() {
 
     // Read the port actually bound, so a configured port of zero still tells
     // a test where to connect.
-    sockaddr_in bound{};
+    sockaddr_storage bound{};
     socklen_t length = sizeof(bound);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &length) == 0) {
-        bound_port_ = ntohs(bound.sin_port);
+        // sin_port and sin6_port sit at the same offset, after the family.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        bound_port_ = ntohs(reinterpret_cast<sockaddr_in*>(&bound)->sin_port);
     } else {
         bound_port_ = deps_.config->telnet.port;
     }

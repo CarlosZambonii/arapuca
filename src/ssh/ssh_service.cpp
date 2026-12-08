@@ -4,6 +4,7 @@
 #include <arapuca/enrich/session_classifier.hpp>
 #include <arapuca/ssh/line_editor.hpp>
 #include <arapuca/ssh/ssh_service.hpp>
+#include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
 
 #include <libssh/callbacks.h>
@@ -65,7 +66,7 @@ std::string peer_address(ssh_session session, std::uint16_t& port) {
     } else {
         return {};
     }
-    return {text.data()};
+    return util::unmapped_address(text.data());
 }
 
 std::uint16_t bound_port_of(ssh_bind bind) {
@@ -392,6 +393,9 @@ void SshService::Session::run() {
     source_port_ = port;
 
     if (!service_.admit(source_ip_)) {
+        // Counted, not published: the heartbeat carries the count, and an
+        // event per refusal would let a connection flood make events without
+        // bound, which is what the limit is there to stop.
         ++service_.refused_;
         core::log().debug("refusing connection from {}, limit reached", source_ip_);
         return;
@@ -942,7 +946,9 @@ void SshService::start() {
 
     const std::string host_key = config.host_key.string();
     const int port = config.port;
-    const std::string address = "0.0.0.0";
+    // "::" is one dual stack socket, IPv4 peers included; a host with IPv6
+    // turned off cannot bind it and gets the IPv4 listener instead.
+    const std::string address = util::ipv6_available() ? "::" : "0.0.0.0";
 
     if (ssh_bind_options_set(bind, SSH_BIND_OPTIONS_HOSTKEY, host_key.c_str()) != SSH_OK ||
         ssh_bind_options_set(bind, SSH_BIND_OPTIONS_BINDADDR, address.c_str()) != SSH_OK ||

@@ -4,6 +4,7 @@
 #include <arapuca/core/logging.hpp>
 #include <arapuca/http/http_service.hpp>
 #include <arapuca/http/request_record.hpp>
+#include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
 
 #include <httplib.h>
@@ -359,7 +360,7 @@ public:
             set_pre_routing_handler(
                 [this](const httplib::Request& request, httplib::Response& response) {
                     t_screened = true;
-                    if (allow_request(request.remote_addr)) {
+                    if (allow_request(util::unmapped_address(request.remote_addr))) {
                         return HandlerResponse::Unhandled;
                     }
                     ++rate_limited_;
@@ -514,7 +515,7 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
     raw.method = request.method;
     raw.path = request.path;
     raw.body = request.body;
-    raw.remote_address = request.remote_addr;
+    raw.remote_address = util::unmapped_address(request.remote_addr);
     raw.remote_port = static_cast<std::uint16_t>(request.remote_port);
     raw.headers = headers_of(request);
 
@@ -525,7 +526,8 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
     ++impl_->served;
 
     Event event = Event::make(EventType::HttpRequest, deps_.config->sensor_name);
-    event.session_id = impl_->session_for(request.remote_addr, request.remote_port);
+    event.session_id =
+        impl_->session_for(util::unmapped_address(request.remote_addr), request.remote_port);
     event.src_ip = raw.remote_address;
     event.src_port = raw.remote_port;
     event.dst_port = deps_.config->http.port;
@@ -563,8 +565,9 @@ void HttpService::record_login(const httplib::Request& request) const {
     const Credentials credentials = credentials_of(request);
 
     Event event = Event::make(EventType::HttpLoginAttempt, deps_.config->sensor_name);
-    event.session_id = impl_->session_for(request.remote_addr, request.remote_port);
-    event.src_ip = request.remote_addr;
+    event.session_id =
+        impl_->session_for(util::unmapped_address(request.remote_addr), request.remote_port);
+    event.src_ip = util::unmapped_address(request.remote_addr);
     event.src_port = static_cast<std::uint16_t>(request.remote_port);
     event.dst_port = deps_.config->http.port;
     event.detail = {{"username", util::sanitize(credentials.username, limits::kMaxUsername).text},
@@ -573,7 +576,7 @@ void HttpService::record_login(const httplib::Request& request) const {
                     {"path", util::sanitize(request.path, limits::kMaxHttpUrl).text},
                     {"accepted", false}};
     if (deps_.geo != nullptr) {
-        event.geo = deps_.geo->lookup(request.remote_addr);
+        event.geo = deps_.geo->lookup(util::unmapped_address(request.remote_addr));
     }
     event.mitre = deps_.mitre->match(EventType::HttpLoginAttempt, credentials.username);
     (void)deps_.bus->publish(std::move(event));
@@ -681,7 +684,8 @@ void HttpService::register_catch_all(const std::string& server_header) {
                                                    httplib::Response& response) {
         // A 429 is the rate limiter's answer, already counted. Recording it
         // would hand the flood the bus it was refused.
-        const bool admitted = t_screened || impl_->server.admit_unscreened(request.remote_addr);
+        const bool admitted = t_screened || impl_->server.admit_unscreened(
+                                                util::unmapped_address(request.remote_addr));
         // The library answers a method it has no route table for with a
         // 400. A well formed method token is a method this server does not
         // allow, which Apache reports as a 405.
@@ -731,7 +735,9 @@ void HttpService::start() {
     register_login_routes(server_header);
     register_catch_all(server_header);
 
-    const std::string address = "0.0.0.0";
+    // "::" is one dual stack socket, IPv4 peers included; a host with IPv6
+    // turned off cannot bind it and gets the IPv4 listener instead.
+    const std::string address = util::ipv6_available() ? "::" : "0.0.0.0";
     const int requested = config.port;
 
     // Port zero means "any free port", which the tests use so parallel runs
