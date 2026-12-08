@@ -456,6 +456,18 @@ TEST(TelnetDevice, LoadavgCountsEveryThreadAndNamesTheLastPid) {
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/418/status").find("Threads:\t23\n"));
 }
 
+TEST(TelnetDevice, LoadavgCountsTheDaemonsTheSessionStarted) {
+    Shell shell = make_session();
+    const auto tasks = [&shell] {
+        const std::string line = run(shell, "cat /proc/loadavg");
+        const auto slash = line.find('/');
+        return std::stoi(line.substr(slash + 1));
+    };
+    const int before = tasks();
+    (void)run(shell, "telnetd -p 4444");
+    EXPECT_EQ(before + 1, tasks());
+}
+
 TEST(TelnetDevice, FreeIsSysinfoInKibAndAgreesWithMeminfo) {
     Shell shell = make_session();
     const std::string expected =
@@ -851,4 +863,19 @@ TEST(TelnetDevice, AshAnnouncesABackgroundJob) {
     const auto started = shell.execute("sleep 5 &");
     EXPECT_EQ(started.status, 0);
     EXPECT_TRUE(started.output.starts_with("[1] ")) << started.output;
+}
+
+TEST(TelnetDevice, ProcSelfIsALinkToTheReadersOwnProcess) {
+    Shell shell = make_session();
+    const std::string shell_pid = run(shell, "echo $$");
+    // Between commands it is the shell; inside one, the command itself.
+    EXPECT_NE(std::string::npos, run(shell, "ls -l /proc/self").find("/proc/self -> "));
+    EXPECT_EQ("cat\n", run(shell, "cat /proc/self/comm"));
+    const std::string status = run(shell, "cat /proc/self/status");
+    EXPECT_NE(std::string::npos, status.find("Name:\tcat\n"));
+    EXPECT_NE(std::string::npos,
+              status.find("PPid:\t" + shell_pid.substr(0, shell_pid.size() - 1)));
+    // The same files as any process: stat and cmdline exist too.
+    EXPECT_NE(std::string::npos, run(shell, "cat /proc/self/stat").find("(cat) R"));
+    EXPECT_EQ(0, shell.execute("cat /proc/self/cmdline").status);
 }

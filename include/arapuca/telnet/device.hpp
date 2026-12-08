@@ -16,6 +16,10 @@ namespace arapuca::telnet {
 /// /proc/uptime and /proc/loadavg before each command.
 void start_device_session(ssh::ShellContext& context);
 void add_device_command(ssh::ShellContext& context, const std::vector<std::string>& argv);
+/// /proc/self is a link to /proc/<pid> of whoever reads it: the command
+/// while one runs, the shell between commands. One set of files, so
+/// /proc/self/status and /proc/<pid>/status cannot disagree.
+void point_proc_self(ssh::ShellContext& context, int pid);
 
 /// ps, top, free, df, uptime, date, who, ifconfig, ip and netstat as the
 /// camera's BusyBox 1.19.4 prints them.

@@ -1243,33 +1243,15 @@ void Interpreter::refresh_proc_self(std::string_view program) {
         return;
     }
     ctx_->current_command = comm;
+    // The device's /proc/self is a link to the command's own /proc/<pid>,
+    // written by add_device_command; nothing to write here.
+    if (ctx_->persona == Persona::Busybox) {
+        return;
+    }
     const std::string pid =
         std::to_string(ctx_->command_pid != 0 ? ctx_->command_pid : ctx_->next_pid);
     const std::string id = ctx_->username == "root" ? "0" : "1000";
     ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
-    if (ctx_->persona == Persona::Busybox) {
-        // Linux 3.4 on a uniprocessor ARM926: no Umask, Ngid, NSpid or
-        // Seccomp lines yet, 36 capabilities (CAP_WAKE_ALARM is the last),
-        // one CPU, and BusyBox's small footprint under uClibc.
-        const std::string caps = id == "0" ? "0000000fffffffff" : "0000000000000000";
-        ctx_->vfs.set_generated(
-            "/proc/self/status",
-            "Name:\t" + comm + "\nState:\tR (running)\nTgid:\t" + pid + "\nPid:\t" + pid +
-                "\nPPid:\t" + std::to_string(ctx_->pid) + "\nTracerPid:\t0\nUid:\t" + id + "\t" +
-                id + "\t" + id + "\t" + id + "\nGid:\t" + id + "\t" + id + "\t" + id + "\t" + id +
-                "\nFDSize:\t32\nGroups:\t\nVmPeak:\t    1236 kB\nVmSize:\t    1236 kB\n"
-                "VmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t     212 kB\n"
-                "VmRSS:\t     212 kB\nVmData:\t      88 kB\nVmStk:\t     136 kB\n"
-                "VmExe:\t     832 kB\nVmLib:\t     160 kB\nVmPTE:\t       8 kB\n"
-                "VmSwap:\t       0 kB\nThreads:\t1\nSigQ:\t0/287\n"
-                "SigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\n"
-                "SigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n"
-                "SigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t" +
-                caps + "\nCapEff:\t" + caps +
-                "\nCapBnd:\t0000000fffffffff\nCpus_allowed:\t1\nCpus_allowed_list:\t0\n"
-                "voluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t1\n");
-        return;
-    }
     ctx_->vfs.set_generated(
         "/proc/self/status",
         "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid +
@@ -1327,6 +1309,7 @@ int Interpreter::run_handler(const CommandHandler& handler,
     const auto remove_process = [this, command_pid](const ShellContext*) {
         if (command_pid != 0) {
             ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
+            telnet::point_proc_self(*ctx_, ctx_->pid);
         }
     };
     const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,

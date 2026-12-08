@@ -277,11 +277,7 @@ root:
         type: dir
         children:
           tcp: {type: file, content: ""}
-      self:
-        type: dir
-        children:
-          comm: {type: file, content: ""}
-          status: {type: file, content: ""}
+      # self is not here: the session makes it a link to the reader's pid.
       uptime:
         type: file
         content: "445312.54 441023.18\n"

@@ -624,8 +624,10 @@ void add_network_files(ssh::Vfs& vfs) {
 // The files that move with the clock, rewritten before each command.
 
 std::string load_average_text(const ShellContext& context) {
+    // Every daemon the session started is a task too: one started with
+    // telnetd shows in ps and /proc, so it must count here as well.
     return std::format("1.02 1.04 1.05 1/{} {}\n",
-                       task_count(),
+                       task_count() + static_cast<int>(context.daemons.size()),
                        context.command_pid != 0 ? context.command_pid : context.next_pid);
 }
 
@@ -1700,6 +1702,7 @@ void start_device_session(ShellContext& context) {
                                  static_cast<std::uint64_t>(device_uptime() * 100.0));
     shell.on_terminal = true;
     add_process_files(context.vfs, shell, user_id);
+    point_proc_self(context, context.pid);
     add_network_files(context.vfs);
     context.before_command = refresh_clock_files;
     refresh_clock_files(context);
@@ -1711,7 +1714,13 @@ void add_device_command(ShellContext& context, const std::vector<std::string>& a
     const auto command = std::ranges::find(session.table, context.command_pid, &Process::pid);
     if (command != session.table.end()) {
         add_process_files(context.vfs, *command, context.username == "root" ? "0" : "1000");
+        point_proc_self(context, command->pid);
     }
+}
+
+void point_proc_self(ShellContext& context, int pid) {
+    // Relative, as Linux gives it: readlink /proc/self prints the bare pid.
+    context.vfs.add_generated("/proc/self", {}, std::to_string(pid));
 }
 
 namespace {
