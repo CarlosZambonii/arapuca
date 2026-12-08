@@ -11,7 +11,15 @@ services:
     # back to a repository that does not exist and the pull was denied.
     image: ${ARAPUCA_IMAGE_REPOSITORY:-ghcr.io/carloszambonii/arapuca}@sha256:${ARAPUCA_IMAGE_SHA256:?set the image digest without the sha256 prefix}
     container_name: arapuca
+    # The image is a digest, which can only ever mean the same bytes, so
+    # there is never a reason to pull it twice.
+    pull_policy: missing
+    # Restarts a crash. An unhealthy container is restarted by the host's
+    # arapuca-autoheal timer, which Ansible installs: Docker itself only
+    # reports the state.
     restart: unless-stopped
+    networks:
+      - honeypot
     # A stop drains queued captures for up to 20 seconds, then aborts the
     # transfer in flight and flushes the event log. The default 10 seconds
     # would SIGKILL it mid-drain and lose the stop event.
@@ -80,7 +88,9 @@ services:
       - ALL
 
     # 1 GB of RAM on the host, so the container gets a hard share of it and an
-    # attack burst cannot starve the New Relic agent or sshd.
+    # attack burst cannot starve the New Relic agent or sshd. These are the
+    # Compose Specification's service keys, which docker compose v2 applies;
+    # deploy.resources has no equivalent of memswap_limit.
     mem_limit: 400m
     memswap_limit: 600m
     cpus: 0.8
@@ -105,6 +115,15 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+# Its own bridge, with traffic between containers on it turned off. It is
+# the only container today; this keeps anything added later from reaching it
+# sideways. It is not internal: captures need to reach the internet.
+networks:
+  honeypot:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
 
 volumes:
   arapuca-state:

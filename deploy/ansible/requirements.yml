@@ -1,7 +1,10 @@
 # Collections this playbook needs.
 #   ansible-galaxy collection install -r requirements.yml
 collections:
+# Pinned exactly: a lower bound let each run take whatever was newest, so
+# the playbook CI checked and the one an operator ran could differ. These are
+# the versions the lower bounds resolved to on 8 December 2026.
   - name: community.docker
-    version: ">=3.0.0"
+    version: "5.4.1"
   - name: ansible.posix
-    version: ">=1.5.0"
+    version: "2.2.2"

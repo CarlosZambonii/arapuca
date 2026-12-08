@@ -36,9 +36,10 @@ Present in every event, whatever its type.
 Absent entirely rather than present and empty: it appears only when the
 database had a country, a city or a coordinate for the address. A honeypot
 with no database still collects everything else. The databases are DB-IP
-Lite by default and MaxMind GeoLite2 when an account is configured; both are
-read from the `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` paths whichever
-one it is. Inside a present `geo`, a string field is `""` when the database
+Lite by default (`dbip-city.mmdb`, `dbip-asn.mmdb`) and MaxMind GeoLite2 when
+an account is configured (`GeoLite2-City.mmdb`, `GeoLite2-ASN.mmdb`); the
+playbook points `geo.city_db` and `geo.asn_db` at whichever it installed.
+Inside a present `geo`, a string field is `""` when the database
 had a coordinate but no name for it.
 
 | Field | Type |

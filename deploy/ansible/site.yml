@@ -11,15 +11,18 @@
 #   5. Only now open 22, 23, 80 and 8080 in the host firewall, with the honeypot already
 #      listening behind them.
 #
-# Run with:
-#   ansible-playbook -i inventory/hosts.yml site.yml \
-#     -e newrelic_license_key=$NEW_RELIC_LICENSE_KEY \
-#     -e maxmind_account_id=$MAXMIND_ACCOUNT_ID \
-#     -e maxmind_license_key=$MAXMIND_LICENSE_KEY
+# Run with the secrets in the environment, not on the command line, where
+# they would sit in the shell history and in every `ps` listing:
+#   export NEW_RELIC_LICENSE_KEY=... MAXMIND_ACCOUNT_ID=... MAXMIND_LICENSE_KEY=...
+#   ansible-playbook -i inventory/hosts.yml site.yml
+# An -e on the command line still overrides, for a one off.
 
 - name: Provision the Arapuca sensor
   hosts: all
   become: true
+  # A firewall rule changed before a later task failed must still be saved,
+  # or the next boot restores the old set.
+  force_handlers: true
 
   vars:
     arapuca_user: ubuntu
@@ -37,11 +40,11 @@
     # The container listens here; the host maps the privileged ports onto them.
     arapuca_ssh_container_port: 2222
     arapuca_http_container_port: 8080
-    # Secrets come from the command line or the environment, never from a file
-    # in this repository.
-    newrelic_license_key: ""
-    maxmind_account_id: ""
-    maxmind_license_key: ""
+    # Secrets come from the operator's environment, never from a file in this
+    # repository. Empty when the variable is not set.
+    newrelic_license_key: "{{ lookup('ansible.builtin.env', 'NEW_RELIC_LICENSE_KEY') }}"
+    maxmind_account_id: "{{ lookup('ansible.builtin.env', 'MAXMIND_ACCOUNT_ID') }}"
+    maxmind_license_key: "{{ lookup('ansible.builtin.env', 'MAXMIND_LICENSE_KEY') }}"
     # Null preserves the installed key. An explicit empty value disables lookups.
     virustotal_api_key: null
     sensor_name: "arapuca-sa-saopaulo-1"
@@ -63,6 +66,15 @@
           never moved. Opening port 22 for the honeypot would expose it.
           Check that cloud-init ran, then reconnect on the relocated port.
         success_msg: "Operator SSH is on port {{ operator_ssh_port }}, port 22 is free"
+
+    # A licence key without its account, or a mistyped account, makes
+    # geoipupdate fail every week in a cron whose output nobody reads.
+    - name: Refuse a MaxMind licence without a numeric account id
+      ansible.builtin.assert:
+        that:
+          - maxmind_account_id | string is match('^[0-9]+$')
+        fail_msg: "maxmind_license_key is set, so maxmind_account_id must be the numeric account id"
+      when: maxmind_license_key | length > 0
 
     # What matters is not that port 22 is empty, it is that the real sshd is
     # not on it. Once the honeypot is deployed the port is occupied by the
@@ -283,6 +295,58 @@
         state: started
         daemon_reload: true
 
+    # Docker marks a container unhealthy and does nothing else; restart:
+    # covers only a crash. A stuck writer would answer on its ports and
+    # record nothing until someone noticed. This restarts it, at most once
+    # every five minutes, and says so in the journal.
+    - name: Install the honeypot autoheal script
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/arapuca-autoheal
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          set -eu
+          status=$(docker inspect -f '{{ '{{' }}if .State.Health{{ '}}' }}{{ '{{' }}.State.Health.Status{{ '}}' }}{{ '{{' }}end{{ '}}' }}' arapuca 2>/dev/null || true)
+          if [ "$status" = "unhealthy" ]; then
+              logger -t arapuca-autoheal -p user.warning "arapuca is unhealthy, restarting it"
+              docker restart arapuca >/dev/null
+          fi
+
+    - name: Install the honeypot autoheal units
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: arapuca-autoheal.service
+          content: |
+            [Unit]
+            Description=Restart the Arapuca container when Docker reports it unhealthy
+            After=docker.service
+            Requires=docker.service
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/arapuca-autoheal
+        - name: arapuca-autoheal.timer
+          content: |
+            [Unit]
+            Description=Check the Arapuca container health every five minutes
+
+            [Timer]
+            OnBootSec=10min
+            OnUnitActiveSec=5min
+
+            [Install]
+            WantedBy=timers.target
+
+    - name: Enable the honeypot autoheal timer
+      ansible.builtin.systemd:
+        name: arapuca-autoheal.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
     # Docker inserts its own iptables rules and bypasses the INPUT chain for
     # published ports. Saying so here saves the next person an afternoon.
     - name: Record how Docker interacts with the firewall
@@ -348,14 +412,6 @@
       when: newrelic_license_key | length > 0
       notify: Restart newrelic-infra
 
-    - name: Configure log forwarding
-      ansible.builtin.template:
-        src: newrelic-logging.yml.j2
-        dest: /etc/newrelic-infra/logging.d/arapuca.yml
-        mode: "0644"
-      when: newrelic_license_key | length > 0
-      notify: Restart newrelic-infra
-
     # -----------------------------------------------------------------------
     # GeoIP
     # -----------------------------------------------------------------------
@@ -400,7 +456,9 @@
           set -euo pipefail
 
           target=/var/lib/arapuca/geoip
+          failed=0
           for db in city asn; do
+            updated=0
             for month in "$(date -u +%Y-%m)" "$(date -u -d '1 month ago' +%Y-%m)"; do
               url="https://download.db-ip.com/free/dbip-${db}-lite-${month}.mmdb.gz"
               if curl -sfL --proto '=https' --proto-redir '=https' --max-time 300 \
@@ -419,17 +477,42 @@
                 mv -f "${target}/.${db}.mmdb" "${target}/dbip-${db}.mmdb"
                 rm -f "${target}/.${db}.gz"
                 echo "updated ${db} from ${month}"
+                updated=1
                 break
               fi
             done
+            if [ "$updated" -eq 0 ]; then
+              # Both months failed. The previous database, if any, stays,
+              # but the failure goes to the journal and the exit status, so
+              # cron does not restart the honeypot and a playbook run stops.
+              echo "could not refresh ${db} from either month" >&2
+              logger -t arapuca-geoip -p user.err "could not refresh the ${db} database"
+              failed=1
+            fi
           done
 
           chown -R 10001:10001 "$target"
+          exit "$failed"
 
     - name: Download the GeoIP databases now
       ansible.builtin.command: /usr/local/bin/arapuca-geoip-update
       register: geoip_download
       changed_when: "'updated' in geoip_download.stdout"
+      # A failed refresh with a database already in place is a warning; with
+      # none at all the honeypot would run without geography, so it stops.
+      failed_when: false
+      when: not (maxmind_license_key | length > 0)
+
+    - name: Check that a GeoIP database is in place
+      ansible.builtin.stat:
+        path: "/var/lib/arapuca/geoip/{{ 'GeoLite2-City.mmdb' if maxmind_license_key | length > 0 else 'dbip-city.mmdb' }}"
+      register: geoip_city
+
+    - name: Refuse to continue without any GeoIP database
+      ansible.builtin.assert:
+        that:
+          - geoip_city.stat.exists
+        fail_msg: "no GeoIP database could be downloaded and none was installed before"
       when: not (maxmind_license_key | length > 0)
 
     - name: Refresh the GeoIP databases monthly
@@ -440,6 +523,14 @@
         minute: "17"
         job: "/usr/local/bin/arapuca-geoip-update >/dev/null 2>&1 && /usr/bin/docker restart arapuca >/dev/null 2>&1"
       when: not (maxmind_license_key | length > 0)
+
+    # Only one source refreshes at a time: switching sources removes the
+    # other one's job, which would otherwise keep running and fail.
+    - name: Remove the DB-IP refresh when MaxMind is in use
+      ansible.builtin.cron:
+        name: arapuca-geoip
+        state: absent
+      when: maxmind_license_key | length > 0
 
     # The MaxMind path, for a deployment that does have credentials.
     - name: Install the GeoLite2 updater
@@ -469,6 +560,12 @@
         job: "/usr/bin/geoipupdate && /usr/bin/docker restart arapuca"
       when: maxmind_license_key | length > 0
 
+    - name: Remove the MaxMind refresh when DB-IP is in use
+      ansible.builtin.cron:
+        name: geoipupdate
+        state: absent
+      when: not (maxmind_license_key | length > 0)
+
     # -----------------------------------------------------------------------
     # The honeypot itself
     # -----------------------------------------------------------------------
@@ -492,12 +589,24 @@
         dest: "{{ arapuca_dir }}/config/"
         mode: "0644"
 
+    # config/ also holds the development configuration, which writes inside a
+    # checkout and has no business on the sensor. The copy above brings it
+    # each run; this takes it away again, and the container never reads it.
+    - name: Remove the development configuration from the sensor
+      ansible.builtin.file:
+        path: "{{ arapuca_dir }}/config/arapuca.dev.yaml"
+        state: absent
+      changed_when: false
+
     # The file names differ between the two sources, so the configuration
     # inside the container has to match whichever was installed.
     - name: Point the honeypot at the installed GeoIP databases
       ansible.builtin.lineinfile:
         path: "{{ arapuca_dir }}/config/arapuca.yaml"
-        regexp: "^  {{ item.key }}:"
+        # Any indentation, but only under geo:, where both keys live.
+        regexp: "^\\s+{{ item.key }}:"
+        insertafter: "^geo:"
+        firstmatch: true
         line: "  {{ item.key }}: {{ item.value }}"
       loop:
         - key: city_db
@@ -555,6 +664,22 @@
           - https://token.actions.githubusercontent.com
       changed_when: false
 
+    # The signature says who built the image; the attestation says what is in
+    # it. docker.yml attests a CycloneDX SBOM with the same identity.
+    - name: Verify the honeypot image SBOM attestation
+      ansible.builtin.command:
+        argv:
+          - cosign
+          - verify-attestation
+          - --type
+          - cyclonedx
+          - "{{ arapuca_image }}"
+          - --certificate-identity-regexp
+          - '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$'
+          - --certificate-oidc-issuer
+          - https://token.actions.githubusercontent.com
+      changed_when: false
+
     # The quarantine is a host directory so that noexec can be set on the mount
     # itself. Docker's local driver ignores noexec on the bind it makes, so the
     # flag is applied here, to the host mount, by a unit that runs before Docker
@@ -605,6 +730,27 @@
       changed_when: false
       failed_when: "'noexec' not in quarantine_mount.stdout.split(',')"
 
+    # Before the first start, so the files the container creates as 10001
+    # belong to a named account from the first second.
+    # The container writes its event log as uid 10001, and logrotate resolves
+    # the owner in `create` through the passwd database rather than taking a
+    # number. Without an account of that id on the host it refuses the whole
+    # file with "unknown user" and rotates nothing, silently, for ever.
+    - name: Create the host account that owns the rotated event log
+      ansible.builtin.group:
+        name: arapuca
+        gid: 10001
+        system: true
+
+    - name: Create the host user that owns the rotated event log
+      ansible.builtin.user:
+        name: arapuca
+        uid: 10001
+        group: arapuca
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+
     - name: Pull the image
       community.docker.docker_compose_v2_pull:
         project_src: "{{ arapuca_dir }}"
@@ -631,31 +777,37 @@
     # The host mount is checked above. This is the view that matters: the
     # container's own mount of the quarantine must be noexec too, because that
     # is the one a captured sample would run from.
+    # Where the event log really is on the host, read from the running
+    # container rather than assumed: the volume's path depends on the Compose
+    # project name and on Docker's data root, and the agent tails a path.
+    - name: Find the event log volume on the host
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - '{{ "{{" }}range .Mounts{{ "}}" }}{{ "{{" }}if eq .Destination "/var/log/arapuca"{{ "}}" }}{{ "{{" }}.Source{{ "}}" }}{{ "{{" }}end{{ "}}" }}{{ "{{" }}end{{ "}}" }}'
+          - arapuca
+      register: arapuca_log_mount
+      changed_when: false
+      failed_when: arapuca_log_mount.stdout | trim | length == 0
+
+    - name: Configure log forwarding
+      ansible.builtin.template:
+        src: newrelic-logging.yml.j2
+        dest: /etc/newrelic-infra/logging.d/arapuca.yml
+        mode: "0644"
+      vars:
+        arapuca_log_dir: "{{ arapuca_log_mount.stdout | trim }}"
+      when: newrelic_license_key | length > 0
+      notify: Restart newrelic-infra
+
     - name: Refuse to continue unless the container sees the quarantine noexec
       ansible.builtin.command:
         argv: [docker, exec, arapuca, findmnt, -no, OPTIONS, --target, /var/lib/arapuca/quarantine]
       register: container_quarantine
       changed_when: false
       failed_when: "'noexec' not in container_quarantine.stdout.split(',')"
-
-    # The container writes its event log as uid 10001, and logrotate resolves
-    # the owner in `create` through the passwd database rather than taking a
-    # number. Without an account of that id on the host it refuses the whole
-    # file with "unknown user" and rotates nothing, silently, for ever.
-    - name: Create the host account that owns the rotated event log
-      ansible.builtin.group:
-        name: arapuca
-        gid: 10001
-        system: true
-
-    - name: Create the host user that owns the rotated event log
-      ansible.builtin.user:
-        name: arapuca
-        uid: 10001
-        group: arapuca
-        system: true
-        create_home: false
-        shell: /usr/sbin/nologin
 
     - name: Install log rotation
       ansible.builtin.copy:
@@ -674,6 +826,7 @@
         ctstate: NEW
         jump: ACCEPT
         action: insert
+      notify: Persist the firewall rules
 
     - name: Allow replies and established connections to the host
       ansible.builtin.iptables:
@@ -681,6 +834,7 @@
         ctstate: [ESTABLISHED, RELATED]
         jump: ACCEPT
         action: insert
+      notify: Persist the firewall rules
 
     - name: Allow host loopback traffic
       ansible.builtin.iptables:
@@ -688,11 +842,13 @@
         in_interface: lo
         jump: ACCEPT
         action: insert
+      notify: Persist the firewall rules
 
     - name: Set the host input policy to drop unmatched traffic
       ansible.builtin.iptables:
         chain: INPUT
         policy: DROP
+      notify: Persist the firewall rules
 
     # The same policy for IPv6, so host services do not open up the day the
     # VCN or the instance gets an IPv6 address. ICMPv6 stays open: neighbour
@@ -706,6 +862,7 @@
         ctstate: NEW
         jump: ACCEPT
         action: insert
+      notify: Persist the firewall rules
 
     - name: Allow IPv6 replies, loopback and ICMPv6
       ansible.builtin.iptables:
@@ -720,18 +877,22 @@
         - {ctstate: [ESTABLISHED, RELATED]}
         - {in_interface: lo}
         - {protocol: ipv6-icmp}
+      notify: Persist the firewall rules
 
     - name: Set the host IPv6 input policy to drop unmatched traffic
       ansible.builtin.iptables:
         ip_version: ipv6
         chain: INPUT
         policy: DROP
+      notify: Persist the firewall rules
 
+  handlers:
+    # Only when a rule changed: run unconditionally it reported a change on
+    # every run and hid the runs that really changed the firewall.
     - name: Persist the firewall rules
       ansible.builtin.command: netfilter-persistent save
       changed_when: true
 
-  handlers:
     - name: Reload the quarantine mount unit
       ansible.builtin.systemd:
         name: arapuca-quarantine-mount

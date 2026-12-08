@@ -20,7 +20,8 @@ secrets.yaml
 *.tfvars
 !*.tfvars.example
 .terraform/
-.terraform.lock.hcl
+# The provider lockfiles are committed: they pin each provider to one version
+# and its checksums, which a version range alone does not.
 crash.log
 
 # Ansible, may contain the real VPS address

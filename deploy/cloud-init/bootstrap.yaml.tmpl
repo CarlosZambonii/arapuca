@@ -135,7 +135,10 @@ bootcmd:
     fi
 
 package_update: true
-package_upgrade: false
+# The image is weeks old by the time it boots. Upgrading here, before the
+# reboot below, means the second boot already runs the patched kernel and
+# libraries, instead of waiting a day for unattended-upgrades.
+package_upgrade: true
 
 packages:
   - iptables-persistent
@@ -158,6 +161,9 @@ runcmd:
 
 # Apply everything on a clean boot rather than by restarting services
 # underneath a running cloud-init. See the long note in bootcmd.
+# Unconditional on purpose: cloud-init runs this module once per instance,
+# so it is the one reboot at provisioning, and the SSH move in bootcmd
+# depends on it. Later boots never reach it.
 power_state:
   mode: reboot
   condition: true

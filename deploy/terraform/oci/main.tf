@@ -1,5 +1,15 @@
 # Arapuca infrastructure on Oracle Cloud, Always Free only.
 #
+# Not here, as accepted risks, for one Always Free sensor that is rebuilt
+# from this code and ships its events off the host as they happen:
+#   * no network security group: there is one VNIC in one subnet, so the
+#     subnet's security list already is the per instance rule set an NSG
+#     would add;
+#   * no boot volume backup policy: the Always Free allowance is five
+#     backups, which a scheduled policy outgrows, and the only state lost in
+#     a rebuild is the quarantine and the SSH host key;
+#   * one availability domain: the free tier gives one instance of this size.
+#
 # Port ordering is the security property this file encodes. The security list
 # opens the operator SSH port at creation and nothing else. Ports 22 and 80
 # stay closed until `expose_honeypot_ports` is set to true, which happens only
@@ -25,6 +35,8 @@ resource "oci_core_vcn" "arapuca" {
   cidr_blocks    = [var.vcn_cidr]
   display_name   = "${var.name_prefix}-vcn"
   dns_label      = var.name_prefix
+  # null rather than false when off, so an existing VCN sees no change.
+  is_ipv6enabled = var.enable_ipv6 ? true : null
 
   freeform_tags = local.common_tags
 }
@@ -50,6 +62,16 @@ resource "oci_core_route_table" "arapuca" {
     description       = "default route to the internet"
   }
 
+  dynamic "route_rules" {
+    for_each = var.enable_ipv6 ? [1] : []
+    content {
+      destination       = "::/0"
+      destination_type  = "CIDR_BLOCK"
+      network_entity_id = oci_core_internet_gateway.arapuca.id
+      description       = "default IPv6 route to the internet"
+    }
+  }
+
   freeform_tags = local.common_tags
 }
 
@@ -67,6 +89,16 @@ resource "oci_core_security_list" "arapuca" {
     destination      = "0.0.0.0/0"
     destination_type = "CIDR_BLOCK"
     description      = "outbound: updates, telemetry, sample capture"
+  }
+
+  dynamic "egress_security_rules" {
+    for_each = var.enable_ipv6 ? [1] : []
+    content {
+      protocol         = "all"
+      destination      = "::/0"
+      destination_type = "CIDR_BLOCK"
+      description      = "outbound over IPv6"
+    }
   }
 
   # The operator path. Open from the moment the instance exists, because it is
@@ -99,6 +131,38 @@ resource "oci_core_security_list" "arapuca" {
     }
   }
 
+  # The same ports over IPv6. The operator port is not among them: the
+  # operator reaches the host over IPv4 only.
+  dynamic "ingress_security_rules" {
+    for_each = var.enable_ipv6 ? local.honeypot_ports : []
+    content {
+      protocol    = "6"
+      source      = "::/0"
+      source_type = "CIDR_BLOCK"
+      description = "honeypot port ${ingress_security_rules.value} over IPv6"
+
+      tcp_options {
+        min = ingress_security_rules.value
+        max = ingress_security_rules.value
+      }
+    }
+  }
+
+  # ICMPv6 packet too big, which IPv6 path MTU discovery depends on.
+  dynamic "ingress_security_rules" {
+    for_each = var.enable_ipv6 ? [1] : []
+    content {
+      protocol    = "58" # ICMPv6
+      source      = "::/0"
+      source_type = "CIDR_BLOCK"
+      description = "IPv6 path MTU discovery"
+
+      icmp_options {
+        type = 2
+      }
+    }
+  }
+
   # Path MTU discovery. Without it, large responses silently vanish on paths
   # with a smaller MTU, which looks like an intermittent honeypot.
   ingress_security_rules {
@@ -125,6 +189,8 @@ resource "oci_core_subnet" "arapuca" {
   route_table_id             = oci_core_route_table.arapuca.id
   security_list_ids          = [oci_core_security_list.arapuca.id]
   prohibit_public_ip_on_vnic = false
+  # The first /64 of the VCN's /56, which Oracle allocates.
+  ipv6cidr_blocks = var.enable_ipv6 ? [cidrsubnet(oci_core_vcn.arapuca.ipv6cidr_blocks[0], 8, 0)] : null
 
   freeform_tags = local.common_tags
 }
@@ -206,4 +272,16 @@ resource "oci_core_public_ip" "arapuca" {
   private_ip_id  = data.oci_core_private_ips.arapuca.private_ips[0].id
 
   freeform_tags = local.common_tags
+}
+
+# A separate resource rather than assign_ipv6ip on the instance: a change to
+# create_vnic_details would rebuild the instance, and with it the host key.
+resource "oci_core_ipv6" "arapuca" {
+  count        = var.enable_ipv6 ? 1 : 0
+  vnic_id      = data.oci_core_vnic_attachments.arapuca.vnic_attachments[0].vnic_id
+  display_name = "${var.name_prefix}-ipv6"
+
+  freeform_tags = local.common_tags
+
+  depends_on = [oci_core_subnet.arapuca]
 }

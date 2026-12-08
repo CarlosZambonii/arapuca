@@ -9,6 +9,11 @@ output "public_ip" {
   value       = oci_core_public_ip.arapuca.ip_address
 }
 
+output "public_ipv6" {
+  description = "IPv6 address of the sensor, empty unless enable_ipv6. Never commit this value."
+  value       = var.enable_ipv6 ? oci_core_ipv6.arapuca[0].ip_address : ""
+}
+
 output "instance_id" {
   description = "OCID of the instance, for the OCI CLI and the console."
   value       = oci_core_instance.arapuca.id

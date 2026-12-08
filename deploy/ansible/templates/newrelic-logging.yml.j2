@@ -5,7 +5,8 @@
 # parsing rule.
 logs:
   - name: arapuca-events
-    file: /var/lib/docker/volumes/arapuca_arapuca-logs/_data/events.jsonl
+    # The volume's host path, read from the running container by the play.
+    file: {{ arapuca_log_dir }}/events.jsonl
     attributes:
       logtype: arapuca
       sensor: {{ sensor_name }}

@@ -117,11 +117,26 @@ variable "operator_cidr" {
 
 variable "expose_honeypot_ports" {
   description = <<-EOT
-    Whether to open 22 and 80 to the internet.
+    Whether to open 22, 23, 80 and 8080 to the internet.
 
     Starts false on purpose. Opening 22 before the honeypot container is
     running would expose the real sshd, which is exactly what safety invariant
     S6 forbids. Flip it to true once Ansible reports the stack is up.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "enable_ipv6" {
+  description = <<-EOT
+    Give the sensor an IPv6 address and open the honeypot ports on it.
+
+    Off by default, and off for the sensor that exists today: every IPv6
+    attribute below is left unset when this is false, so turning nothing on
+    changes nothing in a plan. Before turning it on, check two things the
+    IPv4 path already has: that Docker publishes the container ports on IPv6
+    (the daemon's ip6tables setting), and that the playbook's IPv6 firewall
+    rules still let only the operator port reach the host itself.
   EOT
   type        = bool
   default     = false
