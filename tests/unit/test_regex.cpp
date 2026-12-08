@@ -108,9 +108,38 @@ TEST(Regex, IgnoreCase) {
     EXPECT_EQ("ABC", found("[a-c]+", "xABCx", Flavor::Extended, true));
 }
 
-TEST(Regex, BackReferencesAreRefused) {
-    EXPECT_THROW(Regex("\\(a\\)\\1", Flavor::Basic), RegexError);
-    EXPECT_THROW(Regex("(a)\\1", Flavor::Extended), RegexError);
+TEST(Regex, BackReferencesMatchTheGroupsText) {
+    // GNU grep takes \1 in both flavours; one to a group not yet opened is
+    // refused as it refuses it.
+    EXPECT_THROW(Regex("\\1\\(a\\)", Flavor::Basic), RegexError);
+    EXPECT_THROW(Regex("(a)\\2", Flavor::Extended), RegexError);
+    const arapuca::ssh::Charge unlimited;
+    const Regex doubled("\\([a-z]\\)\\1", Flavor::Basic);
+    const auto hit = doubled.search("abccd", 0, unlimited);
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(hit->begin(), 2U);
+    EXPECT_EQ(hit->end(), 4U);
+    EXPECT_FALSE(doubled.search("abcd", 0, unlimited));
+    // Longest at the leftmost start, as POSIX asks.
+    const Regex word("(a+)b\\1", Flavor::Extended);
+    const auto longest = word.search("xaabaa", 0, unlimited);
+    ASSERT_TRUE(longest);
+    EXPECT_EQ(longest->begin(), 1U);
+    EXPECT_EQ(longest->end(), 6U);
+    EXPECT_TRUE(Regex("(A)\\1", Flavor::Extended, true).search("aA", 0, unlimited));
+}
+
+TEST(Regex, BackReferenceBacktrackingIsBounded) {
+    // Exponential for a backtracker; the budget ends it and the search
+    // reports no match rather than running on.
+    const Regex nasty("((a*)*)*b\\1", Flavor::Extended);
+    std::size_t spent = 0;
+    const arapuca::ssh::Charge budget = [&spent](std::size_t units) {
+        spent += units;
+        return spent < 100000;
+    };
+    EXPECT_FALSE(nasty.search(std::string(40, 'a'), 0, budget));
+    EXPECT_LE(spent, 100001U);
 }
 
 TEST(Regex, SizeLimits) {

@@ -112,7 +112,8 @@ TEST(TextTools, MalformedInputFailsLikeTheRealTools) {
     EXPECT_EQ("2\n", sh.execute("echo x | grep '\\(' 2>/dev/null; echo $?").output);
     EXPECT_EQ("1\n", sh.execute("echo x | sed 'k' 2>/dev/null; echo $?").output);
     EXPECT_EQ("2\n", sh.execute("awk '{' 2>/dev/null </dev/null; echo $?").output);
-    EXPECT_EQ("2\n", sh.execute("echo x | grep '\\(a\\)\\1' 2>/dev/null; echo $?").output);
+    EXPECT_EQ("1\n", sh.execute("echo x | grep '\\(a\\)\\1' 2>/dev/null; echo $?").output);
+    EXPECT_EQ("aa\n", sh.execute("printf 'ab\\naa\\n' | grep '\\(a\\)\\1'").output);
 }
 
 TEST(TextTools, HashesAreRealHashes) {

@@ -51,8 +51,8 @@ class Regex {
 public:
     enum class Flavor : std::uint8_t { Basic, Extended };
 
-    /// Compile `pattern`. Throws RegexError for a malformed pattern, one with
-    /// a back reference, or one past the size limits.
+    /// Compile `pattern`. Throws RegexError for a malformed pattern, a back
+    /// reference to a group not yet opened, or one past the size limits.
     Regex(std::string_view pattern, Flavor flavor, bool ignore_case = false);
 
     /// The leftmost-longest match at or after `from`. Returns nothing when
@@ -64,7 +64,19 @@ public:
     /// One instruction of the compiled program. Public so the compiler's
     /// helpers can build it; not meant for use outside regex.cpp.
     struct Instruction {
-        enum class Op : std::uint8_t { Char, Any, Class, Split, Jump, Save, Bol, Eol, Word, Match };
+        enum class Op : std::uint8_t {
+            Char,
+            Any,
+            Class,
+            Split,
+            Jump,
+            Save,
+            Bol,
+            Eol,
+            Word,
+            Backref,  ///< \1 to \9: the text group x matched, again
+            Match
+        };
         Op op = Op::Match;
         unsigned char c = 0;
         std::size_t x = 0;
@@ -76,6 +88,9 @@ private:
     std::vector<Instruction> program_;
     std::vector<std::array<bool, 256>> classes_;
     bool ignore_case_ = false;
+    /// A back reference is not regular: such a program runs on a bounded
+    /// backtracking matcher instead of the Pike VM.
+    bool backrefs_ = false;
 
     friend class RegexCompiler;
 };

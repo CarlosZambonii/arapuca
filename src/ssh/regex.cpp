@@ -31,7 +31,8 @@ struct Node {
         Concat,
         Alt,
         Repeat,
-        Group
+        Group,
+        Backref
     };
     Kind kind = Kind::Empty;
     unsigned char c = 0;
@@ -263,7 +264,14 @@ private:
         const char next = text_[pos_ + 1];
         pos_ += 2;
         if (next >= '1' && next <= '9') {
-            throw RegexError("back references are not supported");
+            const auto group = static_cast<std::size_t>(next - '0');
+            if (group > groups_) {
+                throw RegexError("Invalid back reference");
+            }
+            auto node = make(Node::Kind::Backref);
+            node->group = group;
+            target_->backrefs_ = true;
+            return node;
         }
         const auto members = [&](auto keep) {
             std::array<bool, 256> set{};
@@ -493,6 +501,9 @@ private:
             case Node::Kind::Repeat:
                 compile_repeat(node);
                 return;
+            case Node::Kind::Backref:
+                emit({Op::Backref, 0, node.group, 0, 0});
+                return;
             case Node::Kind::Group:
                 if (node.group != 0) {
                     emit({Op::Save, 0, node.group * 2, 0, 0});
@@ -630,8 +641,108 @@ public:
         return best_;
     }
 
+    /// A program with a back reference: depth first over every path from
+    /// each start, longest match at the leftmost start that has one. The
+    /// stack is explicit and every step is charged, so the worst case is
+    /// the budget, not the call stack or the clock.
+    std::optional<RegexMatch> run_backtracking(std::size_t from) {
+        struct Frame {
+            std::size_t pc;
+            std::size_t at;
+            std::size_t empty_steps;  ///< steps since input was last consumed
+            std::array<std::size_t, 20> spans;
+        };
+
+        std::vector<Frame> frames;
+        for (std::size_t start = from; start <= text_.size(); ++start) {
+            Frame seed{0, start, 0, {}};
+            seed.spans.fill(kNoSpan);
+            frames.push_back(seed);
+            while (!frames.empty()) {
+                if (*charge_ && !(*charge_)(1)) {
+                    return std::nullopt;
+                }
+                Frame frame = frames.back();
+                frames.pop_back();
+                // A loop that matches nothing would go round for ever.
+                if (frame.empty_steps > program_->size()) {
+                    continue;
+                }
+                const Regex::Instruction& instruction = (*program_)[frame.pc];
+                switch (instruction.op) {
+                    case Op::Match:
+                        record(Thread{frame.pc, frame.spans});
+                        break;
+                    case Op::Jump:
+                        frames.push_back(
+                            {instruction.x, frame.at, frame.empty_steps + 1, frame.spans});
+                        break;
+                    case Op::Split:
+                        frames.push_back(
+                            {instruction.y, frame.at, frame.empty_steps + 1, frame.spans});
+                        frames.push_back(
+                            {instruction.x, frame.at, frame.empty_steps + 1, frame.spans});
+                        break;
+                    case Op::Save:
+                        frame.spans.at(instruction.x) = frame.at;
+                        frames.push_back(
+                            {frame.pc + 1, frame.at, frame.empty_steps + 1, frame.spans});
+                        break;
+                    case Op::Bol:
+                    case Op::Eol:
+                    case Op::Word:
+                        if (holds(instruction, frame.at)) {
+                            frames.push_back(
+                                {frame.pc + 1, frame.at, frame.empty_steps + 1, frame.spans});
+                        }
+                        break;
+                    case Op::Backref: {
+                        const std::size_t begin = frame.spans.at(instruction.x * 2);
+                        const std::size_t end = frame.spans.at(instruction.x * 2 + 1);
+                        if (begin == kNoSpan || end == kNoSpan || end < begin) {
+                            break;  // a group that took no part matches nothing
+                        }
+                        const std::size_t length = end - begin;
+                        if (frame.at + length > text_.size() ||
+                            !same_text(begin, frame.at, length)) {
+                            break;
+                        }
+                        frames.push_back({frame.pc + 1,
+                                          frame.at + length,
+                                          length == 0 ? frame.empty_steps + 1 : 0,
+                                          frame.spans});
+                        break;
+                    }
+                    default:
+                        if (frame.at < text_.size() && consumes(instruction, text_[frame.at])) {
+                            frames.push_back({frame.pc + 1, frame.at + 1, 0, frame.spans});
+                        }
+                }
+            }
+            if (best_) {
+                return best_;
+            }
+        }
+        return std::nullopt;
+    }
+
 private:
     using Op = Regex::Instruction::Op;
+
+    [[nodiscard]] bool same_text(std::size_t first, std::size_t second, std::size_t length) const {
+        for (std::size_t i = 0; i < length; ++i) {
+            auto a = static_cast<unsigned char>(text_[first + i]);
+            auto b = static_cast<unsigned char>(text_[second + i]);
+            if (ignore_case_) {
+                a = static_cast<unsigned char>(std::tolower(a));
+                b = static_cast<unsigned char>(std::tolower(b));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     /// The epsilon closure of a thread: follow Split, Jump, Save and the
     /// anchors without consuming input. An explicit stack, so a long chain
@@ -784,7 +895,7 @@ std::optional<RegexMatch> Regex::search(std::string_view text,
                                         std::size_t from,
                                         const Charge& charge) const {
     PikeRun run(program_, classes_, ignore_case_, text, charge);
-    return run.run(from);
+    return backrefs_ ? run.run_backtracking(from) : run.run(from);
 }
 
 }  // namespace arapuca::ssh
