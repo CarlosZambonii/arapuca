@@ -451,10 +451,13 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
 
     if (!parsed.segments.empty()) {
         context_.history.emplace_back(line);
+        context_.history_bytes += line.size();
         // The transcript is capped per session elsewhere; here the history
-        // list is capped so a loop cannot grow it without bound.
-        if (context_.history.size() > 1000) {
-            context_.history.erase(context_.history.begin());
+        // is capped in lines and in bytes so a loop cannot grow it.
+        while (!context_.history.empty() && (context_.history.size() > limits::kMaxHistoryLines ||
+                                             context_.history_bytes > limits::kMaxHistoryBytes)) {
+            context_.history_bytes -= context_.history.front().size();
+            context_.history.pop_front();
         }
     }
 

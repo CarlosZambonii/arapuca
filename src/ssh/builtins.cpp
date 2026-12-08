@@ -2246,6 +2246,32 @@ constexpr std::array<std::string_view, 31> kSignalNames = {
 
 /// A signal given by number or name, with or without SIG, as BusyBox
 /// reads it; nothing for one it does not know.
+/// Whether a signal's default action ends the process. STOP, TSTP, TTIN and
+/// TTOU only stop it, and CHLD, CONT, URG and WINCH are ignored by default,
+/// so none of those removes a job or a daemon.
+bool terminates(std::size_t signal) {
+    switch (signal) {
+        case 0:
+        case 17:  // CHLD
+        case 18:  // CONT
+        case 19:  // STOP
+        case 20:  // TSTP
+        case 21:  // TTIN
+        case 22:  // TTOU
+        case 23:  // URG
+        case 28:  // WINCH
+            return false;
+        default:
+            return true;
+    }
+}
+
+/// Drop the background job a fatal signal reached. True when one matched.
+bool end_job(ShellContext& context, std::int64_t pid) {
+    return std::erase_if(context.background_jobs,
+                         [pid](const auto& entry) { return entry.second.pid == pid; }) > 0;
+}
+
 std::optional<std::size_t> busybox_signal(std::string_view word) {
     if (!word.empty() &&
         std::all_of(word.begin(), word.end(), [](char c) { return c >= '0' && c <= '9'; })) {
@@ -2937,8 +2963,11 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
             continue;
         }
         const std::int64_t pid = to_integer(word);
-        if (signal != 0 && ctx_->persona == Persona::Busybox &&
+        if (terminates(signal) && ctx_->persona == Persona::Busybox &&
             telnet::stop_device_daemon(*ctx_, pid)) {
+            continue;
+        }
+        if (terminates(signal) && end_job(*ctx_, pid)) {
             continue;
         }
         const bool background = std::ranges::any_of(
@@ -2968,13 +2997,15 @@ int Interpreter::b_kill(Args& argv, Io& io) {
     }
     int status = 0;
     bool any = false;
+    std::size_t signal = 15;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if (word == "-s" || word == "-n") {
-            ++i;
+        if ((word == "-s" || word == "-n") && i + 1 < argv.size()) {
+            signal = busybox_signal(argv[++i]).value_or(signal);
             continue;
         }
         if (word.starts_with('-')) {
+            signal = busybox_signal(std::string_view(word).substr(1)).value_or(signal);
             continue;
         }
         any = true;
@@ -2989,6 +3020,11 @@ int Interpreter::b_kill(Args& argv, Io& io) {
             continue;
         }
         const std::int64_t pid = to_integer(word);
+        // A fatal signal to a job ends it, so `jobs` and `wait` stop
+        // reporting it. kill used to validate the pid and change nothing.
+        if (terminates(signal) && end_job(*ctx_, pid)) {
+            continue;
+        }
         const bool background =
             ctx_->allocated_child_pid(pid) ||
             std::ranges::any_of(ctx_->background_jobs,

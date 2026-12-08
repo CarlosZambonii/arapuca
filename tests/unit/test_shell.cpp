@@ -1,3 +1,4 @@
+#include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/shell.hpp>
 
 #include <gtest/gtest.h>
@@ -88,6 +89,39 @@ TEST(Shell, DisownRemovesOnlyTheSelectedBackgroundJob) {
     EXPECT_EQ(1, sh.execute("wait \"$second\"").status);
     EXPECT_EQ(0, sh.execute("disown -a").status);
     EXPECT_EQ("", run(sh, "jobs -p"));
+}
+
+// kill used to check the pid and change nothing, so the job it killed was
+// still listed. A fatal signal ends it; a stop or a continue does not.
+TEST(Shell, KillEndsTheJobOnlyForAFatalSignal) {
+    auto sh = shell();
+    run(sh, "true & first=$!; true & second=$!");
+    EXPECT_EQ(0, sh.execute("kill -STOP \"$first\"").status);
+    EXPECT_EQ("41190\n41191\n", run(sh, "jobs -p"));
+    EXPECT_EQ(0, sh.execute("kill \"$first\"").status);
+    EXPECT_EQ("41191\n", run(sh, "jobs -p"));
+    EXPECT_EQ(0, sh.execute("kill -s KILL \"$second\"").status);
+    EXPECT_EQ("", run(sh, "jobs -p"));
+}
+
+// The history is capped in bytes as well as in lines, so long lines cannot
+// make one session hold megabytes outside the process memory cap.
+TEST(Shell, HistoryIsCappedInBytes) {
+    auto sh = shell();
+    const std::string line = "echo " + std::string(4000, 'a');
+    for (int i = 0; i < 200; ++i) {
+        (void)sh.execute(line);
+    }
+    const auto& context = sh.context();
+    EXPECT_LE(context.history_bytes, arapuca::limits::kMaxHistoryBytes);
+    EXPECT_LT(context.history.size(), 200U);
+    std::size_t bytes = 0;
+    for (const auto& entry : context.history) {
+        bytes += entry.size();
+    }
+    EXPECT_EQ(bytes, context.history_bytes);
+    (void)sh.execute("history -c");
+    EXPECT_EQ(0U, sh.context().history_bytes);
 }
 
 TEST(Shell, FailglobAbortsExpansionAndCanBeDisabled) {

@@ -746,6 +746,7 @@ CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::stri
 CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>& argv) {
     if (has_option(argv, "-c")) {
         context.history.clear();
+        context.history_bytes = 0;
         return ok();
     }
     std::ostringstream out;

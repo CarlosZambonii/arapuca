@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -48,7 +49,10 @@ struct ShellContext {
     std::string cwd = "/root";
     Persona persona = Persona::Bash;
     Vfs vfs;
-    std::vector<std::string> history;
+    /// A deque, because the cap drops from the front on every new line.
+    std::deque<std::string> history;
+    /// Bytes held in `history`, kept beside it so the byte cap needs no scan.
+    std::size_t history_bytes = 0;
     /// Exported variables: what `env` prints and what a command inherits.
     std::map<std::string, std::string> env;
     /// Shell variables that were never exported.
