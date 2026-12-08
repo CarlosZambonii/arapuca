@@ -147,3 +147,30 @@ def test_run_nrql_retries_a_5xx_then_succeeds(monkeypatch):
     monkeypatch.setattr(nerdgraph.time, "sleep", lambda *_: None)  # no real backoff
     assert nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k", attempts=3) == rows
     assert calls["n"] == 2
+
+
+def test_errors_print_only_their_messages(monkeypatch):
+    body = {"errors": [{"message": "bad\x1bquery", "extensions": {"nrql": "SELECT secret"}}]}
+    monkeypatch.setattr(nerdgraph.requests, "post", lambda *a, **k: _Response(200, body))
+    with pytest.raises(nerdgraph.NerdGraphError) as raised:
+        nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k")
+    assert "bad query" in str(raised.value)
+    assert "secret" not in str(raised.value)
+
+
+def test_an_unexpected_shape_names_keys_not_values(monkeypatch):
+    body = {"data": {"rows": ["203.0.113.5"]}}
+    monkeypatch.setattr(nerdgraph.requests, "post", lambda *a, **k: _Response(200, body))
+    with pytest.raises(nerdgraph.NerdGraphError) as raised:
+        nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k")
+    assert "203.0.113.5" not in str(raised.value)
+
+
+def test_backoff_is_jittered_and_skipped_after_the_last_attempt(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(nerdgraph.time, "sleep", sleeps.append)
+    monkeypatch.setattr(nerdgraph.requests, "post", lambda *a, **k: _Response(503, {}))
+    with pytest.raises(nerdgraph.NerdGraphError):
+        nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k", attempts=3)
+    assert len(sleeps) == 2
+    assert 1.0 <= sleeps[0] <= 3.0 and 2.0 <= sleeps[1] <= 6.0

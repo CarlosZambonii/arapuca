@@ -8,6 +8,7 @@ that matters when this runs unattended on a schedule.
 from __future__ import annotations
 
 import os
+import random
 import re
 import sys
 import time
@@ -62,6 +63,32 @@ query($accountId: Int!, $nrql: Nrql!) {
 
 class NerdGraphError(RuntimeError):
     """Raised when the API cannot be reached or refuses the query."""
+
+
+def _printable(text: str, limit: int = 200) -> str:
+    """Text safe to print in a public CI log: one line, no control bytes."""
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(cleaned.split())[:limit]
+
+
+def _messages(errors: Any) -> str:
+    """The `message` of each GraphQL error, and nothing else they carry.
+
+    An error object can hold the query and its variables, which a public
+    workflow log should not repeat; the message is what says what failed.
+    """
+    if not isinstance(errors, list):
+        return "malformed error list"
+    messages = [
+        _printable(str(error.get("message", ""))) for error in errors if isinstance(error, dict)
+    ]
+    return "; ".join(message for message in messages if message) or "no message given"
+
+
+def _backoff(attempt: int) -> float:
+    """Exponential, with jitter, so scheduled jobs that failed together do not
+    retry together."""
+    return float(2**attempt) * random.uniform(0.5, 1.5)
 
 
 class ApiSettings(TypedDict):
@@ -119,29 +146,40 @@ def run_nrql(
             )
         except requests.RequestException as error:  # network level
             last_error = error
-            time.sleep(2**attempt)
+            if attempt < attempts:
+                time.sleep(_backoff(attempt))
             continue
 
         if 400 <= response.status_code < 500:
+            try:
+                detail = _messages(response.json().get("errors"))
+            except (ValueError, AttributeError):
+                detail = _printable(response.text)
             raise NerdGraphError(
-                f"NerdGraph refused the request ({response.status_code}): {response.text[:300]}"
+                f"NerdGraph refused the request ({response.status_code}): {detail}"
             )
         if response.status_code >= 500:
             last_error = NerdGraphError(f"NerdGraph returned {response.status_code}")
-            time.sleep(2**attempt)
+            if attempt < attempts:
+                time.sleep(_backoff(attempt))
             continue
 
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError as error:
+            raise NerdGraphError("NerdGraph answered with something that is not JSON") from error
 
         # GraphQL reports query errors with a 200, so the status code alone
         # is not enough to know the query worked.
         if body.get("errors"):
-            raise NerdGraphError(f"NerdGraph query failed: {body['errors']}")
+            raise NerdGraphError(f"NerdGraph query failed: {_messages(body['errors'])}")
 
         try:
             return body["data"]["actor"]["account"]["nrql"]["results"] or []
-        except (KeyError, TypeError) as error:
-            raise NerdGraphError(f"unexpected response shape: {body}") from error
+        except (KeyError, TypeError, AttributeError) as error:
+            # The keys only: the body could hold results, and this is a log.
+            keys = sorted(body) if isinstance(body, dict) else type(body).__name__
+            raise NerdGraphError(f"unexpected response shape, top level: {keys}") from error
 
     raise NerdGraphError(f"NerdGraph unreachable after {attempts} attempts: {last_error}")
 
