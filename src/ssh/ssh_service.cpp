@@ -151,9 +151,10 @@ nlohmann::json public_key_of(ssh_message message) {
     return out;
 }
 
-/// Longest a client may stay connected without logging in. Matches the
-/// authentication deadline in authenticate(), so a client is never cut off
-/// while it is still allowed to try.
+/// Longest a client may stay connected without logging in. authenticate()
+/// uses it as its deadline too, so a client is never cut off while it is
+/// still allowed to try. A shorter configured session timeout wins: that
+/// is the operator's limit for any connection.
 constexpr std::chrono::seconds kPreAuthTimeout{30};
 
 }  // namespace
@@ -439,7 +440,8 @@ void SshService::Session::run() {
 bool SshService::Session::authenticate() {
     ssh_set_auth_methods(session_, SSH_AUTH_METHOD_PASSWORD);
 
-    const auto deadline = core::Clock::now() + std::chrono::seconds{30};
+    // The same limit as the pre-login watchdog, so the two cannot drift.
+    const auto deadline = core::Clock::now() + kPreAuthTimeout;
     std::size_t attempts = 0;
 
     while (core::Clock::now() < deadline) {
