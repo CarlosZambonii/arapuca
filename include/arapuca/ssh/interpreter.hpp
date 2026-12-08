@@ -512,6 +512,9 @@ private:
     Streams* streams_;
     std::size_t work_ = 0;
     std::size_t depth_ = 0;
+    /// The pid a background job was forked as, for the simple command that
+    /// is the whole job: it runs as that process, so $! names it. 0 else.
+    int job_pid_ = 0;
     std::size_t loop_depth_ = 0;
     std::size_t function_depth_ = 0;
     std::size_t source_depth_ = 0;

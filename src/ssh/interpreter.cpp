@@ -494,6 +494,12 @@ int Interpreter::run_list(const Node& node, Io& io) {
             // A background job runs to completion here; a real one would run
             // alongside. Its status is always 0 to the shell that started it.
             Snapshot saved = snapshot();
+            // The shell forks first: the job's pid is taken before anything
+            // in it runs, and a simple command that is the whole job runs
+            // as that very process.
+            const int job_pid = ctx_->allocate_pid();
+            const util::ScopedValue job_scope(
+                job_pid_, node.children[i]->kind == Node::Kind::Simple ? job_pid : 0);
             int job_status = 0;
             try {
                 job_status = execute(*node.children[i], io);
@@ -508,7 +514,7 @@ int Interpreter::run_list(const Node& node, Io& io) {
                 throw;
             }
             restore(std::move(saved));
-            ctx_->last_background_pid = ctx_->allocate_pid();
+            ctx_->last_background_pid = job_pid;
             constexpr std::size_t kMaxBackgroundJobs = 64;
             if (ctx_->background_jobs.size() >= kMaxBackgroundJobs) {
                 ctx_->background_jobs.erase(ctx_->background_jobs.begin());
@@ -1301,7 +1307,10 @@ int Interpreter::run_handler(const CommandHandler& handler,
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
     ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
-    const int command_pid = ctx_->persona == Persona::Busybox ? ctx_->allocate_pid() : 0;
+    int command_pid = 0;
+    if (ctx_->persona == Persona::Busybox) {
+        command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid();
+    }
     const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
     if (command_pid != 0) {
         telnet::add_device_command(*ctx_, argv);

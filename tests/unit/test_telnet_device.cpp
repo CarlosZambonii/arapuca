@@ -907,3 +907,31 @@ TEST(TelnetDevice, TheReadOnlyRootRefusesWritesEvenToRoot) {
               "-sh: can't create /nx/y: nonexistent directory\n1\n");
     EXPECT_EQ(run(shell, "echo x > /var/x; echo $?"), "0\n");
 }
+
+TEST(TelnetDevice, TheBackgroundPidIsTheProcessThatRan) {
+    Shell shell = make_session();
+    // ash forks, then the child runs the command: the job notice and $!
+    // give the pid it ran as, the first field of its own /proc/self/stat.
+    const std::string out = run(shell, "cut -d' ' -f1 /proc/self/stat & echo $!");
+    std::vector<std::string> lines;
+    for (std::size_t at = 0; at < out.size();) {
+        const auto end = out.find('\n', at);
+        lines.push_back(out.substr(at, end - at));
+        at = end == std::string::npos ? out.size() : end + 1;
+    }
+    ASSERT_EQ(lines.size(), 3U) << out;
+    EXPECT_FALSE(lines[0].empty());
+    EXPECT_EQ(lines[1], "[1] " + lines[0]);
+    EXPECT_EQ(lines[2], lines[0]);
+}
+
+TEST(TelnetDevice, ARunningCommandHasItsOwnProcEntry) {
+    Shell shell = make_session();
+    EXPECT_EQ(run(shell, "cat /proc/self/comm"), "cat\n");
+    // Its entry is there while it runs and gone after.
+    std::string pid = run(shell, "cut -d' ' -f1 /proc/self/stat");
+    ASSERT_FALSE(pid.empty());
+    pid.pop_back();
+    EXPECT_EQ(run(shell, "cat /proc/" + pid + "/comm"),
+              "cat: can't open '/proc/" + pid + "/comm': No such file or directory\n");
+}
