@@ -76,6 +76,15 @@ jobs:
           echo "$reported"
           echo "$reported" | grep -q "${{ steps.version.outputs.version }}"
 
+      # The tested binary, not a second build, is what the release attaches.
+      - name: Keep the tested binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arapucad-linux-amd64
+          path: build/release/src/arapucad
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     name: Publish the release
     needs: verify
@@ -115,6 +124,31 @@ jobs:
 
           cat notes.md
 
+      - name: Fetch the tested binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arapucad-linux-amd64
+          path: dist
+
+      # A checksum file beside the binary, so a download can be checked
+      # against the release page. The binary links against the Ubuntu 24.04
+      # libraries the image carries; the image remains the supported way to
+      # run it.
+      - name: Checksum the attachments
+        run: |
+          set -euo pipefail
+          version="${{ needs.verify.outputs.version }}"
+          mv dist/arapucad "dist/arapucad-${version}-linux-amd64"
+          (cd dist && sha256sum arapucad-* > SHA256SUMS && cat SHA256SUMS)
+          {
+            echo
+            echo "## Binary"
+            echo
+            echo "\`arapucad-${version}-linux-amd64\` is the binary the release tests ran"
+            echo "against, built on Ubuntu 24.04 and linked against its libraries."
+            echo "Check it with \`sha256sum -c SHA256SUMS\`."
+          } >> notes.md
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,4 +158,5 @@ jobs:
           gh release create "$tag" \
             --title "Arapuca ${tag}" \
             --notes-file notes.md \
-            --verify-tag
+            --verify-tag \
+            dist/arapucad-* dist/SHA256SUMS

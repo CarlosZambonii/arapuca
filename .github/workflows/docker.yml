@@ -92,13 +92,29 @@ jobs:
             -v ci-quarantine:/var/lib/arapuca/quarantine \
             -p 127.0.0.1:18080:8080 \
             arapuca:ci
-          sleep 5
-          docker logs arapuca-ci
-
+          # Polled rather than a fixed sleep: a loaded arm64 runner took
+          # longer than five seconds to bind, and a fast one wasted them.
           echo "the HTTP honeypot answers and serves a decoy"
-          code=$(curl -s -o /tmp/body -w '%{http_code}' http://127.0.0.1:18080/.env)
+          code=000
+          for _ in $(seq 1 30); do
+            code=$(curl -s -o /tmp/body -w '%{http_code}' http://127.0.0.1:18080/.env || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          docker logs arapuca-ci
           test "$code" = "200" || { echo "got $code"; exit 1; }
           grep -q DB_PASSWORD /tmp/body || { echo "decoy content missing"; exit 1; }
+
+          echo "the shell free health check passes on a running daemon"
+          healthy=no
+          for _ in $(seq 1 15); do
+            if docker exec arapuca-ci /usr/local/bin/arapucad --health-check \
+                 --config /etc/arapuca/arapuca.yaml; then
+              healthy=yes; break
+            fi
+            sleep 2
+          done
+          test "$healthy" = "yes" || { echo "health check never passed"; exit 1; }
 
           docker stop arapuca-ci
           docker rm arapuca-ci
@@ -107,8 +123,9 @@ jobs:
       # A honeypot is a machine volunteered to the internet. Shipping it with
       # a known vulnerable library in the base image is the one way this
       # project could become the incident it is meant to observe.
+      # Both architectures: the arm64 image is published as well, and its
+      # base layers are not the amd64 ones.
       - name: Scan the image for known vulnerabilities
-        if: matrix.platform == 'linux/amd64'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: arapuca:ci
@@ -121,14 +138,12 @@ jobs:
       # Uploaded before the gate below, so the findings are readable in the
       # security tab even on the run that fails.
       - name: Upload the findings
-        if: matrix.platform == 'linux/amd64'
         uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4
         with:
           sarif_file: trivy.sarif
-          category: trivy-container
+          category: trivy-container-${{ matrix.arch }}
 
       - name: Fail on a fixable critical or high
-        if: matrix.platform == 'linux/amd64'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: arapuca:ci
