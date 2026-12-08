@@ -20,16 +20,36 @@ void LineEditor::reset() {
 EditorStep LineEditor::feed(char byte) {
     EditorStep step;
 
-    // An arrow key arrives as ESC [ A. Tracking the three bytes keeps them out
-    // of the buffer and out of the echo, and tells us a person is editing.
+    // An arrow key arrives as ESC [ A, Home as ESC O H, Delete as ESC [ 3 ~
+    // and Ctrl+Right as ESC [ 1 ; 5 C. A CSI sequence goes on through its
+    // parameter and intermediate bytes (0x20 to 0x3F) to one final byte
+    // (0x40 to 0x7E). Swallowing all of it keeps the tail out of the buffer
+    // and the echo, and tells us a person is editing. A sequence that never
+    // ends is dropped after a few bytes, as a terminal would give up on it.
+    constexpr std::uint8_t kCsi = 2;
+    constexpr std::uint8_t kSs3 = 3;
+    constexpr std::uint8_t kLongestCsi = 16;
     if (escape_ == 1) {
-        escape_ = byte == '[' || byte == 'O' ? 2 : 0;
+        escape_ = byte == '[' ? kCsi : byte == 'O' ? kSs3 : 0;
+        escape_length_ = 0;
         return step;
     }
-    if (escape_ == 2) {
+    if (escape_ == kSs3) {
         escape_ = 0;
         used_line_editing_ = true;
         return step;
+    }
+    if (escape_ == kCsi) {
+        const auto code = static_cast<unsigned char>(byte);
+        if (code >= 0x20 && code <= 0x3F && ++escape_length_ < kLongestCsi) {
+            return step;
+        }
+        escape_ = 0;
+        used_line_editing_ = true;
+        if (code >= 0x20 && code <= 0x7E) {
+            return step;
+        }
+        // Not part of a sequence: a control byte such as Enter goes on below.
     }
 
     switch (byte) {

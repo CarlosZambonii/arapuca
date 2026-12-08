@@ -190,4 +190,13 @@ TEST(LineEditor, HostileBlocksAreSurvivable) {
     }
 }
 
+// Delete is ESC [ 3 ~ and Ctrl+Right ESC [ 1 ; 5 C: none of their bytes
+// may reach the line.
+TEST(LineEditor, LongEscapeSequencesAreSwallowedWhole) {
+    LineEditor editor;
+    EXPECT_EQ("ls", echo_of(editor, "\x1b[3~l\x1b[1;5Cs"));
+    EXPECT_EQ("ls", editor.buffer());
+    EXPECT_TRUE(editor.used_line_editing());
+}
+
 }  // namespace

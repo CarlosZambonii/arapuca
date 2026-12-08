@@ -76,6 +76,8 @@ private:
     /// Escape sequence state, so an arrow key is recognised rather than echoed
     /// as three stray characters.
     std::uint8_t escape_ = 0;
+    /// Parameter bytes seen in the current CSI sequence.
+    std::uint8_t escape_length_ = 0;
 };
 
 }  // namespace arapuca::ssh
