@@ -2,12 +2,13 @@
 # Renders web/card.html to web/og.png, the image a link preview shows.
 #
 # A scraper gets one request and does not run JavaScript, so the preview has
-# to be a file in the repository rather than the live page. Re-run this after
-# changing the card, or when the map on it has gone stale enough to bother:
+# to be a file rather than the live page. pages.yml runs this on every
+# deploy, into the published copy only. Run it by hand to refresh the
+# committed fallback after changing the card:
 #
 #   ./scripts/render_social_card.sh
 #
-# Chrome is the only renderer here that resolves the webfonts and draws the
+# Chrome is the only renderer here that loads the webfonts and draws the
 # SVG exactly as a browser does. 1200x630 is the size every network crops
 # from, at device scale 2 so the type is not soft on a retina display.
 

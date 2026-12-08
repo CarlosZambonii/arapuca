@@ -1,0 +1,98 @@
+:root {
+  --ground: #0b0f17;
+  --surface-high: #1a2230;
+  --line: #243041;
+  --ink: #e8edf5;
+  --ink-dim: #93a1b8;
+  --amber: #f2a33c;
+  --cyan: #4fd2c2;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  width: 1200px;
+  height: 630px;
+  overflow: hidden;
+  position: relative;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: "IBM Plex Sans", Helvetica, Arial, sans-serif;
+}
+
+/* The map sits off to the right and runs off the edge: a card is a crop of
+   something larger, not a diagram with margins. */
+#map-holder { position: absolute; top: 18px; right: -110px; width: 860px; height: 594px; }
+#map { display: block; width: 100%; height: 100%; }
+#map .sphere { fill: #0d1420; stroke: #243041; stroke-width: 0.8; }
+#map .land { fill: #1a2230; stroke: #0b0f17; stroke-width: 0.4; }
+#map .arc { fill: none; stroke: var(--amber); stroke-linecap: round; }
+#map .origin { fill: #ffd591; stroke: #0b0f17; stroke-width: 0.9; }
+#map .home-glow { fill: var(--cyan); opacity: 0.18; }
+#map .home-ring { fill: none; stroke: var(--cyan); stroke-width: 1.4; }
+#map .home-icon { fill: var(--cyan); }
+
+/* Text over a map is unreadable without this. The ground is brought back
+   across the left two thirds, fading out where the writing ends. */
+.fade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg,
+    var(--ground) 0%, var(--ground) 34%, rgba(11, 15, 23, 0.92) 46%,
+    rgba(11, 15, 23, 0.55) 60%, rgba(11, 15, 23, 0.1) 78%, rgba(11, 15, 23, 0) 100%);
+}
+
+.rule { position: absolute; top: 0; left: 0; right: 0; height: 5px; background: var(--amber); }
+
+.panel { position: absolute; top: 0; left: 0; padding: 70px 0 0 72px; width: 700px; }
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 17px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  border: 1px solid #1f4d47;
+  border-radius: 999px;
+  padding: 7px 16px;
+}
+.live i { width: 9px; height: 9px; border-radius: 50%; background: var(--cyan); display: block; }
+
+h1 {
+  font-family: "IBM Plex Sans Condensed", Helvetica, Arial, sans-serif;
+  font-weight: 700;
+  font-size: 104px;
+  line-height: 0.96;
+  letter-spacing: -0.015em;
+  margin: 28px 0 0;
+}
+h1 span { color: var(--amber); }
+
+.what {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 21px;
+  color: var(--amber);
+  margin-top: 16px;
+  letter-spacing: 0.01em;
+}
+
+p {
+  font-size: 24px;
+  line-height: 1.45;
+  color: var(--ink-dim);
+  margin: 20px 0 0;
+  max-width: 520px;
+}
+p b { color: var(--ink); font-weight: 500; }
+
+.foot {
+  position: absolute;
+  left: 72px;
+  bottom: 54px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 23px;
+  color: var(--cyan);
+}
+.foot em { display: block; font-style: normal; font-size: 17px; color: #5e6e86; margin-top: 9px; }

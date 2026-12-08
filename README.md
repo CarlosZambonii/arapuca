@@ -279,7 +279,9 @@ focus. Under it, when a captured session has enough to show, a terminal
 replays one attacker's commands at the gaps they actually left between them,
 which is the `since_prev_ms` the classifier reads to tell a bot from a hand.
 The page's link preview is `web/og.png`, rendered from
-[`web/card.html`](web/card.html) by `scripts/render_social_card.sh`.
+[`web/card.html`](web/card.html) by `scripts/render_social_card.sh` on every
+deploy, so it shows the same data as the page; the committed copy is the
+fallback.
 
 [`web/`](web/) is a public page showing where the attacks come from, deployed
 on GitHub Pages. It exists so the honeypot can be shared with people who do not

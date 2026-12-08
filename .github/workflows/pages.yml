@@ -59,12 +59,33 @@ jobs:
       - name: Write the configured public endpoint
         env:
           PUBLIC_HOST: ${{ vars.ARAPUCA_PUBLIC_HOST }}
+        # The value lands in a public page as the host in copyable commands,
+        # so only a bare hostname or address is accepted. Empty is allowed and
+        # makes the page show <host>; anything else stops the deploy.
         run: |
+          set -euo pipefail
+          if [ -n "$PUBLIC_HOST" ] && ! printf '%s' "$PUBLIC_HOST" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^[0-9A-Fa-f:]{2,39}$'; then
+            echo "::error::ARAPUCA_PUBLIC_HOST is not a bare hostname or address" >&2
+            exit 1
+          fi
+          [ -n "$PUBLIC_HOST" ] || echo "::warning::ARAPUCA_PUBLIC_HOST is empty; the page will show <host>"
+          command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends jq; }
           jq -n --arg target "$PUBLIC_HOST" '{target: $target}' > web/data/host.json
 
-      # web/ is published verbatim. There is no build step: the page is one
-      # HTML file, its vendored d3 and topojson, and the JSON the live-map
-      # workflow commits.
+      # The link preview, drawn from the data being published, so it never
+      # shows a map weeks older than the page. It goes into the artifact
+      # only: committing a new PNG every hour would fill the history with
+      # binaries. If the browser fails, the committed og.png is published.
+      - name: Render the link preview
+        run: |
+          if ! ./scripts/render_social_card.sh; then
+            git checkout -- web/og.png
+            echo "::warning::the link preview could not be rendered; publishing the committed web/og.png"
+          fi
+
+      # web/ is published as it is otherwise. There is no build step: the
+      # page, its stylesheet and script, the fonts, the vendored d3 and
+      # topojson, and the JSON the live-map workflow commits.
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: web
