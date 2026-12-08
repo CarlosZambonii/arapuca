@@ -537,7 +537,22 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
     if (deps_.geo != nullptr) {
         event.geo = deps_.geo->lookup(raw.remote_address);
     }
-    event.mitre = deps_.mitre->match(EventType::HttpRequest, request.path);
+    // The path first, then what else the client controls: the query, the
+    // body as sent, the user agent. The first subject a rule matches wins.
+    // The body is matched before redaction, so a JSON exploit is classified
+    // although its text is never stored; only the technique leaves here.
+    for (const std::string_view subject : {std::string_view(request.path),
+                                           std::string_view(raw.query),
+                                           std::string_view(request.body),
+                                           std::string_view(summary.user_agent)}) {
+        if (subject.empty()) {
+            continue;
+        }
+        event.mitre = deps_.mitre->match(EventType::HttpRequest, subject);
+        if (event.mitre) {
+            break;
+        }
+    }
     (void)deps_.bus->publish(std::move(event));
 
     response.set_header("Server", server_header);

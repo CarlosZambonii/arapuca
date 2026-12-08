@@ -62,7 +62,7 @@ field of the event, its subject:
 | `ssh.auth_attempt`, `telnet.auth_attempt` | `username` |
 | `ssh.command`, `telnet.command` | `command`, the whole line |
 | `ssh.channel_denied` | `request_type` |
-| `http.request` | `path` |
+| `http.request` | `path`, then `query`, then the body as sent, then `user_agent`: the first that a rule matches. The body is matched before redaction, so a JSON exploit gets a technique although its text is never stored |
 | `http.login_attempt` | `username` |
 | `capture.download` | `url` |
 

@@ -9,8 +9,11 @@
 #   equals               the subject is exactly the pattern
 #   regex                ECMAScript regular expression
 #
-# The subject depends on the event: the command line for ssh.command, the
-# request path for http.request, the username for an auth attempt.
+# The subject depends on the event: the command line for a command, the
+# username for an auth attempt, the URL for a download. An http.request is
+# tried with its path, then its query, its body as sent and its user agent,
+# and the first subject a rule matches wins. docs/EVENT_SCHEMA.md has the
+# full table.
 #
 # Prefer contains and prefix over regex. These rules run on the session thread
 # for every single command an attacker types.
@@ -69,7 +72,34 @@ rules:
     tactic: Credential Access
     event_types: [http.request]
     match: regex
-    pattern: "(\\.env|\\.git/config|config\\.php|wp-config|backup\\.sql|credentials|\\.aws/)"
+    pattern: "(\\.env|\\.git/config|config\\.php|wp-config|backup\\.sql|credentials|\\.aws/|docker-compose\\.ya?ml)"
+
+  # HTTP subjects are tried in order: path, query, body, user agent. These
+  # two rules come after the credential files so a probe for /.env stays
+  # T1552.001 whatever else it carries.
+  - id: web-exploit
+    technique_id: T1190
+    technique: Exploit Public-Facing Application
+    tactic: Initial Access
+    event_types: [http.request]
+    match: regex
+    pattern: "(\\$\\{jndi:|/bin/(ba)?sh|\\b(wget|curl|tftp)\\b|;\\s*(cd|chmod|rm)\\s|\\.\\./\\.\\./|<\\?php|\\beval\\(|\\bcmd=|/cgi-bin/|/HNAP1|/boaform/|setup\\.cgi|\\$\\(|%24%28|\\bunion\\s+select\\b)"
+
+  - id: web-recon
+    technique_id: T1595.003
+    technique: "Active Scanning: Wordlist Scanning"
+    tactic: Reconnaissance
+    event_types: [http.request]
+    match: regex
+    pattern: "^/(server-status|server-info|phpinfo\\.php|info\\.php|\\.git/HEAD|\\.DS_Store|actuator\\b|\\.svn/|\\.well-known/security\\.txt)"
+
+  - id: vulnerability-scanner
+    technique_id: T1595.002
+    technique: "Active Scanning: Vulnerability Scanning"
+    tactic: Reconnaissance
+    event_types: [http.request]
+    match: regex
+    pattern: "(zgrab|masscan|nmap scripting engine|nuclei|sqlmap|nikto|censysinspect|l9explore|l9tcpid|expanse|internet-measurement|odin\\.io)"
 
   # --- Ingress tool transfer -----------------------------------------------
   - id: ingress-tool-transfer
