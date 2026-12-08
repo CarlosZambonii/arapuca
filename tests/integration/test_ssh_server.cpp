@@ -7,6 +7,7 @@
 
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/limits.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/ssh/auth_policy.hpp>
@@ -266,6 +267,42 @@ TEST(SshServer, GeneratesAHostKeyOnFirstRun) {
     EXPECT_EQ(first, std::filesystem::last_write_time(path));
 
     std::filesystem::remove_all(path.parent_path());
+}
+
+// A key left readable by an older build or a careless copy is tightened on
+// the next start, not only when it is first written.
+TEST(SshServer, AnExistingHostKeyIsMadePrivate) {
+    const auto path = std::filesystem::temp_directory_path() / "arapuca-key-mode/host_key";
+    std::filesystem::remove_all(path.parent_path());
+    arapuca::ssh::SshService::ensure_host_key(path);
+    std::filesystem::permissions(
+        path,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+            std::filesystem::perms::group_read | std::filesystem::perms::others_read);
+
+    arapuca::ssh::SshService::ensure_host_key(path);
+    const auto mode = std::filesystem::status(path).permissions();
+    EXPECT_EQ(std::filesystem::perms::none,
+              mode & (std::filesystem::perms::group_all | std::filesystem::perms::others_all));
+    std::filesystem::remove_all(path.parent_path());
+}
+
+// One connection cannot try passwords for ever: after the cap the server
+// ends it, and the attempts past the cap are not recorded.
+TEST(SshServer, OneConnectionGetsALimitedNumberOfPasswords) {
+    Honeypot honeypot;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        for (std::size_t i = 0; i < arapuca::limits::kMaxAuthAttemptsPerConnection + 5; ++i) {
+            if (client.authenticate("root", "wrong-" + std::to_string(i)) == SSH_AUTH_ERROR) {
+                break;
+            }
+        }
+    }
+    const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
+    EXPECT_LE(attempts.size(), arapuca::limits::kMaxAuthAttemptsPerConnection);
+    EXPECT_GE(attempts.size(), 3U);
 }
 
 TEST(SshServer, RefusedLoginIsRecorded) {

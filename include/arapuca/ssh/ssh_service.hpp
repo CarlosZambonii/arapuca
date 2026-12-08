@@ -14,11 +14,13 @@
 
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/limits.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/ssh/auth_policy.hpp>
 #include <arapuca/ssh/shell.hpp>
 #include <arapuca/ssh/vfs.hpp>
+#include <arapuca/util/rate_buckets.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -124,6 +126,8 @@ private:
     std::size_t active_ = 0;
     std::unordered_map<std::string, std::size_t> per_ip_;
     AttemptTracker tracker_;
+    util::RateBuckets connect_rate_{limits::kMaxConnectionsPerMinutePerIp,
+                                    limits::kMaxConnectionRateKeys};
 
     std::mutex pre_auth_mutex_;
     std::condition_variable workers_done_;

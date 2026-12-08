@@ -34,6 +34,7 @@ add_executable(arapuca_unit_tests
     unit/test_host_files.cpp
     unit/test_host_programs.cpp
     unit/test_vfs.cpp
+    unit/test_rate_buckets.cpp
     unit/test_redaction.cpp
     unit/test_regex.cpp
     unit/test_version.cpp)

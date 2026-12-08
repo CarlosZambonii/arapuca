@@ -92,6 +92,8 @@ private:
     mutable std::mutex sessions_mutex_;
     std::size_t active_ = 0;
     std::unordered_map<std::string, std::size_t> per_ip_;
+    util::RateBuckets connect_rate_{limits::kMaxConnectionsPerMinutePerIp,
+                                    limits::kMaxConnectionRateKeys};
     std::mutex workers_mutex_;
     std::condition_variable workers_done_;
     std::set<int> workers_;

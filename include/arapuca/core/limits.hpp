@@ -34,6 +34,29 @@ inline constexpr std::size_t kMaxCommandsPerSession = 2000;
 inline constexpr std::size_t kMaxSshSessions = 256;
 inline constexpr std::size_t kMaxSshSessionsPerIp = 8;
 
+// New SSH or Telnet connections one address may open per minute. The
+// concurrent caps above bound what is open at once; this bounds how fast an
+// address can churn through them. One every two seconds still lets a brute
+// forcer leave tens of thousands of attempts a day in the log.
+inline constexpr double kMaxConnectionsPerMinutePerIp = 30;
+inline constexpr std::size_t kMaxConnectionRateKeys = 4096;
+
+// Passwords one SSH connection may try before it is dropped, as OpenSSH's
+// MaxAuthTries does. Without it a client could try as fast as it can send
+// for the whole thirty second authentication window.
+inline constexpr std::size_t kMaxAuthAttemptsPerConnection = 10;
+
+// Longest an SSH session may last, however active. The idle timeout in the
+// configuration slides with every byte, so on its own a client that types
+// one key a minute holds a session slot for ever.
+inline constexpr long kMaxSshSessionSeconds = 3600;
+
+// Ceilings for the idle and session timeouts and the flush interval a
+// configuration file may set. A day of idling is already absurd for a
+// honeypot session; above it the value is a mistake.
+inline constexpr long kMaxConfigTimeoutSeconds = 86400;
+inline constexpr long kMaxFlushIntervalMillis = 60000;
+
 // --- Shell interpreter -----------------------------------------------------
 //
 // The fake shell parses and interprets a subset of POSIX sh. It never runs a
@@ -113,6 +136,12 @@ inline constexpr std::size_t kMaxVfsWrittenBytes = std::size_t{512} * 1024;
 /// every session, until some end.
 inline constexpr std::size_t kMaxShellMemoryProcess = std::size_t{96} * 1024 * 1024;
 
+// One session's command history, in lines and in bytes. A thousand lines of
+// up to kMaxCommandLine each was eight MiB per session outside the process
+// memory cap above; the byte cap keeps it to a size that cap can ignore.
+inline constexpr std::size_t kMaxHistoryLines = 1000;
+inline constexpr std::size_t kMaxHistoryBytes = std::size_t{256} * 1024;
+
 /// Interpreter runs at the same time, process wide, and how long a line
 /// waits for a slot. This bounds the memory lines use while they run.
 inline constexpr std::ptrdiff_t kMaxConcurrentShells = 16;
@@ -171,6 +200,11 @@ inline constexpr std::size_t kMaxHttpBodyRecorded = 8192;
 
 /// Request body bytes read off the wire at all.
 inline constexpr std::size_t kMaxHttpBodyRead = std::size_t{1024} * 1024;
+
+// Decoy files read from disk at startup. A decoy is a small text file; the
+// caps keep a mistaken or planted file from filling memory.
+inline constexpr std::size_t kMaxDecoyFileBytes = std::size_t{1024} * 1024;
+inline constexpr std::size_t kMaxDecoyFiles = 64;
 
 /// Worker threads and queued connections behind them. Past the queue a new
 /// connection is closed at once and counted in the lifecycle event.

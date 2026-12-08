@@ -384,8 +384,13 @@ bool SshService::Session::authenticate() {
     ssh_set_auth_methods(session_, SSH_AUTH_METHOD_PASSWORD);
 
     const auto deadline = core::Clock::now() + std::chrono::seconds{30};
+    std::size_t attempts = 0;
 
     while (core::Clock::now() < deadline) {
+        if (attempts >= limits::kMaxAuthAttemptsPerConnection) {
+            core::log().debug("{} spent its authentication attempts", source_ip_);
+            return false;
+        }
         ssh_message message = ssh_message_get(session_);
         if (message == nullptr) {
             return false;
@@ -394,6 +399,9 @@ bool SshService::Session::authenticate() {
         const int type = ssh_message_type(message);
         const int subtype = ssh_message_subtype(message);
 
+        if (type == SSH_REQUEST_AUTH && subtype != SSH_AUTH_METHOD_NONE) {
+            ++attempts;
+        }
         if (type != SSH_REQUEST_AUTH) {
             ssh_message_reply_default(message);
             ssh_message_free(message);
@@ -727,12 +735,19 @@ void SshService::Session::interactive() {
 
     const auto timeout = service_.deps_.config->ssh.session_timeout;
     auto deadline = core::Clock::now() + timeout;
+    // The idle deadline above slides with every byte; this one does not.
+    const auto hard_deadline =
+        core::Clock::now() + std::chrono::seconds{limits::kMaxSshSessionSeconds};
     std::array<char, 4096> buffer{};
 
     while (channel_ != nullptr && ssh_channel_is_open(channel_) != 0 &&
            ssh_channel_is_eof(channel_) == 0) {
         if (core::Clock::now() > deadline) {
             send("\r\ntimed out waiting for input\r\n");
+            return;
+        }
+        if (core::Clock::now() > hard_deadline) {
+            send("\r\nConnection to host closed.\r\n");
             return;
         }
 
@@ -790,6 +805,18 @@ SshService::~SshService() {
 void SshService::ensure_host_key(const std::filesystem::path& path) {
     std::error_code ec;
     if (std::filesystem::exists(path, ec)) {
+        // A key that already exists may have been copied in with any mode.
+        // It is the private key, so it is narrowed every start, not only when
+        // this function wrote it.
+        std::filesystem::permissions(
+            path,
+            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+            std::filesystem::perm_options::replace,
+            ec);
+        if (ec) {
+            core::log().warn(
+                "cannot set the SSH host key at {} to mode 0600: {}", path.string(), ec.message());
+        }
         return;
     }
     if (!path.parent_path().empty()) {
@@ -903,6 +930,9 @@ void SshService::stop() {
 }
 
 bool SshService::admit(const std::string& source_ip) {
+    if (!connect_rate_.allow(source_ip)) {
+        return false;
+    }
     const std::lock_guard<std::mutex> lock(sessions_mutex_);
     if (active_ >= deps_.config->ssh.max_sessions) {
         return false;

@@ -243,9 +243,6 @@ void TelnetService::Session::send(std::string_view text) const {
     }
 }
 
-/// Read one line, stripping Telnet negotiation as it arrives. Returns false
-/// when the peer closes, the deadline passes, or a line never terminates and
-/// is cut at the length limit. The terminating CR, LF and NUL are removed.
 void TelnetService::Session::apply_line_edits(std::string& line) {
     if (line.find_first_of("\b\x7f") == std::string::npos) {
         return;
@@ -265,6 +262,9 @@ void TelnetService::Session::apply_line_edits(std::string& line) {
     line = std::move(edited);
 }
 
+/// Read one line, stripping Telnet negotiation as it arrives. Returns false
+/// when the peer closes, the deadline passes, or a line never terminates and
+/// is cut at the length limit. The terminating CR, LF and NUL are removed.
 bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadline) {
     for (;;) {
         const auto newline = buffer_.find('\n');
@@ -412,6 +412,11 @@ void TelnetService::Session::run() {
     timeval timeout{};
     timeout.tv_sec = 2;
     (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    // And on the way out. A peer that never reads fills its window, and a
+    // blocking send would then hold this thread past every deadline.
+    timeval send_timeout{};
+    send_timeout.tv_sec = 10;
+    (void)::setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
 
     // Its own id, as the SSH side has. Event::make leaves session_id empty, so
     // every Telnet event would otherwise share a blank session.
@@ -523,6 +528,9 @@ void TelnetService::stop() {
 }
 
 bool TelnetService::admit(const std::string& source_ip) {
+    if (!connect_rate_.allow(source_ip)) {
+        return false;
+    }
     const std::lock_guard<std::mutex> lock(sessions_mutex_);
     if (active_ >= deps_.config->telnet.max_sessions) {
         return false;
