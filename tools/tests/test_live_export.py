@@ -287,3 +287,68 @@ def test_build_withholds_private_values_even_if_repeated():
     assert payload["recent"][0]["password"] == ""
     assert payload["recent"][0]["command"] == "echo [arguments withheld]"
     assert all(row["label"] != "private-secret" for row in payload["passwords"])
+
+
+def test_sanity_accepts_a_healthy_snapshot():
+    assert live_export.sanity_problems(live_export.build(_results_for_build(), None)) == []
+
+
+def test_sanity_refuses_zero_events_even_after_a_zero_snapshot():
+    # An all zero answer is what New Relic gives for a wrong sensor name or a
+    # stopped shipper. The old guard compared with the previous snapshot and
+    # let this through once the committed one was itself zero.
+    empty = {name: [] for name in live_export.REQUIRED_RESULTS}
+    problems = live_export.sanity_problems(live_export.build(empty, None))
+    assert len(problems) == 1
+    assert "zero events" in problems[0]
+
+
+def test_sanity_refuses_a_partial_snapshot():
+    results = _results_for_build()
+    results["origins"] = []
+    results["recent"] = []
+    problems = live_export.sanity_problems(live_export.build(results, None))
+    assert any("origins is empty" in problem for problem in problems)
+    assert any("recent is empty" in problem for problem in problems)
+    assert not any("countries" in problem for problem in problems)
+
+
+def _run_main(monkeypatch, tmp_path, results, *extra):
+    import sys
+
+    output = tmp_path / "live.json"
+    output.write_text('{"previous": true}\n', encoding="utf-8")
+    monkeypatch.setattr(live_export, "settings_from_environment", dict)
+    monkeypatch.setattr(
+        live_export, "run_nrql", lambda query, **settings: results.get(_name_of(query), [])
+    )
+    monkeypatch.setattr(sys, "argv", ["live_export.py", "--output", str(output), *extra])
+    return live_export.main(), output.read_text(encoding="utf-8")
+
+
+def _name_of(query):
+    for name, text in live_export.QUERIES.items():
+        if text == query:
+            return name
+    return ""
+
+
+def test_main_leaves_the_published_file_alone_when_the_export_is_empty(
+    monkeypatch, tmp_path, capsys
+):
+    status, content = _run_main(monkeypatch, tmp_path, {})
+    assert status == 2
+    assert content == '{"previous": true}\n'
+    assert "refusing to publish" in capsys.readouterr().err
+
+
+def test_main_publishes_an_empty_snapshot_only_when_told_to(monkeypatch, tmp_path):
+    status, content = _run_main(monkeypatch, tmp_path, {}, "--allow-empty")
+    assert status == 0
+    assert '"events": 0' in content
+
+
+def test_main_publishes_a_healthy_snapshot(monkeypatch, tmp_path):
+    status, content = _run_main(monkeypatch, tmp_path, _results_for_build())
+    assert status == 0
+    assert '"events": 1380' in content

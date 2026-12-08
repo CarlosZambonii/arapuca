@@ -30,6 +30,24 @@ jobs:
       - name: Install dependencies
         run: pip install -r tools/requirements.txt
 
+      # The export refuses an empty or partial snapshot and fails the job,
+      # which is what reaches the operator. This says how long the page has
+      # been running on the last good one, so a run of failures is visible in
+      # the log as an age and not only as a red mark.
+      - name: Age of the published snapshot
+        run: |
+          set -euo pipefail
+          stamp=$(jq -r '.generated_at // empty' web/data/live.json)
+          if [ -z "$stamp" ]; then
+            echo "::warning::web/data/live.json has no generated_at"
+            exit 0
+          fi
+          age=$(( $(date -u +%s) - $(date -u -d "$stamp" +%s) ))
+          echo "published snapshot is $((age / 60)) minutes old"
+          if [ "$age" -gt 10800 ]; then
+            echo "::warning::the public snapshot is $((age / 3600)) hours old; the page shows 'data delayed'"
+          fi
+
       - name: Export
         env:
           NEW_RELIC_ACCOUNT_ID: ${{ secrets.NEW_RELIC_ACCOUNT_ID }}
@@ -56,12 +74,21 @@ jobs:
             exit 0
           fi
           previous=$(git show HEAD:web/data/live.json 2>/dev/null || echo '{}')
-          previous_events=$(echo "$previous" | jq -r '.totals.events // 0')
+          # A second floor behind the one in live_export.py, in case the file
+          # was written some other way. Absolute, not relative to the previous
+          # snapshot: comparing with the previous one let a zero through once
+          # the committed file was itself zero, and then for ever after.
           current_events=$(jq -r '.totals.events // 0' web/data/live.json)
-          if [ "$previous_events" -gt 0 ] && [ "$current_events" -eq 0 ]; then
-            echo "refusing to replace a populated snapshot with zero events"
+          if [ "$current_events" -le 0 ]; then
+            echo "::error::refusing to publish a snapshot with zero events"
             exit 1
           fi
+          for section in countries origins recent; do
+            if [ "$(jq -r --arg s "$section" '.[$s] | length' web/data/live.json)" -eq 0 ]; then
+              echo "::error::refusing to publish a partial snapshot: $section is empty"
+              exit 1
+            fi
+          done
           if [ "$(echo "$previous" | jq -S 'del(.generated_at)')" \
              = "$(jq -S 'del(.generated_at)' web/data/live.json)" ]; then
             echo "only the timestamp changed, skipping"

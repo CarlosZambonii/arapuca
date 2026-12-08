@@ -187,6 +187,11 @@ def main() -> int:
     )
     parser.add_argument("--output", default="iocs", help="directory to write into")
     parser.add_argument(
+        "--allow-empty",
+        action="store_true",
+        help="Write the feed even with no source address. The default refuses.",
+    )
+    parser.add_argument(
         "--sensor",
         default=os.environ.get("ARAPUCA_SENSOR_NAME") or DEFAULT_SENSOR,
         help="Name of the sensor to query",
@@ -198,6 +203,19 @@ def main() -> int:
 
     ips = collect_ips(arguments.window, api)
     hashes = collect_hashes(arguments.window, api)
+
+    # A public sensor that saw no address at all in a day did not have a quiet
+    # day: the query failed, the shipper stopped or the sensor name is wrong.
+    # Writing the files anyway publishes a header only feed as that day's
+    # indicators, and replaces latest-*.csv with it. No hashes on its own is
+    # normal, since samples are rare, so only the addresses decide.
+    if not ips and not arguments.allow_empty:
+        print(
+            f"refusing to publish: no source address in the last {arguments.window} "
+            f"for sensor {arguments.sensor}; {arguments.output}/ was left as it was",
+            file=sys.stderr,
+        )
+        return 2
 
     today = date.today().isoformat()
     directory = pathlib.Path(arguments.output)

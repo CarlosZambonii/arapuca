@@ -124,3 +124,15 @@ def test_write_csv_and_json(tmp_path):
     json_path = tmp_path / "ips.json"
     ioc_export.write_json(json_path, {"ips": rows})
     assert '"203.0.113.9"' in json_path.read_text(encoding="utf-8")
+
+
+def test_main_refuses_a_day_without_any_address(monkeypatch, tmp_path, capsys):
+    import sys
+
+    monkeypatch.setattr(ioc_export, "settings_from_environment", dict)
+    monkeypatch.setattr(ioc_export, "run_nrql", lambda *a, **k: [])
+    monkeypatch.setattr(sys, "argv", ["ioc_export.py", "--output", str(tmp_path)])
+
+    assert ioc_export.main() == 2
+    assert list(tmp_path.iterdir()) == []
+    assert "no source address" in capsys.readouterr().err

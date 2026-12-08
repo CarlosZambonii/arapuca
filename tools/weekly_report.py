@@ -226,6 +226,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default="reports", help="directory to write into")
     parser.add_argument(
+        "--allow-empty",
+        action="store_true",
+        help="Write the report even with zero events. The default refuses.",
+    )
+    parser.add_argument(
         "--sensor",
         default=os.environ.get("ARAPUCA_SENSOR_NAME") or DEFAULT_SENSOR,
         help="Name of the sensor to query",
@@ -248,6 +253,18 @@ def main() -> int:
     for sample in results["samples"]:
         sample["label"] = labels.get(facet_of(sample))
     previous = {"totals": run_nrql(QUERIES["totals"].format(window=previous_window), **api)}
+
+    # Every figure in the report hangs off this total. Zero events in a whole
+    # week from a public sensor is a failed query or a stopped shipper, and a
+    # report of zeros committed as that week's would read as a quiet week.
+    events = int(((results.get("totals") or [{}])[0]).get("events") or 0)
+    if events <= 0 and not arguments.allow_empty:
+        print(
+            f"refusing to publish: zero events for sensor {arguments.sensor} "
+            f"between {completed.isoformat()} and {monday.isoformat()}",
+            file=sys.stderr,
+        )
+        return 2
 
     completed_week = completed.isocalendar()
     week = f"{completed_week.year}-W{completed_week.week:02d}"

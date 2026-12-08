@@ -545,9 +545,42 @@ REQUIRED_RESULTS = (
 )
 
 
+# The sections a healthy snapshot always fills. A sensor that took events in
+# the window has located some of them, and has had attempts in the last two
+# days. One of these empty beside a non zero total is a query that came back
+# short, not a quiet sensor, and publishing it would show a broken page.
+REQUIRED_SECTIONS = ("countries", "origins", "recent")
+
+
+def sanity_problems(payload: dict[str, Any]) -> list[str]:
+    """Why this snapshot must not be published, or nothing when it may be.
+
+    build() turns every missing figure into a zero, so an empty or failed
+    answer from New Relic looks exactly like a sensor nobody attacked. That
+    is how an all zero live.json reached the public page on 7 December 2026.
+    """
+    events = int(payload.get("totals", {}).get("events") or 0)
+    if events <= 0:
+        return [
+            "the export holds zero events: New Relic returned nothing for the "
+            "sensor, the log shipper is down, or the sensor name is wrong"
+        ]
+    return [
+        f"partial export: {name} is empty although {events} events were counted"
+        for name in REQUIRED_SECTIONS
+        if not payload.get(name)
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default="web/data/live.json")
+    parser.add_argument(
+        "--allow-empty",
+        action="store_true",
+        help="Publish a snapshot with zero events or empty sections. Only for a "
+        "sensor that is genuinely new; the default refuses, and writes nothing.",
+    )
     parser.add_argument(
         "--sensor-location",
         default="",
@@ -589,6 +622,13 @@ def main() -> int:
 
     sessions = collect_sessions(api, results)
     payload = build(results, sensor, sessions)
+
+    problems = sanity_problems(payload)
+    if problems and not arguments.allow_empty:
+        for problem in problems:
+            print(f"refusing to publish: {problem}", file=sys.stderr)
+        print(f"{arguments.output} was left as it was", file=sys.stderr)
+        return 2
 
     path = pathlib.Path(arguments.output)
     path.parent.mkdir(parents=True, exist_ok=True)
