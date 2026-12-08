@@ -9,9 +9,18 @@ def test_mask_hides_the_host_octet():
     assert live_export.mask("8.8.8.8") == "8.8.8.x"
 
 
-def test_mask_shortens_ipv6_and_handles_junk():
-    assert live_export.mask("2001:db8:1234:5678::1") == "2001:db8:1234:...."
-    assert live_export.mask("not-an-address") == "unknown"
+def test_mask_keeps_only_the_provider_part_of_ipv6():
+    assert live_export.mask("2001:db8:1234:5678::1") == "2001:db8:...."
+    assert live_export.mask("2001:0db8::1") == "2001:db8:...."
+    assert live_export.mask("::ffff:203.0.113.7") == "203.0.113.x"
+
+
+def test_mask_drops_what_is_not_an_address():
+    # One shared "unknown" merged every malformed value into a fake attacker.
+    assert live_export.mask("not-an-address") == ""
+    assert live_export.mask("unknown") == ""
+    assert live_export.mask("1.2.3") == ""
+    assert live_export.mask("") == ""
 
 
 def test_iso_timestamp_from_millis():

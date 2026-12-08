@@ -21,6 +21,7 @@ aggregated and filtered:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import pathlib
@@ -300,18 +301,27 @@ def facet(row: dict[str, Any]) -> list[str]:
 
 
 def mask(address: str) -> str:
-    """Mask the host part of an address.
+    """Mask the host part of an address, or return "" for one that is not.
 
     An attacker still recognises their own attempt on the map; a bystander
-    sharing a carrier grade NAT pool is not named on a public page.
+    sharing a carrier grade NAT pool is not named on a public page. IPv4 keeps
+    its /24. IPv6 keeps its /32, the size of a provider's allocation: a /48 is
+    usually one customer's site, which names the customer.
+
+    Anything that does not parse as an address gives "", and callers drop it.
+    It used to give "unknown", which every malformed value shared, so they
+    were merged into one row that looked like a single busy attacker.
     """
-    if ":" in address:  # IPv6
-        head = address.split(":")[:3]
-        return ":".join(head) + ":...."
-    parts = address.split(".")
-    if len(parts) == 4:
-        return ".".join(parts[:3]) + ".x"
-    return "unknown"
+    try:
+        parsed = ipaddress.ip_address(address.strip())
+    except ValueError:
+        return ""
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            return mask(str(parsed.ipv4_mapped))
+        hextets = parsed.exploded.split(":")[:2]
+        return ":".join(part.lstrip("0") or "0" for part in hextets) + ":...."
+    return ".".join(str(parsed).split(".")[:3]) + ".x"
 
 
 def iso_timestamp(value: Any) -> str:
@@ -398,13 +408,13 @@ def build(
 
     recent = []
     for row in results["recent"]:
-        address = str(row.get("src_ip") or "")
+        address = mask(str(row.get("src_ip") or ""))
         if not address:
             continue
         recent.append(
             {
                 "at": iso_timestamp(row.get("timestamp")),
-                "ip": mask(address),
+                "ip": address,
                 "country": row.get("geo.country_iso") or "",
                 "kind": row.get("event_type") or "",
                 "username": public_username(row.get("username") or ""),

@@ -121,6 +121,8 @@ def collect_ips(window: str, api: ApiSettings) -> list[dict[str, Any]]:
         if not address:
             continue
         prefix = mask(address)
+        if not prefix:
+            continue
         events = int(row.get("events") or 0)
         first_seen = as_timestamp(row.get("first_seen"))
         last_seen = as_timestamp(row.get("last_seen"))
