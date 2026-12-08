@@ -1730,6 +1730,8 @@ std::string padded(std::string text, std::size_t width) {
 CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& /*argv*/) {
     const std::string local = "10.0.3.14:" + std::to_string(context.local_port);
     const std::string remote = context.client_address + ":" + std::to_string(context.client_port);
+    const bool ipv4_peer =
+        !context.client_address.empty() && context.client_address.find(':') == std::string::npos;
     return ok(
         "Active Internet connections (servers and established)\n"
         "Proto Recv-Q Send-Q Local Address           Foreign Address         State\n"
@@ -1743,8 +1745,11 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
              : "tcp        0      0 " +
                    padded("0.0.0.0:" + std::to_string(context.local_port), 23) +
                    " 0.0.0.0:*               LISTEN\n") +
-        "tcp        0    312 " + padded(local, 23) + " " + padded(remote, 23) +
-        " ESTABLISHED\n"
+        // An IPv4 peer only, as /proc/net/tcp has it: an IPv6 one would be a
+        // tcp6 line to a host address these hosts do not have.
+        (ipv4_peer ? "tcp        0    312 " + padded(local, 23) + " " + padded(remote, 23) +
+                         " ESTABLISHED\n"
+                   : std::string()) +
         "tcp6       0      0 :::22                   :::*                    LISTEN\n");
 }
 
@@ -1905,8 +1910,10 @@ CommandOutcome cmd_w(ShellContext& context, const std::vector<std::string>& argv
     // procps cuts FROM at 16 characters.
     const std::string from = context.client_address.substr(0, 16);
     if (argv.front() == "who") {
-        return ok(padded(context.username, 8) + " pts/0        2026-11-02 06:30 (" +
-                  context.client_address + ")\n");
+        // who leaves the host out, brackets and all, when utmp has none.
+        return ok(padded(context.username, 8) + " pts/0        2026-11-02 06:30" +
+                  (context.client_address.empty() ? std::string("\n")
+                                                  : " (" + context.client_address + ")\n"));
     }
     return ok(
         " 06:31:02 up 5 days,  3:14,  1 user,  load average: 0.08, 0.12, 0.09\n"

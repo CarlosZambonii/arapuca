@@ -308,21 +308,15 @@ std::optional<std::string> proc_net_address(std::string_view dotted) {
 }
 
 /// The attacker's own connection, in the places a real host shows it. An
-/// IPv4 peer reached through an IPv6 socket is written as plain IPv4. A
-/// peer that is not IPv4 at all keeps the default address, because the
-/// host's listing has only IPv4 lines to put it in.
+/// IPv4 peer reached through an IPv6 socket is written as plain IPv4. The
+/// address is kept as it is: who, last and SSH_CLIENT name the real peer.
+/// Only an IPv4 peer has a line in /proc/net/tcp; an IPv6 one would be in
+/// tcp6, which these hosts do not list, and an unknown one in neither.
 void show_connection(ShellContext& context) {
-    std::string address = context.client_address;
-    if (address.starts_with("::ffff:")) {
-        address.erase(0, 7);
+    if (context.client_address.starts_with("::ffff:")) {
+        context.client_address.erase(0, 7);
     }
-    auto remote = proc_net_address(address);
-    if (!remote) {
-        address = ShellContext{}.client_address;
-        context.client_port = ShellContext{}.client_port;
-        remote = proc_net_address(address);
-    }
-    context.client_address = address;
+    const auto remote = proc_net_address(context.client_address);
     if (context.persona == Persona::Busybox) {
         // The camera: telnetd on 23, its web page on 80, RTSP on 554, the
         // XiongMai DVR protocol on 34567 and ONVIF on 8899, all owned by
@@ -350,10 +344,12 @@ void show_connection(ShellContext& context) {
                      " 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 " +
                      inode + " 1 c2e1c000 100 0 0 10 -1");
         }
-        table += line("   " + std::to_string(slot) + ": 0A01A8C0:0017 " + remote.value_or("") +
-                      ":" + hex(context.client_port, 4) +
-                      " 01 00000000:00000000 02:000AFC8E 00000000     0        0 21877 4 "
-                      "c2e1d200 20 4 31 10 -1");
+        if (remote) {
+            table += line("   " + std::to_string(slot) + ": 0A01A8C0:0017 " + *remote + ":" +
+                          hex(context.client_port, 4) +
+                          " 01 00000000:00000000 02:000AFC8E 00000000     0        0 21877 4 "
+                          "c2e1d200 20 4 31 10 -1");
+        }
         context.vfs.set_generated("/proc/net/tcp", table);
         return;
     }
@@ -374,10 +370,11 @@ void show_connection(ShellContext& context) {
             "   3: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0     "
             "   "
             "0 19021 1 0000000000000000 100 0 0 10 0                     \n") +
-            "   4: 0E03000A:" + hex(context.local_port, 4) + " " + remote.value_or("") + ":" +
-            hex(context.client_port, 4) +
-            " 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 "
-            "0000000000000000 20 4 30 10 -1                   \n");
+            (remote ? "   4: 0E03000A:" + hex(context.local_port, 4) + " " + *remote + ":" +
+                          hex(context.client_port, 4) +
+                          " 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 "
+                          "0000000000000000 20 4 30 10 -1                   \n"
+                    : std::string()));
 }
 
 }  // namespace

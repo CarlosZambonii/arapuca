@@ -418,4 +418,25 @@ TEST(HostFilesReview, TelnetPortListens) {
         sh.execute("netstat -tn | grep ':23 '").output);
 }
 
+TEST(HostFilesReview, AnIpv6OrUnknownPeerIsNotReplaced) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    const auto shell_from = [](std::string address) {
+        ShellContext context;
+        context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+        context.interactive = false;
+        context.client_address = std::move(address);
+        context.client_port = 51234;
+        return Shell(kRegistry, std::move(context));
+    };
+    // An IPv6 peer is named as it is, not swapped for a made up IPv4 one;
+    // it has no tcp line, as it would be in tcp6.
+    Shell v6 = shell_from("2001:db8::7");
+    EXPECT_EQ(v6.execute("who").output, "root     pts/0        2026-11-02 06:30 (2001:db8::7)\n");
+    EXPECT_EQ(v6.execute("netstat -tn | grep -c ESTABLISHED").output, "0\n");
+    EXPECT_EQ(v6.execute("grep -c ' 01 ' /proc/net/tcp").output, "0\n");
+    // An address that could not be read: who shows no host at all.
+    Shell unknown = shell_from("");
+    EXPECT_EQ(unknown.execute("who").output, "root     pts/0        2026-11-02 06:30\n");
+}
+
 }  // namespace

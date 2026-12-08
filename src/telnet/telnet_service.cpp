@@ -447,10 +447,10 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     context.cwd = "/";
     context.persona = ssh::Persona::Busybox;
     context.vfs = *service_.deps_.filesystem;
-    if (!source_ip_.empty()) {
-        context.client_address = source_ip_;
-        context.client_port = source_port_;
-    }
+    // The peer as it was read, empty when it could not be: who then names
+    // no host, as utmp does, rather than a made up one.
+    context.client_address = source_ip_;
+    context.client_port = source_port_;
     // The port the attacker dialled. The host maps public 23 onto the
     // container's 2323, so bound_port_ is the wrong answer here: a device
     // reporting 2323 in netstat would be lying about its own telnetd.

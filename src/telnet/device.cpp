@@ -1271,13 +1271,16 @@ CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& ar
     }
     // telnetd writes the peer as address:port into utmp, and login keeps it.
     const std::string when = format_time("%b %e %H:%M:%S ", context.login_time, false);
-    out += std::format("{:<15} {:<15} {:<7} {:<16.16} {}:{}\n",
+    const std::string host =
+        context.client_address.empty()
+            ? std::string()
+            : std::format("{}:{}", context.client_address, context.client_port);
+    out += std::format("{:<15} {:<15} {:<7} {:<16.16} {}\n",
                        context.username.substr(0, 32),
                        "pts/0",
                        "00:00",
                        when,
-                       context.client_address,
-                       context.client_port);
+                       host);
     return ok(std::move(out));
 }
 

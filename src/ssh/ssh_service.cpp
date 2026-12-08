@@ -678,10 +678,10 @@ ShellContext SshService::Session::new_context() const {
     context.cwd = context.home();
     context.vfs = *service_.deps_.filesystem;
     context.terminal_columns = columns_;
-    if (!source_ip_.empty()) {
-        context.client_address = source_ip_;
-        context.client_port = source_port_;
-    }
+    // The peer as it was read, empty when it could not be: the shell then
+    // names no host, as utmp does, rather than a made up one.
+    context.client_address = source_ip_;
+    context.client_port = source_port_;
     return context;
 }
 

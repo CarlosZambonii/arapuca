@@ -935,3 +935,16 @@ TEST(TelnetDevice, ARunningCommandHasItsOwnProcEntry) {
     EXPECT_EQ(run(shell, "cat /proc/" + pid + "/comm"),
               "cat: can't open '/proc/" + pid + "/comm': No such file or directory\n");
 }
+
+TEST(TelnetDevice, WhoNamesNoHostWhenThePeerIsUnknown) {
+    ShellContext context;
+    context.persona = Persona::Busybox;
+    context.cwd = "/";
+    context.client_address = "";
+    context.vfs = device_files();
+    arapuca::telnet::start_device_session(context);
+    Shell shell(registry(), std::move(context));
+    const std::string out = run(shell, "who");
+    EXPECT_EQ(out.find("198.51.100"), std::string::npos) << out;
+    EXPECT_EQ(out.find(':', out.rfind("  ")), std::string::npos) << out;  // no host:port
+}
