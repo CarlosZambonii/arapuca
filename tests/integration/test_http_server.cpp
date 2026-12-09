@@ -190,7 +190,7 @@ TEST(HttpServer, SeveralDecoysAnswer) {
 // but quotes, '&' and parentheses pass its check; printed raw they could
 // break out of an attribute. Only host name characters reach the page.
 TEST(HttpServer, The404PageKeepsOnlyHostNameCharacters) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     auto client = client_for(honeypot.port());
 
     const auto response =
@@ -406,7 +406,7 @@ TEST(HttpServer, ConcurrentScannersAreAllServed) {
 // --- found by the 7 December 2026 audit -------------------------------------
 
 TEST(HttpServer, UnsupportedMethodsGetA405WithAllow) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     auto client = client_for(honeypot.port());
     for (const char* method : {"PROPFIND", "TRACE"}) {
         httplib::Request request;
@@ -476,7 +476,7 @@ TEST(HttpServer, ALargeLoginPostIsStillALogin) {
 }
 
 TEST(HttpServer, ABodyOverTheReadCapIsA413) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     auto client = client_for(honeypot.port());
     const std::string body(arapuca::limits::kMaxHttpBodyRead + 1, 'a');
     const auto response = client.Post("/upload", body, "application/octet-stream");
@@ -498,7 +498,7 @@ TEST(HttpServer, TheQueryIsTheQueryStringOnly) {
 }
 
 TEST(HttpServer, ServerStatusCountsTheRequestsItServed) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     auto client = client_for(honeypot.port());
     const auto first = client.Get("/server-status");
     const auto second = client.Get("/server-status");

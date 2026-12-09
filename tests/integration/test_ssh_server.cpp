@@ -451,6 +451,7 @@ TEST(SshServer, ForwardsAfterTheSessionChannelAreRecorded) {
 
     const auto denied = Honeypot::of_type(honeypot.events(), EventType::SshChannelDenied);
     std::vector<std::string> types;
+    types.reserve(denied.size());
     for (const auto& event : denied) {
         types.push_back(event.detail.at("request_type").get<std::string>());
     }

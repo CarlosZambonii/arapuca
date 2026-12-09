@@ -2196,7 +2196,10 @@ std::optional<std::string> Interpreter::cd_search(const std::string& target, boo
         const auto colon = cdpath.find(':', at);
         const std::string base = cdpath.substr(at, colon - at);
         at = colon == std::string::npos ? cdpath.size() + 1 : colon + 1;
-        std::string candidate = ctx_->resolve((base.empty() ? "." : base) + "/" + target);
+        std::string relative = base.empty() ? std::string(".") : base;
+        relative += "/";
+        relative += target;
+        std::string candidate = ctx_->resolve(relative);
         if (const VfsNode* found = ctx_->vfs.find(candidate);
             found != nullptr && found->is_directory) {
             print = print || !base.empty();
@@ -2415,10 +2418,15 @@ bool Interpreter::type_every(const std::string& name, bool brief, bool no_functi
             const auto colon = path.find(':', at);
             const std::string dir = path.substr(at, colon - at);
             at = colon == std::string::npos ? path.size() + 1 : colon + 1;
-            const std::string candidate = (dir.empty() ? "." : dir) + "/" + name;
+            std::string candidate = dir.empty() ? std::string(".") : dir;
+            candidate += "/";
+            candidate += name;
             if (const VfsNode* node = ctx_->vfs.find(ctx_->resolve(candidate));
                 node != nullptr && !node->is_directory) {
-                found.emplace_back("file", name + " is " + candidate);
+                std::string line = name;
+                line += " is ";
+                line += candidate;
+                found.emplace_back("file", std::move(line));
             }
         }
         if (found.empty() || found.back().first != "file") {

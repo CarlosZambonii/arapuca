@@ -227,7 +227,9 @@ CommandOutcome cmd_which(ShellContext& context, const std::vector<std::string>& 
             while (start <= dirs.size() && (all || !found)) {
                 const std::size_t colon = std::min(dirs.find(':', start), dirs.size());
                 const std::string dir = dirs.substr(start, colon - start);
-                const std::string candidate = (dir.empty() ? "." : dir) + "/" + name;
+                std::string candidate = dir.empty() ? std::string(".") : dir;
+                candidate += "/";
+                candidate += name;
                 if (executable_file(context, candidate)) {
                     outcome.output += candidate + "\n";
                     found = true;

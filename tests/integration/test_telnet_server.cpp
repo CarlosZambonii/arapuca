@@ -49,16 +49,16 @@ public:
             address.sin6_port = htons(port);
             address.sin6_addr = in6addr_loopback;
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-            connected_ =
-                ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+            const auto* raw = reinterpret_cast<const sockaddr*>(&address);
+            connected_ = ::connect(fd_, raw, sizeof(address)) == 0;
         } else {
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_port = htons(port);
             ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-            connected_ =
-                ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+            const auto* raw = reinterpret_cast<const sockaddr*>(&address);
+            connected_ = ::connect(fd_, raw, sizeof(address)) == 0;
         }
         timeval timeout{};
         timeout.tv_sec = 3;
@@ -252,7 +252,7 @@ TEST(TelnetServer, AcceptsAWeakCredentialAndDropsIntoBusybox) {
 // runs is the corrected one, and the correction is the session's line editing
 // signal, the strongest human signal Telnet can carry.
 TEST(TelnetServer, ABareCarriageReturnEndsTheLine) {
-    TelnetHoneypot honeypot;
+    const TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());
     ASSERT_TRUE(client.connected());
 
@@ -273,7 +273,7 @@ TEST(TelnetServer, ABareCarriageReturnEndsTheLine) {
 }
 
 TEST(TelnetServer, TheTailOfACutLineIsNotRunAsACommand) {
-    TelnetHoneypot honeypot;
+    const TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());
     ASSERT_TRUE(client.connected());
 
@@ -330,7 +330,7 @@ TEST(TelnetServer, BackspaceCorrectsTheLineAndCountsAsEditing) {
 // session, so a session typing steadily was cut off at five seconds here and
 // at the configured 120 on the sensor.
 TEST(TelnetServer, AnActiveSessionOutlivesTheIdleTimeout) {
-    TelnetHoneypot honeypot;
+    const TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());
     ASSERT_TRUE(client.connected());
     (void)client.read_until("login: ");
@@ -351,7 +351,7 @@ TEST(TelnetServer, AnActiveSessionOutlivesTheIdleTimeout) {
 // A connection over the per address limit is turned away without an event;
 // the count is what the lifecycle event reports.
 TEST(TelnetServer, RefusedConnectionsAreCounted) {
-    TelnetHoneypot honeypot;
+    const TelnetHoneypot honeypot;
     std::vector<std::unique_ptr<RawClient>> clients;
     for (int i = 0; i < 8; ++i) {
         clients.push_back(std::make_unique<RawClient>(honeypot.port()));
@@ -433,7 +433,7 @@ TEST(TelnetServer, CapturesADownloadUrl) {
 }  // namespace
 
 TEST(TelnetServer, NegotiatesLikeBusyboxTelnetdAndEchoesWhenAsked) {
-    TelnetHoneypot honeypot;
+    const TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());
     ASSERT_TRUE(client.connected());
 

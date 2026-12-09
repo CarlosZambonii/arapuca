@@ -9,6 +9,7 @@ namespace {
 
 using arapuca::ssh::Regex;
 using arapuca::ssh::RegexError;
+using arapuca::ssh::RegexMatch;
 
 using Flavor = Regex::Flavor;
 
@@ -114,18 +115,16 @@ TEST(Regex, BackReferencesMatchTheGroupsText) {
     EXPECT_THROW(Regex("\\1\\(a\\)", Flavor::Basic), RegexError);
     EXPECT_THROW(Regex("(a)\\2", Flavor::Extended), RegexError);
     const arapuca::ssh::Charge unlimited;
-    const Regex doubled("\\([a-z]\\)\\1", Flavor::Basic);
-    const auto hit = doubled.search("abccd", 0, unlimited);
-    ASSERT_TRUE(hit);
-    EXPECT_EQ(hit->begin(), 2U);
-    EXPECT_EQ(hit->end(), 4U);
+    const Regex doubled(R"(\([a-z]\)\1)", Flavor::Basic);
+    const auto hit = doubled.search("abccd", 0, unlimited).value_or(RegexMatch{});
+    EXPECT_EQ(hit.begin(), 2U);
+    EXPECT_EQ(hit.end(), 4U);
     EXPECT_FALSE(doubled.search("abcd", 0, unlimited));
     // Longest at the leftmost start, as POSIX asks.
     const Regex word("(a+)b\\1", Flavor::Extended);
-    const auto longest = word.search("xaabaa", 0, unlimited);
-    ASSERT_TRUE(longest);
-    EXPECT_EQ(longest->begin(), 1U);
-    EXPECT_EQ(longest->end(), 6U);
+    const auto longest = word.search("xaabaa", 0, unlimited).value_or(RegexMatch{});
+    EXPECT_EQ(longest.begin(), 1U);
+    EXPECT_EQ(longest.end(), 6U);
     EXPECT_TRUE(Regex("(A)\\1", Flavor::Extended, true).search("aA", 0, unlimited));
 }
 
