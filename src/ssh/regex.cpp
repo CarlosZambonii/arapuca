@@ -647,13 +647,6 @@ public:
     /// stack is explicit and every step is charged, so the worst case is
     /// the budget, not the call stack or the clock.
     std::optional<RegexMatch> run_backtracking(std::size_t from) {
-        struct Frame {
-            std::size_t pc;
-            std::size_t at;
-            std::size_t empty_steps;  ///< steps since input was last consumed
-            std::array<std::size_t, 20> spans;
-        };
-
         std::vector<Frame> frames;
         for (std::size_t start = from; start <= text_.size(); ++start) {
             Frame seed{0, start, 0, {}};
@@ -666,58 +659,8 @@ public:
                 Frame frame = frames.back();
                 frames.pop_back();
                 // A loop that matches nothing would go round for ever.
-                if (frame.empty_steps > program_->size()) {
-                    continue;
-                }
-                const Regex::Instruction& instruction = (*program_)[frame.pc];
-                switch (instruction.op) {
-                    case Op::Match:
-                        record(Thread{frame.pc, frame.spans});
-                        break;
-                    case Op::Jump:
-                        frames.push_back(
-                            {instruction.x, frame.at, frame.empty_steps + 1, frame.spans});
-                        break;
-                    case Op::Split:
-                        frames.push_back(
-                            {instruction.y, frame.at, frame.empty_steps + 1, frame.spans});
-                        frames.push_back(
-                            {instruction.x, frame.at, frame.empty_steps + 1, frame.spans});
-                        break;
-                    case Op::Save:
-                        frame.spans.at(instruction.x) = frame.at;
-                        frames.push_back(
-                            {frame.pc + 1, frame.at, frame.empty_steps + 1, frame.spans});
-                        break;
-                    case Op::Bol:
-                    case Op::Eol:
-                    case Op::Word:
-                        if (holds(instruction, frame.at)) {
-                            frames.push_back(
-                                {frame.pc + 1, frame.at, frame.empty_steps + 1, frame.spans});
-                        }
-                        break;
-                    case Op::Backref: {
-                        const std::size_t begin = frame.spans.at(instruction.x * 2);
-                        const std::size_t end = frame.spans.at(instruction.x * 2 + 1);
-                        if (begin == kNoSpan || end == kNoSpan || end < begin) {
-                            break;  // a group that took no part matches nothing
-                        }
-                        const std::size_t length = end - begin;
-                        if (frame.at + length > text_.size() ||
-                            !same_text(begin, frame.at, length)) {
-                            break;
-                        }
-                        frames.push_back({frame.pc + 1,
-                                          frame.at + length,
-                                          length == 0 ? frame.empty_steps + 1 : 0,
-                                          frame.spans});
-                        break;
-                    }
-                    default:
-                        if (frame.at < text_.size() && consumes(instruction, text_[frame.at])) {
-                            frames.push_back({frame.pc + 1, frame.at + 1, 0, frame.spans});
-                        }
+                if (frame.empty_steps <= program_->size()) {
+                    backtrack_step(frame, frames);
                 }
             }
             if (best_) {
@@ -728,6 +671,70 @@ public:
     }
 
 private:
+    /// One state of the backtracking matcher.
+    struct Frame {
+        std::size_t pc;
+        std::size_t at;
+        std::size_t empty_steps;  ///< steps since input was last consumed
+        std::array<std::size_t, 20> spans;
+    };
+
+    /// Runs the instruction of one frame: the frames it leads to go on the
+    /// stack, a Match is recorded.
+    void backtrack_step(Frame& frame, std::vector<Frame>& frames) {
+        const Regex::Instruction& instruction = (*program_)[frame.pc];
+        const std::size_t steps = frame.empty_steps + 1;
+        switch (instruction.op) {
+            case Op::Match:
+                record(Thread{frame.pc, frame.spans});
+                break;
+            case Op::Jump:
+                frames.push_back({instruction.x, frame.at, steps, frame.spans});
+                break;
+            case Op::Split:
+                frames.push_back({instruction.y, frame.at, steps, frame.spans});
+                frames.push_back({instruction.x, frame.at, steps, frame.spans});
+                break;
+            case Op::Save:
+                frame.spans.at(instruction.x) = frame.at;
+                frames.push_back({frame.pc + 1, frame.at, steps, frame.spans});
+                break;
+            case Op::Bol:
+            case Op::Eol:
+            case Op::Word:
+                if (holds(instruction, frame.at)) {
+                    frames.push_back({frame.pc + 1, frame.at, steps, frame.spans});
+                }
+                break;
+            case Op::Backref:
+                backtrack_backref(instruction, frame, frames);
+                break;
+            default:
+                if (frame.at < text_.size() && consumes(instruction, text_[frame.at])) {
+                    frames.push_back({frame.pc + 1, frame.at + 1, 0, frame.spans});
+                }
+        }
+    }
+
+    /// A back reference: the text its group matched, once more.
+    void backtrack_backref(const Regex::Instruction& instruction,
+                           const Frame& frame,
+                           std::vector<Frame>& frames) const {
+        const std::size_t begin = frame.spans.at(instruction.x * 2);
+        const std::size_t end = frame.spans.at(instruction.x * 2 + 1);
+        if (begin == kNoSpan || end == kNoSpan || end < begin) {
+            return;  // a group that took no part matches nothing
+        }
+        const std::size_t length = end - begin;
+        if (frame.at + length > text_.size() || !same_text(begin, frame.at, length)) {
+            return;
+        }
+        frames.push_back({frame.pc + 1,
+                          frame.at + length,
+                          length == 0 ? frame.empty_steps + 1 : 0,
+                          frame.spans});
+    }
+
     using Op = Regex::Instruction::Op;
 
     [[nodiscard]] bool same_text(std::size_t first, std::size_t second, std::size_t length) const {

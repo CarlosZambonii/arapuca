@@ -748,6 +748,36 @@ void parse_key(const std::string& value, SortOptions& options) {
     options.reverse = options.reverse || value.find('r') != std::string::npos;
 }
 
+/// A cluster of sort's letter options, such as -rnu.
+void sort_letters(const std::string& word, SortOptions& options) {
+    options.reverse = options.reverse || word.find('r') != std::string::npos;
+    options.unique = options.unique || word.find('u') != std::string::npos;
+    options.fold = options.fold || word.find('f') != std::string::npos;
+    // The last of -n -g -h -M -V given wins, as GNU reports no clash only
+    // when they agree; mixing them is an error there.
+    for (const char letter : word.substr(1)) {
+        switch (letter) {
+            case 'n':
+                options.mode = SortMode::Numeric;
+                break;
+            case 'g':
+                options.mode = SortMode::General;
+                break;
+            case 'h':
+                options.mode = SortMode::Human;
+                break;
+            case 'M':
+                options.mode = SortMode::Month;
+                break;
+            case 'V':
+                options.mode = SortMode::Version;
+                break;
+            default:
+                break;
+        }
+    }
+}
+
 SortOptions parse_sort(const std::vector<std::string>& argv) {
     SortOptions options;
     for (std::size_t i = 1; i < argv.size(); ++i) {
@@ -766,32 +796,7 @@ SortOptions parse_sort(const std::vector<std::string>& argv) {
                 options.output = value;
             }
         } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
-            options.reverse = options.reverse || word.find('r') != std::string::npos;
-            // The last of -n -g -h -M -V given wins, as GNU reports no clash
-            // only when they agree; mixing them is an error there.
-            for (const char letter : word.substr(1)) {
-                switch (letter) {
-                    case 'n':
-                        options.mode = SortMode::Numeric;
-                        break;
-                    case 'g':
-                        options.mode = SortMode::General;
-                        break;
-                    case 'h':
-                        options.mode = SortMode::Human;
-                        break;
-                    case 'M':
-                        options.mode = SortMode::Month;
-                        break;
-                    case 'V':
-                        options.mode = SortMode::Version;
-                        break;
-                    default:
-                        break;
-                }
-            }
-            options.unique = options.unique || word.find('u') != std::string::npos;
-            options.fold = options.fold || word.find('f') != std::string::npos;
+            sort_letters(word, options);
         } else {
             options.files.push_back(word);
         }

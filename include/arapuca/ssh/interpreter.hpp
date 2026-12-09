@@ -187,6 +187,8 @@ private:
     int execute(const Node& node, Io& io);
     int execute_node(const Node& node, Io& io);
     int run_list(const Node& node, Io& io);
+    /// Runs one job of a list that ends in &, and records it.
+    void run_background(const Node& job, Io& io);
     int run_and_or(const Node& node, Io& io);
     int run_pipeline(const Node& node, Io& io);
     int run_simple(const Node& node, Io& io);
@@ -330,6 +332,13 @@ private:
     using GlobCandidates = std::vector<std::pair<std::string, std::string>>;
     void glob_step(const Pattern& component, GlobCandidates& candidates);
     void glob_recurse(GlobCandidates& candidates, bool last);
+    /// One directory of a ** walk: its matches into next, its
+    /// subdirectories into pending.
+    void glob_walk_one(const std::string& shown,
+                       const std::string& path,
+                       bool last,
+                       GlobCandidates& next,
+                       GlobCandidates& pending);
     Args glob(const std::string& word, const std::string& mask);
     std::int64_t arithmetic(std::string_view expression, Io& io);
     /// ash's few words for an arithmetic error bash describes at length.

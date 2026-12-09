@@ -88,6 +88,38 @@ bool in_class(std::string_view name, unsigned char c) {
     return false;
 }
 
+/// Whether c is in the [:name:] class. A multibyte letter counts as a
+/// letter, as in a UTF-8 locale.
+bool in_named_class(std::string_view name, char32_t c) {
+    if (c < 0x80) {
+        return in_class(name, static_cast<unsigned char>(c));
+    }
+    return name == "alpha" || name == "alnum" || name == "print" || name == "graph";
+}
+
+/// One item of a bracket expression at i: a [:class:], a range or one
+/// character. Sets found when c is in it, and returns the index past it.
+std::size_t bracket_item(const Pattern& pattern, std::size_t i, char32_t c, bool& found) {
+    if (special(pattern, i, '[') && i + 1 < pattern.text.size() && pattern.text[i + 1] == ':') {
+        if (const auto close = pattern.text.find(":]", i + 2); close != std::string::npos) {
+            const std::string_view name =
+                std::string_view(pattern.text).substr(i + 2, close - (i + 2));
+            found = found || in_named_class(name, c);
+            return close + 2;
+        }
+    }
+    const auto [low, low_size] = unit_at(pattern.text, i, pattern.multibyte);
+    const std::size_t dash = i + low_size;
+    if (dash + 1 < pattern.text.size() && special(pattern, dash, '-') &&
+        !special(pattern, dash + 1, ']')) {
+        const auto [high, high_size] = unit_at(pattern.text, dash + 1, pattern.multibyte);
+        found = found || (c >= low && c <= high);
+        return dash + 1 + high_size;
+    }
+    found = found || c == low;
+    return i + low_size;
+}
+
 /// Match one character against the bracket expression starting at `start`
 /// (the index of the opening [). Returns the index past the closing ], or
 /// zero when the bracket is not closed, in which case [ is a literal.
@@ -106,39 +138,7 @@ std::size_t match_bracket(const Pattern& pattern, std::size_t start, char32_t c,
             return i + 1;
         }
         first = false;
-
-        // [:class:]
-        if (special(pattern, i, '[') && i + 1 < pattern.text.size() && pattern.text[i + 1] == ':') {
-            const auto close = pattern.text.find(":]", i + 2);
-            if (close != std::string::npos) {
-                const std::string_view name =
-                    std::string_view(pattern.text).substr(i + 2, close - (i + 2));
-                // A multibyte letter counts as a letter, as in a UTF-8 locale.
-                if (c < 0x80 ? in_class(name, static_cast<unsigned char>(c))
-                             : name == "alpha" || name == "alnum" || name == "print" ||
-                                   name == "graph") {
-                    found = true;
-                }
-                i = close + 2;
-                continue;
-            }
-        }
-
-        const auto [low, low_size] = unit_at(pattern.text, i, pattern.multibyte);
-        const std::size_t dash = i + low_size;
-        if (dash + 1 < pattern.text.size() && special(pattern, dash, '-') &&
-            !special(pattern, dash + 1, ']')) {
-            const auto [high, high_size] = unit_at(pattern.text, dash + 1, pattern.multibyte);
-            if (c >= low && c <= high) {
-                found = true;
-            }
-            i = dash + 1 + high_size;
-            continue;
-        }
-        if (c == low) {
-            found = true;
-        }
-        i += low_size;
+        i = bracket_item(pattern, i, c, found);
     }
     return 0;
 }

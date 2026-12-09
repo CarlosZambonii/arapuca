@@ -138,14 +138,52 @@ std::vector<std::string> tokenize(std::string_view input) {
     return tokens;
 }
 
+namespace {
+
+/// Where the scan of a line is: inside quotes, a $( ) or backticks.
+struct ScanState {
+    Quote quote = Quote::None;
+    std::size_t substitution_depth = 0;
+    bool in_backticks = false;
+};
+
+/// Moves the scan past one character that a command substitution owns.
+/// A command substitution is one word of the command around it:
+/// `echo $(id; uname)` is one segment, not "echo $(id" and "uname)".
+/// True when the character was used.
+bool scan_substitution(std::string_view line, std::size_t& index, ScanState& state) {
+    if (state.quote == Quote::Single) {
+        return false;
+    }
+    const char character = line[index];
+    if (character == '`') {
+        state.in_backticks = !state.in_backticks;
+        return true;
+    }
+    if (character == '$' && index + 1 < line.size() && line[index + 1] == '(') {
+        ++state.substitution_depth;
+        ++index;
+        return true;
+    }
+    if (state.substitution_depth > 0 && character == '(') {
+        ++state.substitution_depth;
+        return true;
+    }
+    if (state.substitution_depth > 0 && character == ')') {
+        --state.substitution_depth;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 ParsedCommandLine parse_command_line(std::string_view line) {
     ParsedCommandLine parsed;
 
     std::size_t start = 0;
     Separator pending = Separator::None;
-    Quote quote = Quote::None;
-    std::size_t substitution_depth = 0;
-    bool in_backticks = false;
+    ScanState state;
 
     const auto flush = [&](std::size_t end, Separator next_separator, std::size_t skip) {
         const std::string_view raw = line.substr(start, end - start);
@@ -169,35 +207,14 @@ ParsedCommandLine parse_command_line(std::string_view line) {
     for (std::size_t index = 0; index < line.size(); ++index) {
         const char character = line[index];
 
-        if (quote == Quote::None && character == '\\' && index + 1 < line.size()) {
+        if (state.quote == Quote::None && character == '\\' && index + 1 < line.size()) {
             ++index;  // an escaped separator is not a separator
             continue;
         }
-        // A command substitution is one word of the command around it:
-        // `echo $(id; uname)` is one segment, not "echo $(id" and "uname)".
-        if (quote != Quote::Single) {
-            if (character == '`') {
-                in_backticks = !in_backticks;
-                continue;
-            }
-            if (character == '$' && index + 1 < line.size() && line[index + 1] == '(') {
-                ++substitution_depth;
-                ++index;
-                continue;
-            }
-            if (substitution_depth > 0 && character == '(') {
-                ++substitution_depth;
-                continue;
-            }
-            if (substitution_depth > 0 && character == ')') {
-                --substitution_depth;
-                continue;
-            }
-        }
-        if (toggle_quote(quote, character)) {
+        if (scan_substitution(line, index, state) || toggle_quote(state.quote, character)) {
             continue;
         }
-        if (quote != Quote::None || substitution_depth > 0 || in_backticks) {
+        if (state.quote != Quote::None || state.substitution_depth > 0 || state.in_backticks) {
             continue;
         }
 
@@ -211,7 +228,7 @@ ParsedCommandLine parse_command_line(std::string_view line) {
         index += match.width - 1;
     }
 
-    parsed.unterminated_quote = quote != Quote::None;
+    parsed.unterminated_quote = state.quote != Quote::None;
     (void)flush(line.size(), Separator::None, 0);
     return parsed;
 }

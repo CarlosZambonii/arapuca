@@ -320,8 +320,35 @@ int version_order(char c) {
 
 /// gnulib's verrevcmp: alternating runs of non digits, compared by
 /// version_order, and digit runs, compared as numbers.
+/// One digit run of verrevcmp, after the leading zeros: a longer run is
+/// the larger number, and runs of one length compare by their first
+/// different digit. Moves i and j past the runs.
+int digit_run(std::string_view a, std::size_t& i, std::string_view b, std::size_t& j) {
+    const auto at = [](std::string_view s, std::size_t k) { return k < s.size() ? s[k] : '\0'; };
+    while (at(a, i) == '0') {
+        ++i;
+    }
+    while (at(b, j) == '0') {
+        ++j;
+    }
+    int first_diff = 0;
+    while (ascii_digit(at(a, i)) && ascii_digit(at(b, j))) {
+        if (first_diff == 0) {
+            first_diff = at(a, i) - at(b, j);
+        }
+        ++i;
+        ++j;
+    }
+    if (ascii_digit(at(a, i))) {
+        return 1;
+    }
+    if (ascii_digit(at(b, j))) {
+        return -1;
+    }
+    return first_diff;
+}
+
 int version_runs(std::string_view a, std::string_view b) {
-    const auto at = [](std::string_view s, std::size_t i) { return i < s.size() ? s[i] : '\0'; };
     std::size_t i = 0;
     std::size_t j = 0;
     while (i < a.size() || j < b.size()) {
@@ -334,28 +361,8 @@ int version_runs(std::string_view a, std::string_view b) {
             ++i;
             ++j;
         }
-        while (at(a, i) == '0') {
-            ++i;
-        }
-        while (at(b, j) == '0') {
-            ++j;
-        }
-        int first_diff = 0;
-        while (ascii_digit(at(a, i)) && ascii_digit(at(b, j))) {
-            if (first_diff == 0) {
-                first_diff = at(a, i) - at(b, j);
-            }
-            ++i;
-            ++j;
-        }
-        if (ascii_digit(at(a, i))) {
-            return 1;
-        }
-        if (ascii_digit(at(b, j))) {
-            return -1;
-        }
-        if (first_diff != 0) {
-            return first_diff;
+        if (const int order = digit_run(a, i, b, j); order != 0) {
+            return order;
         }
     }
     return 0;

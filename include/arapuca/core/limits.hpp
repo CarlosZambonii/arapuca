@@ -137,6 +137,9 @@ inline constexpr std::size_t kMaxCoprocs = 3;
 
 /// Directories pushd keeps on the stack; the oldest goes when it is full.
 inline constexpr std::size_t kMaxDirStack = 256;
+
+/// Finished background jobs a shell remembers; the oldest goes first.
+inline constexpr std::size_t kMaxBackgroundJobs = 64;
 inline constexpr std::size_t kMaxShellFunctions = 128;
 inline constexpr std::size_t kMaxFunctionNodes = 4000;
 inline constexpr std::size_t kMaxAliases = 64;

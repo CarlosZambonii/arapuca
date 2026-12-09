@@ -780,86 +780,116 @@ CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::stri
 
 /// bash's history: the lines of ~/.bash_history it read at login, then
 /// this session's, numbered from the first and printed as "%5d  %s".
-CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>& argv) {
-    const std::string file = context.home() + "/.bash_history";
-    if (!context.history_file_loaded) {
-        context.history_file_loaded = true;
-        if (const VfsNode* node = context.vfs.find(file); node != nullptr && !node->is_directory) {
-            std::vector<std::string> lines;
-            std::istringstream in(node->content);
-            for (std::string line; std::getline(in, line) && lines.size() < 1000;) {
-                if (!line.empty()) {
-                    lines.push_back(line);
-                }
-            }
-            for (const auto& line : std::ranges::reverse_view(lines)) {
-                context.history_bytes += line.size();
-                context.history.push_front(line);
-            }
+constexpr std::string_view kHistoryUsage =
+    "history: usage: history [-c] [-d offset] [n] or history -anrw [filename] or history -ps "
+    "arg [arg...]\n";
+
+/// Reads ~/.bash_history into the history once, before the session's own
+/// lines, as bash does at login.
+void load_history_file(ShellContext& context, const std::string& file) {
+    if (context.history_file_loaded) {
+        return;
+    }
+    context.history_file_loaded = true;
+    const VfsNode* node = context.vfs.find(file);
+    if (node == nullptr || node->is_directory) {
+        return;
+    }
+    std::vector<std::string> lines;
+    std::istringstream in(node->content);
+    for (std::string line; std::getline(in, line) && lines.size() < 1000;) {
+        if (!line.empty()) {
+            lines.push_back(line);
         }
     }
-    constexpr std::string_view kUsage =
-        "history: usage: history [-c] [-d offset] [n] or history -anrw [filename] or history -ps "
-        "arg [arg...]\n";
+    for (const auto& line : std::ranges::reverse_view(lines)) {
+        context.history_bytes += line.size();
+        context.history.push_front(line);
+    }
+}
+
+/// history -d offset: removes one entry.
+CommandOutcome history_delete(ShellContext& context,
+                              const std::vector<std::string>& argv,
+                              std::size_t i) {
+    if (i + 1 >= argv.size()) {
+        return fail(
+            "-bash: history: -d: option requires an argument\n" + std::string(kHistoryUsage), 2);
+    }
+    const std::string& offset = argv[i + 1];
+    const std::size_t position = whole_number(offset).value_or(0);
+    if (position == 0 || position > context.history.size()) {
+        return fail("-bash: history: " + offset + ": history position out of range\n");
+    }
+    const auto entry = context.history.begin() + static_cast<std::ptrdiff_t>(position - 1);
+    context.history_bytes -= entry->size();
+    context.history.erase(entry);
+    return ok();
+}
+
+/// history -p prints its arguments; -s stores them as one entry.
+CommandOutcome history_words(ShellContext& context,
+                             const std::vector<std::string>& argv,
+                             std::size_t i) {
+    const std::string& flag = argv[i];
+    std::string out;
+    std::string joined;
+    for (std::size_t word = i + 1; word < argv.size(); ++word) {
+        out += argv[word] + "\n";
+        joined += (joined.empty() ? "" : " ") + argv[word];
+    }
+    if (flag.find('s') != std::string::npos && !joined.empty()) {
+        context.history_bytes += joined.size();
+        context.history.push_back(joined);
+        return ok();
+    }
+    return ok(out);
+}
+
+/// One history option: everything but a count. Each ends the command.
+CommandOutcome history_flag(ShellContext& context,
+                            const std::vector<std::string>& argv,
+                            std::size_t i,
+                            const std::string& file) {
+    const std::string& flag = argv[i];
+    if (flag == "-c") {
+        context.history.clear();
+        context.history_bytes = 0;
+        return ok();
+    }
+    if (flag == "-d") {
+        return history_delete(context, argv, i);
+    }
+    if (flag.find_first_not_of("anrw", 1) != std::string::npos) {
+        const auto bad = flag.find_first_not_of("anrwps", 1);
+        if (bad == std::string::npos) {
+            return history_words(context, argv, i);
+        }
+        return fail("-bash: history: -" + flag.substr(bad, 1) + ": invalid option\n" +
+                        std::string(kHistoryUsage),
+                    2);
+    }
+    if (flag.find('w') != std::string::npos) {
+        std::string text;
+        for (const auto& entry : context.history) {
+            text += entry + "\n";
+        }
+        const std::string target = i + 1 < argv.size() ? context.resolve(argv[i + 1]) : file;
+        if (!context.create_file(target, text)) {
+            return fail("-bash: history: " + target + ": cannot create: Permission denied\n");
+        }
+    }
+    return ok();  // -a, -n and -r change nothing a session can see
+}
+
+CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>& argv) {
+    const std::string file = context.home() + "/.bash_history";
+    load_history_file(context, file);
     std::size_t i = 1;
-    for (; i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
-        const std::string& flag = argv[i];
-        if (flag == "--") {
-            ++i;
-            break;
-        }
-        if (flag == "-c") {
-            context.history.clear();
-            context.history_bytes = 0;
-            return ok();
-        }
-        if (flag == "-d") {
-            if (i + 1 >= argv.size()) {
-                return fail(
-                    "-bash: history: -d: option requires an argument\n" + std::string(kUsage), 2);
-            }
-            const std::string& offset = argv[i + 1];
-            const std::size_t position = whole_number(offset).value_or(0);
-            if (position == 0 || position > context.history.size()) {
-                return fail("-bash: history: " + offset + ": history position out of range\n");
-            }
-            const auto entry = context.history.begin() + static_cast<std::ptrdiff_t>(position - 1);
-            context.history_bytes -= entry->size();
-            context.history.erase(entry);
-            return ok();
-        }
-        if (flag.find_first_not_of("anrw", 1) != std::string::npos) {
-            const auto bad = flag.find_first_not_of("anrwps", 1);
-            if (bad == std::string::npos) {
-                // -p prints its arguments; -s stores them as one entry.
-                std::string out;
-                std::string joined;
-                for (std::size_t word = i + 1; word < argv.size(); ++word) {
-                    out += argv[word] + "\n";
-                    joined += (joined.empty() ? "" : " ") + argv[word];
-                }
-                if (flag.find('s') != std::string::npos && !joined.empty()) {
-                    context.history_bytes += joined.size();
-                    context.history.push_back(joined);
-                    return ok();
-                }
-                return ok(out);
-            }
-            return fail("-bash: history: -" + flag.substr(bad, 1) + ": invalid option\n" +
-                            std::string(kUsage),
-                        2);
-        }
-        if (flag.find('w') != std::string::npos) {
-            std::string text;
-            for (const auto& entry : context.history) {
-                text += entry + "\n";
-            }
-            const std::string target = i + 1 < argv.size() ? context.resolve(argv[i + 1]) : file;
-            if (!context.create_file(target, text)) {
-                return fail("-bash: history: " + target + ": cannot create: Permission denied\n");
-            }
-        }
-        return ok();  // -a, -n and -r change nothing a session can see
+    if (i < argv.size() && argv[i] == "--") {
+        ++i;
+    } else if (i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-') {
+        return history_flag(context, argv, i, file);
     }
     std::size_t first = 0;
     if (i < argv.size()) {
@@ -2119,22 +2149,28 @@ std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
     return std::nullopt;
 }
 
+/// The bytes head -c or tail -c keeps of `text`.
+std::string select_bytes(const std::string& text, bool head, const HeadTailOptions& options) {
+    const std::size_t count = options.count;
+    if (head && options.all_but) {
+        return text.substr(0, text.size() > count ? text.size() - count : 0);
+    }
+    if (head) {
+        return text.substr(0, std::min(count, text.size()));
+    }
+    if (options.from_line) {
+        // tail -c +N starts at byte N, counted from 1.
+        const std::size_t first = count == 0 ? 0 : count - 1;
+        return first < text.size() ? text.substr(first) : std::string();
+    }
+    return text.size() > count ? text.substr(text.size() - count) : text;
+}
+
 /// The lines or bytes head or tail keeps of `text`.
 std::string select_head_tail(const std::string& text, bool head, const HeadTailOptions& options) {
     const std::size_t count = options.count;
     if (options.bytes) {
-        if (head && options.all_but) {
-            return text.substr(0, text.size() > count ? text.size() - count : 0);
-        }
-        if (head) {
-            return text.substr(0, std::min(count, text.size()));
-        }
-        if (options.from_line) {
-            // tail -c +N starts at byte N, counted from 1.
-            const std::size_t first = count == 0 ? 0 : count - 1;
-            return first < text.size() ? text.substr(first) : std::string();
-        }
-        return text.size() > count ? text.substr(text.size() - count) : text;
+        return select_bytes(text, head, options);
     }
     const auto lines = lines_of(text);
     std::size_t first = 0;
