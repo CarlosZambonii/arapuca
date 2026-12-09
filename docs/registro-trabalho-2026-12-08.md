@@ -2,7 +2,7 @@
 
 ## Escopo
 
-Segunda auditoria do Arapuca: correção de todos os itens, sem nada adiado, e terreno preparado para um segundo sensor. Nenhum código de integração com o Azul foi escrito. Os commits estão em `main` local, de `cb509f1` em diante, e ainda não foram enviados ao GitHub.
+Segunda auditoria do Arapuca: correção de todos os itens, sem nada adiado, e terreno preparado para um segundo sensor. Nenhum código de integração com o Azul foi escrito. Os commits estão em `main` local, de `1b5c4cb` em diante, e ainda não foram enviados ao GitHub.
 
 ## Alterações
 
@@ -65,29 +65,29 @@ Segunda auditoria do Arapuca: correção de todos os itens, sem nada adiado, e t
 ### clang-tidy e três pontos menores (9 de dezembro)
 
 - Cerca de 40 avisos antigos do clang-tidy, que o CI ia acusar no push, foram resolvidos dividindo as funções longas, sem mudar o limite de 30 e sem novos `NOLINT`. Dois limites novos foram para `limits.hpp`: `kMaxDirStack` e `kMaxBackgroundJobs`.
-- `9a8f6b7` - um login HTTP não espera espaço no barramento cheio: ele roda no worker do servidor HTTP. Continua sem ser descartado por outros eventos e ainda descarta requisições HTTP simples.
-- `d654b47` - um download parado no desligamento tem o resultado `cancelled`, não `timeout`. `EVENT_SCHEMA.md` e `DEPLOYMENT.md` listam o valor novo.
-- `17ba189` - uma URL codificada com porcento dentro de um parâmetro (`redirect_uri=https%3A%2F%2F...`) também passa pela redação.
+- `d5208eb` - um login HTTP não espera espaço no barramento cheio: ele roda no worker do servidor HTTP. Continua sem ser descartado por outros eventos e ainda descarta requisições HTTP simples.
+- `a973a34` - um download parado no desligamento tem o resultado `cancelled`, não `timeout`. `EVENT_SCHEMA.md` e `DEPLOYMENT.md` listam o valor novo.
+- `2a45e55` - uma URL codificada com porcento dentro de um parâmetro (`redirect_uri=https%3A%2F%2F...`) também passa pela redação.
 
 ## Validação
 
-Gate completo (`scripts/verify.sh`) em `17ba189`, com as correções seguintes em `9808f9c` e `b4d8804`:
+Gate completo (`scripts/verify.sh`) em `2a45e55`, com as correções seguintes em `faab01e` e `f3ad50c`:
 
 - Formatação, regras de segurança e de texto (travessão, endereço público, endereço do sensor): passaram.
 - Build Debug: 1.574/1.574 testes. Release: 1.574/1.574. ASan e UBSan: 1.574/1.574. TSan: 1.574/1.574 (nesta máquina o TSan precisa de `setarch -R`).
 - Ferramentas Python: ruff, formatação, mypy e pytest passaram.
-- Clang: o build falhou por uma captura de lambda sem uso, deixada pela mudança dos arrays; corrigido em `9808f9c`. Depois, 1.574/1.574 testes.
-- clang-tidy: o gate parou no primeiro aviso. Com `-k 0`, apareceram mais avisos em testes, corrigidos em `b4d8804`. O build completo do clang-tidy terminou sem nenhum aviso.
+- Clang: o build falhou por uma captura de lambda sem uso, deixada pela mudança dos arrays; corrigido em `faab01e`. Depois, 1.574/1.574 testes.
+- clang-tidy: o gate parou no primeiro aviso. Com `-k 0`, apareceram mais avisos em testes, corrigidos em `f3ad50c`. O build completo do clang-tidy terminou sem nenhum aviso.
 - Fuzz: não linka nesta máquina, porque falta o runtime ASan do LLVM 18 (`libclang_rt.asan*`). Não é falha do código; o CI tem o runtime.
-- Suíte Debug final em `b4d8804`: 1.575 testes, todos passaram. O teste IPv6 do Telnet é pulado aqui porque esta máquina tem o IPv6 desligado no loopback.
+- Suíte Debug final em `f3ad50c`: 1.575 testes, todos passaram. O teste IPv6 do Telnet é pulado aqui porque esta máquina tem o IPv6 desligado no loopback.
 - `scripts/check_no_exec.sh`: passou dentro do gate.
 
 ## Itens finais (9 de dezembro)
 
 Quatro achados da auditoria ficaram para o fim e foram resolvidos assim:
 
-- `a0d60d9` - `FUNCNAME` é a pilha de chamadas: a função atual primeiro, depois as que a chamaram; fora de qualquer função aparece declarada sem valor, como no bash. `GROUPS` e `DIRSTACK` ganham valor quando são lidos pelo nome, como no bash. `id` aceita `-u`, `-g`, `-G` e `-n`.
-- `4e38e93` - cada sessão SSH tem seus próprios pids de sshd e bash, crescentes entre sessões e com início diferente a cada execução. `ps`, `ps aux`, `$$`, `$PPID`, `kill` e `/proc/loadavg` mostram os mesmos pids. Antes, toda sessão mostrava o bash 41124.
+- `aa0e660` - `FUNCNAME` é a pilha de chamadas: a função atual primeiro, depois as que a chamaram; fora de qualquer função aparece declarada sem valor, como no bash. `GROUPS` e `DIRSTACK` ganham valor quando são lidos pelo nome, como no bash. `id` aceita `-u`, `-g`, `-G` e `-n`.
+- `d02aa9b` - cada sessão SSH tem seus próprios pids de sshd e bash, crescentes entre sessões e com início diferente a cada execução. `ps`, `ps aux`, `$$`, `$PPID`, `kill` e `/proc/loadavg` mostram os mesmos pids. Antes, toda sessão mostrava o bash 41124.
 - Textos de uso do BusyBox: os 16 textos que faltavam vêm da versão 1.19.4; os outros 57 continuam com o texto da 1.36, por decisão de Carlos. Na 1.19.4 o texto depende das opções compiladas no binário, e o shell falso lê do texto as opções que cada applet aceita: trocar o texto mudaria o que funciona (por exemplo, `tar -czf`, comum em bots, passaria a falhar) e exigiria editar à mão 17 casos comparados com o BusyBox real.
 - Esta máquina não tem o runtime ASan do LLVM 18 (`libclang_rt.asan`), então os alvos de fuzz não linkam aqui. O CI tem o runtime.
 
