@@ -388,9 +388,64 @@ std::optional<std::string> busybox_usage(std::string_view applet) {
     return text;
 }
 
+namespace {
+
+/// An applet that reads no options, or parses its own: only a lone --help,
+/// which BusyBox catches before the applet runs, prints a usage.
+ssh::CommandHandler own_arguments(ssh::CommandHandler inner, std::string name) {
+    return [inner = std::move(inner), name = std::move(name)](
+               ssh::ShellContext& context, const std::vector<std::string>& argv) {
+        if ((argv.size() == 2 && argv[1] == "--help") ||
+            (name == "chattr" && chattr_shows_usage(argv))) {
+            ssh::CommandOutcome outcome;
+            outcome.error = busybox_usage(name).value_or("");
+            outcome.status = 1;
+            return outcome;
+        }
+        if (name == "printenv" && argv.size() > 1) {
+            return printenv_values(context, argv);
+        }
+        return inner(context, argv);
+    };
+}
+
+/// The status BusyBox gives where the GNU tool behind an applet differs:
+/// 1 where GNU ls, sed, awk and tar give 2, and 2 for expr's too few
+/// arguments.
+int busybox_status(const std::string& name, const ssh::CommandOutcome& outcome) {
+    if (outcome.status == 2 && (name == "ls" || name == "sed" || name == "awk" || name == "tar")) {
+        return 1;
+    }
+    if (name == "expr" && outcome.error.ends_with("too few arguments\n")) {
+        return 2;
+    }
+    return outcome.status;
+}
+
+/// An applet with a usage: its arguments are checked first, and its
+/// messages and status are BusyBox's.
+ssh::CommandHandler checked_applet(ssh::CommandHandler inner,
+                                   std::string name,
+                                   std::optional<std::string_view> usage) {
+    return [inner = std::move(inner), name = std::move(name), usage](
+               ssh::ShellContext& context, const std::vector<std::string>& argv) {
+        if (usage) {
+            if (auto refused = check_arguments(name, *usage, argv)) {
+                return std::move(*refused);
+            }
+        }
+        ssh::CommandOutcome outcome = inner(context, argv);
+        if (!outcome.error.empty()) {
+            outcome.error = busybox_words(name, outcome.error);
+        }
+        outcome.status = busybox_status(name, outcome);
+        return outcome;
+    };
+}
+
+}  // namespace
+
 void add_applet_words(ssh::CommandRegistry& registry) {
-    // Applets that read no options at all, or parse their own: only a lone
-    // --help, which BusyBox catches before the applet runs, prints a usage.
     static constexpr std::array<std::string_view, 12> kOwnArguments = {"ps",
                                                                        "free",
                                                                        "uptime",
@@ -409,47 +464,10 @@ void add_applet_words(ssh::CommandRegistry& registry) {
             continue;
         }
         if (std::ranges::find(kOwnArguments, name) != kOwnArguments.end()) {
-            registry.add(name,
-                         [inner = *handler, name](ssh::ShellContext& context,
-                                                  const std::vector<std::string>& argv) {
-                             if ((argv.size() == 2 && argv[1] == "--help") ||
-                                 (name == "chattr" && chattr_shows_usage(argv))) {
-                                 ssh::CommandOutcome outcome;
-                                 outcome.error = busybox_usage(name).value_or("");
-                                 outcome.status = 1;
-                                 return outcome;
-                             }
-                             if (name == "printenv" && argv.size() > 1) {
-                                 return printenv_values(context, argv);
-                             }
-                             return inner(context, argv);
-                         });
-            continue;
+            registry.add(name, own_arguments(*handler, name));
+        } else {
+            registry.add(name, checked_applet(*handler, name, usage_of(name)));
         }
-        const auto usage = usage_of(name);
-        registry.add(name,
-                     [inner = *handler, name, usage](ssh::ShellContext& context,
-                                                     const std::vector<std::string>& argv) {
-                         if (usage) {
-                             if (auto refused = check_arguments(name, *usage, argv)) {
-                                 return std::move(*refused);
-                             }
-                         }
-                         ssh::CommandOutcome outcome = inner(context, argv);
-                         if (!outcome.error.empty()) {
-                             outcome.error = busybox_words(name, outcome.error);
-                         }
-                         // BusyBox fails with 1 where GNU ls, sed, awk and tar
-                         // give 2, and expr's too few arguments is 2.
-                         if (outcome.status == 2 &&
-                             (name == "ls" || name == "sed" || name == "awk" || name == "tar")) {
-                             outcome.status = 1;
-                         }
-                         if (name == "expr" && outcome.error.ends_with("too few arguments\n")) {
-                             outcome.status = 2;
-                         }
-                         return outcome;
-                     });
     }
 }
 

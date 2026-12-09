@@ -1313,54 +1313,59 @@ std::optional<std::array<int, 3>> clock_fields(std::string_view text) {
     return std::array<int, 3>{*hour, *minute, *seconds};
 }
 
-/// The date strings BusyBox's parse_datestr takes: @seconds,
-/// YYYY-MM-DD [hh:mm[:ss]], YYYY.MM.DD-hh:mm[:ss], hh:mm[:ss] (today) and
-/// MMDDhhmm[[CC]YY][.ss].
-std::optional<std::chrono::system_clock::time_point> parse_device_date(
-    std::string_view text, std::chrono::system_clock::time_point now) {
-    using std::chrono::system_clock;
-    if (text.starts_with('@')) {
-        const std::string_view body = text.substr(1);
-        const bool negative = body.starts_with('-');
-        const std::string_view number_text = negative ? body.substr(1) : body;
-        if (number_text.empty() || number_text.size() > 11 ||
-            !std::ranges::all_of(number_text, [](char c) { return c >= '0' && c <= '9'; })) {
-            return std::nullopt;
-        }
-        const long long value = std::stoll(std::string(number_text));
-        return system_clock::time_point{std::chrono::seconds{negative ? -value : value}};
+/// @SECONDS, as date -d takes it.
+std::optional<std::chrono::system_clock::time_point> epoch_date(std::string_view body) {
+    const bool negative = body.starts_with('-');
+    const std::string_view number_text = negative ? body.substr(1) : body;
+    if (number_text.empty() || number_text.size() > 11 ||
+        !std::ranges::all_of(number_text, [](char c) { return c >= '0' && c <= '9'; })) {
+        return std::nullopt;
     }
-    const std::tm today = broken_down(now, false);
-    if (const auto fields = clock_fields(text)) {
-        return local_time(today.tm_year + 1900,
-                          today.tm_mon + 1,
-                          today.tm_mday,
-                          (*fields)[0],
-                          (*fields)[1],
-                          (*fields)[2]);
+    const long long value = std::stoll(std::string(number_text));
+    return std::chrono::system_clock::time_point{std::chrono::seconds{negative ? -value : value}};
+}
+
+/// YYYY-MM-DD [hh:mm[:ss]] or YYYY.MM.DD-hh:mm[:ss].
+std::optional<std::chrono::system_clock::time_point> calendar_date(std::string_view text) {
+    const auto year = digits(text.substr(0, 4), 4);
+    const auto month = digits(text.substr(5, 2), 2);
+    const auto day = digits(text.substr(8, 2), 2);
+    if (!year || !month || !day) {
+        return std::nullopt;
     }
-    if (text.size() >= 10 && (text[4] == '-' || text[4] == '.') && text[7] == text[4]) {
-        const auto year = digits(text.substr(0, 4), 4);
-        const auto month = digits(text.substr(5, 2), 2);
-        const auto day = digits(text.substr(8, 2), 2);
-        if (!year || !month || !day) {
-            return std::nullopt;
-        }
-        if (text.size() == 10) {
-            return local_time(*year, *month, *day, 0, 0, 0);
-        }
-        const char joint = text[10];
-        if ((text[4] == '-' && joint != ' ') || (text[4] == '.' && joint != '-')) {
-            return std::nullopt;
-        }
-        const auto fields = clock_fields(text.substr(11));
-        if (!fields) {
-            return std::nullopt;
-        }
-        return local_time(*year, *month, *day, (*fields)[0], (*fields)[1], (*fields)[2]);
+    if (text.size() == 10) {
+        return local_time(*year, *month, *day, 0, 0, 0);
     }
-    // MMDDhhmm[[CC]YY][.ss]
-    std::string_view body = text;
+    const char joint = text[10];
+    if ((text[4] == '-' && joint != ' ') || (text[4] == '.' && joint != '-')) {
+        return std::nullopt;
+    }
+    const auto fields = clock_fields(text.substr(11));
+    if (!fields) {
+        return std::nullopt;
+    }
+    return local_time(*year, *month, *day, (*fields)[0], (*fields)[1], (*fields)[2]);
+}
+
+/// The year of MMDDhhmm[[CC]YY]: this year, YY or CCYY. Nothing when the
+/// digits are not a year.
+std::optional<int> touch_year(std::string_view body, int this_year) {
+    if (body.size() == 10) {
+        const auto yy = digits(body.substr(8, 2), 2);
+        if (!yy) {
+            return std::nullopt;
+        }
+        return *yy < 70 ? 2000 + *yy : 1900 + *yy;
+    }
+    if (body.size() == 12) {
+        return digits(body.substr(8, 4), 4);
+    }
+    return this_year;
+}
+
+/// MMDDhhmm[[CC]YY][.ss]
+std::optional<std::chrono::system_clock::time_point> touch_date(std::string_view body,
+                                                                int this_year) {
     int second = 0;
     if (const auto dot = body.find('.'); dot != std::string_view::npos) {
         const auto value = digits(body.substr(dot + 1), 2);
@@ -1377,24 +1382,34 @@ std::optional<std::chrono::system_clock::time_point> parse_device_date(
     const auto day = digits(body.substr(2, 2), 2);
     const auto hour = digits(body.substr(4, 2), 2);
     const auto minute = digits(body.substr(6, 2), 2);
-    if (!month || !day || !hour || !minute) {
+    const auto year = touch_year(body, this_year);
+    if (!month || !day || !hour || !minute || !year) {
         return std::nullopt;
     }
-    int year = today.tm_year + 1900;
-    if (body.size() == 10) {
-        const auto yy = digits(body.substr(8, 2), 2);
-        if (!yy) {
-            return std::nullopt;
-        }
-        year = *yy < 70 ? 2000 + *yy : 1900 + *yy;
-    } else if (body.size() == 12) {
-        const auto full = digits(body.substr(8, 4), 4);
-        if (!full) {
-            return std::nullopt;
-        }
-        year = *full;
+    return local_time(*year, *month, *day, *hour, *minute, second);
+}
+
+/// The date strings BusyBox's parse_datestr takes: @seconds,
+/// YYYY-MM-DD [hh:mm[:ss]], YYYY.MM.DD-hh:mm[:ss], hh:mm[:ss] (today) and
+/// MMDDhhmm[[CC]YY][.ss].
+std::optional<std::chrono::system_clock::time_point> parse_device_date(
+    std::string_view text, std::chrono::system_clock::time_point now) {
+    if (text.starts_with('@')) {
+        return epoch_date(text.substr(1));
     }
-    return local_time(year, *month, *day, *hour, *minute, second);
+    const std::tm today = broken_down(now, false);
+    if (const auto fields = clock_fields(text)) {
+        return local_time(today.tm_year + 1900,
+                          today.tm_mon + 1,
+                          today.tm_mday,
+                          (*fields)[0],
+                          (*fields)[1],
+                          (*fields)[2]);
+    }
+    if (text.size() >= 10 && (text[4] == '-' || text[4] == '.') && text[7] == text[4]) {
+        return calendar_date(text);
+    }
+    return touch_date(text, today.tm_year + 1900);
 }
 
 CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& argv) {
@@ -1577,6 +1592,44 @@ std::string ifconfig_block(const ShellContext& context, const Interface& iface) 
     return out;
 }
 
+/// The classful mask SIOCSIFADDR gives an address when none is given.
+std::string classful_mask(std::uint32_t top) {
+    if (top < 128) {
+        return "255.0.0.0";
+    }
+    return top < 192 ? "255.255.0.0" : "255.255.255.0";
+}
+
+/// The settings after an interface name: up, down, netmask, broadcast and
+/// an address. A refusal for a bad one.
+std::optional<CommandOutcome> ifconfig_settings(const std::vector<std::string>& operands,
+                                                ShellContext::InterfaceState& state) {
+    for (std::size_t k = 1; k < operands.size(); ++k) {
+        const std::string& word = operands[k];
+        if (word == "up" || word == "down") {
+            state.up = word == "up";
+        } else if ((word == "netmask" || word == "broadcast") && k + 1 < operands.size()) {
+            const auto value = quad_value(operands[++k]);
+            if (!value) {
+                return refusal("ifconfig: bad address '" + operands[k] + "'\n");
+            }
+            if (word == "netmask") {
+                state.netmask = quad_text(*value);
+            }
+        } else if (const auto value = quad_value(word)) {
+            // A netmask after the address on the line overrides its class's
+            // mask. Class D and E are refused.
+            const std::uint32_t top = *value >> 24U;
+            if (top >= 224) {
+                return refusal("ifconfig: SIOCSIFADDR: Invalid argument\n");
+            }
+            state.address = quad_text(*value);
+            state.netmask = classful_mask(top);
+        }
+    }
+    return std::nullopt;
+}
+
 CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string>& argv) {
     const auto all = interfaces();
     std::vector<std::string> operands;
@@ -1618,37 +1671,8 @@ CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string
         return outcome;
     }
     auto state = interface_state(context, found->name);
-    for (std::size_t k = 1; k < operands.size(); ++k) {
-        const std::string& word = operands[k];
-        if (word == "up") {
-            state.up = true;
-        } else if (word == "down") {
-            state.up = false;
-        } else if ((word == "netmask" || word == "broadcast") && k + 1 < operands.size()) {
-            const auto value = quad_value(operands[++k]);
-            if (!value) {
-                return refusal("ifconfig: bad address '" + operands[k] + "'\n");
-            }
-            if (word == "netmask") {
-                state.netmask = quad_text(*value);
-            }
-        } else if (const auto value = quad_value(word)) {
-            // SIOCSIFADDR gives the new address its class's mask; a netmask
-            // after it on the line overrides that. Class D and E are refused.
-            const std::uint32_t top = *value >> 24U;
-            if (top >= 224) {
-                return refusal("ifconfig: SIOCSIFADDR: Invalid argument\n");
-            }
-            state.address = quad_text(*value);
-            // The classful mask an address gets when none is given.
-            if (top < 128) {
-                state.netmask = "255.0.0.0";
-            } else if (top < 192) {
-                state.netmask = "255.255.0.0";
-            } else {
-                state.netmask = "255.255.255.0";
-            }
-        }
+    if (auto refused = ifconfig_settings(operands, state)) {
+        return std::move(*refused);
     }
     changed_interface(context, found->name) = std::move(state);
     return ok({});
@@ -1781,6 +1805,34 @@ CommandOutcome ip_route(const std::vector<std::string>& rest) {
         "192.168.1.0/24 dev eth0  src 192.168.1.10 \n");
 }
 
+/// `ip addr add|del A/N`: the extra address list of one interface. A
+/// refusal when the prefix is bad, or the change cannot be made.
+std::optional<CommandOutcome> ip_address_change(const std::string& action,
+                                                const std::string& prefix,
+                                                ShellContext::InterfaceState& state) {
+    const auto slash = prefix.find('/');
+    const auto quad = quad_value(std::string_view(prefix).substr(0, slash));
+    const int bits =
+        slash == std::string::npos ? 32 : number(std::string_view(prefix).substr(slash + 1), -1);
+    if (!quad || bits < 0 || bits > 32) {
+        return refusal("ip: an inet prefix is expected rather than \"" + prefix + "\"\n");
+    }
+    const std::string entry = quad_text(*quad) + "/" + std::to_string(bits);
+    const auto known = std::ranges::find(state.extra, entry);
+    if (action == "add" || action == "a") {
+        if (known != state.extra.end() || entry == state.address + "/" + prefix_of(state.netmask)) {
+            return failure("ip: RTNETLINK answers: File exists\n", 2);
+        }
+        state.extra.push_back(entry);
+    } else if (action == "del" || action == "delete" || action == "d") {
+        if (known == state.extra.end()) {
+            return failure("ip: RTNETLINK answers: Cannot assign requested address\n", 2);
+        }
+        state.extra.erase(known);
+    }
+    return std::nullopt;
+}
+
 /// `ip link set [dev] NAME up|down` and `ip addr add|del A/N dev NAME`.
 CommandOutcome ip_change(ShellContext& context,
                          const std::vector<std::string>& rest,
@@ -1812,27 +1864,8 @@ CommandOutcome ip_change(ShellContext& context,
             state.up = *up;
         }
     } else if (!prefix.empty()) {
-        const auto slash = prefix.find('/');
-        const auto quad = quad_value(std::string_view(prefix).substr(0, slash));
-        const int bits = slash == std::string::npos
-                             ? 32
-                             : number(std::string_view(prefix).substr(slash + 1), -1);
-        if (!quad || bits < 0 || bits > 32) {
-            return refusal("ip: an inet prefix is expected rather than \"" + prefix + "\"\n");
-        }
-        const std::string entry = quad_text(*quad) + "/" + std::to_string(bits);
-        const auto known = std::ranges::find(state.extra, entry);
-        if (action == "add" || action == "a") {
-            if (known != state.extra.end() ||
-                entry == state.address + "/" + prefix_of(state.netmask)) {
-                return failure("ip: RTNETLINK answers: File exists\n", 2);
-            }
-            state.extra.push_back(entry);
-        } else if (action == "del" || action == "delete" || action == "d") {
-            if (known == state.extra.end()) {
-                return failure("ip: RTNETLINK answers: Cannot assign requested address\n", 2);
-            }
-            state.extra.erase(known);
+        if (auto refused = ip_address_change(action, prefix, state)) {
+            return std::move(*refused);
         }
     }
     changed_interface(context, device) = std::move(state);

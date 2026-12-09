@@ -217,6 +217,8 @@ private:
     bool open_channel();
     bool accept_session_channel();
     bool wait_for_shell_or_exec();
+    void refuse_request(ssh_message message, int type, int subtype);
+    void accept_pty(ssh_message message);
     void interactive();
     bool handle_line(const std::string& line, std::chrono::steady_clock::time_point received);
     void run_once(const std::string& command);
@@ -565,6 +567,46 @@ bool SshService::Session::accept_session_channel() {
 /// Wait for a shell or an exec request on the accepted channel. Subsystems
 /// and X11 are refused here, and each refusal is recorded.
 ///
+/// Refuses a request that is not for the session channel, and frees it.
+/// A forward or a second channel asked for once the session channel is
+/// open is the same S10 refusal as before it, and was refused here without
+/// an event until 8 December 2026.
+void SshService::Session::refuse_request(ssh_message message, int type, int subtype) {
+    if (type == SSH_REQUEST_CHANNEL_OPEN) {
+        std::string host;
+        int port = 0;
+        if (subtype == SSH_CHANNEL_DIRECT_TCPIP) {
+            const char* destination = ssh_message_channel_request_open_destination(message);
+            host = destination == nullptr ? std::string() : destination;
+            port = ssh_message_channel_request_open_destination_port(message);
+        }
+        emit_denied(denied_name(type, subtype), host, port);
+    } else if (type == SSH_REQUEST_GLOBAL) {
+        emit_denied(denied_name(type, subtype), "", 0);
+    }
+    ssh_message_reply_default(message);
+    ssh_message_free(message);
+}
+
+/// Accepts a pty request, keeps its width, and frees it.
+void SshService::Session::accept_pty(ssh_message message) {
+    pty_ = true;
+    // Zero means the client did not say; a real ls then uses 80. A width
+    // past a few hundred columns is clamped, because ls's layout work grows
+    // with it.
+    // libssh deprecates the getters of its message API in favour of channel
+    // callbacks, but this loop is built on that API and the getter still
+    // works. Moving the loop to callbacks is a larger change than reading
+    // one number.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    const int width = ssh_message_channel_request_pty_width(message);
+#pragma GCC diagnostic pop
+    columns_ = width <= 0 ? 80 : std::min<std::size_t>(static_cast<std::size_t>(width), 512);
+    ssh_message_channel_request_reply_success(message);
+    ssh_message_free(message);
+}
+
 /// Returns true when an interactive shell was requested. An exec request is
 /// answered inside this function and returns false, because exec is one shot
 /// and the session ends with it.
@@ -581,43 +623,14 @@ bool SshService::Session::wait_for_shell_or_exec() {
         const int subtype = ssh_message_subtype(message);
 
         if (type != SSH_REQUEST_CHANNEL) {
-            // A forward or a second channel asked for once the session
-            // channel is open is the same S10 refusal as before it, and was
-            // refused here without an event until 8 December 2026.
-            if (type == SSH_REQUEST_CHANNEL_OPEN) {
-                std::string host;
-                int port = 0;
-                if (subtype == SSH_CHANNEL_DIRECT_TCPIP) {
-                    const char* destination = ssh_message_channel_request_open_destination(message);
-                    host = destination == nullptr ? std::string() : destination;
-                    port = ssh_message_channel_request_open_destination_port(message);
-                }
-                emit_denied(denied_name(type, subtype), host, port);
-            } else if (type == SSH_REQUEST_GLOBAL) {
-                emit_denied(denied_name(type, subtype), "", 0);
-            }
-            ssh_message_reply_default(message);
-            ssh_message_free(message);
+            refuse_request(message, type, subtype);
             continue;
         }
-
         if (subtype == SSH_CHANNEL_REQUEST_PTY) {
-            pty_ = true;
-            // Zero means the client did not say; a real ls then uses 80. A
-            // width past a few hundred columns is clamped, because ls's
-            // layout work grows with it.
-            // libssh deprecates the getters of its message API in favour of
-            // channel callbacks, but this loop is built on that API and the
-            // getter still works. Moving the loop to callbacks is a larger
-            // change than reading one number.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-            const int width = ssh_message_channel_request_pty_width(message);
-#pragma GCC diagnostic pop
-            columns_ =
-                width <= 0 ? 80 : std::min<std::size_t>(static_cast<std::size_t>(width), 512);
+            accept_pty(message);
+            continue;
         }
-        if (subtype == SSH_CHANNEL_REQUEST_PTY || subtype == SSH_CHANNEL_REQUEST_ENV) {
+        if (subtype == SSH_CHANNEL_REQUEST_ENV) {
             ssh_message_channel_request_reply_success(message);
             ssh_message_free(message);
             continue;

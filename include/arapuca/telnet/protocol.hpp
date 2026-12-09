@@ -65,6 +65,12 @@ public:
     }
 
 private:
+    /// The byte after an IAC.
+    void after_iac(unsigned char byte, Output& out);
+    /// The option byte of WILL, WONT, DO or DONT.
+    void option(unsigned char byte, Output& out);
+    /// The byte after an IAC inside a subnegotiation.
+    void subneg_iac(unsigned char byte);
     enum class State : std::uint8_t {
         Data,       ///< ordinary bytes
         Iac,        ///< saw IAC, the next byte is a command

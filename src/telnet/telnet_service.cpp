@@ -117,6 +117,12 @@ private:
 
     void send(std::string_view text) const;
     [[nodiscard]] bool read_line(std::string& line, core::TimePoint deadline);
+    /// What the buffer gives towards a line.
+    enum class Take : std::uint8_t { Line, Again, Nothing };
+    [[nodiscard]] Take take_line(std::string& line);
+    /// Reads and decodes one chunk from the peer. False when it closed or
+    /// failed.
+    [[nodiscard]] bool receive_chunk();
     /// A client in character mode sends its keystrokes raw, corrections
     /// included. Backspace and DEL remove the byte before them, as the
     /// terminal on a real device does, and mark the line as edited.
@@ -295,51 +301,85 @@ void TelnetService::Session::apply_line_edits(std::string& line) {
 /// Read one line, stripping Telnet negotiation as it arrives. Returns false
 /// when the peer closes, the deadline passes, or a line never terminates and
 /// is cut at the length limit. The terminating CR, LF and NUL are removed.
+TelnetService::Session::Take TelnetService::Session::take_line(std::string& line) {
+    // The LF or NUL of a CR LF or CR NUL whose CR ended the last line.
+    if (after_cr_ && !buffer_.empty()) {
+        if (buffer_.front() == '\n' || buffer_.front() == '\0') {
+            buffer_.erase(0, 1);
+        }
+        after_cr_ = false;
+    }
+    // Telnet ends a line with CR LF or CR NUL, and some clients send a bare
+    // CR or a bare LF. Whichever comes first ends the line; waiting for a LF
+    // after a CR would hang a client that never sends one.
+    if (const auto end = buffer_.find_first_of("\r\n"); end != std::string::npos) {
+        // A line longer than the limit is cut there even when its end
+        // arrived in the same read; the part past the limit is dropped.
+        line = buffer_.substr(0, std::min(end, limits::kMaxTelnetLine));
+        after_cr_ = buffer_[end] == '\r';
+        buffer_.erase(0, end + 1);
+        while (!line.empty() && line.back() == '\0') {
+            line.pop_back();
+        }
+        if (discarding_) {
+            discarding_ = false;  // the tail of a line already cut
+            return Take::Again;
+        }
+        apply_line_edits(line);
+        line_received_ = chunk_received_;
+        return Take::Line;
+    }
+    // A line that never ends is cut, so a peer that never sends a newline
+    // cannot grow the buffer without bound. The rest of that line, when it
+    // comes, is dropped, not run as a second command.
+    if (buffer_.size() < limits::kMaxTelnetLine) {
+        return Take::Nothing;
+    }
+    if (discarding_) {
+        buffer_.clear();
+        return Take::Again;
+    }
+    line = buffer_.substr(0, limits::kMaxTelnetLine);
+    buffer_.clear();
+    discarding_ = true;
+    return Take::Line;
+}
+
+bool TelnetService::Session::receive_chunk() {
+    std::array<char, 2048> chunk{};
+    const ssize_t got = ::recv(fd_, chunk.data(), chunk.size(), 0);
+    if (got == 0) {
+        return false;  // orderly close
+    }
+    if (got < 0) {
+        // A recv timeout: the caller checks the deadline and reads again.
+        return errno == EAGAIN || errno == EINTR;
+    }
+    chunk_received_ = std::chrono::steady_clock::now();
+    last_activity_ = core::Clock::now();
+    const Decoder::Output decoded =
+        decoder_.feed(std::string_view(chunk.data(), static_cast<std::size_t>(got)));
+    if (!decoded.response.empty()) {
+        send(decoded.response);
+    }
+    if (decoder_.echo() && echo_input_ && !decoded.clean.empty()) {
+        if (const std::string echoed = echo_of(decoded.clean); !echoed.empty()) {
+            send(echoed);
+        }
+    }
+    buffer_ += decoded.clean;
+    return true;
+}
+
 bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadline) {
     for (;;) {
-        // The LF or NUL of a CR LF or CR NUL whose CR ended the last line.
-        if (after_cr_ && !buffer_.empty()) {
-            if (buffer_.front() == '\n' || buffer_.front() == '\0') {
-                buffer_.erase(0, 1);
-            }
-            after_cr_ = false;
-        }
-        // Telnet ends a line with CR LF or CR NUL, and some clients send a
-        // bare CR or a bare LF. Whichever comes first ends the line; waiting
-        // for a LF after a CR would hang a client that never sends one.
-        const auto end = buffer_.find_first_of("\r\n");
-        if (end != std::string::npos) {
-            // A line longer than the limit is cut there even when its end
-            // arrived in the same read; the part past the limit is dropped.
-            line = buffer_.substr(0, std::min(end, limits::kMaxTelnetLine));
-            after_cr_ = buffer_[end] == '\r';
-            buffer_.erase(0, end + 1);
-            while (!line.empty() && line.back() == '\0') {
-                line.pop_back();
-            }
-            if (discarding_) {
-                discarding_ = false;  // the tail of a line already cut
-                continue;
-            }
-            apply_line_edits(line);
-            line_received_ = chunk_received_;
+        const Take taken = take_line(line);
+        if (taken == Take::Line) {
             return true;
         }
-
-        // A line that never ends is cut, so a peer that never sends a newline
-        // cannot grow the buffer without bound. The rest of that line, when it
-        // comes, is dropped, not run as a second command.
-        if (buffer_.size() >= limits::kMaxTelnetLine) {
-            if (discarding_) {
-                buffer_.clear();
-                continue;
-            }
-            line = buffer_.substr(0, limits::kMaxTelnetLine);
-            buffer_.clear();
-            discarding_ = true;
-            return true;
+        if (taken == Take::Again) {
+            continue;
         }
-
         // Two limits: the hard one passed in, and the idle one, which moves
         // with every byte the peer sends. A session used to end at
         // session_timeout after it started however active it was.
@@ -348,32 +388,9 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
             now >= last_activity_ + service_.deps_.config->telnet.session_timeout) {
             return false;
         }
-
-        std::array<char, 2048> chunk{};
-        const ssize_t got = ::recv(fd_, chunk.data(), chunk.size(), 0);
-        if (got == 0) {
-            return false;  // orderly close
-        }
-        if (got < 0) {
-            if (errno == EAGAIN || errno == EINTR) {
-                continue;  // recv timeout, check the deadline and read again
-            }
+        if (!receive_chunk()) {
             return false;
         }
-
-        chunk_received_ = std::chrono::steady_clock::now();
-        last_activity_ = core::Clock::now();
-        const Decoder::Output decoded =
-            decoder_.feed(std::string_view(chunk.data(), static_cast<std::size_t>(got)));
-        if (!decoded.response.empty()) {
-            send(decoded.response);
-        }
-        if (decoder_.echo() && echo_input_ && !decoded.clean.empty()) {
-            if (const std::string echoed = echo_of(decoded.clean); !echoed.empty()) {
-                send(echoed);
-            }
-        }
-        buffer_ += decoded.clean;
     }
 }
 
