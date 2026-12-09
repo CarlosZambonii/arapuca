@@ -21,6 +21,14 @@ bool preserved(EventType type) {
            type == EventType::HoneypotLifecycle;
 }
 
+/// A preserved event that waits for room. An HTTP login does not: it is
+/// published from the HTTP server's worker, and a flood of login posts on a
+/// full bus would hold every worker for the whole wait. It still displaces
+/// plain requests and is never displaced itself.
+bool waits_for_room(EventType type) {
+    return preserved(type) && type != EventType::HttpLoginAttempt;
+}
+
 /// Plain HTTP requests are the first thing given up under pressure.
 bool displaceable(EventType type) {
     return service_of(type) == "http" && !preserved(type);
@@ -34,7 +42,7 @@ bool EventBus::publish(Event event) {
     // anyway, and doing it here as well doubled the work for each event,
     // including the ones about to be dropped.
     const std::size_t bytes = sizeof(Event) + event.approximate_bytes();
-    const bool preserve = preserved(event.type);
+    const bool wait = waits_for_room(event.type);
     const bool may_displace = !displaceable(event.type);
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(limits::kEventPublishWaitMillis);
@@ -57,7 +65,7 @@ bool EventBus::publish(Event event) {
                     continue;
                 }
             }
-            if (!preserve || not_full_.wait_until(lock, deadline) == std::cv_status::timeout) {
+            if (!wait || not_full_.wait_until(lock, deadline) == std::cv_status::timeout) {
                 break;
             }
         }

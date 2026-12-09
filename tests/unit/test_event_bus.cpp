@@ -1,4 +1,5 @@
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/limits.hpp>
 
 #include <gtest/gtest.h>
 
@@ -78,6 +79,25 @@ TEST(EventBus, LoginAttemptsAreNeverDisplacedAndWaitIsBounded) {
     ASSERT_EQ(2U, bus.consume(out, 10, 10ms));
     EXPECT_EQ(EventType::HttpLoginAttempt, out.at(0).type);
     EXPECT_EQ(EventType::TelnetAuthAttempt, out.at(1).type);
+}
+
+// An HTTP login is published from an HTTP worker, which must not be held
+// for the publish wait when the bus is full of events it cannot displace.
+TEST(EventBus, AnHttpLoginDoesNotWaitForRoom) {
+    EventBus bus(2);
+    ASSERT_TRUE(bus.publish(Event::make(EventType::SshAuthAttempt, "arapuca-test")));
+    ASSERT_TRUE(bus.publish(Event::make(EventType::TelnetAuthAttempt, "arapuca-test")));
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_FALSE(bus.publish(Event::make(EventType::HttpLoginAttempt, "arapuca-test")));
+    EXPECT_LT(std::chrono::steady_clock::now() - started,
+              std::chrono::milliseconds(arapuca::limits::kEventPublishWaitMillis / 4));
+    EXPECT_EQ(1U, bus.dropped());
+
+    // It still displaces a plain request when there is one.
+    EventBus other(1);
+    ASSERT_TRUE(other.publish(Event::make(EventType::HttpRequest, "arapuca-test")));
+    EXPECT_TRUE(other.publish(Event::make(EventType::HttpLoginAttempt, "arapuca-test")));
+    EXPECT_EQ(1U, other.dropped());
 }
 
 TEST(EventBus, ZeroCapacityIsClampedNotFatal) {
