@@ -463,6 +463,15 @@ private:
     void make_exported(const std::string& name);
     bool export_one(const std::string& word, bool unexport, Io& io);
     bool readonly_one(const std::string& given, char array, Io& io);
+    /// The directory stack as dirs prints it: -l full names, -p one a
+    /// line, -v numbered.
+    [[nodiscard]] std::string dir_listing(bool full, bool lines, bool numbered) const;
+    int dirs_builtin(const Args& argv, Io& io);
+    int pushd_builtin(const Args& argv, Io& io);
+    /// nice's and stdbuf's options, before the command; a status for a bad one.
+    std::optional<int> wrapper_options(const Args& argv, std::size_t end, int& adjustment, Io& io);
+    /// What a wrapper does when no command follows.
+    int wrapper_missing(const std::string& self, Io& io);
     /// wait's options: -n, -f and -p var. A status for a bad one.
     std::optional<int> wait_options(
         const Args& argv, std::size_t& i, bool& any, std::string& pid_variable, Io& io);

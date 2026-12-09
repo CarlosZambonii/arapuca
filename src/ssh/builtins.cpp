@@ -3835,44 +3835,45 @@ std::string linux_signal_name(int number) {
 
 }  // namespace
 
+namespace {
+
+/// What kill -l prints for one word: a number's name, a name's number, or
+/// nothing when it is not a signal. A number above 128 is an exit status,
+/// the signal that ended a command.
+std::string signal_lookup(const std::string& word) {
+    if (is_integer(word)) {
+        std::int64_t number = to_integer(word);
+        if (number > 128) {
+            number -= 128;
+        }
+        return number >= 1 && number <= 64 ? linux_signal_name(static_cast<int>(number)) : "";
+    }
+    std::string name = word;
+    std::ranges::transform(
+        name, name.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    if (name.starts_with("SIG")) {
+        name.erase(0, 3);
+    }
+    for (int number = 1; number <= 64; ++number) {
+        if (linux_signal_name(number) == name) {
+            return std::to_string(number);
+        }
+    }
+    return "";
+}
+
+}  // namespace
+
 int Interpreter::kill_list(const Args& argv, Io& io) {
     if (argv.size() > 2) {
-        // kill -l NAME gives its number, kill -l NUMBER its name; a number
-        // above 128 is an exit status, the signal that ended a command.
+        // kill -l NAME gives its number, kill -l NUMBER its name.
         int status = 0;
         for (std::size_t i = 2; i < argv.size(); ++i) {
-            const std::string& word = argv[i];
-            if (is_integer(word)) {
-                std::int64_t number = to_integer(word);
-                if (number > 128) {
-                    number -= 128;
-                }
-                const std::string name =
-                    number >= 1 && number <= 64 ? linux_signal_name(static_cast<int>(number)) : "";
-                if (!name.empty()) {
-                    out(io, name + "\n");
-                    continue;
-                }
-            } else {
-                std::string name = word;
-                std::ranges::transform(name, name.begin(), [](unsigned char c) {
-                    return static_cast<char>(std::toupper(c));
-                });
-                if (name.starts_with("SIG")) {
-                    name.erase(0, 3);
-                }
-                bool found = false;
-                for (int number = 1; number <= 64 && !found; ++number) {
-                    if (linux_signal_name(number) == name) {
-                        out(io, std::to_string(number) + "\n");
-                        found = true;
-                    }
-                }
-                if (found) {
-                    continue;
-                }
+            if (const std::string found = signal_lookup(argv[i]); !found.empty()) {
+                out(io, found + "\n");
+                continue;
             }
-            err(io, prefix() + "kill: " + word + ": invalid signal specification\n");
+            err(io, prefix() + "kill: " + argv[i] + ": invalid signal specification\n");
             status = 1;
         }
         return status;
@@ -4156,6 +4157,92 @@ int Interpreter::run_nohup(Args rest, Io& io) {
     return status;
 }
 
+namespace {
+
+/// The value of one nice or stdbuf option: --adjustment=5, -n5, -oL, the
+/// old -5, or the next word. `at` moves past a value taken from there.
+std::string wrapper_value(const std::vector<std::string>& argv, std::size_t& at, std::size_t end) {
+    const std::string& self = argv.front();
+    const std::string& option = argv[at];
+    if (option.starts_with("--") && option.find('=') != std::string::npos) {
+        return option.substr(option.find('=') + 1);
+    }
+    if (option.size() > 2 && option[1] != '-' && (self == "stdbuf" || option[1] == 'n')) {
+        return option.substr(2);
+    }
+    if (option.size() > 1 && option[1] != '-' && self == "nice" &&
+        option.find_first_not_of("0123456789", 1) == std::string::npos) {
+        return option.substr(1);
+    }
+    return at + 1 < end ? argv[++at] : std::string();
+}
+
+/// Whether a nice adjustment is a number nice(1) takes.
+bool valid_adjustment(const std::string& value) {
+    const bool sign = !value.empty() && (value[0] == '-' || value[0] == '+');
+    return value.size() != (sign ? 1U : 0U) && value.size() <= 6 &&
+           value.find_first_not_of("0123456789", sign ? 1 : 0) == std::string::npos;
+}
+
+}  // namespace
+
+std::optional<int> Interpreter::wrapper_options(const Args& argv,
+                                                std::size_t end,
+                                                int& adjustment,
+                                                Io& io) {
+    const std::string& self = argv.front();
+    bool any_mode = false;
+    for (std::size_t at = 1; at < end && argv[at] != "--"; ++at) {
+        const std::string value = wrapper_value(argv, at, end);
+        if (self == "nice" && !valid_adjustment(value)) {
+            err(io,
+                "nice: invalid adjustment '" + value +
+                    "'\nTry 'nice --help' for more information.\n");
+            return 125;
+        }
+        if (self == "nice") {
+            adjustment = std::stoi(value);
+            continue;
+        }
+        any_mode = true;
+        const bool size =
+            !value.empty() && value.find_first_not_of("0123456789") == std::string::npos;
+        if (value != "L" && value != "0" && !size) {
+            err(io,
+                "stdbuf: invalid mode '" + value +
+                    "'\nTry 'stdbuf --help' for more information.\n");
+            return 125;
+        }
+    }
+    if (self == "nice" && end == 1) {
+        adjustment = 10;  // no option: 10, as nice(1) adds by default
+    }
+    if (self == "stdbuf" && !any_mode) {
+        err(io,
+            "stdbuf: you must specify a buffering mode option\nTry 'stdbuf --help' for more "
+            "information.\n");
+        return 125;
+    }
+    return std::nullopt;
+}
+
+int Interpreter::wrapper_missing(const std::string& self, Io& io) {
+    // The wrapper was given no command to run.
+    if (self == "nice") {
+        out(io, std::to_string(niceness_) + "\n");  // with no command, the niceness
+        return 0;
+    }
+    if (self == "stdbuf" || self == "timeout" || self == "nohup") {
+        err(io, self + ": missing operand\nTry '" + self + " --help' for more information.\n");
+        return 125;
+    }
+    if (self == "sudo") {
+        err(io, "usage: sudo -h | -K | -k | -V\n");
+        return 1;
+    }
+    return 0;
+}
+
 int Interpreter::b_wrapper(Args& argv, Io& io) {
     const std::string self = argv.front();
     if (self == "sudo" && ctx_->username != "root") {
@@ -4167,69 +4254,11 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
     std::size_t i = wrapped_command(argv);
     int adjustment = 0;
     if (self == "nice" || self == "stdbuf") {
-        bool any_mode = false;
-        for (std::size_t at = 1; at < i; ++at) {
-            const std::string& option = argv[at];
-            if (option == "--") {
-                break;
-            }
-            std::string value;
-            if (option.starts_with("--") && option.find('=') != std::string::npos) {
-                value = option.substr(option.find('=') + 1);  // --adjustment=5, --output=L
-            } else if (option.size() > 2 && option[1] != '-' &&
-                       (self == "stdbuf" || option[1] == 'n')) {
-                value = option.substr(2);  // -n5, -oL
-            } else if (option.size() > 1 && option[1] != '-' && self == "nice" &&
-                       option.find_first_not_of("0123456789", 1) == std::string::npos) {
-                value = option.substr(1);  // the old -5
-            } else if (at + 1 < i) {
-                value = argv[++at];
-            }
-            if (self == "stdbuf") {
-                any_mode = true;
-                const bool size =
-                    !value.empty() && value.find_first_not_of("0123456789") == std::string::npos;
-                if (value != "L" && value != "0" && !size) {
-                    err(io,
-                        "stdbuf: invalid mode '" + value +
-                            "'\nTry 'stdbuf --help' for more information.\n");
-                    return 125;
-                }
-                continue;
-            }
-            const bool sign = !value.empty() && (value[0] == '-' || value[0] == '+');
-            if (value.size() == (sign ? 1U : 0U) || value.size() > 6 ||
-                value.find_first_not_of("0123456789", sign ? 1 : 0) != std::string::npos) {
-                err(io,
-                    "nice: invalid adjustment '" + value +
-                        "'\nTry 'nice --help' for more information.\n");
-                return 125;
-            }
-            adjustment = std::stoi(value);
-        }
-        if (self == "nice" && i == 1) {
-            adjustment = 10;  // no option: 10, as nice(1) adds by default
-        }
-        if (self == "stdbuf" && !any_mode) {
-            err(io,
-                "stdbuf: you must specify a buffering mode option\nTry 'stdbuf --help' for more "
-                "information.\n");
-            return 125;
-        }
-        if (self == "nice" && i >= argv.size()) {
-            out(io, std::to_string(niceness_) + "\n");  // with no command, the niceness
-            return 0;
-        }
-        if (self == "stdbuf" && i >= argv.size()) {
-            err(io, "stdbuf: missing operand\nTry 'stdbuf --help' for more information.\n");
-            return 125;
+        if (const auto refused = wrapper_options(argv, i, adjustment, io)) {
+            return *refused;
         }
     }
-    if (self == "timeout") {
-        if (i >= argv.size()) {
-            err(io, "timeout: missing operand\nTry 'timeout --help' for more information.\n");
-            return 125;
-        }
+    if (self == "timeout" && i < argv.size()) {
         if (!valid_duration(argv[i])) {
             err(io,
                 "timeout: invalid time interval '" + argv[i] +
@@ -4237,17 +4266,11 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
             return 125;
         }
         ++i;
+    } else if (self == "timeout") {
+        return wrapper_missing(self, io);
     }
     if (i >= argv.size()) {
-        if (self == "nohup") {
-            err(io, "nohup: missing operand\nTry 'nohup --help' for more information.\n");
-            return 125;
-        }
-        if (self == "sudo") {
-            err(io, "usage: sudo -h | -K | -k | -V\n");
-            return 1;
-        }
-        return 0;
+        return wrapper_missing(self, io);
     }
 
     Args rest(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
@@ -4750,103 +4773,110 @@ int Interpreter::b_times(Args& /*argv*/, Io& io) {
     return 0;
 }
 
-int Interpreter::b_dirstack(Args& argv, Io& io) {
-    const std::string& name = argv.front();
-    auto& stack = ctx_->dir_stack;
+std::string Interpreter::dir_listing(bool full, bool lines, bool numbered) const {
+    // ~ for the home directory, unless -l asks for the full name.
     const std::string home = get_var("HOME").value_or("");
-    const auto shown = [&](const std::string& dir, bool full) {
+    const auto shown = [&](const std::string& dir) {
         if (!full && !home.empty() && (dir == home || dir.starts_with(home + "/"))) {
             return "~" + dir.substr(home.size());
         }
         return dir;
     };
-    const auto list = [&](bool full, bool lines, bool numbered) {
-        std::vector<std::string> all{ctx_->cwd};
-        all.insert(all.end(), stack.begin(), stack.end());
-        std::string text;
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            if (numbered) {
-                text += std::format("{:>2}  {}\n", i, shown(all[i], full));
-            } else {
-                text += shown(all[i], full) + (lines || i + 1 == all.size() ? "\n" : " ");
-            }
+    std::vector<std::string> all{ctx_->cwd};
+    all.insert(all.end(), ctx_->dir_stack.begin(), ctx_->dir_stack.end());
+    std::string text;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (numbered) {
+            text += std::format("{:>2}  {}\n", i, shown(all[i]));
+        } else {
+            text += shown(all[i]) + (lines || i + 1 == all.size() ? "\n" : " ");
         }
-        out(io, text);
-    };
-    const auto change_to = [&](const std::string& dir) {
-        Args cd{"cd", dir};
-        Io quiet = io;
-        return b_cd(cd, quiet);
-    };
-    if (name == "dirs") {
-        bool full = false;
-        bool lines = false;
-        bool numbered = false;
-        for (std::size_t i = 1; i < argv.size(); ++i) {
-            const std::string& flag = argv[i];
-            if (flag == "-c") {
-                stack.clear();
-                return 0;
-            }
-            if (flag.size() < 2 || flag[0] != '-' ||
-                flag.find_first_not_of("lpv", 1) != std::string::npos) {
-                err(io,
-                    builtin_prefix("dirs") + flag +
-                        ": invalid option\ndirs: usage: dirs [-clpv] [+N] [-N]\n");
-                return 2;
-            }
-            full = full || flag.find('l') != std::string::npos;
-            lines = lines || flag.find('p') != std::string::npos;
-            numbered = numbered || flag.find('v') != std::string::npos;
-        }
-        list(full, lines, numbered);
-        return 0;
     }
-    if (name == "popd") {
-        if (stack.empty()) {
-            err(io, builtin_prefix("popd") + "directory stack empty\n");
-            return 1;
+    return text;
+}
+
+int Interpreter::dirs_builtin(const Args& argv, Io& io) {
+    bool full = false;
+    bool lines = false;
+    bool numbered = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& flag = argv[i];
+        if (flag == "-c") {
+            ctx_->dir_stack.clear();
+            return 0;
         }
-        const std::string next = stack.front();
-        if (change_to(next) != 0) {
-            return 1;
+        if (flag.size() < 2 || flag[0] != '-' ||
+            flag.find_first_not_of("lpv", 1) != std::string::npos) {
+            err(io,
+                builtin_prefix("dirs") + flag +
+                    ": invalid option\ndirs: usage: dirs [-clpv] [+N] [-N]\n");
+            return 2;
         }
-        stack.erase(stack.begin());
-        list(false, false, false);
-        return 0;
+        full = full || flag.find('l') != std::string::npos;
+        lines = lines || flag.find('p') != std::string::npos;
+        numbered = numbered || flag.find('v') != std::string::npos;
     }
-    // pushd
+    out(io, dir_listing(full, lines, numbered));
+    return 0;
+}
+
+int Interpreter::pushd_builtin(const Args& argv, Io& io) {
+    auto& stack = ctx_->dir_stack;
     const std::string previous = ctx_->cwd;
     if (argv.size() < 2) {
+        // pushd alone swaps the two top directories.
         if (stack.empty()) {
             err(io, builtin_prefix("pushd") + "no other directory\n");
             return 1;
         }
-        const std::string next = stack.front();
-        if (change_to(next) != 0) {
+        Args cd{"cd", stack.front()};
+        if (b_cd(cd, io) != 0) {
             return 1;
         }
         stack.front() = previous;
-    } else {
-        const std::string& dir = argv[1];
-        const std::string path = ctx_->resolve(dir);
-        const VfsNode* node = ctx_->vfs.find(path);
-        if (node == nullptr || !node->is_directory) {
-            err(io,
-                builtin_prefix("pushd") + dir + ": " +
-                    (node == nullptr ? "No such file or directory" : "Not a directory") + "\n");
-            return 1;
-        }
-        if (change_to(dir) != 0) {
-            return 1;
-        }
-        constexpr std::size_t kMaxStack = 256;
-        if (stack.size() >= kMaxStack) {
-            stack.pop_back();
-        }
-        stack.insert(stack.begin(), previous);
+        out(io, dir_listing(false, false, false));
+        return 0;
     }
-    list(false, false, false);
+    const std::string& dir = argv[1];
+    const VfsNode* node = ctx_->vfs.find(ctx_->resolve(dir));
+    if (node == nullptr || !node->is_directory) {
+        err(io,
+            builtin_prefix("pushd") + dir + ": " +
+                (node == nullptr ? "No such file or directory" : "Not a directory") + "\n");
+        return 1;
+    }
+    Args cd{"cd", dir};
+    if (b_cd(cd, io) != 0) {
+        return 1;
+    }
+    if (stack.size() >= limits::kMaxDirStack) {
+        stack.pop_back();
+    }
+    stack.insert(stack.begin(), previous);
+    out(io, dir_listing(false, false, false));
+    return 0;
+}
+
+int Interpreter::b_dirstack(Args& argv, Io& io) {
+    const std::string& name = argv.front();
+    if (name == "dirs") {
+        return dirs_builtin(argv, io);
+    }
+    if (name == "pushd") {
+        return pushd_builtin(argv, io);
+    }
+    // popd
+    auto& stack = ctx_->dir_stack;
+    if (stack.empty()) {
+        err(io, builtin_prefix("popd") + "directory stack empty\n");
+        return 1;
+    }
+    Args cd{"cd", stack.front()};
+    if (b_cd(cd, io) != 0) {
+        return 1;
+    }
+    stack.erase(stack.begin());
+    out(io, dir_listing(false, false, false));
     return 0;
 }
 

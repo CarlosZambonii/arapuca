@@ -134,6 +134,9 @@ inline constexpr std::size_t kArrayElementCost = 64;
 /// Coprocesses one shell line may start. Each holds the output of its
 /// command until the script reads it.
 inline constexpr std::size_t kMaxCoprocs = 3;
+
+/// Directories pushd keeps on the stack; the oldest goes when it is full.
+inline constexpr std::size_t kMaxDirStack = 256;
 inline constexpr std::size_t kMaxShellFunctions = 128;
 inline constexpr std::size_t kMaxFunctionNodes = 4000;
 inline constexpr std::size_t kMaxAliases = 64;
