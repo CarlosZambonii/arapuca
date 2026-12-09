@@ -43,6 +43,24 @@ TEST(Redaction, QueryFragmentAndNestedUrlsAreRedacted) {
               redact_url("http://h/?r=http://u:p@inner/&pwd=1"));
 }
 
+// A URL percent-encoded into a parameter, as a redirect_uri carries it,
+// hides its token from a check that looks for "://".
+TEST(Redaction, APercentEncodedNestedUrlIsRedacted) {
+    EXPECT_EQ("http://h/?redirect_uri=https%3A%2F%2Fapp%2Fcb%3Ftoken%3D%5Bredacted%5D&x=1",
+              redact_url("http://h/?redirect_uri=https%3A%2F%2Fapp%2Fcb%3Ftoken%3Dabc&x=1"));
+    // Lower case hex, and userinfo in the inner URL.
+    EXPECT_EQ("http://h/?r=http%3A%2F%2Finner%2F",
+              redact_url("http://h/?r=http%3a%2f%2fu%3ap%40inner%2f"));
+    // Nothing to hide: the value is recorded as it came, case and all.
+    EXPECT_EQ("http://h/?r=https%3a%2f%2fapp%2fcb%3fstate%3d1",
+              redact_url("http://h/?r=https%3a%2f%2fapp%2fcb%3fstate%3d1"));
+    // Encoded twice: each level is decoded once more, within the depth bound.
+    EXPECT_EQ("a=http%3A%2F%2Fh%2F%3Fb%3Dhttp%253A%252F%252Fi%252F%253Fkey%253D%255Bredacted%255D",
+              redact_fields("a=http%3A%2F%2Fh%2F%3Fb%3Dhttp%253A%252F%252Fi%252F%253Fkey%253Ds"));
+    // A % that is not an escape stays as it is.
+    EXPECT_EQ("q=100%25%3A%2F%2F%zz", redact_fields("q=100%25%3A%2F%2F%zz"));
+}
+
 TEST(Redaction, EveryUrlInACommandLineIsRedacted) {
     EXPECT_EQ("cd${IFS}/tmp;wget${IFS}http://h/a;wget${IFS}http://h2/b",
               redact_urls_in_text("cd${IFS}/tmp;wget${IFS}http://h/a;wget${IFS}http://u:p@h2/b"));

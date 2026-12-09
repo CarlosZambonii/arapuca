@@ -6,6 +6,9 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <format>
+#include <span>
+#include <string>
 
 namespace arapuca::util {
 namespace {
@@ -149,8 +152,61 @@ namespace {
 // from turning that into deep recursion.
 constexpr int kMaxNestedUrls = 4;
 
+/// Whether a value holds a URL that was percent-encoded into it, as a
+/// redirect_uri or a callback does: "%3A%2F%2F" in any case.
+bool holds_encoded_url(std::string_view value) {
+    constexpr std::string_view kEncoded = "%3a%2f%2f";
+    std::string lower(value);
+    std::ranges::transform(
+        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower.find(kEncoded) != std::string::npos;
+}
+
+/// Each %XX of `value` as its byte; a % without two hex digits stays.
+std::string percent_decoded(std::string_view value) {
+    std::string decoded;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        unsigned byte = 0;
+        const auto digits = value.substr(i + 1, 2);
+        if (value[i] == '%' && digits.size() == 2 &&
+            std::isxdigit(static_cast<unsigned char>(digits[0])) != 0 &&
+            std::isxdigit(static_cast<unsigned char>(digits[1])) != 0) {
+            const auto* end = std::span(digits).subspan(2).data();
+            (void)std::from_chars(digits.data(), end, byte, 16);
+            decoded += static_cast<char>(byte);
+            i += 2;
+        } else {
+            decoded += value[i];
+        }
+    }
+    return decoded;
+}
+
+/// Every byte but the unreserved ones of RFC 3986 as %XX.
+std::string percent_encoded(std::string_view value) {
+    std::string encoded;
+    for (const char c : value) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (std::isalnum(byte) != 0 || c == '-' || c == '.' || c == '_' || c == '~') {
+            encoded += c;
+        } else {
+            encoded += std::format("%{:02X}", byte);
+        }
+    }
+    return encoded;
+}
+
 // NOLINTBEGIN(misc-no-recursion): bounded by kMaxNestedUrls
 std::string redact_url_at_depth(std::string_view url, int depth);
+
+/// A value that holds a percent-encoded URL: decoded once and redacted as
+/// a URL. It is encoded again only when the redaction changed it, so a
+/// value with nothing to hide is recorded as it came.
+std::string redact_encoded_url(std::string_view value, int depth) {
+    const std::string decoded = percent_decoded(value);
+    const std::string redacted = redact_url_at_depth(decoded, depth);
+    return redacted == decoded ? std::string(value) : percent_encoded(redacted);
+}
 
 std::string redact_fields_at_depth(std::string_view fields, int depth) {
     std::string result;
@@ -165,6 +221,10 @@ std::string redact_fields_at_depth(std::string_view fields, int depth) {
                    field.find("://", equals) != std::string_view::npos) {
             result += field.substr(0, equals + 1);
             result += redact_url_at_depth(field.substr(equals + 1), depth + 1);
+        } else if (equals != std::string_view::npos && depth < kMaxNestedUrls &&
+                   holds_encoded_url(field.substr(equals + 1))) {
+            result += field.substr(0, equals + 1);
+            result += redact_encoded_url(field.substr(equals + 1), depth + 1);
         } else {
             result += field;
         }
