@@ -171,6 +171,75 @@ std::string shell_quote(std::string_view value) {
     return out;
 }
 
+bool has_control(std::string_view value) {
+    return std::any_of(value.begin(), value.end(), [](char c) {
+        return std::iscntrl(static_cast<unsigned char>(c)) != 0;
+    });
+}
+
+std::string ansic_quote(std::string_view value) {
+    std::string out = "$'";
+    for (const char c : value) {
+        switch (c) {
+            case '\a':
+                out += "\\a";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\v':
+                out += "\\v";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\x1b':
+                out += "\\E";
+                break;
+            case '\'':
+                out += "\\'";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            default:
+                if (std::iscntrl(static_cast<unsigned char>(c)) != 0) {
+                    const auto byte = static_cast<unsigned char>(c);
+                    out += "\\";
+                    out.push_back(static_cast<char>('0' + ((byte >> 6U) & 7U)));
+                    out.push_back(static_cast<char>('0' + ((byte >> 3U) & 7U)));
+                    out.push_back(static_cast<char>('0' + (byte & 7U)));
+                } else {
+                    out.push_back(c);
+                }
+        }
+    }
+    return out + "'";
+}
+
+std::string declare_quote(std::string_view value) {
+    if (has_control(value)) {
+        return ansic_quote(value);
+    }
+    std::string out = "\"";
+    for (const char c : value) {
+        if (c == '"' || c == '\\' || c == '$' || c == '`') {
+            out += '\\';
+        }
+        out += c;
+    }
+    return out + "\"";
+}
+
 std::string shell_escape(std::string_view value) {
     if (value.empty()) {
         return "''";

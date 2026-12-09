@@ -389,6 +389,18 @@ bool Interpreter::can_write(std::string_view path) const {
 // --- execution -------------------------------------------------------------
 
 int Interpreter::execute(const Node& node, Io& io) {
+    const int status = execute_node(node, io);
+    // A command that is not in a pipeline is a pipeline of one to bash:
+    // PIPESTATUS holds its status.
+    if (node.kind != Node::Kind::List && node.kind != Node::Kind::AndOr &&
+        node.kind != Node::Kind::Pipeline) {
+        pipe_status_ = {status};
+        publish_pipe_status();
+    }
+    return status;
+}
+
+int Interpreter::execute_node(const Node& node, Io& io) {
     charge(1);
     if (frames_ >= limits::kMaxExecutionDepth) {
         err(io, prefix() + "maximum nesting level exceeded\n");
@@ -405,6 +417,8 @@ int Interpreter::execute(const Node& node, Io& io) {
             return run_pipeline(node, io);
         case Node::Kind::Simple:
             return run_simple(node, io);
+        case Node::Kind::Coproc:
+            return run_coproc(node, io);
         case Node::Kind::If:
             return with_redirects(
                 node.redirects, io, [&](Io& inner) { return run_if(node, inner); }, node.line);
@@ -615,6 +629,7 @@ int Interpreter::run_pipeline(const Node& node, Io& io) {
         const int status =
             node.negate ? run_condition(*node.children[0], io) : execute(*node.children[0], io);
         pipe_status_ = {status};
+        publish_pipe_status();
         if (node.negate) {
             errexit_exempt_ = true;
             return status == 0 ? 1 : 0;
@@ -661,6 +676,7 @@ int Interpreter::run_pipeline(const Node& node, Io& io) {
         carry = std::move(buffer);
     }
     pipe_status_ = std::move(stages);
+    publish_pipe_status();
     if (ctx_->pipefail) {
         status = failure;
     }
@@ -914,15 +930,34 @@ int Interpreter::run_subshell(const Node& body, Io& io) {
     return status;
 }
 
+bool Interpreter::assign_word(const std::string& raw, Io& io) {
+    if (!dash()) {
+        if (const auto element = script::split_element_assignment(raw); !element.name.empty()) {
+            return assign_element(element.name,
+                                  element.subscript,
+                                  expand_single(element.value, io, true),
+                                  element.append,
+                                  io);
+        }
+    }
+    const auto assignment = script::split_assignment(raw);
+    // name=(list): the parser kept the list, parentheses and all.
+    if (!dash() && assignment.value.starts_with('(') && assignment.value.ends_with(')')) {
+        const std::string_view list =
+            std::string_view(assignment.value).substr(1, assignment.value.size() - 2);
+        return assign_compound(assignment.name, list, assignment.append, false, io);
+    }
+    std::string value = expand_single(assignment.value, io, true);
+    if (assignment.append) {
+        value.insert(0, get_var(assignment.name).value_or(""));
+    }
+    return set_var(assignment.name, std::move(value), io);
+}
+
 int Interpreter::assign_only(const Node& node, Io& io) {
     int status = 0;
     for (const auto& raw : node.assignments) {
-        const auto assignment = script::split_assignment(raw);
-        std::string value = expand_single(assignment.value, io, true);
-        if (assignment.append) {
-            value.insert(0, get_var(assignment.name).value_or(""));
-        }
-        if (!set_var(assignment.name, std::move(value), io)) {
+        if (!assign_word(raw, io)) {
             // An assignment error ends a script, and in an interactive shell
             // fails the command.
             if (!ctx_->interactive) {
@@ -951,6 +986,13 @@ void Interpreter::trace(const Args& argv, Io& io) {
 Interpreter::SavedEnv Interpreter::prefix_assignments(const Node& node, bool keep, Io& io) {
     SavedEnv saved;
     for (const auto& raw : node.assignments) {
+        // An array assignment before a command is made and kept, as bash
+        // does for a builtin; it is not passed in the environment.
+        if (!dash() && (!script::split_element_assignment(raw).name.empty() ||
+                        script::split_assignment(raw).value.starts_with('('))) {
+            (void)assign_word(raw, io);
+            continue;
+        }
         const auto assignment = script::split_assignment(raw);
         std::string value = expand_single(assignment.value, io, true);
         if (keep) {
@@ -1161,6 +1203,12 @@ bool Interpreter::redirect_duplicate(const Redirect& redirect,
     }
     if (all_digits(target)) {
         if (target.size() > 1) {
+            // >&60, the input of a coprocess that has already run: what
+            // is written there goes nowhere.
+            if (coproc_writers_.contains(target)) {
+                scope.io.fds.at(fd) = nullptr;
+                return true;
+            }
             return redirect_failure(scope, target + ": Bad file descriptor");
         }
         scope.io.fds.at(fd) = scope.io.fds.at(static_cast<std::size_t>(target[0] - '0'));
@@ -1204,7 +1252,12 @@ bool Interpreter::redirect_duplicate_input(const std::string& target,
             source = std::make_shared<Input>();
         }
     } else if (all_digits(target)) {
-        return redirect_failure(scope, target + ": Bad file descriptor");
+        // <&63: the output of a coprocess.
+        const auto coproc = coprocs_.find(target);
+        if (coproc == coprocs_.end()) {
+            return redirect_failure(scope, target + ": Bad file descriptor");
+        }
+        source = coproc->second;
     } else {
         source = std::make_shared<Input>();
     }
@@ -1803,11 +1856,16 @@ int Interpreter::call_function(const Node& body, Args argv, Io& io) {
     const auto unwind = [&] {
         ctx_->positional = std::move(saved_positional);
         auto& frame = locals_.back();
-        for (auto& [name, value] : std::ranges::reverse_view(frame)) {
-            if (value) {
-                ctx_->vars[name] = *value;
+        for (auto& saved : std::ranges::reverse_view(frame)) {
+            if (saved.value) {
+                ctx_->vars[saved.name] = *saved.value;
             } else {
-                ctx_->vars.erase(name);
+                ctx_->vars.erase(saved.name);
+            }
+            if (saved.array) {
+                ctx_->arrays[saved.name] = std::move(*saved.array);
+            } else {
+                ctx_->arrays.erase(saved.name);
             }
         }
         if (!frame.empty()) {
@@ -2183,6 +2241,17 @@ std::optional<std::string> Interpreter::get_var(std::string_view name) const {
     if (const auto env = ctx_->env.find(key); env != ctx_->env.end()) {
         return env->second;
     }
+    // $name of an array is its element 0, or key "0" of an associative one.
+    if (const auto* array = find_array(key)) {
+        if (array->associative) {
+            const auto found = array->keyed.find("0");
+            return found == array->keyed.end() ? std::nullopt
+                                               : std::optional<std::string>(found->second.first);
+        }
+        const auto found = array->indexed.find(0);
+        return found == array->indexed.end() ? std::nullopt
+                                             : std::optional<std::string>(found->second);
+    }
     if (name == "RANDOM" && !plain_dash()) {
         // Every read advances the session's generator, as in bash: two
         // $RANDOM in one line give two numbers from 0 to 32767.
@@ -2193,6 +2262,12 @@ std::optional<std::string> Interpreter::get_var(std::string_view name) const {
 }
 
 bool Interpreter::set_var(const std::string& given, std::string value, Io& io) {
+    // ${a[1]:=x} and ((a[2]=7)) assign one element.
+    if (!dash() && given.ends_with(']')) {
+        if (const auto element = split_subscript(given)) {
+            return assign_element(element->first, element->second, std::move(value), false, io);
+        }
+    }
     std::string name = given;
     if (const auto attribute = ctx_->var_attributes.find(given);
         attribute != ctx_->var_attributes.end()) {
@@ -2231,6 +2306,9 @@ bool Interpreter::set_var(const std::string& given, std::string value, Io& io) {
         }
         err(io, prefix() + name + ": readonly variable\n");
         return false;
+    }
+    if (const auto array = ctx_->arrays.find(name); array != ctx_->arrays.end()) {
+        return store_element(name, array->second, "0", std::move(value), io);
     }
     auto* table = ctx_->env.contains(name) ? &ctx_->env : &ctx_->vars;
     const auto existing = table->find(name);
@@ -2271,6 +2349,10 @@ void Interpreter::unset_var(const std::string& name) {
         ctx_->variable_bytes -= std::min(ctx_->variable_bytes, env->second.size());
         ctx_->env.erase(env);
     }
+    if (ctx_->arrays.erase(name) != 0) {
+        recount_variables();
+        return;
+    }
     (void)account();
 }
 
@@ -2282,6 +2364,7 @@ void Interpreter::recount_variables() {
     for (const auto& [name, value] : ctx_->vars) {
         total += value.size();
     }
+    total += array_bytes();
     ctx_->variable_bytes = total;
     (void)account();
 }
@@ -2307,6 +2390,7 @@ Interpreter::Snapshot Interpreter::snapshot() {
     Snapshot saved;
     saved.env = ctx_->env;
     saved.vars = ctx_->vars;
+    saved.arrays = ctx_->arrays;
     saved.positional = ctx_->positional;
     saved.functions = ctx_->functions;
     saved.aliases = ctx_->aliases;
@@ -2338,6 +2422,7 @@ void Interpreter::restore(Snapshot saved) {
     pipe_status_ = std::move(saved.pipe_status);
     ctx_->env = std::move(saved.env);
     ctx_->vars = std::move(saved.vars);
+    ctx_->arrays = std::move(saved.arrays);
     ctx_->positional = std::move(saved.positional);
     ctx_->functions = std::move(saved.functions);
     ctx_->aliases = std::move(saved.aliases);
@@ -2378,7 +2463,15 @@ std::string Interpreter::ash_arithmetic_reason(std::string_view message) {
 
 std::int64_t Interpreter::arithmetic(std::string_view expression, Io& io) {
     ArithmeticHooks hooks;
-    hooks.get = [this](std::string_view name) { return get_var(name).value_or(""); };
+    hooks.get = [this, &io](std::string_view name) {
+        // a[i+1] in an expression reads one element.
+        if (!dash() && name.ends_with(']')) {
+            if (const auto element = split_subscript(name)) {
+                return element_value(element->first, element->second, io).value_or("");
+            }
+        }
+        return get_var(name).value_or("");
+    };
     hooks.set = [this, &io](std::string_view name, std::string value) {
         (void)set_var(std::string(name), std::move(value), io);
     };
@@ -2489,6 +2582,16 @@ Interpreter::Args Interpreter::expand_words(const std::vector<std::string>& raw_
     bool declaration = false;
     for (std::size_t i = 0; i < raw.size(); ++i) {
         const std::string& word = raw[i];
+        // declare a=(list): the list goes to declare as written, marked
+        // with a NUL that no expanded word can hold.
+        if (declaration && !dash()) {
+            if (const auto assignment = script::split_assignment(word);
+                !assignment.name.empty() && assignment.value.starts_with('(') &&
+                assignment.value.ends_with(')')) {
+                fields.push_back(std::string(1, '\0') + word);
+                continue;
+            }
+        }
         Builder built(*this);
         const bool assignment_word = declaration && !script::split_assignment(word).name.empty();
         expand_into(word, io, built, false, assignment_word);
@@ -2844,6 +2947,19 @@ bool Interpreter::brace_length(std::string_view inner, Io& io, Builder& out, cha
         out.add(std::to_string(ctx_->positional.size()), kind);
         return true;
     }
+    // ${#a[@]} counts the elements, ${#a[i]} measures one.
+    if (!dash()) {
+        if (const auto element = split_subscript(name)) {
+            if (element->second == "@" || element->second == "*") {
+                out.add(std::to_string(array_values(element->first).size()), kind);
+            } else {
+                out.add(std::to_string(
+                            element_value(element->first, element->second, io).value_or("").size()),
+                        kind);
+            }
+            return true;
+        }
+    }
     if (!script::is_name(name) && !all_digits(name) &&
         std::string_view("?$!#-").find(name) == std::string_view::npos) {
         bad_substitution(inner, io);
@@ -3075,6 +3191,14 @@ bool Interpreter::follow_indirection(std::string_view inner,
     if (target.empty()) {
         return false;
     }
+    // ${!ref} with ref=a[1] reads that element.
+    if (!dash()) {
+        if (const auto element = split_subscript(target)) {
+            value = element_value(element->first, element->second, io);
+            name = std::move(target);
+            return true;
+        }
+    }
     if (!script::is_name(target) && !all_digits(target)) {
         bad_substitution(inner, io);
     }
@@ -3082,31 +3206,6 @@ bool Interpreter::follow_indirection(std::string_view inner,
     value = get_var(name);
     return true;
 }
-
-namespace {
-
-std::optional<std::string> expand_pipe_status(std::span<const int> pipe_status,
-                                              std::string_view subscript) {
-    if (subscript == "*" || subscript == "@") {
-        std::string statuses;
-        for (const int status : pipe_status) {
-            if (!statuses.empty()) {
-                statuses += ' ';
-            }
-            statuses += std::to_string(status);
-        }
-        return statuses;
-    }
-    std::size_t index = 0;
-    const auto* end = std::span(subscript).subspan(subscript.size()).data();
-    const auto parsed = std::from_chars(subscript.data(), end, index);
-    if (parsed.ec == std::errc{} && parsed.ptr == end && index < pipe_status.size()) {
-        return std::to_string(pipe_status[index]);
-    }
-    return std::nullopt;
-}
-
-}  // namespace
 
 void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bool quoted) {
     const char kind = quoted ? 'q' : 'e';
@@ -3127,6 +3226,10 @@ void Interpreter::expand_braces(std::string_view inner, Io& io, Builder& out, bo
     std::string name(body.substr(0, name_end));
     const std::string_view rest = body.substr(name_end);
 
+    if (!dash() && rest.starts_with('[') && script::is_name(name)) {
+        expand_array(inner, name, rest, indirect, io, out, quoted);
+        return;
+    }
     if ((name == "@" || name == "*") && rest.empty() && !indirect) {
         expand_parameter(name, io, out, quoted);
         return;
@@ -3152,13 +3255,6 @@ void Interpreter::expand_brace_rest(std::string_view inner,
             unbound(name, io);
         }
         out.add(value.value_or(""), kind);
-        return;
-    }
-
-    if (!dash() && name == "PIPESTATUS" && rest.starts_with('[') && rest.ends_with(']')) {
-        if (const auto status = expand_pipe_status(pipe_status_, rest.substr(1, rest.size() - 2))) {
-            out.add(*status, kind);
-        }
         return;
     }
 

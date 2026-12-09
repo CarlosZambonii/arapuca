@@ -9,7 +9,9 @@
 #include <chrono>
 #include <optional>
 #include <semaphore>
+#include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 
 namespace arapuca::ssh {
@@ -52,6 +54,80 @@ bool ShellContext::allocated_child_pid(std::int64_t candidate) const {
     // kFirstUserPid..next_pid - 1.
     return (candidate >= first_child_pid && candidate <= max_pid()) ||
            (candidate >= kFirstUserPid && candidate < next_pid);
+}
+
+namespace {
+
+/// bash's hash_string: FNV-1, 32 bit.
+std::uint32_t bash_hash(std::string_view key) {
+    std::uint32_t hash = 2166136261U;
+    for (const char c : key) {
+        hash *= 16777619U;
+        hash ^= static_cast<unsigned char>(c);
+    }
+    return hash;
+}
+
+}  // namespace
+
+std::vector<std::string> ShellContext::Array::keys() const {
+    std::vector<std::string> out;
+    out.reserve(size());
+    if (!associative) {
+        for (const auto& [index, value] : indexed) {
+            out.push_back(std::to_string(index));
+        }
+        return out;
+    }
+    std::vector<std::tuple<std::uint32_t, std::uint64_t, const std::string*>> order;
+    order.reserve(keyed.size());
+    for (const auto& [key, entry] : keyed) {
+        // An associative array starts with 1024 buckets, and a bucket holds
+        // its newest item first.
+        order.emplace_back(bash_hash(key) & 1023U, ~entry.second, &key);
+    }
+    std::ranges::sort(order);
+    for (const auto& item : order) {
+        out.push_back(*std::get<2>(item));
+    }
+    return out;
+}
+
+std::vector<std::string> ShellContext::Array::values() const {
+    std::vector<std::string> out;
+    out.reserve(size());
+    if (!associative) {
+        for (const auto& [index, value] : indexed) {
+            out.push_back(value);
+        }
+        return out;
+    }
+    for (const auto& key : keys()) {
+        out.push_back(keyed.find(key)->second.first);
+    }
+    return out;
+}
+
+std::optional<std::int64_t> ShellContext::Array::parse_index(std::string_view text) {
+    std::int64_t value = 0;
+    const auto* end = std::span(text).subspan(text.size()).data();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != end) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+void ShellContext::Array::set(const std::string& key, std::string value) {
+    if (!associative) {
+        indexed[parse_index(key).value_or(0)] = std::move(value);
+        return;
+    }
+    if (const auto found = keyed.find(key); found != keyed.end()) {
+        found->second.first = std::move(value);
+        return;
+    }
+    keyed.emplace(key, std::make_pair(std::move(value), next_order++));
 }
 
 std::string ShellContext::home() const {
@@ -414,8 +490,35 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
                 {"PWD", context_.cwd}};
         }
     }
+    // bash's own arrays, as a fresh bash 5.1.16 has them; BASH_VERSINFO is
+    // what scripts test for the version.
+    if (context_.persona == Persona::Bash && !context_.arrays.contains("BASH_VERSINFO")) {
+        ShellContext::Array version;
+        const std::array<std::string_view, 6> parts = {
+            "5", "1", "16", "1", "release", "x86_64-pc-linux-gnu"};
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            version.indexed[static_cast<std::int64_t>(i)] = std::string(parts.at(i));
+        }
+        context_.arrays["BASH_VERSINFO"] = std::move(version);
+        context_.readonly.insert("BASH_VERSINFO");
+        for (const char* name :
+             {"BASH_ARGC", "BASH_ARGV", "BASH_LINENO", "BASH_SOURCE", "DIRSTACK", "GROUPS"}) {
+            context_.arrays[name] = ShellContext::Array{};
+        }
+        for (const char* name : {"BASH_ALIASES", "BASH_CMDS"}) {
+            ShellContext::Array keyed;
+            keyed.associative = true;
+            context_.arrays[name] = std::move(keyed);
+        }
+    }
     // The starting environment counts against the session like any variable.
     context_.variable_bytes = 0;
+    for (const auto& [name, array] : context_.arrays) {
+        context_.variable_bytes += array.size() * limits::kArrayElementCost;
+        for (const auto& value : array.values()) {
+            context_.variable_bytes += value.size();
+        }
+    }
     for (const auto& [name, value] : context_.env) {
         context_.variable_bytes += value.size();
     }

@@ -25,6 +25,7 @@ add_library(arapuca_core
     enrich/mitre_mapper.cpp
     enrich/session_classifier.cpp
     ssh/arithmetic.cpp
+    ssh/arrays.cpp
     ssh/auth_policy.cpp
     ssh/awk.cpp
     ssh/builtins.cpp

@@ -61,6 +61,11 @@ public:
                                                    std::size_t from,
                                                    const Charge& charge) const;
 
+    /// How many groups the pattern opens, up to the 9 a match records.
+    [[nodiscard]] std::size_t groups() const {
+        return groups_;
+    }
+
     /// One instruction of the compiled program. Public so the compiler's
     /// helpers can build it; not meant for use outside regex.cpp.
     struct Instruction {
@@ -91,6 +96,7 @@ private:
     /// A back reference is not regular: such a program runs on a bounded
     /// backtracking matcher instead of the Pike VM.
     bool backrefs_ = false;
+    std::size_t groups_ = 0;
 
     friend class RegexCompiler;
 };

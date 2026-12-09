@@ -66,6 +66,10 @@ public:
     /// "bash: ", "bash: line 3: " or "-sh: ".
     [[nodiscard]] std::string prefix(std::size_t line = 0) const;
 
+    /// name=([0]="a" [1]="b"), as declare -p and set print an array.
+    [[nodiscard]] static std::string array_listing(const std::string& name,
+                                                   const ShellContext::Array& array);
+
 private:
     using Node = script::Node;
     using Args = std::vector<std::string>;
@@ -119,6 +123,7 @@ private:
     struct Snapshot {
         std::map<std::string, std::string> env;
         std::map<std::string, std::string> vars;
+        std::map<std::string, ShellContext::Array, std::less<>> arrays;
         std::vector<std::string> positional;
         std::map<std::string, ShellContext::Function> functions;
         std::map<std::string, std::string> aliases;
@@ -169,6 +174,7 @@ private:
 
     // --- execution --------------------------------------------------------
     int execute(const Node& node, Io& io);
+    int execute_node(const Node& node, Io& io);
     int run_list(const Node& node, Io& io);
     int run_and_or(const Node& node, Io& io);
     int run_pipeline(const Node& node, Io& io);
@@ -327,6 +333,110 @@ private:
     [[nodiscard]] std::string shell_name() const;
     bool set_var(const std::string& name, std::string value, Io& io);
     void unset_var(const std::string& name);
+
+    // --- arrays, bash only (arrays.cpp) ------------------------------------
+    /// "name[subscript]" split in two; nothing for any other word.
+    [[nodiscard]] static std::optional<std::pair<std::string, std::string>> split_subscript(
+        std::string_view word);
+    [[nodiscard]] const ShellContext::Array* find_array(std::string_view name) const;
+    /// The array `name`, made now if it is not one yet: a plain variable
+    /// of that name becomes its element 0. Null when no variable can be made.
+    ShellContext::Array* make_array(const std::string& name, bool associative, Io& io);
+    /// The key a raw subscript names: an expanded word for an associative
+    /// array, an arithmetic index for an indexed one, a negative one counted
+    /// from the end. Nothing, and an error printed, for a bad subscript.
+    std::optional<std::string> array_key(const ShellContext::Array& array,
+                                         std::string_view raw,
+                                         const std::string& shown,
+                                         Io& io);
+    bool store_element(const std::string& name,
+                       ShellContext::Array& array,
+                       const std::string& key,
+                       std::string value,
+                       Io& io);
+    /// A value through declare's -i, -l and -u.
+    std::string attribute_value(const std::string& name, std::string value, Io& io);
+    /// name[subscript]=value and name[subscript]+=value.
+    bool assign_element(const std::string& name,
+                        std::string_view raw_subscript,
+                        std::string value,
+                        bool append,
+                        Io& io);
+
+    /// One item of a list assignment, expanded: [key]=value, [key]+=value
+    /// or a plain value.
+    struct CompoundItem {
+        std::optional<std::string> raw_key;
+        bool add = false;
+        std::string value;
+    };
+
+    /// Every item of a list, expanded first, as bash does. Nothing, with
+    /// the error printed, when the list does not parse or is too big.
+    std::optional<std::vector<CompoundItem>> compound_items(const std::string& name,
+                                                            std::string_view list,
+                                                            Io& io);
+    /// One element into `work`, through declare's attributes. False when
+    /// the element limit refuses a new one.
+    bool put_element(const std::string& name,
+                     ShellContext::Array& work,
+                     const std::string& key,
+                     std::string value,
+                     Io& io);
+    /// A [key]=value or [key]+=value item; a bad subscript sets `ok` false.
+    bool put_keyed(const std::string& name,
+                   ShellContext::Array& work,
+                   const std::string& raw,
+                   CompoundItem& item,
+                   std::int64_t& next,
+                   bool& ok,
+                   Io& io);
+    /// Put the items in `work`. False when the element limit stops it;
+    /// `ok` goes false for a bad subscript, which only skips its item.
+    bool fill_array(const std::string& name,
+                    ShellContext::Array& work,
+                    std::vector<CompoundItem>& items,
+                    bool& ok,
+                    Io& io);
+    /// name=(list) and name+=(list); `list` is the text between the
+    /// parentheses.
+    bool assign_compound(
+        const std::string& name, std::string_view list, bool append, bool associative, Io& io);
+    std::optional<std::string> element_value(const std::string& name,
+                                             std::string_view raw_subscript,
+                                             Io& io);
+    void unset_element(const std::string& name, std::string_view raw_subscript, Io& io);
+    /// Every value of the array `name`; a plain variable is a list of one.
+    [[nodiscard]] std::vector<std::string> array_values(const std::string& name) const;
+    /// A list as "${a[@]}" (separate words) or "${a[*]}" (one, joined by IFS).
+    void add_list(const std::vector<std::string>& items, bool star, bool quoted, Builder& out);
+    /// ${a[@]...} and ${a[*]...}: the whole list, an operator on it, or a
+    /// slice.
+    void expand_all_elements(std::string_view inner,
+                             const std::string& name,
+                             std::string_view subscript,
+                             std::string_view after,
+                             Io& io,
+                             Builder& out,
+                             bool quoted);
+    /// The elements ${a[@]:offset:length} picks; `spec` is offset:length.
+    std::vector<std::string> array_slice(const std::string& name,
+                                         const std::vector<std::string>& values,
+                                         std::string_view spec,
+                                         Io& io);
+    /// ${name[...]...}, `rest` starting at the [.
+    void expand_array(std::string_view inner,
+                      const std::string& name,
+                      std::string_view rest,
+                      bool indirect,
+                      Io& io,
+                      Builder& out,
+                      bool quoted);
+    [[nodiscard]] std::size_t array_bytes() const;
+    /// PIPESTATUS as the array bash keeps, from pipe_status_.
+    void publish_pipe_status();
+    /// One NAME=value, NAME+=value, NAME=(list) or NAME[i]=value word.
+    bool assign_word(const std::string& raw, Io& io);
     /// Recompute ShellContext::variable_bytes after the variables changed in
     /// bulk: a restored subshell, a function's locals put back.
     void recount_variables();
@@ -341,11 +451,29 @@ private:
     [[nodiscard]] static const std::map<std::string, Builtin, std::less<>>& builtins();
     void make_exported(const std::string& name);
     bool export_one(const std::string& word, bool unexport, Io& io);
-    bool declare_one(const std::string& word,
+    bool readonly_one(const std::string& given, char array, Io& io);
+    /// Keep the outer value of a name `local` is about to shadow.
+    void save_local(const std::string& name);
+    /// declare's work on an array: a list, -a or -A, or a name already one.
+    bool declare_array(const std::string& name,
+                       const script::Assignment& assignment,
+                       bool list,
+                       char array,
+                       Io& io);
+    /// declare -p, and declare with no names.
+    int declare_print(const std::string& command,
+                      const std::vector<std::string>& names,
+                      char array,
+                      Io& io);
+    /// declare -i, -l, -u or -n on the name in `word`.
+    void set_attribute(const std::string& word, char attribute);
+    /// `array` is 'a' for declare -a, 'A' for declare -A, or 0.
+    bool declare_one(const std::string& given,
                      const std::string& command,
                      bool scoped,
                      bool do_export,
                      bool do_readonly,
+                     char array,
                      Io& io);
     std::pair<std::string, bool> read_record(Input& input,
                                              bool raw,
@@ -370,6 +498,38 @@ private:
     int b_readonly(Args& argv, Io& io);
     int b_local(Args& argv, Io& io);
     int b_read(Args& argv, Io& io);
+    /// mapfile and readarray (arrays.cpp).
+    int b_mapfile(Args& argv, Io& io);
+
+    struct MapfileOptions {
+        char delimiter = '\n';
+        std::size_t count = 0;  ///< -n; 0 is every line
+        std::optional<std::int64_t> origin;
+        std::size_t skip = 0;
+        bool trim = false;
+        std::size_t fd = 0;
+        std::optional<std::string> callback;
+        std::size_t quantum = 5000;
+        std::string target;
+    };
+
+    /// mapfile's options; the status to return for a bad one.
+    std::optional<int> parse_mapfile(const Args& argv, MapfileOptions& options, Io& io);
+    std::optional<int> mapfile_option(char flag,
+                                      const std::string& value,
+                                      const std::string& command,
+                                      MapfileOptions& options,
+                                      Io& io);
+    /// What descriptor `fd` reads from: standard input, a 3<file, or a
+    /// coprocess. Null when nothing is open there.
+    std::shared_ptr<Input> input_for(std::size_t fd, Io& io);
+    /// coproc: the command runs at once, as a subshell with nothing on its
+    /// input, and what it wrote waits on the descriptor in NAME[0].
+    int run_coproc(const Node& node, Io& io);
+    /// A coprocess's output, by the descriptor number NAME[0] holds.
+    std::map<std::string, std::shared_ptr<Input>, std::less<>> coprocs_;
+    /// The descriptors in NAME[1], which take writes and drop them.
+    std::set<std::string, std::less<>> coproc_writers_;
     int b_eval(Args& argv, Io& io);
     int b_exec(Args& argv, Io& io);
     int b_source(Args& argv, Io& io);
@@ -581,8 +741,15 @@ private:
     std::size_t source_depth_ = 0;
     std::size_t condition_depth_ = 0;
     std::size_t line_ = 1;
+
     /// Saved values of variables made local in each active function call.
-    std::vector<std::vector<std::pair<std::string, std::optional<std::string>>>> locals_;
+    struct LocalSaved {
+        std::string name;
+        std::optional<std::string> value;
+        std::optional<ShellContext::Array> array;
+    };
+
+    std::vector<std::vector<LocalSaved>> locals_;
     /// The terminal's stdout buffer, for nohup, which writes to nohup.out
     /// when its output would otherwise reach the terminal.
     std::string* terminal_ = nullptr;

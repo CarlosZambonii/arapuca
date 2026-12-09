@@ -13,6 +13,7 @@
 #include <array>
 #include <cctype>
 #include <deque>
+#include <optional>
 #include <utility>
 
 namespace arapuca::ssh::script {
@@ -46,7 +47,22 @@ struct Token {
     int fd = -1;
     std::size_t start = 0;
     std::size_t end = 0;
+    /// A bash compound assignment, name=(...), read as one word.
+    bool compound = false;
 };
+
+/// NAME= or NAME+=: a word that a ( right after makes a compound
+/// assignment in bash.
+bool compound_prefix(std::string_view word) {
+    if (!word.ends_with('=')) {
+        return false;
+    }
+    word.remove_suffix(1);
+    if (word.ends_with('+')) {
+        word.remove_suffix(1);
+    }
+    return is_name(word);
+}
 
 /// Operators, longest first so that the first match is the right one.
 constexpr std::array<std::string_view, 21> kOperators = {
@@ -108,6 +124,18 @@ public:
         pos_ = end;
         token.end = end;
 
+        // bash reads name=(a b c) as one assignment word, the list
+        // included; dash and ash take the ( for a syntax error.
+        if (dialect_ == Dialect::Bash && pos_ < source_.size() && source_[pos_] == '(' &&
+            compound_prefix(token.text)) {
+            const std::size_t close = scan_compound(pos_);
+            token.text += std::string(source_.substr(pos_, close - pos_));
+            token.compound = true;
+            pos_ = close;
+            token.end = close;
+            return token;
+        }
+
         // An all digit word glued to < or > is the descriptor of a
         // redirection: the 2 in 2>/dev/null.
         if (pos_ < source_.size() && (source_[pos_] == '<' || source_[pos_] == '>') &&
@@ -142,6 +170,46 @@ public:
         return pos_;
     }
 
+    /// The word after =~ in [[ ]]. bash reads it as a regular expression:
+    /// ( ) and | belong to the word, and so do blanks inside parentheses.
+    /// Nothing when no such word follows.
+    std::optional<Token> regex_word() {
+        skip_blanks();
+        std::size_t i = pos_;
+        std::size_t depth = 0;
+        while (i < source_.size()) {
+            const char c = source_[i];
+            if (depth == 0 &&
+                (is_blank(c) || c == '\n' || c == ';' || c == '&' || c == '<' || c == '>')) {
+                break;
+            }
+            if (c == '\n') {
+                break;
+            }
+            if (c == '(') {
+                ++depth;
+                ++i;
+            } else if (c == ')') {
+                depth -= depth > 0 ? 1 : 0;
+                ++i;
+            } else if (c == '|' || is_blank(c)) {
+                ++i;
+            } else {
+                i = skip_unit(i, 1);
+            }
+        }
+        if (i == pos_ || source_.substr(pos_, i - pos_) == "]]") {
+            return std::nullopt;
+        }
+        Token token;
+        token.type = Token::Type::Word;
+        token.start = pos_;
+        token.text = std::string(source_.substr(pos_, i - pos_));
+        token.end = i;
+        pos_ = i;
+        return token;
+    }
+
     void reposition(std::size_t position) {
         pos_ = position;
     }
@@ -170,6 +238,31 @@ public:
             }
         }
         throw SyntaxError("", true, "", "Missing '))'");
+    }
+
+    /// The end of a compound assignment's list that starts at the ( at
+    /// `from`: words, blanks, newlines and comments up to the ).
+    [[nodiscard]] std::size_t scan_compound(std::size_t from) const {
+        std::size_t i = from + 1;
+        while (i < source_.size()) {
+            const char character = source_[i];
+            if (is_blank(character) || character == '\n') {
+                ++i;
+            } else if (character == '\\' && i + 1 < source_.size() && source_[i + 1] == '\n') {
+                i += 2;
+            } else if (character == '#') {
+                while (i < source_.size() && source_[i] != '\n') {
+                    ++i;
+                }
+            } else if (character == ')') {
+                return i + 1;
+            } else if (is_meta(character)) {
+                throw SyntaxError(std::string(1, character), false);
+            } else {
+                i = scan_word(i, 0);
+            }
+        }
+        throw SyntaxError("", true);
     }
 
     void skip_blanks() {
@@ -213,6 +306,11 @@ private:
     /// skipped as units, so a ; inside "..." or $(...) does not end it.
     [[nodiscard]] std::size_t scan_word(std::size_t from, std::size_t depth) const {
         std::size_t i = from;
+        // bash reads the subscript of name[sub]=value whole, blanks and
+        // all: m[a b]=1 is one word.
+        if (dialect_ == Dialect::Bash && depth == 0) {
+            i = subscript_word(from);
+        }
         while (i < source_.size()) {
             const char character = source_[i];
             if (is_meta(character)) {
@@ -251,6 +349,48 @@ public:
     }
 
 private:
+    /// Past the [subscript] of a name[subscript]= or name[subscript]+= at
+    /// `from`, or `from` itself when no such assignment starts there.
+    [[nodiscard]] std::size_t subscript_word(std::size_t from) const {
+        std::size_t i = from;
+        const auto name_char = [](char c, bool first) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+                   (!first && c >= '0' && c <= '9');
+        };
+        while (i < source_.size() && name_char(source_[i], i == from)) {
+            ++i;
+        }
+        if (i == from || i >= source_.size() || source_[i] != '[') {
+            return from;
+        }
+        std::size_t depth = 0;
+        while (i < source_.size()) {
+            const char c = source_[i];
+            if (c == '\n') {
+                return from;
+            }
+            if (c == '[') {
+                ++depth;
+                ++i;
+            } else if (c == ']') {
+                ++i;
+                if (--depth == 0) {
+                    break;
+                }
+            } else {
+                i = skip_unit(i, 1);
+            }
+        }
+        if (depth != 0 || i >= source_.size()) {
+            return from;
+        }
+        if (source_[i] == '=' ||
+            (source_[i] == '+' && i + 1 < source_.size() && source_[i + 1] == '=')) {
+            return i;
+        }
+        return from;
+    }
+
     [[nodiscard]] std::size_t skip_single(std::size_t i) const {
         const auto close = source_.find('\'', i + 1);
         if (close == std::string_view::npos) {
@@ -720,6 +860,27 @@ private:
         return parse_simple();
     }
 
+    /// coproc NAME compound-command, coproc compound-command or coproc
+    /// simple-command. A NAME is only taken before a compound command.
+    MutableNode parse_coproc() {
+        (void)take();
+        auto node = make(Node::Kind::Coproc);
+        const Token& first = peek();
+        if (first.type == Token::Type::Word && is_name(first.text)) {
+            const Token& after = peek(1);
+            static constexpr std::array<std::string_view, 8> kCompound = {
+                "{", "if", "while", "until", "for", "case", "select", "[["};
+            const bool compound = (after.type == Token::Type::Op && after.text == "(") ||
+                                  (after.type == Token::Type::Word &&
+                                   std::ranges::find(kCompound, after.text) != kCompound.end());
+            if (compound) {
+                node->name = take().text;
+            }
+        }
+        node->body = parse_command();
+        return node;
+    }
+
     /// (( expression )), which bash tries first, or a ( subshell ).
     MutableNode parse_bracketed() {
         const auto source = lexer_.source();
@@ -761,6 +922,9 @@ private:
         }
         if (word == "case") {
             return parse_case();
+        }
+        if (word == "coproc" && !dash()) {
+            return parse_coproc();
         }
         if (word == "{") {
             (void)take();
@@ -1042,6 +1206,49 @@ private:
         node.redirects.push_back(std::move(redirect));
     }
 
+    /// One token inside [[ ]], where the operators && || < > ( ) ! are
+    /// words of the test, not shell syntax. Clears `double_bracket` at ]].
+    void take_conditional_token(Node& node, std::size_t& end, bool& double_bracket) {
+        if (peek().type == Token::Type::End) {
+            fail(peek());
+        }
+        if (peek().type == Token::Type::Newline) {
+            (void)take();
+            return;
+        }
+        Token word = take();
+        end = word.end;
+        const bool closing = word.type == Token::Type::Word && word.text == "]]";
+        if (word.fd >= 0) {
+            word.text = std::to_string(word.fd) + word.text;
+        }
+        const bool regex = word.type == Token::Type::Word && word.text == "=~";
+        node.words.push_back(std::move(word.text));
+        if (closing) {
+            double_bracket = false;
+        }
+        if (regex && lookahead_.empty()) {
+            if (auto pattern = lexer_.regex_word()) {
+                end = pattern->end;
+                node.words.push_back(std::move(pattern->text));
+            }
+        }
+    }
+
+    /// Whether a word before the command name assigns: NAME=value, and in
+    /// bash NAME+=value and NAME[i]=value. dash and ash take the last two
+    /// for a command name.
+    [[nodiscard]] bool assigns(const Node& node, const Token& token) const {
+        if (!node.words.empty()) {
+            return false;
+        }
+        if (const auto assignment = split_assignment(token.text);
+            !assignment.name.empty() && !(dash() && assignment.append)) {
+            return true;
+        }
+        return !dash() && !split_element_assignment(token.text).name.empty();
+    }
+
     MutableNode parse_simple() {
         auto node = make(Node::Kind::Simple);
         const std::size_t start = peek().start;
@@ -1051,25 +1258,7 @@ private:
         while (true) {
             const Token& token = peek();
             if (double_bracket) {
-                // Inside [[ ]] the operators && || < > ( ) ! are words of the
-                // test, not shell syntax.
-                if (token.type == Token::Type::End) {
-                    fail(token);
-                }
-                if (token.type == Token::Type::Newline) {
-                    (void)take();
-                    continue;
-                }
-                Token word = take();
-                end = word.end;
-                const bool closing = word.type == Token::Type::Word && word.text == "]]";
-                if (word.fd >= 0) {
-                    word.text = std::to_string(word.fd) + word.text;
-                }
-                node->words.push_back(std::move(word.text));
-                if (closing) {
-                    double_bracket = false;
-                }
+                take_conditional_token(*node, end, double_bracket);
                 continue;
             }
             if (is_redirect_op(token)) {
@@ -1080,12 +1269,18 @@ private:
             if (token.type != Token::Type::Word) {
                 break;
             }
-            // name+=value is bash's; dash and ash take it for a command name.
-            if (const auto assignment = split_assignment(token.text);
-                node->words.empty() && !assignment.name.empty() && !(dash() && assignment.append)) {
+            if (assigns(*node, token)) {
                 end = token.end;
                 node->assignments.push_back(take().text);
                 continue;
+            }
+            // A list is an argument only to the builtins that declare.
+            static constexpr std::array<std::string_view, 5> kDeclaring = {
+                "declare", "typeset", "local", "export", "readonly"};
+            if (token.compound &&
+                (node->words.empty() ||
+                 std::ranges::find(kDeclaring, node->words.front()) == kDeclaring.end())) {
+                throw SyntaxError("(", false);
             }
             end = token.end;
             if (node->words.empty() && token.text == "[[" && !plain_dash()) {
@@ -1125,6 +1320,74 @@ bool is_name(std::string_view text) {
         return false;
     }
     return std::all_of(text.begin(), text.end(), [&](char c) { return alpha(c) || is_digit(c); });
+}
+
+ElementAssignment split_element_assignment(std::string_view word) {
+    const auto open = word.find('[');
+    if (open == std::string_view::npos || open == 0 || !is_name(word.substr(0, open))) {
+        return {};
+    }
+    // The subscript ends at its matching ], quotes and $(...) skipped.
+    const Lexer lexer(word, Dialect::Bash);
+    std::size_t depth = 0;
+    std::size_t i = open;
+    while (i < word.size()) {
+        const char c = word[i];
+        if (c == '[') {
+            ++depth;
+            ++i;
+        } else if (c == ']') {
+            if (--depth == 0) {
+                break;
+            }
+            ++i;
+        } else {
+            i = lexer.skip_unit(i, 0);
+        }
+    }
+    if (i >= word.size() || i + 1 >= word.size()) {
+        return {};
+    }
+    std::size_t equals = i + 1;
+    bool append = false;
+    if (word[equals] == '+') {
+        append = true;
+        ++equals;
+    }
+    if (equals >= word.size() || word[equals] != '=') {
+        return {};
+    }
+    return {std::string(word.substr(0, open)),
+            std::string(word.substr(open + 1, i - open - 1)),
+            std::string(word.substr(equals + 1)),
+            append};
+}
+
+std::vector<std::string> compound_words(std::string_view list) {
+    // The list as the lexer read it, without its parentheses: its words,
+    // each still quoted as it was typed.
+    Lexer lexer(list, Dialect::Bash);
+    std::vector<std::string> words;
+    for (;;) {
+        lexer.skip_blanks();
+        while (lexer.position() < list.size() && list[lexer.position()] == '\n') {
+            lexer.reposition(lexer.position() + 1);
+            lexer.skip_blanks();
+        }
+        if (lexer.position() >= list.size()) {
+            return words;
+        }
+        const std::size_t start = lexer.position();
+        std::size_t i = start;
+        while (i < list.size() && !is_meta(list[i])) {
+            i = lexer.skip_unit(i, 0);
+        }
+        if (i == start) {
+            throw SyntaxError(std::string(1, list[i]), false);
+        }
+        words.emplace_back(list.substr(start, i - start));
+        lexer.reposition(i);
+    }
 }
 
 Assignment split_assignment(std::string_view word) {

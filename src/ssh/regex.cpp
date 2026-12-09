@@ -116,6 +116,7 @@ public:
         compile(*tree);
         emit({Regex::Instruction::Op::Save, 0, 1, 0, 0});
         emit({Regex::Instruction::Op::Match, 0, 0, 0, 0});
+        target_->groups_ = std::min<std::size_t>(groups_, 9);
     }
 
 private:

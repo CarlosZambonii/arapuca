@@ -83,6 +83,7 @@ struct Node {
         Function,  ///< name() body
         Arith,     ///< (( expression )), bash only; the expression in `name`
         ArithFor,  ///< for (( init; test; step )), bash only; in `words`
+        Coproc,    ///< coproc [NAME] command, bash only; NAME in `name`
     };
 
     Kind kind = Kind::Simple;
@@ -105,6 +106,7 @@ struct Node {
     std::vector<bool> flags;
 
     /// For: the loop variable. Function: the function name. Case: the word.
+    /// Coproc: the name given, or empty for COPROC.
     std::string name;
 
     /// For: false when there was no `in`, which iterates over "$@".
@@ -220,5 +222,21 @@ struct Assignment {
 };
 
 [[nodiscard]] Assignment split_assignment(std::string_view word);
+
+/// NAME[SUBSCRIPT]=value, bash's assignment to one array element, split
+/// into its parts; an empty name when the word is not one.
+struct ElementAssignment {
+    std::string name;
+    std::string subscript;
+    std::string value;
+    bool append = false;
+};
+
+[[nodiscard]] ElementAssignment split_element_assignment(std::string_view word);
+
+/// The words of a compound assignment's list, the text between its
+/// parentheses, each as it was typed. Throws SyntaxError on a stray
+/// operator.
+[[nodiscard]] std::vector<std::string> compound_words(std::string_view list);
 
 }  // namespace arapuca::ssh::script

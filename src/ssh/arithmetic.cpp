@@ -281,6 +281,23 @@ private:
                 token.value = parse_number(token.text, i);
             } else if (is_alpha(text_[i])) {
                 end = scan(i, [](char c) { return is_alpha(c) || is_digit(c); });
+                // bash's a[i+1]: the subscript goes with the name, and the
+                // shell evaluates it when it reads or sets the element.
+                if (!hooks_->posix && end < text_.size() && text_[end] == '[') {
+                    std::size_t depth = 0;
+                    std::size_t k = end;
+                    for (; k < text_.size(); ++k) {
+                        if (text_[k] == '[') {
+                            ++depth;
+                        } else if (text_[k] == ']' && --depth == 0) {
+                            break;
+                        }
+                    }
+                    if (k >= text_.size()) {
+                        error("bad array subscript", end);
+                    }
+                    end = k + 1;
+                }
                 token.type = Token::Type::Name;
                 token.text = std::string(text_.substr(i, end - i));
             } else {

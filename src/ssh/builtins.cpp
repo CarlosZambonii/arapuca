@@ -151,6 +151,8 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"declare", &Interpreter::b_local},
         {"typeset", &Interpreter::b_local},
         {"read", &Interpreter::b_read},
+        {"mapfile", &Interpreter::b_mapfile},
+        {"readarray", &Interpreter::b_mapfile},
         {"eval", &Interpreter::b_eval},
         {"exec", &Interpreter::b_exec},
         {".", &Interpreter::b_source},
@@ -873,16 +875,28 @@ int Interpreter::run_double_bracket(const std::vector<std::string>& raw, Io& io)
     };
     hooks.charge = [this] { charge(1); };
     // A real ERE, on the bounded Pike VM grep uses: linear in the text and
-    // the pattern, and charged to the same budget. bash sets BASH_REMATCH to
-    // the match; this shell has no arrays, so it holds what $BASH_REMATCH
-    // gives in bash, the whole match.
+    // the pattern, and charged to the same budget. bash sets the array
+    // BASH_REMATCH: the whole match, then each group, "" for a group that
+    // took no part; no match leaves it empty.
     hooks.regex = [this, &io, &budget](const std::string& left, const std::string& pattern) {
         try {
             const Regex regex(pattern, Regex::Flavor::Extended);
             const auto found = regex.search(left, 0, budget);
-            (void)set_var("BASH_REMATCH",
-                          found ? left.substr(found->begin(), found->end() - found->begin()) : "",
-                          io);
+            if (dash()) {
+                return found ? 0 : 1;
+            }
+            ShellContext::Array groups;
+            if (found) {
+                for (std::size_t group = 0; group <= regex.groups(); ++group) {
+                    const std::size_t begin = found->begin(group);
+                    groups.indexed[static_cast<std::int64_t>(group)] =
+                        begin == std::string::npos ? std::string()
+                                                   : left.substr(begin, found->end(group) - begin);
+                }
+            }
+            ctx_->vars.erase("BASH_REMATCH");
+            ctx_->arrays["BASH_REMATCH"] = std::move(groups);
+            recount_variables();
             return found ? 0 : 1;
         } catch (const RegexError&) {
             return 2;
@@ -903,17 +917,30 @@ int Interpreter::run_double_bracket(const std::vector<std::string>& raw, Io& io)
 
 namespace {
 
-/// Every variable, exported or not, as `set` lists them.
+/// Every variable, exported or not, as `set` lists them; bash lists its
+/// arrays among them, in name order.
 std::string list_variables(const ShellContext& context) {
-    std::map<std::string, std::string> all = context.env;
+    std::map<std::string, std::string> all;
+    // bash's set prints a value with a control character as $'...'.
+    // ash keeps single quotes.
+    const bool bash = context.persona == Persona::Bash;
+    const auto quote = [bash](std::string_view value) {
+        return bash && has_control(value) ? ansic_quote(value) : shell_quote(value);
+    };
+    for (const auto& [name, value] : context.env) {
+        all[name] = quote(value);
+    }
     for (const auto& [name, value] : context.vars) {
-        all[name] = value;
+        all[name] = quote(value);
+    }
+    for (const auto& [name, array] : context.arrays) {
+        all[name] = Interpreter::array_listing(name, array).substr(name.size() + 1);
     }
     std::string listing;
     for (const auto& [name, value] : all) {
         listing += name;
         listing += '=';
-        listing += shell_quote(value);
+        listing += value;
         listing += '\n';
     }
     return listing;
@@ -1045,6 +1072,7 @@ struct DeclareOptions {
     bool list_functions = false;
     bool global = false;  ///< -g: in a function, the global variable
     char attribute = 0;   ///< i, l, u or n; the last one given wins
+    char array = 0;       ///< a or A
     std::vector<std::string> names;
 };
 
@@ -1067,6 +1095,9 @@ DeclareOptions parse_declare(const std::vector<std::string>& argv) {
             if (word[0] == '-' && (flag == 'i' || flag == 'l' || flag == 'u' || flag == 'n')) {
                 options.attribute = flag;
             }
+            if (word[0] == '-' && (flag == 'a' || flag == 'A')) {
+                options.array = options.array == 'A' ? 'A' : flag;
+            }
         }
     }
     return options;
@@ -1075,46 +1106,58 @@ DeclareOptions parse_declare(const std::vector<std::string>& argv) {
 /// A value as declare -p prints it: in double quotes, with the four
 /// characters special there escaped.
 std::string declare_quoted(std::string_view value) {
-    std::string out = "\"";
-    for (const char c : value) {
-        if (c == '"' || c == '\\' || c == '$' || c == '`') {
-            out += '\\';
-        }
-        out += c;
+    return declare_quote(value);
+}
+
+/// The attribute letters declare -p shows for a variable, in bash's order:
+/// a or A, then i, l, n, r, u, x.
+std::string declare_attributes(const ShellContext& context, const std::string& name) {
+    std::string attributes;
+    if (const auto array = context.arrays.find(name); array != context.arrays.end()) {
+        attributes += array->second.associative ? 'A' : 'a';
     }
-    return out + "\"";
+    const auto attribute = context.var_attributes.find(name);
+    const char kind = attribute == context.var_attributes.end() ? '\0' : attribute->second;
+    if (kind == 'i' || kind == 'l' || kind == 'n') {
+        attributes += kind;
+    }
+    if (context.readonly.contains(name)) {
+        attributes += 'r';
+    }
+    if (kind == 'u') {
+        attributes += 'u';
+    }
+    if (context.env.contains(name)) {
+        attributes += 'x';
+    }
+    return attributes;
 }
 
 /// declare -p, or declare with no names: every variable, or the ones named,
 /// with their attributes: r for readonly, x for exported.
-std::string declare_listing(const ShellContext& context, const std::vector<std::string>& names) {
-    std::map<std::string, std::string> all = context.env;
-    for (const auto& [name, value] : context.vars) {
-        all[name] = value;
+std::string declare_listing(const ShellContext& context,
+                            const std::vector<std::string>& names,
+                            char only_arrays = 0) {
+    std::map<std::string, std::string> all;
+    if (only_arrays == 0) {
+        all = context.env;
+        for (const auto& [name, value] : context.vars) {
+            all[name] = value;
+        }
+    }
+    for (const auto& [name, array] : context.arrays) {
+        if (only_arrays == 0 || (only_arrays == 'A') == array.associative) {
+            all[name] = Interpreter::array_listing(name, array).substr(name.size() + 1);
+        }
     }
     std::string listing;
     for (const auto& [name, value] : all) {
         if (!names.empty() && std::find(names.begin(), names.end(), name) == names.end()) {
             continue;
         }
-        // bash's order: i, l, n, r, u, x.
-        std::string attributes;
-        const auto attribute = context.var_attributes.find(name);
-        const char kind = attribute == context.var_attributes.end() ? 0 : attribute->second;
-        if (kind == 'i' || kind == 'l' || kind == 'n') {
-            attributes += kind;
-        }
-        if (context.readonly.contains(name)) {
-            attributes += 'r';
-        }
-        if (kind == 'u') {
-            attributes += 'u';
-        }
-        if (context.env.contains(name)) {
-            attributes += 'x';
-        }
+        const std::string attributes = declare_attributes(context, name);
         listing += "declare -" + (attributes.empty() ? std::string("-") : attributes) + " " + name +
-                   "=" + declare_quoted(value) + "\n";
+                   "=" + (context.arrays.contains(name) ? value : declare_quoted(value)) + "\n";
     }
     return listing;
 }
@@ -1126,6 +1169,7 @@ struct ReadOptions {
     std::vector<std::string> names;
     std::optional<std::string> timeout;  ///< -t
     std::optional<std::string> fd;       ///< -u
+    std::optional<std::string> array;    ///< -a, bash only
 };
 
 /// read's options. Returns the error to print for a bad one.
@@ -1137,7 +1181,7 @@ std::optional<std::string> parse_read(const std::vector<std::string>& argv, Read
             options.raw = true;
         } else if ((word == "-p" || word == "-t" || word == "-u" || word == "-a") && has_value) {
             if (word == "-a") {
-                options.names.push_back(argv[i + 1]);
+                options.array = argv[i + 1];
             } else if (word == "-t") {
                 options.timeout = argv[i + 1];
             } else if (word == "-u") {
@@ -1167,7 +1211,35 @@ std::optional<std::string> parse_read(const std::vector<std::string>& argv, Read
             return "read: `" + name + "': not a valid identifier\n";
         }
     }
+    if (options.array && !script::is_name(*options.array)) {
+        return "read: `" + *options.array + "': not a valid identifier\n";
+    }
     return std::nullopt;
+}
+
+/// Every field of a line, split by IFS, as read -a takes them.
+std::vector<std::string> all_fields(const std::string& line, const std::string& ifs) {
+    const auto is_ifs = [&](char c) { return ifs.find(c) != std::string::npos; };
+    const auto is_space = [&](char c) { return (c == ' ' || c == '\t' || c == '\n') && is_ifs(c); };
+    std::vector<std::string> fields;
+    std::size_t at = 0;
+    while (true) {
+        while (at < line.size() && is_space(line[at])) {
+            ++at;
+        }
+        if (at >= line.size()) {
+            break;
+        }
+        std::string value;
+        while (at < line.size() && !is_ifs(line[at])) {
+            value.push_back(line[at++]);
+        }
+        if (at < line.size() && !is_space(line[at])) {
+            ++at;  // one non-blank delimiter
+        }
+        fields.push_back(std::move(value));
+    }
+    return fields;
 }
 
 /// The fields read gives its names: one per name, the last taking the rest
@@ -1425,6 +1497,20 @@ int Interpreter::b_unset(Args& argv, Io& io) {
         if (ash() && !script::is_name(name)) {
             builtin_fatal(io, "unset", name + ": bad variable name");
         }
+        // unset 'a[i]' takes one element away.
+        if (!dash() && !functions) {
+            if (const auto element = split_subscript(name)) {
+                if (ctx_->readonly.contains(element->first)) {
+                    err(io,
+                        prefix() + "unset: " + element->first +
+                            ": cannot unset: readonly variable\n");
+                    status = 1;
+                    continue;
+                }
+                unset_element(element->first, element->second, io);
+                continue;
+            }
+        }
         if (ctx_->readonly.contains(name)) {
             if (ash()) {
                 builtin_fatal(io, "unset", name + ": is read only");
@@ -1522,69 +1608,99 @@ int Interpreter::b_export(Args& argv, Io& io) {
     return status;
 }
 
+bool Interpreter::readonly_one(const std::string& given, char array, Io& io) {
+    // readonly a=(list), marked by the expansion as declare's are.
+    const bool list = given.starts_with('\0');
+    const std::string word = list ? given.substr(1) : given;
+    const auto assignment = script::split_assignment(word);
+    const std::string name = assignment.name.empty() ? word : assignment.name;
+    if (!script::is_name(name)) {
+        if (ash()) {
+            builtin_fatal(io, "readonly", word + ": bad variable name");
+        }
+        err(io, prefix() + "readonly: `" + word + "': not a valid identifier\n");
+        return false;
+    }
+    if (list || (array != '\0' && !dash())) {
+        return declare_one(given, "readonly", false, false, true, array, io);
+    }
+    if (!assignment.name.empty() && !set_var(name, assignment.value, io)) {
+        return false;
+    }
+    ctx_->readonly.insert(name);
+    return true;
+}
+
 int Interpreter::b_readonly(Args& argv, Io& io) {
     int status = 0;
     bool any = false;
+    char array = '\0';
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        const std::string& word = argv[i];
-        if (word.starts_with('-')) {
+        const std::string& given = argv[i];
+        if (given.starts_with('-')) {
+            if (!dash() && given.find_first_of("aA") != std::string::npos) {
+                array = given.find('A') != std::string::npos ? 'A' : 'a';
+            }
             continue;
         }
         any = true;
-        const auto assignment = script::split_assignment(word);
-        const std::string name = assignment.name.empty() ? word : assignment.name;
-        if (!script::is_name(name)) {
-            if (ash()) {
-                builtin_fatal(io, "readonly", word + ": bad variable name");
-            }
-            err(io, prefix() + "readonly: `" + word + "': not a valid identifier\n");
+        if (!readonly_one(given, array, io)) {
             status = 1;
-            continue;
         }
-        if (!assignment.name.empty() && !set_var(name, assignment.value, io)) {
-            status = 1;
-            continue;
-        }
-        ctx_->readonly.insert(name);
     }
-    if (!any) {
-        for (const auto& name : ctx_->readonly) {
-            out(io, "declare -r " + name + "=\"" + get_var(name).value_or("") + "\"\n");
+    if (any) {
+        return status;
+    }
+    if (!dash() && !ash()) {
+        const std::vector<std::string> names(ctx_->readonly.begin(), ctx_->readonly.end());
+        if (!names.empty()) {
+            out(io, declare_listing(*ctx_, names));
         }
+        return status;
+    }
+    for (const auto& name : ctx_->readonly) {
+        out(io, "declare -r " + name + "=\"" + get_var(name).value_or("") + "\"\n");
     }
     return status;
 }
 
-bool Interpreter::declare_one(const std::string& word,
+bool Interpreter::declare_one(const std::string& given,
                               const std::string& command,
                               bool scoped,
                               bool do_export,
                               bool do_readonly,
+                              char array,
                               Io& io) {
+    // A word the expansion marked holds a list: name=(...).
+    const bool list = given.starts_with('\0');
+    const std::string word = list ? given.substr(1) : given;
     const auto assignment = script::split_assignment(word);
     const std::string name = assignment.name.empty() ? word : assignment.name;
     if (!script::is_name(name)) {
         err(io, prefix() + command + ": `" + word + "': not a valid identifier\n");
         return false;
     }
+    if (const auto* existing = find_array(name);
+        array == 'A' && existing != nullptr && !existing->associative) {
+        err(io,
+            prefix() + command + ": " + name + ": cannot convert indexed to associative array\n");
+        return false;
+    }
     if (scoped) {
-        // The value from outside the function, put back when it returns.
-        auto& frame = locals_.back();
-        const bool saved = std::any_of(
-            frame.begin(), frame.end(), [&](const auto& entry) { return entry.first == name; });
-        if (!saved) {
-            const auto var = ctx_->vars.find(name);
-            frame.emplace_back(
-                name,
-                var == ctx_->vars.end() ? std::nullopt : std::optional<std::string>(var->second));
+        save_local(name);
+    }
+    bool stored = false;
+    if (list || array != '\0' || find_array(name) != nullptr) {
+        stored = declare_array(name, assignment, list, array, io);
+    } else {
+        std::string value = assignment.value;
+        if (assignment.name.empty()) {
+            // `local x` starts x empty; `declare x` outside a function keeps it.
+            value = scoped ? std::string() : get_var(name).value_or("");
         }
+        stored = set_var(name, std::move(value), io);
     }
-    std::string value = assignment.value;
-    if (assignment.name.empty()) {
-        // `local x` starts x empty; `declare x` outside a function keeps it.
-        value = scoped ? std::string() : get_var(name).value_or("");
-    }
-    if (!set_var(name, std::move(value), io)) {
+    if (!stored) {
         return false;
     }
     if (do_export) {
@@ -1594,6 +1710,44 @@ bool Interpreter::declare_one(const std::string& word,
         ctx_->readonly.insert(name);
     }
     return true;
+}
+
+void Interpreter::save_local(const std::string& name) {
+    // The value from outside the function, put back when it returns.
+    auto& frame = locals_.back();
+    const bool saved = std::any_of(
+        frame.begin(), frame.end(), [&](const auto& entry) { return entry.name == name; });
+    if (saved) {
+        return;
+    }
+    const auto var = ctx_->vars.find(name);
+    const auto outer = ctx_->arrays.find(name);
+    frame.push_back(
+        {name,
+         var == ctx_->vars.end() ? std::nullopt : std::optional<std::string>(var->second),
+         outer == ctx_->arrays.end() ? std::nullopt
+                                     : std::optional<ShellContext::Array>(outer->second)});
+    // A local starts with nothing of the outer one.
+    if (outer != ctx_->arrays.end()) {
+        ctx_->arrays.erase(outer);
+        recount_variables();
+    }
+}
+
+bool Interpreter::declare_array(
+    const std::string& name, const script::Assignment& assignment, bool list, char array, Io& io) {
+    if (list) {
+        const std::string_view inner =
+            std::string_view(assignment.value).substr(1, assignment.value.size() - 2);
+        return assign_compound(name, inner, assignment.append, array == 'A', io);
+    }
+    ShellContext::Array* made = make_array(name, array == 'A', io);
+    if (made == nullptr) {
+        return false;
+    }
+    // declare -a x=v sets element 0.
+    return assignment.name.empty() ||
+           store_element(name, *made, "0", attribute_value(name, assignment.value, io), io);
 }
 
 int Interpreter::b_local(Args& argv, Io& io) {
@@ -1614,34 +1768,57 @@ int Interpreter::b_local(Args& argv, Io& io) {
         return 0;
     }
     if (options.names.empty() || options.print) {
-        out(io, declare_listing(*ctx_, options.names));
-        int status = 0;
-        for (const auto& name : options.names) {
-            if (!ctx_->vars.contains(name) && !ctx_->env.contains(name)) {
-                err(io, prefix() + argv.front() + ": " + name + ": not found\n");
-                status = 1;
-            }
-        }
-        return status;
+        return declare_print(argv.front(), options.names, options.array, io);
     }
     const bool scoped = function_depth_ > 0 && !locals_.empty() && !options.global;
     int status = 0;
     for (const auto& word : options.names) {
         if (options.attribute != 0 && !dash()) {
-            const auto assignment = script::split_assignment(word);
-            const std::string name = assignment.name.empty() ? word : assignment.name;
-            if (script::is_name(name) &&
-                (ctx_->var_attributes.contains(name) ||
-                 ctx_->var_attributes.size() < limits::kMaxShellVariables)) {
-                ctx_->var_attributes[name] = options.attribute;
-            }
+            set_attribute(word, options.attribute);
         }
         const util::ScopedValue naming(naming_reference_, options.attribute == 'n');
-        if (!declare_one(word, argv.front(), scoped, options.do_export, options.do_readonly, io)) {
+        if (!declare_one(word,
+                         argv.front(),
+                         scoped,
+                         options.do_export,
+                         options.do_readonly,
+                         dash() ? '\0' : options.array,
+                         io)) {
             status = 1;
         }
     }
     return status;
+}
+
+int Interpreter::declare_print(const std::string& command,
+                               const std::vector<std::string>& names,
+                               char array,
+                               Io& io) {
+    out(io, declare_listing(*ctx_, names, names.empty() ? array : '\0'));
+    int status = 0;
+    for (const auto& name : names) {
+        if (!ctx_->vars.contains(name) && !ctx_->env.contains(name) &&
+            !ctx_->arrays.contains(name)) {
+            std::string message = prefix();
+            message += command;
+            message += ": ";
+            message += name;
+            message += ": not found\n";
+            err(io, message);
+            status = 1;
+        }
+    }
+    return status;
+}
+
+void Interpreter::set_attribute(const std::string& word, char attribute) {
+    const auto assignment =
+        script::split_assignment(word.starts_with('\0') ? word.substr(1) : word);
+    const std::string name = assignment.name.empty() ? word : assignment.name;
+    if (script::is_name(name) && (ctx_->var_attributes.contains(name) ||
+                                  ctx_->var_attributes.size() < limits::kMaxShellVariables)) {
+        ctx_->var_attributes[name] = attribute;
+    }
 }
 
 std::pair<std::string, bool> Interpreter::read_record(Input& input,
@@ -1701,19 +1878,26 @@ int Interpreter::b_read(Args& argv, Io& io) {
         err(io, prefix() + *error);
         return error->find("invalid option") != std::string::npos ? 2 : 1;
     }
+    // Where the line comes from: standard input unless -u names another.
+    std::shared_ptr<Input> source = io.input;
     if (!dash() && options.fd) {
         const std::string& fd = *options.fd;
         if (fd.empty() || fd.find_first_not_of("0123456789") != std::string::npos) {
             err(io, prefix() + "read: " + fd + ": invalid file descriptor specification\n");
             return 1;
         }
-        if (fd != "0") {
-            // Only standard input is open for reading here.
-            err(io, prefix() + "read: " + fd + ": invalid file descriptor: Bad file descriptor\n");
-            return 1;
+        // Standard input, a 3<file or a coprocess: whatever is open there.
+        const std::size_t number = fd.size() > 3 ? io.inputs.size() : std::stoul(fd);
+        if (number != 0) {
+            if (input_for(number, io) == nullptr) {
+                err(io,
+                    prefix() + "read: " + fd + ": invalid file descriptor: Bad file descriptor\n");
+                return 1;
+            }
+            source = input_for(number, io);
         }
     }
-    const bool no_input = !io.input || io.input->pos >= io.input->data.size();
+    const bool no_input = !source || source->pos >= source->data.size();
     if (!dash() && options.timeout) {
         const std::string& timeout = *options.timeout;
         if (!valid_duration(timeout) ||
@@ -1734,6 +1918,38 @@ int Interpreter::b_read(Args& argv, Io& io) {
         }
     }
 
+    // read -a puts the fields in an array, which starts empty.
+    const auto fill_array = [&](const std::vector<std::string>& fields) {
+        const std::string& name = *options.array;
+        if (ctx_->readonly.contains(name)) {
+            err(io, prefix() + name + ": readonly variable\n");
+            return false;
+        }
+        unset_var(name);
+        ShellContext::Array* made = make_array(name, false, io);
+        if (made == nullptr) {
+            return false;
+        }
+        for (std::size_t n = 0; n < fields.size(); ++n) {
+            if (!store_element(name, *made, std::to_string(n), fields[n], io)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (options.array && !dash()) {
+        if (no_input) {
+            (void)fill_array({});
+            return 1;
+        }
+        auto [line, found] = read_record(*source, options.raw, options.delimiter, options.count);
+        const auto ifs = get_var("IFS");
+        if (!fill_array(all_fields(line, ifs ? *ifs : std::string(" \t\n")))) {
+            return 1;
+        }
+        return found ? 0 : 1;
+    }
+
     // A terminal has no queued input here: the session's next line is a new
     // command, not an answer. read behaves as at end of file.
     if (no_input) {
@@ -1746,7 +1962,7 @@ int Interpreter::b_read(Args& argv, Io& io) {
         return 1;
     }
 
-    auto [line, found] = read_record(*io.input, options.raw, options.delimiter, options.count);
+    auto [line, found] = read_record(*source, options.raw, options.delimiter, options.count);
     if (options.names.empty()) {
         (void)set_var("REPLY", std::move(line), io);
         return found ? 0 : 1;

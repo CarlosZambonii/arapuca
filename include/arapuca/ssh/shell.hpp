@@ -65,6 +65,36 @@ struct ShellContext {
     /// $1, $2 and so on.
     std::vector<std::string> positional;
 
+    /// A bash array. An indexed one is sparse and kept in index order. An
+    /// associative one lists its keys in the order bash's hash table walks
+    /// them: by FNV-1 bucket of 1024, the newest key first in a bucket.
+    struct Array {
+        bool associative = false;
+        std::map<std::int64_t, std::string> indexed;
+        /// Key to value, with the order the key was first set in.
+        std::map<std::string, std::pair<std::string, std::uint64_t>, std::less<>> keyed;
+        std::uint64_t next_order = 0;
+
+        [[nodiscard]] std::size_t size() const {
+            return associative ? keyed.size() : indexed.size();
+        }
+
+        /// The keys, as ${!name[@]} gives them.
+        [[nodiscard]] std::vector<std::string> keys() const;
+        /// The values, in the order of keys().
+        [[nodiscard]] std::vector<std::string> values() const;
+        /// Set one element; an associative key keeps its first order.
+        void set(const std::string& key, std::string value);
+
+        /// A whole decimal integer, as an index is written; nothing for
+        /// anything else.
+        [[nodiscard]] static std::optional<std::int64_t> parse_index(std::string_view text);
+    };
+
+    /// Arrays by name. A name is an array or a plain variable, never both:
+    /// $name reads, and name=value writes, element 0.
+    std::map<std::string, Array, std::less<>> arrays;
+
     /// A function defined in this session: its body, and the size of that
     /// body in syntax tree nodes, which the session's limit counts.
     struct Function {

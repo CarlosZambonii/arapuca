@@ -430,6 +430,13 @@ TEST(Interpreter, VariableBytesAreCountedAcrossLines) {
     for (const auto& [name, value] : sh.context().env) {
         total += value.size();
     }
+    // bash's own arrays, such as BASH_VERSINFO, count too.
+    for (const auto& [name, array] : sh.context().arrays) {
+        total += array.size() * arapuca::limits::kArrayElementCost;
+        for (const auto& value : array.values()) {
+            total += value.size();
+        }
+    }
     EXPECT_LE(total, arapuca::limits::kMaxVariableBytes);
     EXPECT_EQ(total, sh.context().variable_bytes);
 }

@@ -121,6 +121,19 @@ inline constexpr std::size_t kMaxFields = 4096;
 /// they may hold. Function bodies are counted in syntax tree nodes.
 inline constexpr std::size_t kMaxShellVariables = 512;
 inline constexpr std::size_t kMaxVariableBytes = std::size_t{128} * 1024;
+
+/// Elements in one array. Each also costs kArrayElementCost against
+/// kMaxVariableBytes, which bounds all arrays together to about 2000.
+inline constexpr std::size_t kMaxArrayElements = 1024;
+
+/// What one array element costs against kMaxVariableBytes beyond its value
+/// and key: the map node that holds it. Without it many arrays of empty
+/// elements would cost nothing.
+inline constexpr std::size_t kArrayElementCost = 64;
+
+/// Coprocesses one shell line may start. Each holds the output of its
+/// command until the script reads it.
+inline constexpr std::size_t kMaxCoprocs = 3;
 inline constexpr std::size_t kMaxShellFunctions = 128;
 inline constexpr std::size_t kMaxFunctionNodes = 4000;
 inline constexpr std::size_t kMaxAliases = 64;
