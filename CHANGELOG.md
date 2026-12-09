@@ -108,6 +108,7 @@ is bumped only on a breaking change to the envelope and is documented in
   security policy moved into a `<meta>` element; `frame-ancestors` is ignored
   there, and `X-Content-Type-Options`, `X-Frame-Options` and
   `Permissions-Policy` have no meta equivalent.
+* cpp-httplib moved from v0.64.0 to v0.70.0, with the admission patch rebased.
 
 ### Fixed
 
