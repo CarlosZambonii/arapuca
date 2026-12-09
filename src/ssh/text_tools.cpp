@@ -714,9 +714,18 @@ CommandOutcome cmd_tr(ShellContext& context, const std::vector<std::string>& arg
 
 // --- sort, uniq, rev ----------------------------------------------------------
 
+enum class SortMode : std::uint8_t {
+    Text,
+    Numeric,  ///< -n: a leading number, no exponent
+    General,  ///< -g: what strtod reads, exponents included
+    Human,    ///< -h: a number with a K, M, G... suffix
+    Month,    ///< -M: JAN < FEB ... < DEC, anything else first
+    Version,  ///< -V: GNU version order
+};
+
 struct SortOptions {
     bool reverse = false;
-    bool numeric = false;
+    SortMode mode = SortMode::Text;
     bool unique = false;
     bool fold = false;
     std::size_t key = 0;      ///< 1 based first field, 0 for the whole line
@@ -733,7 +742,9 @@ void parse_key(const std::string& value, SortOptions& options) {
     const auto comma = value.find(',');
     options.key_end =
         comma == std::string::npos ? 0 : std::strtoul(value.substr(comma + 1).c_str(), nullptr, 10);
-    options.numeric = options.numeric || value.find('n') != std::string::npos;
+    if (value.find('n') != std::string::npos) {
+        options.mode = SortMode::Numeric;
+    }
     options.reverse = options.reverse || value.find('r') != std::string::npos;
 }
 
@@ -756,7 +767,29 @@ SortOptions parse_sort(const std::vector<std::string>& argv) {
             }
         } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
             options.reverse = options.reverse || word.find('r') != std::string::npos;
-            options.numeric = options.numeric || word.find_first_of("ngh") != std::string::npos;
+            // The last of -n -g -h -M -V given wins, as GNU reports no clash
+            // only when they agree; mixing them is an error there.
+            for (const char letter : word.substr(1)) {
+                switch (letter) {
+                    case 'n':
+                        options.mode = SortMode::Numeric;
+                        break;
+                    case 'g':
+                        options.mode = SortMode::General;
+                        break;
+                    case 'h':
+                        options.mode = SortMode::Human;
+                        break;
+                    case 'M':
+                        options.mode = SortMode::Month;
+                        break;
+                    case 'V':
+                        options.mode = SortMode::Version;
+                        break;
+                    default:
+                        break;
+                }
+            }
             options.unique = options.unique || word.find('u') != std::string::npos;
             options.fold = options.fold || word.find('f') != std::string::npos;
         } else {
@@ -809,6 +842,67 @@ std::string sort_key(const std::string& line, const SortOptions& options) {
     return line.substr(begin, end - begin);
 }
 
+/// The number a -n, -g or -h key stands for. A key that is no number is 0
+/// for -n and -h and sorts first for -g, as in GNU sort.
+/// The first member is the -h suffix rank (none, K, M, ...), which GNU
+/// compares before the number: 2 < 1K < 1M.
+std::pair<int, double> sort_number(const std::string& key, SortMode mode) {
+    const std::size_t at = key.find_first_not_of(" \t");
+    if (at == std::string::npos) {
+        return {0, mode == SortMode::General ? -HUGE_VAL : 0};
+    }
+    if (mode == SortMode::General) {
+        char* end = nullptr;
+        const double value = std::strtod(key.c_str() + at, &end);
+        return {0, end == key.c_str() + at ? -HUGE_VAL : value};
+    }
+    // -n and -h: [-]digits[.digits], nothing else.
+    std::size_t end = at;
+    if (end < key.size() && key[end] == '-') {
+        ++end;
+    }
+    while (end < key.size() && std::isdigit(static_cast<unsigned char>(key[end])) != 0) {
+        ++end;
+    }
+    if (end < key.size() && key[end] == '.') {
+        ++end;
+        while (end < key.size() && std::isdigit(static_cast<unsigned char>(key[end])) != 0) {
+            ++end;
+        }
+    }
+    const double value = std::strtod(key.substr(at, end - at).c_str(), nullptr);
+    int rank = 0;
+    if (mode == SortMode::Human && end < key.size()) {
+        constexpr std::string_view kSuffixes = "KMGTPEZY";
+        const char unit = key[end] == 'k' ? 'K' : key[end];
+        if (const auto power = kSuffixes.find(unit); power != std::string_view::npos) {
+            rank = static_cast<int>(power) + 1;
+        }
+    }
+    // A negative number with a suffix is below one without.
+    return {value < 0 ? -rank : rank, value};
+}
+
+/// JAN is 1 ... DEC is 12, case ignored, after leading blanks; 0 otherwise.
+int month_of(const std::string& key) {
+    constexpr std::array<std::string_view, 12> kMonths = {
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    const std::size_t at = key.find_first_not_of(" \t");
+    if (at == std::string::npos || key.size() < at + 3) {
+        return 0;
+    }
+    std::string head = key.substr(at, 3);
+    for (char& c : head) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    for (std::size_t i = 0; i < kMonths.size(); ++i) {
+        if (head == kMonths.at(i)) {
+            return static_cast<int>(i) + 1;
+        }
+    }
+    return 0;
+}
+
 std::string fold_case(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
         return static_cast<char>(std::toupper(c));
@@ -830,11 +924,21 @@ CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& a
         return options.fold ? fold_case(std::move(key)) : key;
     };
     const auto less = [&](const std::string& a, const std::string& b) {
-        if (options.numeric) {
-            const double x = std::strtod(key_of(a).c_str(), nullptr);
-            const double y = std::strtod(key_of(b).c_str(), nullptr);
-            if (x != y) {
-                return x < y;
+        if (options.mode != SortMode::Text) {
+            const std::string x = key_of(a);
+            const std::string y = key_of(b);
+            int order = 0;
+            if (options.mode == SortMode::Version) {
+                order = version_compare(x, y);
+            } else if (options.mode == SortMode::Month) {
+                order = month_of(x) - month_of(y);
+            } else {
+                const auto p = sort_number(x, options.mode);
+                const auto q = sort_number(y, options.mode);
+                order = p < q ? -1 : (p > q ? 1 : 0);
+            }
+            if (order != 0) {
+                return order < 0;
             }
             return a < b;
         }
@@ -869,10 +973,19 @@ CommandOutcome cmd_uniq(ShellContext& context, const std::vector<std::string>& a
     const bool only_unique = has_flag(argv, 'u');
     const bool fold = has_flag(argv, 'i');
     auto files = operands_of(argv);
-    if (files.size() > 1) {
-        files.resize(1);  // a second operand is uniq's output file; not supported
-    }
     CommandOutcome outcome;
+    if (files.size() > 2) {
+        outcome.error =
+            "uniq: extra operand '" + files[2] + "'\nTry 'uniq --help' for more information.\n";
+        outcome.status = 1;
+        return outcome;
+    }
+    // The second operand is the file uniq writes; "-" is standard output.
+    std::string output_file;
+    if (files.size() == 2) {
+        output_file = files[1] == "-" ? std::string() : files[1];
+        files.resize(1);
+    }
     std::vector<std::string> lines;
     std::vector<std::string_view> all;
     for (const auto& source : gather_sources(context, files, "uniq", outcome)) {
@@ -901,6 +1014,13 @@ CommandOutcome cmd_uniq(ShellContext& context, const std::vector<std::string>& a
             lines.push_back(std::move(line));
         }
         i = j;
+    }
+    if (!output_file.empty()) {
+        if (outcome.status != 0) {
+            return outcome;  // no input, so the output file is never opened
+        }
+        outcome.writes.push_back({context.resolve(output_file), join_lines(lines), false, {}});
+        return outcome;
     }
     outcome.output = join_lines(lines);
     return outcome;

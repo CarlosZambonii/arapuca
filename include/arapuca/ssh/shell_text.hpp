@@ -36,4 +36,9 @@ struct Decoded {
 /// a backslash, or $'...' when there are control characters.
 [[nodiscard]] std::string shell_escape(std::string_view value);
 
+/// GNU's version order (filevercmp), which ls -v and sort -V use: digit
+/// runs compare as numbers, a file suffix such as .tar.gz is weighed
+/// last, ~ sorts before anything. Negative, zero or positive.
+[[nodiscard]] int version_compare(std::string_view a, std::string_view b);
+
 }  // namespace arapuca::ssh

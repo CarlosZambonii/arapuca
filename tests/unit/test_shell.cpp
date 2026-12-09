@@ -137,8 +137,11 @@ TEST(Shell, CutOutputIsFlagged) {
 // -x at once. Long options are read whole, and an unknown one is refused.
 TEST(Shell, GrepReadsLongOptionsWhole) {
     auto sh = shell();
+    // One option, not -i -n -c -l -x: and grep 3 filters command-line files
+    // with it too, so *.txt skips /etc/passwd.
     EXPECT_EQ("root:x:0:0:root:/root:/bin/bash\n",
-              run(sh, "grep --include='*.txt' ^root /etc/passwd"));
+              run(sh, "grep --include='pass*' ^root /etc/passwd"));
+    EXPECT_EQ("", run(sh, "grep --include='*.txt' ^root /etc/passwd"));
     EXPECT_EQ("1\n", run(sh, "grep --count ^root: /etc/passwd"));
     const auto unknown = sh.execute("grep --frobnicate x /etc/passwd");
     EXPECT_EQ(2, unknown.status);

@@ -10,6 +10,7 @@
 // taught us nothing.
 
 #include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/pattern.hpp>
 #include <arapuca/ssh/regex.hpp>
 #include <arapuca/ssh/shell.hpp>
 #include <arapuca/ssh/shell_text.hpp>
@@ -428,6 +429,8 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
     const bool by_size = has_flag(argv, 'S');
     const bool by_time = has_flag(argv, 't');
     const bool reverse = has_flag(argv, 'r');
+    const bool by_extension = has_flag(argv, 'X');
+    const bool by_version = has_flag(argv, 'v');
     const bool recursive = !directory_itself && has_flag(argv, 'R');
     const auto less = [&](const ListedEntry& a, const ListedEntry& b) {
         const auto order = [&](const ListedEntry& first, const ListedEntry& second) {
@@ -436,6 +439,21 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
             }
             if (by_time && first.node->mtime_order != second.node->mtime_order) {
                 return first.node->mtime_order > second.node->mtime_order;
+            }
+            if (by_extension) {
+                const auto extension = [](std::string_view name) {
+                    const auto dot = name.rfind('.');
+                    return dot == std::string_view::npos || dot == 0 ? std::string_view()
+                                                                     : name.substr(dot + 1);
+                };
+                const auto x = extension(first.name);
+                const auto y = extension(second.name);
+                if (x != y) {
+                    return x < y;
+                }
+            }
+            if (by_version) {
+                return version_compare(first.name, second.name) < 0;
             }
             return first.name < second.name;
         };
@@ -462,7 +480,7 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
         }
         auto entries =
             directory_entries(context, context.resolve(operand), *node, show_dots, show_hidden);
-        if (by_size || by_time || reverse) {
+        if (by_size || by_time || reverse || by_extension || by_version) {
             std::sort(entries.begin(), entries.end(), less);
         }
         outcome.output += render_listing(context, argv, entries, true);
@@ -1934,7 +1952,10 @@ CommandOutcome cmd_w(ShellContext& context, const std::vector<std::string>& argv
 struct HeadTailOptions {
     std::size_t count = 10;
     bool bytes = false;
-    bool from_line = false;  ///< tail -n +N
+    bool from_line = false;  ///< tail -n +N, tail -c +N
+    bool all_but = false;    ///< head -n -N, head -c -N: all but the last N
+    bool quiet = false;      ///< -q: never a file name header
+    bool verbose = false;    ///< -v: a header even for one file
     std::vector<std::string> files;
 };
 
@@ -1945,6 +1966,7 @@ bool parse_count(std::string value, bool head, HeadTailOptions& options) {
         value.erase(0, 1);
     }
     if (!value.empty() && value.front() == '-') {
+        options.all_but = head;
         value.erase(0, 1);
     }
     const bool digits = !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
@@ -1980,7 +2002,13 @@ std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
             }
         } else if (numeric_flag) {
             (void)parse_count(word.substr(1), head, options);
-        } else if (word != "-f" && word != "-q" && word != "-v" && word != "-F") {
+        } else if (word == "-q" || word == "--quiet" || word == "--silent") {
+            options.quiet = true;
+            options.verbose = false;
+        } else if (word == "-v" || word == "--verbose") {
+            options.verbose = true;
+            options.quiet = false;
+        } else if (word != "-f" && word != "-F") {
             options.files.push_back(word);
         }
     }
@@ -1991,15 +2019,25 @@ std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
 std::string select_head_tail(const std::string& text, bool head, const HeadTailOptions& options) {
     const std::size_t count = options.count;
     if (options.bytes) {
+        if (head && options.all_but) {
+            return text.substr(0, text.size() > count ? text.size() - count : 0);
+        }
         if (head) {
             return text.substr(0, std::min(count, text.size()));
+        }
+        if (options.from_line) {
+            // tail -c +N starts at byte N, counted from 1.
+            const std::size_t first = count == 0 ? 0 : count - 1;
+            return first < text.size() ? text.substr(first) : std::string();
         }
         return text.size() > count ? text.substr(text.size() - count) : text;
     }
     const auto lines = lines_of(text);
     std::size_t first = 0;
     std::size_t last = lines.size();
-    if (head) {
+    if (head && options.all_but) {
+        last = lines.size() > count ? lines.size() - count : 0;
+    } else if (head) {
         last = std::min(count, lines.size());
     } else if (options.from_line) {
         first = count == 0 ? 0 : std::min(count - 1, lines.size());
@@ -2024,6 +2062,10 @@ CommandOutcome cmd_head_tail(ShellContext& context,
     }
 
     if (options.files.empty()) {
+        if (options.verbose) {
+            return ok("==> standard input <==\n" +
+                      select_head_tail(context.input, from_start, options));
+        }
         return ok(select_head_tail(context.input, from_start, options));
     }
 
@@ -2053,7 +2095,7 @@ CommandOutcome cmd_head_tail(ShellContext& context,
             }
             text = &node->content;
         }
-        if (options.files.size() > 1) {
+        if ((options.files.size() > 1 && !options.quiet) || options.verbose) {
             if (shown_header) {
                 outcome.output += '\n';
             }
@@ -2092,7 +2134,35 @@ struct GrepOptions {
     bool bad_max_count = false;
     std::vector<std::string> patterns;
     std::vector<std::string> files;
+    /// --include, --exclude and --exclude-dir globs, matched against a
+    /// file's base name.
+    std::vector<std::string> include;
+    std::vector<std::string> exclude;
+    std::vector<std::string> exclude_dir;
 };
+
+/// Whether `glob` matches the last component of `path`.
+bool base_name_matches(std::string_view glob, std::string_view path) {
+    while (path.size() > 1 && path.ends_with('/')) {
+        path.remove_suffix(1);
+    }
+    const auto slash = path.rfind('/');
+    const std::string_view base = slash == std::string_view::npos ? path : path.substr(slash + 1);
+    std::size_t work = 0;
+    return pattern_match(Pattern::plain(glob), base, [&work](std::size_t n) {
+        work += n;
+        return work < limits::kMaxShellWork;
+    });
+}
+
+/// Whether --include and --exclude let grep read the file `path`.
+bool grep_wants_file(const GrepOptions& options, std::string_view path) {
+    const auto matches = [&](const std::string& glob) { return base_name_matches(glob, path); };
+    if (std::ranges::any_of(options.exclude, matches)) {
+        return false;
+    }
+    return options.include.empty() || std::ranges::any_of(options.include, matches);
+}
 
 void grep_flags(std::string_view flags, GrepOptions& options) {
     for (const char flag : flags) {
@@ -2176,8 +2246,22 @@ void grep_long_option(std::string_view word, GrepOptions& options) {
             return;
         }
     }
-    if (name == "--include" || name == "--exclude" || name == "--exclude-dir" ||
-        name == "--color" || name == "--colour" || name == "--binary-files" || name == "--label") {
+    if (eq != std::string_view::npos) {
+        const std::string value(word.substr(eq + 1));
+        if (name == "--include") {
+            options.include.push_back(value);
+            return;
+        }
+        if (name == "--exclude") {
+            options.exclude.push_back(value);
+            return;
+        }
+        if (name == "--exclude-dir") {
+            options.exclude_dir.push_back(value);
+            return;
+        }
+    }
+    if (name == "--color" || name == "--colour" || name == "--binary-files" || name == "--label") {
         return;
     }
     options.argument_error = "grep: unrecognized option '" + std::string(word) +
@@ -2266,6 +2350,11 @@ GrepOptions parse_grep(const ShellContext& context, const std::vector<std::strin
             set_max_count(options, std::string_view(word).substr(12));
         } else if (parse_options && word.size() > 2 && word.starts_with("-m")) {
             set_max_count(options, std::string_view(word).substr(2));
+        } else if (parse_options &&
+                   (word == "--include" || word == "--exclude" || word == "--exclude-dir") &&
+                   i + 1 < argv.size()) {
+            // getopt also takes the glob as the next word.
+            grep_long_option(word + "=" + argv[++i], options);
         } else if (parse_options && word.starts_with("--")) {
             grep_long_option(word, options);
         } else if (parse_options && word.size() > 1 && word[0] == '-' && word != "-") {
@@ -2381,6 +2470,7 @@ std::optional<std::pair<std::size_t, std::size_t>> find_needle(const GrepOptions
 using GrepSources = std::vector<std::pair<std::string, std::string_view>>;
 
 void grep_add_directory(GrepSources& sources,
+                        const GrepOptions& options,
                         const std::string& file,
                         const VfsNode& node,
                         std::size_t& visited) {
@@ -2389,11 +2479,20 @@ void grep_add_directory(GrepSources& sources,
         auto [path, entry] = std::move(pending.back());
         pending.pop_back();
         if (!entry->is_directory) {
-            sources.emplace_back(std::move(path), entry->content);
+            if (grep_wants_file(options, path)) {
+                sources.emplace_back(std::move(path), entry->content);
+            }
             continue;
         }
         for (const auto& [name, child] : entry->children | std::views::reverse) {
-            if (!child.is_link()) {
+            if (child.is_link()) {
+                continue;
+            }
+            const bool excluded_dir =
+                child.is_directory && std::ranges::any_of(options.exclude_dir, [&](const auto& g) {
+                    return base_name_matches(g, name);
+                });
+            if (!excluded_dir) {
                 pending.emplace_back(child_path(path, name), &child);
             }
         }
@@ -2421,11 +2520,13 @@ GrepSources grep_sources(const ShellContext& context,
             outcome.error += "grep: " + file + ": No such file or directory\n";
             outcome.status = 2;
         } else if (!node->is_directory) {
-            sources.emplace_back(file, node->content);
+            if (grep_wants_file(options, file)) {
+                sources.emplace_back(file, node->content);
+            }
         } else if (!options.recursive) {
             outcome.error += "grep: " + file + ": Is a directory\n";
         } else {
-            grep_add_directory(sources, file, *node, visited);
+            grep_add_directory(sources, options, file, *node, visited);
         }
     }
     return sources;

@@ -226,4 +226,123 @@ std::string shell_escape(std::string_view value) {
     return out;
 }
 
+namespace {
+
+bool ascii_digit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+bool ascii_alpha(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+int version_order(char c) {
+    if (ascii_digit(c)) {
+        return 0;
+    }
+    if (ascii_alpha(c)) {
+        return static_cast<unsigned char>(c);
+    }
+    if (c == '~') {
+        return -1;
+    }
+    return static_cast<unsigned char>(c) + 256;
+}
+
+/// gnulib's verrevcmp: alternating runs of non digits, compared by
+/// version_order, and digit runs, compared as numbers.
+int version_runs(std::string_view a, std::string_view b) {
+    const auto at = [](std::string_view s, std::size_t i) { return i < s.size() ? s[i] : '\0'; };
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i < a.size() || j < b.size()) {
+        while ((i < a.size() && !ascii_digit(a[i])) || (j < b.size() && !ascii_digit(b[j]))) {
+            const int x = i < a.size() ? version_order(a[i]) : 0;
+            const int y = j < b.size() ? version_order(b[j]) : 0;
+            if (x != y) {
+                return x - y;
+            }
+            ++i;
+            ++j;
+        }
+        while (at(a, i) == '0') {
+            ++i;
+        }
+        while (at(b, j) == '0') {
+            ++j;
+        }
+        int first_diff = 0;
+        while (ascii_digit(at(a, i)) && ascii_digit(at(b, j))) {
+            if (first_diff == 0) {
+                first_diff = at(a, i) - at(b, j);
+            }
+            ++i;
+            ++j;
+        }
+        if (ascii_digit(at(a, i))) {
+            return 1;
+        }
+        if (ascii_digit(at(b, j))) {
+            return -1;
+        }
+        if (first_diff != 0) {
+            return first_diff;
+        }
+    }
+    return 0;
+}
+
+/// Where the file suffix starts: the longest tail made of
+/// (\.[A-Za-z~][A-Za-z0-9~]*)* parts.
+std::size_t suffix_start(std::string_view name) {
+    const auto is_suffix = [&](std::size_t pos) {
+        while (pos < name.size()) {
+            if (name[pos] != '.' || pos + 1 >= name.size() ||
+                !(ascii_alpha(name[pos + 1]) || name[pos + 1] == '~')) {
+                return false;
+            }
+            pos += 2;
+            while (pos < name.size() &&
+                   (ascii_alpha(name[pos]) || ascii_digit(name[pos]) || name[pos] == '~')) {
+                ++pos;
+            }
+        }
+        return true;
+    };
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        if (name[i] == '.' && is_suffix(i)) {
+            return i;
+        }
+    }
+    return name.size();
+}
+
+}  // namespace
+
+int version_compare(std::string_view a, std::string_view b) {
+    if (a == b) {
+        return 0;
+    }
+    if (a.empty() || b.empty()) {
+        return a.empty() ? -1 : 1;
+    }
+    for (const std::string_view special : {std::string_view("."), std::string_view("..")}) {
+        if (a == special || b == special) {
+            return a == special ? -1 : 1;
+        }
+    }
+    if ((a.front() == '.') != (b.front() == '.')) {
+        return a.front() == '.' ? -1 : 1;
+    }
+    const std::string_view pa = a.substr(0, suffix_start(a));
+    const std::string_view pb = b.substr(0, suffix_start(b));
+    // coreutils 8.32, as Ubuntu 22.04 ships it: equal prefixes fall back to
+    // the plain byte order of the whole names.
+    int result = version_runs(pa, pb);
+    if (result == 0) {
+        result = a < b ? -1 : 1;
+    }
+    return result;
+}
+
 }  // namespace arapuca::ssh
