@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <format>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -958,9 +959,16 @@ std::optional<std::chrono::sys_seconds> mtime_point(std::string_view mtime,
     }
     const month m{static_cast<unsigned>(month_at - kMonths.begin()) + 1};
     const day d{day_number};
+    // The leading digits of a field, as atoi reads them; 0 for none.
+    const auto number = [](std::string_view text) {
+        int value = 0;
+        const auto* end = std::span(text).subspan(text.size()).data();
+        (void)std::from_chars(text.data(), end, value);
+        return value;
+    };
     if (const auto colon = last.find(':'); colon != std::string::npos) {
-        const int hours = std::atoi(last.substr(0, colon).c_str());
-        const int minutes = std::atoi(last.substr(colon + 1).c_str());
+        const int hours = number(std::string_view(last).substr(0, colon));
+        const int minutes = number(std::string_view(last).substr(colon + 1));
         const year this_year = year_month_day{floor<days>(now)}.year();
         auto point =
             sys_days{this_year / m / d} + std::chrono::hours{hours} + std::chrono::minutes{minutes};
@@ -970,7 +978,7 @@ std::optional<std::chrono::sys_seconds> mtime_point(std::string_view mtime,
         }
         return point;
     }
-    const year_month_day date{year{std::atoi(last.c_str())}, m, d};
+    const year_month_day date{year{number(last)}, m, d};
     if (!date.ok()) {
         return std::nullopt;
     }
@@ -1661,7 +1669,7 @@ std::string wget_address(std::string_view host) {
         lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const std::uint64_t hash = stable_hash(lower);
     return std::format("{}.{}.{}.{}",
-                       kFirst[hash % kFirst.size()],
+                       kFirst.at(hash % kFirst.size()),
                        (hash >> 8U) & 0xFFU,
                        (hash >> 16U) & 0xFFU,
                        1 + ((hash >> 24U) % 254U));

@@ -41,7 +41,11 @@ struct ListDeleter {
     }
 };
 
-int cancel_callback(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+int cancel_callback(void* user,
+                    curl_off_t /*download_total*/,
+                    curl_off_t /*download_now*/,
+                    curl_off_t /*upload_total*/,
+                    curl_off_t /*upload_now*/) {
     const auto* cancel = static_cast<const std::atomic<bool>*>(user);
     return cancel != nullptr && cancel->load() ? 1 : 0;
 }

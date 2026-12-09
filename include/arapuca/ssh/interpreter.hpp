@@ -36,6 +36,17 @@
 
 namespace arapuca::ssh {
 
+/// read's options, as parse_read in builtins.cpp reads them.
+struct ReadOptions {
+    bool raw = false;
+    char delimiter = '\n';
+    std::optional<std::size_t> count;
+    std::vector<std::string> names;
+    std::optional<std::string> timeout;  ///< -t
+    std::optional<std::string> fd;       ///< -u
+    std::optional<std::string> array;    ///< -a, bash only
+};
+
 class Interpreter {
 public:
     /// Where a line's output ends up.
@@ -331,7 +342,7 @@ private:
     [[nodiscard]] std::optional<std::string> shell_variable(std::string_view name) const;
     [[nodiscard]] std::string option_flags() const;
     [[nodiscard]] std::string shell_name() const;
-    bool set_var(const std::string& name, std::string value, Io& io);
+    bool set_var(const std::string& given, std::string value, Io& io);
     void unset_var(const std::string& name);
 
     // --- arrays, bash only (arrays.cpp) ------------------------------------
@@ -452,6 +463,44 @@ private:
     void make_exported(const std::string& name);
     bool export_one(const std::string& word, bool unexport, Io& io);
     bool readonly_one(const std::string& given, char array, Io& io);
+    /// wait's options: -n, -f and -p var. A status for a bad one.
+    std::optional<int> wait_options(
+        const Args& argv, std::size_t& i, bool& any, std::string& pid_variable, Io& io);
+    /// wait -n: the oldest finished job among those named.
+    int wait_next(const Args& argv, std::size_t i, const std::string& pid_variable, Io& io);
+    /// wait for one id: its status, and whether wait stops there.
+    std::pair<int, bool> wait_id(const std::string& word, const std::string& pid_variable, Io& io);
+    /// jobs' option letters, up to the first operand; a status for a bad one.
+    std::optional<int> jobs_options(const Args& argv, std::size_t& i, Io& io);
+    /// One line of jobs for a finished job, in the dialect's columns.
+    [[nodiscard]] std::string job_line(int id,
+                                       const ShellContext::BackgroundJob& job,
+                                       char mark,
+                                       bool long_form) const;
+    /// The context flag behind a globbing shopt option, or null.
+    bool* shopt_glob(std::string_view name);
+    /// A shopt option's state: set in this session, or bash's default.
+    bool shopt_state(std::string_view name);
+    void set_shopt(std::string_view name, bool value);
+    /// read's input: standard input, or what -u names. A status for a bad
+    /// descriptor.
+    std::optional<int> read_source(const ReadOptions& options,
+                                   std::shared_ptr<Input>& source,
+                                   Io& io);
+    /// read -t: a status when the timeout decides the outcome.
+    std::optional<int> read_timeout(const ReadOptions& options, bool no_input, Io& io);
+    /// read -a: the fields into a new array `name`.
+    bool read_array(const std::string& name, const std::vector<std::string>& fields, Io& io);
+    /// read into its names, or REPLY.
+    int read_names(const ReadOptions& options, Input* source, Io& io);
+    /// Where cd goes: its operand, $HOME or $OLDPWD. A status when it
+    /// cannot go anywhere.
+    std::optional<int> cd_target(const std::vector<std::string>& operands,
+                                 std::string& target,
+                                 bool& print,
+                                 Io& io);
+    /// The directory CDPATH finds for a relative name, if any.
+    std::optional<std::string> cd_search(const std::string& target, bool& print);
     /// Keep the outer value of a name `local` is about to shadow.
     void save_local(const std::string& name);
     /// declare's work on an array: a list, -a or -A, or a name already one.
@@ -560,6 +609,8 @@ private:
     /// type -a for one name: every alias, keyword, function, builtin and
     /// file it names. False when it names nothing.
     bool type_every(const std::string& name, bool brief, bool no_function, Io& io);
+    /// type for one name: 0 found, else type_not_found's status.
+    int type_one(const std::string& name, bool brief, bool path_only, bool no_function, Io& io);
     /// command -v for one name: the status so far, or the failure.
     int command_v(const std::string& name, Io& io, int status);
     int b_time(Args& argv, Io& io);

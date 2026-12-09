@@ -120,6 +120,9 @@ namespace {
 
 /// Bytes a JSON value takes once dumped, near enough: exact for strings
 /// without escapes, generous for numbers, never below the string content.
+/// The detail is built by the sensor's own code, a few levels deep; no
+/// attacker JSON is put in it whole, so the recursion is shallow.
+// NOLINTNEXTLINE(misc-no-recursion)
 std::size_t json_bytes(const nlohmann::json& value) {
     switch (value.type()) {
         case nlohmann::json::value_t::string:

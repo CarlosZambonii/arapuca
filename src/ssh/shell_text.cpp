@@ -367,7 +367,7 @@ std::size_t suffix_start(std::string_view name) {
     const auto is_suffix = [&](std::size_t pos) {
         while (pos < name.size()) {
             if (name[pos] != '.' || pos + 1 >= name.size() ||
-                !(ascii_alpha(name[pos + 1]) || name[pos + 1] == '~')) {
+                (!ascii_alpha(name[pos + 1]) && name[pos + 1] != '~')) {
                 return false;
             }
             pos += 2;

@@ -1592,7 +1592,7 @@ CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string
         // ifconfig keeps its interfaces sorted by name: eth0, then lo. A
         // down one shows only with -a.
         std::string out;
-        for (const auto* iface : {&all[1], &all[0]}) {
+        for (const auto* iface : {&all.at(1), &all.at(0)}) {
             if (every || interface_state(context, iface->name).up) {
                 out += ifconfig_block(context, *iface);
             }
@@ -1640,7 +1640,14 @@ CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string
                 return refusal("ifconfig: SIOCSIFADDR: Invalid argument\n");
             }
             state.address = quad_text(*value);
-            state.netmask = top < 128 ? "255.0.0.0" : top < 192 ? "255.255.0.0" : "255.255.255.0";
+            // The classful mask an address gets when none is given.
+            if (top < 128) {
+                state.netmask = "255.0.0.0";
+            } else if (top < 192) {
+                state.netmask = "255.255.0.0";
+            } else {
+                state.netmask = "255.255.255.0";
+            }
         }
     }
     changed_interface(context, found->name) = std::move(state);

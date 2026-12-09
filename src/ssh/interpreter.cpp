@@ -517,11 +517,15 @@ std::string job_text(const script::Node& node) {
         }
         return text.substr(0, 256);
     }
+    const std::string_view joint = node.kind == Node::Kind::Pipeline ? " | " : "; ";
     std::string text;
     for (const auto& child : node.children) {
         const std::string part = job_text(*child);
         if (!part.empty()) {
-            text += (text.empty() ? "" : (node.kind == Node::Kind::Pipeline ? " | " : "; ")) + part;
+            if (!text.empty()) {
+                text += joint;
+            }
+            text += part;
         }
         if (text.size() >= 256) {
             break;
@@ -1766,7 +1770,7 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
     const std::string base(basename_of(resolved));
 
     // /usr/bin/wget and /bin/./uname are the commands themselves.
-    const auto& kBinDirs = bin_dirs();
+    const auto& dirs = bin_dirs();
     // On a device the file must be there. A link to the BusyBox binary, in
     // any directory, runs the applet it is named after, and a name the
     // binary was not built with gets BusyBox's own answer.
@@ -1783,7 +1787,7 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
             return 127;
         }
     }
-    if ((kBinDirs.contains(directory) || applet_link) &&
+    if ((dirs.contains(directory) || applet_link) &&
         (device ? node != nullptr && !node->is_directory
                 : node == nullptr || !node->is_directory) &&
         (registry_->find(base) != nullptr || is_builtin(base) ||

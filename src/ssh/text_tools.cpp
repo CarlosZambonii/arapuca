@@ -852,9 +852,12 @@ std::pair<int, double> sort_number(const std::string& key, SortMode mode) {
         return {0, mode == SortMode::General ? -HUGE_VAL : 0};
     }
     if (mode == SortMode::General) {
+        // The tail is copied so that strtod's stop is compared with its
+        // start, with no pointer arithmetic.
+        const std::string tail = key.substr(at);
         char* end = nullptr;
-        const double value = std::strtod(key.c_str() + at, &end);
-        return {0, end == key.c_str() + at ? -HUGE_VAL : value};
+        const double value = std::strtod(tail.c_str(), &end);
+        return {0, end == tail.c_str() ? -HUGE_VAL : value};
     }
     // -n and -h: [-]digits[.digits], nothing else.
     std::size_t end = at;
@@ -935,7 +938,7 @@ CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& a
             } else {
                 const auto p = sort_number(x, options.mode);
                 const auto q = sort_number(y, options.mode);
-                order = p < q ? -1 : (p > q ? 1 : 0);
+                order = static_cast<int>(p > q) - static_cast<int>(p < q);
             }
             if (order != 0) {
                 return order < 0;

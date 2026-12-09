@@ -30,7 +30,13 @@ EditorStep LineEditor::feed(char byte) {
     constexpr std::uint8_t kSs3 = 3;
     constexpr std::uint8_t kLongestCsi = 16;
     if (escape_ == 1) {
-        escape_ = byte == '[' ? kCsi : byte == 'O' ? kSs3 : 0;
+        if (byte == '[') {
+            escape_ = kCsi;
+        } else if (byte == 'O') {
+            escape_ = kSs3;
+        } else {
+            escape_ = 0;
+        }
         escape_length_ = 0;
         return step;
     }

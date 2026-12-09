@@ -25,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -33,6 +34,18 @@
 
 namespace arapuca::ssh {
 namespace {
+
+/// A whole decimal number, as history's offsets and counts are written;
+/// nothing for anything else.
+std::optional<std::size_t> whole_number(std::string_view text) {
+    std::size_t value = 0;
+    const auto* end = std::span(text).subspan(text.size()).data();
+    const auto [stop, error] = std::from_chars(text.data(), end, value);
+    if (text.empty() || error != std::errc{} || stop != end) {
+        return std::nullopt;
+    }
+    return value;
+}
 
 CommandOutcome ok(std::string output = {}) {
     CommandOutcome outcome;
@@ -779,9 +792,9 @@ CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>
                     lines.push_back(line);
                 }
             }
-            for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-                context.history_bytes += it->size();
-                context.history.push_front(*it);
+            for (const auto& line : std::ranges::reverse_view(lines)) {
+                context.history_bytes += line.size();
+                context.history.push_front(line);
             }
         }
     }
@@ -806,11 +819,8 @@ CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>
                     "-bash: history: -d: option requires an argument\n" + std::string(kUsage), 2);
             }
             const std::string& offset = argv[i + 1];
-            std::size_t position = 0;
-            const auto [end, error] =
-                std::from_chars(offset.data(), offset.data() + offset.size(), position);
-            if (error != std::errc{} || end != offset.data() + offset.size() || position == 0 ||
-                position > context.history.size()) {
+            const std::size_t position = whole_number(offset).value_or(0);
+            if (position == 0 || position > context.history.size()) {
                 return fail("-bash: history: " + offset + ": history position out of range\n");
             }
             const auto entry = context.history.begin() + static_cast<std::ptrdiff_t>(position - 1);
@@ -854,15 +864,14 @@ CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>
     std::size_t first = 0;
     if (i < argv.size()) {
         const std::string& count = argv[i];
-        std::size_t wanted = 0;
-        const auto [end, error] =
-            std::from_chars(count.data(), count.data() + count.size(), wanted);
-        if (error != std::errc{} || end != count.data() + count.size()) {
+        const auto parsed = whole_number(count);
+        if (!parsed) {
             return fail("-bash: history: " + count + ": numeric argument required\n");
         }
         if (i + 1 < argv.size()) {
             return fail("-bash: history: too many arguments\n");
         }
+        const std::size_t wanted = *parsed;
         first = wanted >= context.history.size() ? 0 : context.history.size() - wanted;
     }
     std::string out;
