@@ -1851,6 +1851,7 @@ int Interpreter::call_function(const Node& body, Args argv, Io& io) {
     loop_depth_ = 0;
     locals_.emplace_back();
     function_names_.push_back(argv.front());
+    publish_funcname();
     Args saved_positional = std::move(ctx_->positional);
     ctx_->positional.assign(argv.begin() + 1, argv.end());
 
@@ -1874,6 +1875,7 @@ int Interpreter::call_function(const Node& body, Args argv, Io& io) {
         }
         locals_.pop_back();
         function_names_.pop_back();
+        publish_funcname();
         loop_depth_ = saved_loops;
         --function_depth_;
         --depth_;

@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -117,7 +118,33 @@ std::optional<std::pair<std::string, std::string>> Interpreter::split_subscript(
                                                std::string(word.substr(open + 1, close - 1))};
 }
 
+void Interpreter::refresh_dynamic(std::string_view name) const {
+    // bash fills GROUPS and DIRSTACK when a script reads them by name; a
+    // listing before that shows them empty, and after it the last value.
+    if (ctx_->persona != Persona::Bash || !ctx_->arrays.contains(name)) {
+        return;
+    }
+    Array fresh;
+    if (name == "GROUPS") {
+        // The user's group ids, as id -G prints them.
+        fresh.indexed[0] = ctx_->username == "root" ? "0" : "1000";
+        if (ctx_->username != "root") {
+            fresh.indexed[1] = "27";
+        }
+    } else if (name == "DIRSTACK") {
+        // The working directory first, then the stack, as dirs prints it.
+        fresh.indexed[0] = ctx_->cwd;
+        for (std::size_t i = 0; i < ctx_->dir_stack.size(); ++i) {
+            fresh.indexed[static_cast<std::int64_t>(i + 1)] = ctx_->dir_stack[i];
+        }
+    } else {
+        return;
+    }
+    publish_array(std::string(name), std::move(fresh));
+}
+
 const Array* Interpreter::find_array(std::string_view name) const {
+    refresh_dynamic(name);
     const auto found = ctx_->arrays.find(name);
     return found == ctx_->arrays.end() ? nullptr : &found->second;
 }
@@ -703,12 +730,37 @@ void Interpreter::publish_pipe_status() {
     for (std::size_t i = 0; i < pipe_status_.size(); ++i) {
         status.indexed[static_cast<std::int64_t>(i)] = std::to_string(pipe_status_[i]);
     }
+    publish_array("PIPESTATUS", std::move(status));
+}
+
+void Interpreter::publish_array(const std::string& name, Array array) const {
     // Kept in the byte count without a recount of every variable: this
-    // runs after each command.
-    Array& slot = ctx_->arrays["PIPESTATUS"];
+    // runs after each command and at each function call.
+    Array& slot = ctx_->arrays[name];
     ctx_->variable_bytes -= std::min(ctx_->variable_bytes, bytes_of(slot));
-    ctx_->variable_bytes += bytes_of(status);
-    slot = std::move(status);
+    ctx_->variable_bytes += bytes_of(array);
+    slot = std::move(array);
+}
+
+void Interpreter::publish_funcname() {
+    if (ctx_->persona != Persona::Bash) {
+        return;
+    }
+    // Outside every function FUNCNAME is declared but holds nothing.
+    if (function_names_.empty()) {
+        if (const auto found = ctx_->arrays.find("FUNCNAME"); found != ctx_->arrays.end()) {
+            ctx_->variable_bytes -= std::min(ctx_->variable_bytes, bytes_of(found->second));
+            ctx_->arrays.erase(found);
+        }
+        return;
+    }
+    // The running function first, then the ones that called it.
+    Array names;
+    std::int64_t index = 0;
+    for (const auto& name : std::ranges::reverse_view(function_names_)) {
+        names.indexed[index++] = name;
+    }
+    publish_array("FUNCNAME", std::move(names));
 }
 
 }  // namespace arapuca::ssh

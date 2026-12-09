@@ -7,9 +7,7 @@
 // shot path and must give the same three things.
 //
 // One row is edited by hand, the one that lists every array: BASH_VERSINFO
-// there has the persona's 5.1.16, and the line `declare -a FUNCNAME` is
-// left out, because FUNCNAME outside a function is a declared array with
-// no value, which this shell does not keep.
+// there has the persona's 5.1.16.
 
 #include <arapuca/ssh/shell.hpp>
 
@@ -159,6 +157,7 @@ declare -a BASH_LINENO=()
 declare -a BASH_SOURCE=()
 declare -ar BASH_VERSINFO=([0]="5" [1]="1" [2]="16" [3]="1" [4]="release" [5]="x86_64-pc-linux-gnu")
 declare -a DIRSTACK=()
+declare -a FUNCNAME
 declare -a GROUPS=()
 declare -a PIPESTATUS=([0]="0")
 declare -a n=([0]="5" [1]="6")

@@ -538,9 +538,24 @@ CommandOutcome cmd_whoami(ShellContext& context, const std::vector<std::string>&
     return ok(context.username + "\n");
 }
 
-CommandOutcome cmd_id(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_id(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string uid = uid_for(context.username);
     const std::string& user = context.username;
+    // -u, -g and -G print one field; -n prints names in place of numbers.
+    std::string flags;
+    for (std::size_t i = 1; i < argv.size() && argv[i].starts_with('-'); ++i) {
+        flags += argv[i].substr(1);
+    }
+    const bool names = flags.find('n') != std::string::npos;
+    if (flags.find_first_of("ugG") != std::string::npos) {
+        if (flags.find('G') != std::string::npos) {
+            if (user == "root") {
+                return ok(names ? "root\n" : "0\n");
+            }
+            return ok(names ? user + " sudo\n" : uid + " 27\n");
+        }
+        return ok((names ? user : uid) + "\n");
+    }
     if (user == "root") {
         return ok("uid=0(root) gid=0(root) groups=0(root)\n");
     }

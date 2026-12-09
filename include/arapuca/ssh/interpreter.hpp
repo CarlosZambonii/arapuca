@@ -472,6 +472,12 @@ private:
     void make_exported(const std::string& name);
     bool export_one(const std::string& word, bool unexport, Io& io);
     bool readonly_one(const std::string& given, char array, Io& io);
+    /// Puts a whole array in place, the byte count kept.
+    void publish_array(const std::string& name, ShellContext::Array array) const;
+    /// GROUPS and DIRSTACK get their value when they are read by name.
+    void refresh_dynamic(std::string_view name) const;
+    /// FUNCNAME from the functions being run.
+    void publish_funcname();
     /// The directory stack as dirs prints it: -l full names, -p one a
     /// line, -v numbered.
     [[nodiscard]] std::string dir_listing(bool full, bool lines, bool numbered) const;

@@ -153,3 +153,43 @@ TEST(ShellArrays, CoprocessesAreBounded) {
 }
 
 }  // namespace
+
+namespace {
+
+// FUNCNAME is an array: the running function first, then its callers.
+// Outside every function it is declared but has no value. These outputs
+// are bash 5.2's, the same as the persona's 5.1.16 here.
+TEST(ShellArrays, FuncnameIsTheCallStack) {
+    Shell sh = make();
+    EXPECT_EQ(sh.execute("declare -p FUNCNAME").output, "declare -a FUNCNAME\n");
+    EXPECT_EQ(sh.execute("f(){ g; }; g(){ declare -p FUNCNAME; echo \"${FUNCNAME[@]} "
+                         "${#FUNCNAME[@]} $FUNCNAME\"; }; f; echo \"[${FUNCNAME[@]}] "
+                         "${#FUNCNAME[@]}\"")
+                  .output,
+              "declare -a FUNCNAME=([0]=\"g\" [1]=\"f\")\ng f 2 g\n[] 0\n");
+}
+
+// GROUPS holds the user's group ids, as id -G prints them.
+TEST(ShellArrays, GroupsHoldTheUsersGroups) {
+    Shell root = make();
+    EXPECT_EQ(root.execute("declare -p GROUPS").output, "declare -a GROUPS=([0]=\"0\")\n");
+    Shell user = make();
+    user.context().username = "deploy";
+    EXPECT_EQ(user.execute("echo ${GROUPS[@]}; id -G; id -Gn").output,
+              "1000 27\n1000 27\ndeploy sudo\n");
+}
+
+// bash fills GROUPS and DIRSTACK when they are read by name: a listing
+// before that shows them empty, after it the value last read.
+TEST(ShellArrays, DynamicArraysTakeTheirValueWhenRead) {
+    Shell sh = make();
+    EXPECT_EQ(sh.execute("declare -p -a | grep -E 'GROUPS|DIRSTACK'").output,
+              "declare -a DIRSTACK=()\ndeclare -a GROUPS=()\n");
+    EXPECT_EQ(sh.execute("echo ${DIRSTACK[@]}; cd /tmp; declare -p -a | grep DIRSTACK; "
+                         "echo $DIRSTACK; declare -p DIRSTACK")
+                  .output,
+              "/root\ndeclare -a DIRSTACK=([0]=\"/root\")\n/tmp\ndeclare -a "
+              "DIRSTACK=([0]=\"/tmp\")\n");
+}
+
+}  // namespace

@@ -1150,9 +1150,19 @@ std::string declare_listing(const ShellContext& context,
             all[name] = Interpreter::array_listing(name, array).substr(name.size() + 1);
         }
     }
+    // Outside every function bash lists FUNCNAME declared, with no value.
+    const bool bare_funcname = context.persona == Persona::Bash && names.empty() &&
+                               only_arrays != 'A' && !context.arrays.contains("FUNCNAME");
+    if (bare_funcname) {
+        all["FUNCNAME"] = "";
+    }
     std::string listing;
     for (const auto& [name, value] : all) {
         if (!names.empty() && std::find(names.begin(), names.end(), name) == names.end()) {
+            continue;
+        }
+        if (bare_funcname && name == "FUNCNAME") {
+            listing += "declare -a FUNCNAME\n";
             continue;
         }
         const std::string attributes = declare_attributes(context, name);
@@ -1789,9 +1799,17 @@ int Interpreter::declare_print(const std::string& command,
                                const std::vector<std::string>& names,
                                char array,
                                Io& io) {
+    for (const auto& name : names) {
+        (void)find_array(name);  // GROUPS and DIRSTACK take their value when named
+    }
     out(io, declare_listing(*ctx_, names, names.empty() ? array : '\0'));
     int status = 0;
     for (const auto& name : names) {
+        // bash declares FUNCNAME and gives it a value only in a function.
+        if (name == "FUNCNAME" && ctx_->persona == Persona::Bash && !ctx_->arrays.contains(name)) {
+            out(io, "declare -a FUNCNAME\n");
+            continue;
+        }
         if (!ctx_->vars.contains(name) && !ctx_->env.contains(name) &&
             !ctx_->arrays.contains(name)) {
             std::string message = prefix();
