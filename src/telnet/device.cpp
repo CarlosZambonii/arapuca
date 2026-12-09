@@ -41,8 +41,7 @@ using SteadyClock = std::chrono::steady_clock;
 
 constexpr double kUptimeAtStart = 445312.54;
 constexpr double kIdleAtStart = 441023.18;
-/// The firmware's /etc/TZ is CST-8: China Standard Time, eight hours ahead.
-constexpr std::chrono::hours kZoneOffset{8};
+constexpr std::chrono::hours kZoneOffset = kDeviceZoneOffset;
 
 double seconds_running() {
     static const SteadyClock::time_point kStart = SteadyClock::now();
@@ -101,15 +100,24 @@ std::string format_time(std::string_view format,
         i = j;
     }
     const std::tm parts = broken_down(when, utc);
-    std::array<char, 512> buffer{};
-    // The pattern is the attacker's `date +FORMAT`. strftime only reads it
-    // and writes at most the buffer's size, so a format string from outside
-    // is safe here, which is what the warning cannot know.
+    // BusyBox date writes into COMMON_BUFSIZE, 8 KiB: a longer result
+    // fails, and date prints an empty line. A short buffer is tried first.
+    constexpr std::size_t kCommonBufferSize = 8192;
+    for (std::size_t size = 512;; size *= 2) {
+        std::string buffer(size, '\0');
+        // The pattern is the attacker's `date +FORMAT`. strftime only reads
+        // it and writes at most the buffer's size, so a format string from
+        // outside is safe here, which is what the warning cannot know.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
-    const std::size_t length = std::strftime(buffer.data(), buffer.size(), pattern.c_str(), &parts);
+        const std::size_t length =
+            std::strftime(buffer.data(), buffer.size(), pattern.c_str(), &parts);
 #pragma GCC diagnostic pop
-    return {buffer.data(), length};
+        if (length > 0 || size >= kCommonBufferSize) {
+            buffer.resize(length);
+            return buffer;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1045,7 +1053,44 @@ struct DfOptions {
     bool all = false;
     bool inodes = false;
     std::vector<std::string> operands;
+    std::string bad_size;  ///< a -B value BusyBox refuses
 };
+
+/// A -B value as BusyBox reads it (xatoul_range_sfx with kmg_i_suffixes):
+/// digits, then nothing, K, M, G (k, m, g and KiB, MiB, GiB too) for
+/// powers of 1024, or KB, MB, GB for powers of 1000. 0 when it is none.
+std::uint64_t block_size(std::string_view text) {
+    std::uint64_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end == text.data() || value == 0) {
+        return 0;
+    }
+    const std::string_view suffix(end, static_cast<std::size_t>(text.data() + text.size() - end));
+    static constexpr std::array<std::pair<std::string_view, std::uint64_t>, 16> kSuffixes = {{
+        {"", 1},
+        {"k", 1024},
+        {"K", 1024},
+        {"kiB", 1024},
+        {"KiB", 1024},
+        {"m", 1024 * 1024},
+        {"M", 1024 * 1024},
+        {"miB", 1024 * 1024},
+        {"MiB", 1024 * 1024},
+        {"g", 1024 * 1024 * 1024},
+        {"G", 1024 * 1024 * 1024},
+        {"giB", 1024 * 1024 * 1024},
+        {"GiB", 1024 * 1024 * 1024},
+        {"KB", 1000},
+        {"MB", 1000 * 1000},
+        {"GB", 1000 * 1000 * 1000},
+    }};
+    for (const auto& [name, scale] : kSuffixes) {
+        if (suffix == name) {
+            return value <= UINT32_MAX ? value * scale : 0;
+        }
+    }
+    return 0;
+}
 
 void df_letter(DfOptions& options, char letter) {
     switch (letter) {
@@ -1089,8 +1134,12 @@ DfOptions df_options(const std::vector<std::string>& argv) {
             if (value.empty() && i + 1 < argv.size()) {
                 value = argv[++i];
             }
-            const int size = number(value, 1024);
-            options.unit = size > 0 ? static_cast<std::uint64_t>(size) : 1024;
+            const std::uint64_t size = block_size(value);
+            if (size == 0) {
+                options.bad_size = value;
+            } else {
+                options.unit = size;
+            }
             break;
         }
     }
@@ -1155,6 +1204,11 @@ const Mount* mount_of(const std::vector<Mount>& table, const std::string& path) 
 CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& argv) {
     DfOptions options = df_options(argv);
     CommandOutcome outcome;
+    if (!options.bad_size.empty()) {
+        outcome.error = "df: invalid number '" + options.bad_size + "'\n";
+        outcome.status = 1;
+        return outcome;
+    }
     outcome.output = df_header(options);
     const auto table = mounts(context);
     if (options.operands.empty()) {

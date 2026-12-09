@@ -2,14 +2,19 @@
 // grep and findutils for the SSH host, BusyBox for the Telnet device.
 #include <arapuca/ssh/shell.hpp>
 #include <arapuca/ssh/shell_text.hpp>
+#include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <sstream>
 #include <string>
 
 namespace {
 
 using arapuca::ssh::CommandRegistry;
+using arapuca::ssh::Persona;
 using arapuca::ssh::Shell;
 using arapuca::ssh::ShellContext;
 using arapuca::ssh::Vfs;
@@ -23,8 +28,24 @@ Shell shell() {
     return {kRegistry, std::move(ctx)};
 }
 
+Shell device() {
+    static const CommandRegistry kRegistry = arapuca::telnet::busybox_registry();
+    ShellContext ctx;
+    ctx.persona = Persona::Busybox;
+    ctx.cwd = "/";
+    ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/telnet_filesystem.yaml");
+    arapuca::telnet::start_device_session(ctx);
+    return {kRegistry, std::move(ctx)};
+}
+
 std::string run(Shell& sh, const std::string& line) {
     return sh.execute(line).output;
+}
+
+/// Standard output then standard error, as a terminal shows them.
+std::string both(Shell& sh, const std::string& line) {
+    const auto result = sh.execute(line);
+    return result.output + result.error;
 }
 
 TEST(TextCommands, HeadWithANegativeCountKeepsAllButTheLast) {
@@ -96,6 +117,59 @@ TEST(TextCommands, GrepIncludeAndExcludeFilter) {
     EXPECT_EQ(run(sh, "grep -rl hit /tmp/g --include='*.c' --exclude-dir=skip"), "/tmp/g/a.c\n");
     EXPECT_EQ(run(sh, "grep -rl hit /tmp/g --exclude '*.c'"), "/tmp/g/b.h\n");
     EXPECT_EQ(run(sh, "grep -l hit /tmp/g/a.c /tmp/g/b.h --include=*.h"), "/tmp/g/b.h\n");
+}
+
+TEST(DeviceFileCommands, FindAgeFollowsTheClock) {
+    using namespace std::chrono;
+    Shell sh = device();
+    // /bin/busybox dates from 15 November 2018, read on the camera's clock.
+    const auto now = floor<seconds>(system_clock::now() + arapuca::telnet::kDeviceZoneOffset);
+    const auto age = duration_cast<days>(now - sys_days{year{2018} / November / 15}).count();
+    EXPECT_EQ(run(sh, "find /bin/busybox -mtime " + std::to_string(age)), "/bin/busybox\n");
+    EXPECT_EQ(run(sh, "find /bin/busybox -mtime " + std::to_string(age - 2)), "");
+}
+
+TEST(DeviceFileCommands, FindLinksAgreesWithLs) {
+    Shell sh = device();
+    // /mnt holds custom, mtd and web: 2 + 3 links, as ls -ld shows.
+    std::istringstream ls(run(sh, "ls -ld /mnt"));
+    std::string mode;
+    std::string links;
+    ls >> mode >> links;
+    EXPECT_EQ(links, "5");
+    EXPECT_EQ(run(sh, "find /mnt -maxdepth 0 -links 5"), "/mnt\n");
+}
+
+// Settled, not changed: the walk stops where the tree's own resolution
+// stops, after 40 links, with the kernel's ELOOP message.
+TEST(DeviceFileCommands, ALinkLoopEndsAsTheKernelEndsIt) {
+    Shell sh = device();
+    run(sh, "mkdir /var/l; ln -s /var/l /var/l/x");
+    const auto find = sh.execute("find /var/l -follow");
+    EXPECT_EQ(find.status, 1);
+    EXPECT_NE((find.output + find.error).find("Too many levels of symbolic links"),
+              std::string::npos)
+        << find.output;
+    const auto du = sh.execute("du -L /var/l");
+    EXPECT_EQ(du.status, 1);
+    EXPECT_NE((du.output + du.error).find("Too many levels of symbolic links"), std::string::npos)
+        << du.output;
+}
+
+TEST(DeviceFileCommands, DfBlockSizeTakesASuffix) {
+    Shell sh = device();
+    EXPECT_EQ(run(sh, "df -B 1M /"), run(sh, "df -B 1048576 /"));
+    EXPECT_EQ(both(sh, "df -B x /; echo $?"), "df: invalid number 'x'\n1\n");
+}
+
+TEST(DeviceFileCommands, DateWritesALongFormat) {
+    Shell sh = device();
+    std::string format;
+    for (int i = 0; i < 300; ++i) {
+        format += "%%";
+    }
+    // 600 percent signs, past the 512 bytes date used to stop at.
+    EXPECT_EQ(run(sh, "date +" + format + format), std::string(600, '%') + "\n");
 }
 
 }  // namespace

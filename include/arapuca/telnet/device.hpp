@@ -9,7 +9,13 @@
 
 #include <arapuca/ssh/shell.hpp>
 
+#include <chrono>
+
 namespace arapuca::telnet {
+
+/// The firmware's /etc/TZ is CST-8: China Standard Time, eight hours ahead.
+/// Its clock, file times included, is UTC moved by this much.
+inline constexpr std::chrono::hours kDeviceZoneOffset{8};
 
 /// Make the session one more login on the camera: the shell's pid, the
 /// /proc/<pid> entries of every process, and the clock that moves

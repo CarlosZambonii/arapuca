@@ -13,8 +13,10 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
 #include <optional>
 #include <sstream>
@@ -935,15 +937,58 @@ bool perm_matches(const FindExpr& leaf, unsigned bits) {
     return bits == wanted;
 }
 
-/// Age in days or minutes: a file the session wrote is new, every other
-/// file dates from the firmware's build in 2018.
+/// When `mtime`, as ls shows it, was: "Nov 15  2018" (midnight UTC, the
+/// time of day is not kept) or "Dec  8 14:30" (this year, or last year
+/// when that would be in the future). Nothing when it cannot be read.
+std::optional<std::chrono::sys_seconds> mtime_point(std::string_view mtime,
+                                                    std::chrono::sys_seconds now) {
+    using namespace std::chrono;
+    constexpr std::array<std::string_view, 12> kMonths = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    std::istringstream in{std::string(mtime)};
+    std::string month_name;
+    unsigned day_number = 0;
+    std::string last;
+    if (!(in >> month_name >> day_number >> last)) {
+        return std::nullopt;
+    }
+    const auto* month_at = std::ranges::find(kMonths, month_name);
+    if (month_at == kMonths.end()) {
+        return std::nullopt;
+    }
+    const month m{static_cast<unsigned>(month_at - kMonths.begin()) + 1};
+    const day d{day_number};
+    if (const auto colon = last.find(':'); colon != std::string::npos) {
+        const int hours = std::atoi(last.substr(0, colon).c_str());
+        const int minutes = std::atoi(last.substr(colon + 1).c_str());
+        const year this_year = year_month_day{floor<days>(now)}.year();
+        auto point =
+            sys_days{this_year / m / d} + std::chrono::hours{hours} + std::chrono::minutes{minutes};
+        if (point > now) {
+            point = sys_days{(this_year - years{1}) / m / d} + std::chrono::hours{hours} +
+                    std::chrono::minutes{minutes};
+        }
+        return point;
+    }
+    const year_month_day date{year{std::atoi(last.c_str())}, m, d};
+    if (!date.ok()) {
+        return std::nullopt;
+    }
+    return sys_days{date};
+}
+
+/// Age in whole days, or minutes for -mmin, from the file's time to the
+/// device's clock, as find counts it. Both are read in the camera's zone.
 std::uint64_t age_of(const VfsNode& node, const FindExpr& leaf) {
-    const bool recent = node.mtime.find(':') != std::string::npos;
-    if (recent) {
+    using namespace std::chrono;
+    const auto now = floor<seconds>(system_clock::now() + kDeviceZoneOffset);
+    const auto when = mtime_point(node.mtime, now);
+    if (!when || *when >= now) {
         return 0;
     }
-    constexpr std::uint64_t kDaysOld = 2943;
-    return leaf.minutes ? kDaysOld * 24 * 60 : kDaysOld;
+    const auto elapsed = now - *when;
+    return leaf.minutes ? static_cast<std::uint64_t>(duration_cast<minutes>(elapsed).count())
+                        : static_cast<std::uint64_t>(duration_cast<days>(elapsed).count());
 }
 
 bool test(FindWalk& walk, const FindExpr& leaf, const Found& found);
@@ -1040,8 +1085,20 @@ bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
             return owned_by(node.owner, leaf.argument);
         case Primary::Group:
             return owned_by(node.group, leaf.argument);
-        case Primary::Links:
-            return compare(leaf.sign, node.is_directory ? 2 : 1, leaf.number);
+        case Primary::Links: {
+            // A directory's link count is 2 and one more for each
+            // subdirectory's "..", as ls -l shows it.
+            std::uint64_t links = 1;
+            if (node.is_directory && !node.is_link()) {
+                links = 2;
+                for (const auto& [name, child] : node.children) {
+                    if (child.is_directory && !child.is_link()) {
+                        ++links;
+                    }
+                }
+            }
+            return compare(leaf.sign, links, leaf.number);
+        }
         default:
             return act(walk, leaf, found);
     }
