@@ -972,3 +972,15 @@ TEST(TelnetDevice, InterfaceChangesStayForTheSession) {
     EXPECT_EQ(run(shell, "ifconfig | grep -c '^eth0'; ifconfig -a | grep -c '^eth0'"), "0\n1\n");
     EXPECT_EQ(run(shell, "ifconfig eth0 up; ifconfig | grep -c '^eth0'"), "1\n");
 }
+
+TEST(TelnetDevice, DateReadsAndSetsTheClock) {
+    Shell shell = make_session();
+    // -d reads the forms BusyBox takes; the camera's zone is CST, +0800.
+    EXPECT_EQ(run(shell, "date -d @0 +%F_%T"), "1970-01-01_08:00:00\n");
+    EXPECT_EQ(run(shell, "date -u -d '2026-12-08 10:20:30' +%F_%T"), "2026-12-08_02:20:30\n");
+    EXPECT_EQ(run(shell, "date -d 2026.12.08-10:20 +%F_%T"), "2026-12-08_10:20:00\n");
+    EXPECT_EQ(run(shell, "date -d 1208102026.05 +%F_%T"), "2026-12-08_10:20:05\n");
+    EXPECT_EQ(run(shell, "date -d yesterday; echo $?"), "date: invalid date 'yesterday'\n1\n");
+    // Setting it moves the session's clock, which the next date shows.
+    EXPECT_EQ(run(shell, "date 010100002030 >/dev/null; date +%Y"), "2030\n");
+}

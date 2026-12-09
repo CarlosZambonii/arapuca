@@ -142,6 +142,9 @@ struct ShellContext {
     };
 
     std::vector<Daemon> daemons;
+    /// How far root moved the device's clock with date: what date prints
+    /// is the real time plus this.
+    std::chrono::seconds clock_offset{0};
 
     /// An interface as the session left it with ifconfig or ip. Kept only
     /// once a command changes it; the device's own values come first.

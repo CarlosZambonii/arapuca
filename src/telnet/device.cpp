@@ -1217,15 +1217,139 @@ std::optional<std::string> iso_format(std::string_view spec) {
     return std::nullopt;
 }
 
-bool time_like(std::string_view word) {
-    return std::ranges::all_of(
-        word, [](char c) { return (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '-'; });
+/// Digits only, and as many as asked.
+std::optional<int> digits(std::string_view text, std::size_t count) {
+    if (text.size() != count ||
+        !std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; })) {
+        return std::nullopt;
+    }
+    return number(text, -1);
 }
 
-CommandOutcome cmd_date(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+/// A time in the camera's zone, from its fields, if they make a date.
+std::optional<std::chrono::system_clock::time_point> local_time(
+    int year, int month, int day, int hour, int minute, int second) {
+    const std::chrono::year_month_day date{std::chrono::year{year},
+                                           std::chrono::month{static_cast<unsigned>(month)},
+                                           std::chrono::day{static_cast<unsigned>(day)}};
+    if (!date.ok() || hour > 23 || minute > 59 || second > 60 || year < 1970 || year > 2037) {
+        return std::nullopt;
+    }
+    return std::chrono::sys_days{date} + std::chrono::hours{hour} + std::chrono::minutes{minute} +
+           std::chrono::seconds{second} - kZoneOffset;
+}
+
+/// hh:mm or hh:mm:ss.
+std::optional<std::array<int, 3>> clock_fields(std::string_view text) {
+    const auto first = text.find(':');
+    if (first == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto second = text.find(':', first + 1);
+    const auto hour = digits(text.substr(0, first), 2);
+    const auto minute = digits(
+        text.substr(first + 1,
+                    second == std::string_view::npos ? std::string_view::npos : second - first - 1),
+        2);
+    const auto seconds = second == std::string_view::npos ? std::optional<int>(0)
+                                                          : digits(text.substr(second + 1), 2);
+    if (!hour || !minute || !seconds) {
+        return std::nullopt;
+    }
+    return std::array<int, 3>{*hour, *minute, *seconds};
+}
+
+/// The date strings BusyBox's parse_datestr takes: @seconds,
+/// YYYY-MM-DD [hh:mm[:ss]], YYYY.MM.DD-hh:mm[:ss], hh:mm[:ss] (today) and
+/// MMDDhhmm[[CC]YY][.ss].
+std::optional<std::chrono::system_clock::time_point> parse_device_date(
+    std::string_view text, std::chrono::system_clock::time_point now) {
+    using std::chrono::system_clock;
+    if (text.starts_with('@')) {
+        const std::string_view body = text.substr(1);
+        const bool negative = body.starts_with('-');
+        const std::string_view number_text = negative ? body.substr(1) : body;
+        if (number_text.empty() || number_text.size() > 11 ||
+            !std::ranges::all_of(number_text, [](char c) { return c >= '0' && c <= '9'; })) {
+            return std::nullopt;
+        }
+        const long long value = std::stoll(std::string(number_text));
+        return system_clock::time_point{std::chrono::seconds{negative ? -value : value}};
+    }
+    const std::tm today = broken_down(now, false);
+    if (const auto fields = clock_fields(text)) {
+        return local_time(today.tm_year + 1900,
+                          today.tm_mon + 1,
+                          today.tm_mday,
+                          (*fields)[0],
+                          (*fields)[1],
+                          (*fields)[2]);
+    }
+    if (text.size() >= 10 && (text[4] == '-' || text[4] == '.') && text[7] == text[4]) {
+        const auto year = digits(text.substr(0, 4), 4);
+        const auto month = digits(text.substr(5, 2), 2);
+        const auto day = digits(text.substr(8, 2), 2);
+        if (!year || !month || !day) {
+            return std::nullopt;
+        }
+        if (text.size() == 10) {
+            return local_time(*year, *month, *day, 0, 0, 0);
+        }
+        const char joint = text[10];
+        if ((text[4] == '-' && joint != ' ') || (text[4] == '.' && joint != '-')) {
+            return std::nullopt;
+        }
+        const auto fields = clock_fields(text.substr(11));
+        if (!fields) {
+            return std::nullopt;
+        }
+        return local_time(*year, *month, *day, (*fields)[0], (*fields)[1], (*fields)[2]);
+    }
+    // MMDDhhmm[[CC]YY][.ss]
+    std::string_view body = text;
+    int second = 0;
+    if (const auto dot = body.find('.'); dot != std::string_view::npos) {
+        const auto value = digits(body.substr(dot + 1), 2);
+        if (!value) {
+            return std::nullopt;
+        }
+        second = *value;
+        body = body.substr(0, dot);
+    }
+    if (body.size() != 8 && body.size() != 10 && body.size() != 12) {
+        return std::nullopt;
+    }
+    const auto month = digits(body.substr(0, 2), 2);
+    const auto day = digits(body.substr(2, 2), 2);
+    const auto hour = digits(body.substr(4, 2), 2);
+    const auto minute = digits(body.substr(6, 2), 2);
+    if (!month || !day || !hour || !minute) {
+        return std::nullopt;
+    }
+    int year = today.tm_year + 1900;
+    if (body.size() == 10) {
+        const auto yy = digits(body.substr(8, 2), 2);
+        if (!yy) {
+            return std::nullopt;
+        }
+        year = *yy < 70 ? 2000 + *yy : 1900 + *yy;
+    } else if (body.size() == 12) {
+        const auto full = digits(body.substr(8, 4), 4);
+        if (!full) {
+            return std::nullopt;
+        }
+        year = *full;
+    }
+    return local_time(year, *month, *day, *hour, *minute, second);
+}
+
+CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& argv) {
     bool utc = false;
     bool iso = false;
     std::string format = "%a %b %e %H:%M:%S %Z %Y";
+    const auto now = std::chrono::system_clock::now() + context.clock_offset;
+    std::optional<std::string> shown;  // -d
+    std::optional<std::string> set;    // -s, or the operand
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (word.starts_with('+')) {
@@ -1234,6 +1358,11 @@ CommandOutcome cmd_date(ShellContext& /*context*/, const std::vector<std::string
             utc = true;
         } else if (word == "-R") {
             format = "%a, %d %b %Y %H:%M:%S %z";
+        } else if ((word == "-d" || word == "-s") && i + 1 < argv.size()) {
+            (word == "-d" ? shown : set) = argv[++i];
+        } else if (word == "-d" || word == "-s") {
+            return refusal("date: option requires an argument -- '" + word.substr(1) + "'\n" +
+                           busybox_usage("date").value_or(""));
         } else if (word.starts_with("-I")) {
             const auto chosen = iso_format(std::string_view(word).substr(2));
             if (!chosen) {
@@ -1241,16 +1370,30 @@ CommandOutcome cmd_date(ShellContext& /*context*/, const std::vector<std::string
             }
             iso = true;
             format = *chosen;
-        } else if (!word.starts_with('-') && !time_like(word)) {
-            // A time to set: root may, and date then prints the clock. A
-            // word that is no time is refused.
-            return refusal("date: invalid date '" + word + "'\n");
+        } else if (!word.starts_with('-')) {
+            set = word;
+        }
+    }
+    auto when = now;
+    if (const auto& text = set ? set : shown) {
+        const auto parsed = parse_device_date(*text, now);
+        if (!parsed) {
+            return refusal("date: invalid date '" + *text + "'\n");
+        }
+        when = *parsed;
+        if (set) {
+            // settimeofday: root only. The session's clock moves from here.
+            if (context.username != "root") {
+                return refusal("date: can't set date: Operation not permitted\n");
+            }
+            // Up, not down: the clock is at or just past the time set, never before.
+            context.clock_offset += std::chrono::ceil<std::chrono::seconds>(when - now);
         }
     }
     if (iso && utc && format.ends_with("%z")) {
         format.replace(format.size() - 2, 2, "%Z");  // BusyBox names UTC by name
     }
-    return ok(format_time(format, std::chrono::system_clock::now(), utc) + "\n");
+    return ok(format_time(format, when, utc) + "\n");
 }
 
 // who: the one utmp entry, this session's, on the pty telnetd gave it.
