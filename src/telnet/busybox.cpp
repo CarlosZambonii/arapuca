@@ -242,14 +242,6 @@ CommandOutcome cmd_which(ShellContext& context, const std::vector<std::string>& 
     return outcome;
 }
 
-CommandOutcome cmd_help(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
-    CommandOutcome outcome;
-    outcome.output =
-        "Built-in commands:\n------------------\n"
-        "cd echo exit export help pwd\n";
-    return outcome;
-}
-
 // Report the same device identity in each supported uname form.
 CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& argv) {
     constexpr std::string_view kFields = "snrvmo";
@@ -308,7 +300,6 @@ CommandRegistry busybox_registry() {
     registry.add("tftp", cmd_tftp);
     registry.add("ftpget", cmd_ftpget);
     registry.add("uname", cmd_uname);
-    registry.add("help", cmd_help);
 
     registry.add("which", cmd_which);
     add_device_programs(registry);

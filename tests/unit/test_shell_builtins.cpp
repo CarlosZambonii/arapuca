@@ -1,0 +1,248 @@
+// The rarer builtins, as bash 5.1 on Ubuntu 22.04, dash and the camera's
+// BusyBox ash answer them: shopt, times, kill -l, ulimit -H, jobs and the
+// job builtins, history, declare and its attributes, read -t and -u, cd
+// with CDPATH and -P, type -a, time, nice and stdbuf, select, the directory
+// stack, help, builtin, enable, caller, bind and suspend.
+#include <arapuca/ssh/shell.hpp>
+#include <arapuca/ssh/vfs.hpp>
+#include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
+
+#include <gtest/gtest.h>
+
+#include <string>
+
+using arapuca::ssh::CommandRegistry;
+using arapuca::ssh::Persona;
+using arapuca::ssh::Shell;
+using arapuca::ssh::ShellContext;
+using arapuca::ssh::Vfs;
+
+namespace {
+
+Shell bash_shell() {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext ctx;
+    ctx.username = "root";
+    ctx.cwd = "/root";
+    ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    return {kRegistry, std::move(ctx)};
+}
+
+Shell device_shell() {
+    static const CommandRegistry kRegistry = arapuca::telnet::busybox_registry();
+    ShellContext ctx;
+    ctx.persona = Persona::Busybox;
+    ctx.cwd = "/";
+    ctx.hostname = "LocalHost";
+    ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/telnet_filesystem.yaml");
+    arapuca::telnet::start_device_session(ctx);
+    return {kRegistry, std::move(ctx)};
+}
+
+std::string run(Shell& shell, const std::string& line) {
+    return shell.execute(line).output;
+}
+
+}  // namespace
+
+TEST(ShellBuiltins, ShoptListsEveryBashOptionWithItsDefault) {
+    auto sh = bash_shell();
+    EXPECT_EQ("53\n", run(sh, "shopt | wc -l"));
+    // A login shell with Ubuntu's .bashrc and bash-completion.
+    EXPECT_EQ("login_shell    \ton\nextglob        \ton\nhistappend     \ton\n",
+              run(sh, "shopt login_shell extglob histappend"));
+    // bash -c is neither.
+    EXPECT_EQ("extglob        \toff\nlogin_shell    \toff\n1\n",
+              run(sh, "bash -c 'shopt extglob login_shell; echo $?'"));
+    EXPECT_EQ("globstar       \ton\n", run(sh, "shopt -s globstar; shopt globstar"));
+}
+
+TEST(ShellBuiltins, TimesPrintsTwoLinesInEachShellsFormat) {
+    auto sh = bash_shell();
+    EXPECT_EQ("0m0.004s 0m0.002s\n0m0.000s 0m0.000s\n", run(sh, "times"));
+    EXPECT_EQ("0m0.004000s 0m0.002000s\n0m0.000000s 0m0.000000s\n", run(sh, "dash -c times"));
+    auto device = device_shell();
+    EXPECT_EQ("0m0.000s 0m0.000s\n0m0.000s 0m0.000s\n", run(device, "times"));
+}
+
+TEST(ShellBuiltins, KillListsEveryLinuxSignal) {
+    auto sh = bash_shell();
+    EXPECT_EQ("13\n", run(sh, "kill -l | wc -l"));
+    EXPECT_EQ("63) SIGRTMAX-1\t64) SIGRTMAX\t\n", run(sh, "kill -l | tail -1"));
+    // A number names its signal, an exit status above 128 too, a name its
+    // number.
+    EXPECT_EQ("KILL\nKILL\n15\n9\n", run(sh, "kill -l 9 137 TERM sigkill"));
+    EXPECT_EQ("bash: kill: 99: invalid signal specification\n", run(sh, "kill -l 99"));
+    EXPECT_EQ("PWR\nSYS\n", run(sh, "dash -c 'kill -l' | tail -2"));
+}
+
+TEST(ShellBuiltins, UlimitHardLimitsDifferFromTheSoftOnes) {
+    auto sh = bash_shell();
+    EXPECT_EQ("524288\n1024\nunlimited\nunlimited\n",
+              run(sh, "ulimit -Hn; ulimit -n; ulimit -Hs; ulimit -H -c"));
+    EXPECT_EQ("8192\n", run(sh, "ulimit -s"));
+    EXPECT_NE(std::string::npos,
+              run(sh, "ulimit -Ha").find("open files                          (-n) 524288\n"));
+}
+
+TEST(ShellBuiltins, JobsNamesTheCommandAndForgetsAReportedJob) {
+    auto sh = bash_shell();
+    (void)run(sh, "sleep 1 &");
+    EXPECT_EQ("[1]+  Done                    sleep 1\n", run(sh, "jobs"));
+    EXPECT_EQ("", run(sh, "jobs"));
+    (void)run(sh, "false &");
+    const std::string listed = run(sh, "jobs -l");
+    EXPECT_NE(std::string::npos, listed.find("Exit 1                  false\n")) << listed;
+    EXPECT_TRUE(listed.starts_with("[1]+ ")) << listed;
+}
+
+TEST(ShellBuiltins, DisownTakesItsOptions) {
+    auto sh = bash_shell();
+    (void)run(sh, "sleep 1 &");
+    EXPECT_EQ("", run(sh, "disown -h"));
+    EXPECT_EQ("[1]+  Done                    sleep 1\n", run(sh, "jobs"));  // -h keeps it
+    const auto bad = sh.execute("disown -x");
+    EXPECT_EQ(2, bad.status);
+    EXPECT_EQ(
+        "bash: disown: -x: invalid option\ndisown: usage: disown [-h] [-ar] [jobspec ... | pid "
+        "...]\n",
+        bad.output);
+}
+
+TEST(ShellBuiltins, WaitReportsAFinishedJobAndItsPid) {
+    auto sh = bash_shell();
+    const std::string started = run(sh, "sleep 1 &");
+    const std::string pid = started.substr(4, started.size() - 5);  // "[1] <pid>\n"
+    EXPECT_EQ("0 " + pid + "\n", run(sh, "wait -n -p v; echo $? $v"));
+    EXPECT_EQ("127\n", run(sh, "wait -n; echo $?"));  // nothing left to wait for
+    const std::string again = run(sh, "sleep 1 &");
+    EXPECT_EQ(again.substr(4), run(sh, "jobs -x echo %1"));  // the spec becomes the pid
+}
+
+TEST(ShellBuiltins, HistoryStartsAfterTheSavedOne) {
+    auto sh = bash_shell();
+    // ~/.bash_history comes first; this line is numbered after it.
+    const std::string last = run(sh, "history 1");
+    EXPECT_TRUE(last.ends_with("  history 1\n")) << last;
+    EXPECT_NE("    1", last.substr(0, 5)) << last;
+    EXPECT_EQ(' ', last.front());
+    EXPECT_EQ("-bash: history: 99999: history position out of range\n1\n",
+              run(sh, "history -d 99999; echo $?"));
+    EXPECT_EQ(
+        "-bash: history: -x: invalid option\nhistory: usage: history [-c] [-d offset] [n] or "
+        "history -anrw [filename] or history -ps arg [arg...]\n2\n",
+        run(sh, "history -x; echo $?"));
+}
+
+TEST(ShellBuiltins, DeclareQuotesAndShowsAttributes) {
+    auto sh = bash_shell();
+    EXPECT_EQ("declare -x B=\"x\\\"y\\$z\"\n",
+              run(sh, "export B='x\"y$z'; export -p | grep ' B='"));
+    EXPECT_EQ("declare -r R=\"1\"\n", run(sh, "readonly R=1; declare -p R"));
+    EXPECT_EQ("bash: declare: NOPE: not found\n1\n", run(sh, "declare -p NOPE; echo $?"));
+}
+
+TEST(ShellBuiltins, DeclareAttributesApplyToLaterAssignments) {
+    auto sh = bash_shell();
+    EXPECT_EQ("3\n8\n", run(sh, "declare -i n=1+2; echo $n; n=4*2; echo $n"));
+    EXPECT_EQ("ABC\nDEF\ndeclare -u u=\"DEF\"\n",
+              run(sh, "declare -u u=abc; echo $u; u=def; echo $u; declare -p u"));
+    EXPECT_EQ("abc\n", run(sh, "declare -l l=ABC; echo $l"));
+    EXPECT_EQ("5 5\n", run(sh, "X=1; declare -n r=X; r=5; echo $X $r"));
+    EXPECT_EQ("1\n", run(sh, "f(){ declare -g G=1; }; f; echo $G"));
+}
+
+TEST(ShellBuiltins, ReadTimesOutAndChecksItsDescriptor) {
+    auto sh = bash_shell();
+    EXPECT_EQ("1\n", run(sh, "read -t 0 x; echo $?"));
+    EXPECT_EQ("142\n", run(sh, "read -t 1 x; echo $?"));  // 128 + SIGALRM
+    EXPECT_EQ("bash: read: 3: invalid file descriptor: Bad file descriptor\n1\n",
+              run(sh, "read -u 3 x; echo $?"));
+    EXPECT_EQ("bash: read: abc: invalid timeout specification\n1\n",
+              run(sh, "read -t abc x; echo $?"));
+}
+
+TEST(ShellBuiltins, CdFollowsCdpathAndResolvesLinksWithP) {
+    auto sh = bash_shell();
+    EXPECT_EQ("/etc/ssh\n/etc/ssh\n", run(sh, "CDPATH=/etc; cd ssh; pwd"));
+    EXPECT_EQ("/usr/bin\n", run(sh, "cd -P /bin; pwd"));  // /bin is a link on merged /usr
+    EXPECT_EQ("/bin\n", run(sh, "cd -L /bin; pwd"));
+}
+
+TEST(ShellBuiltins, TypeAListsEveryWayANameRuns) {
+    auto sh = bash_shell();
+    EXPECT_EQ("echo is a shell builtin\necho is /usr/bin/echo\necho is /bin/echo\n",
+              run(sh, "type -a echo"));
+    EXPECT_EQ("builtin\nfile\nfile\n", run(sh, "type -at echo"));
+    EXPECT_EQ("bash: type: f: not found\n1\n", run(sh, "f(){ :; }; type -f f; echo $?"));
+    EXPECT_EQ("shopt is a shell builtin\npushd is a shell builtin\n", run(sh, "type shopt pushd"));
+}
+
+TEST(ShellBuiltins, TimeCountsWhatSleepWouldHaveSlept) {
+    auto sh = bash_shell();
+    EXPECT_EQ("\nreal\t0m2.002s\nuser\t0m0.001s\nsys\t0m0.000s\n", run(sh, "time sleep 2"));
+}
+
+TEST(ShellBuiltins, NiceAndStdbufReadTheirValues) {
+    auto sh = bash_shell();
+    EXPECT_EQ("0\n5\n5\n10\n", run(sh, "nice; nice -n 5 nice; nice -5 nice; nice nice"));
+    EXPECT_EQ("nice: invalid adjustment 'x'\nTry 'nice --help' for more information.\n125\n",
+              run(sh, "nice -n x echo hi; echo $?"));
+    EXPECT_EQ("hi\nhi2\n", run(sh, "stdbuf -oL echo hi; stdbuf -o L echo hi2"));
+    EXPECT_EQ(
+        "stdbuf: you must specify a buffering mode option\nTry 'stdbuf --help' for more "
+        "information.\n125\n",
+        run(sh, "stdbuf echo hi; echo $?"));
+}
+
+TEST(ShellBuiltins, SelectShowsTheMenuAndReadsTheChoice) {
+    auto sh = bash_shell();
+    EXPECT_EQ("1) a\n2) b\n#? got a\n",
+              run(sh, "select x in a b; do echo got $x; break; done <<< 1"));
+    // dash and ash have no select.
+    EXPECT_EQ("dash: 1: Syntax error: \"do\" unexpected\n",
+              run(sh, "dash -c 'select x in a; do echo; done'"));
+    auto device = device_shell();
+    EXPECT_EQ("-sh: syntax error: unexpected \"do\"\n",
+              run(device, "select x in a b; do echo $x; break; done"));
+}
+
+TEST(ShellBuiltins, PushdPopdAndDirsKeepAStack) {
+    auto sh = bash_shell();
+    EXPECT_EQ(
+        "/tmp ~\n/etc /tmp ~\n 0  /etc\n 1  /tmp\n 2  ~\n/tmp ~\n~\nbash: popd: directory stack "
+        "empty\n",
+        run(sh, "pushd /tmp; pushd /etc; dirs -v; popd; popd; popd"));
+    EXPECT_EQ("bash: pushd: /nx: No such file or directory\n1\n", run(sh, "pushd /nx; echo $?"));
+}
+
+TEST(ShellBuiltins, HelpBuiltinAndEnable) {
+    auto sh = bash_shell();
+    EXPECT_TRUE(run(sh, "help").starts_with("GNU bash, version 5.1.16(1)-release"));
+    EXPECT_EQ(
+        "bash: help: no help topics match `nosuch'.  Try `help help' or `man -k nosuch' or `info "
+        "nosuch'.\n1\n",
+        run(sh, "help nosuch; echo $?"));
+    EXPECT_EQ("hi\nbash: builtin: ls: not a shell builtin\n1\n",
+              run(sh, "builtin echo hi; builtin ls; echo $?"));
+    EXPECT_EQ("enable .\nenable :\n61\n", run(sh, "enable | head -2; enable | wc -l"));
+    EXPECT_EQ("enable -n echo\n", run(sh, "enable -n echo; enable -n"));
+    auto device = device_shell();
+    EXPECT_EQ(
+        "Built-in commands:\n------------------\n\t. : [ [[ alias bg break cd chdir command "
+        "continue echo eval exec\n\texit export false fg getopts hash help history jobs kill "
+        "let\n\tlocal printf pwd read readonly return set shift source test times\n\ttrap true "
+        "type ulimit umask unalias unset wait\n\n",
+        run(device, "help"));
+}
+
+TEST(ShellBuiltins, CallerBindAndSuspend) {
+    auto sh = bash_shell();
+    EXPECT_EQ("1\n", run(sh, "caller; echo $?"));
+    EXPECT_EQ("1 NULL\n", run(sh, "f(){ caller; }; f"));
+    EXPECT_EQ("bash: suspend: cannot suspend a login shell\n1\n", run(sh, "suspend; echo $?"));
+    EXPECT_EQ("bash: suspend: cannot suspend: no job control\n", run(sh, "bash -c suspend"));
+    EXPECT_NE(std::string::npos,
+              run(sh, "bash -c 'bind -P'").find("bind: warning: line editing not enabled\n"));
+}

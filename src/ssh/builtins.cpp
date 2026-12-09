@@ -191,7 +191,16 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"getopts", &Interpreter::b_getopts},
         {"disown", &Interpreter::b_disown},
         {"shopt", &Interpreter::b_shopt},
-        {"times", &Interpreter::b_colon},
+        {"times", &Interpreter::b_times},
+        {"pushd", &Interpreter::b_dirstack},
+        {"popd", &Interpreter::b_dirstack},
+        {"dirs", &Interpreter::b_dirstack},
+        {"help", &Interpreter::b_help},
+        {"builtin", &Interpreter::b_builtin},
+        {"enable", &Interpreter::b_enable},
+        {"caller", &Interpreter::b_caller},
+        {"bind", &Interpreter::b_bind},
+        {"suspend", &Interpreter::b_suspend},
     };
     return kBuiltins;
 }
@@ -1025,6 +1034,8 @@ struct DeclareOptions {
     bool do_readonly = false;
     bool print = false;
     bool list_functions = false;
+    bool global = false;  ///< -g: in a function, the global variable
+    char attribute = 0;   ///< i, l, u or n; the last one given wins
     std::vector<std::string> names;
 };
 
@@ -1043,12 +1054,30 @@ DeclareOptions parse_declare(const std::vector<std::string>& argv) {
             options.do_readonly = options.do_readonly || flag == 'r';
             options.print = options.print || flag == 'p';
             options.list_functions = options.list_functions || flag == 'f' || flag == 'F';
+            options.global = options.global || flag == 'g';
+            if (word[0] == '-' && (flag == 'i' || flag == 'l' || flag == 'u' || flag == 'n')) {
+                options.attribute = flag;
+            }
         }
     }
     return options;
 }
 
-/// declare -p, or declare with no names: every variable, or the ones named.
+/// A value as declare -p prints it: in double quotes, with the four
+/// characters special there escaped.
+std::string declare_quoted(std::string_view value) {
+    std::string out = "\"";
+    for (const char c : value) {
+        if (c == '"' || c == '\\' || c == '$' || c == '`') {
+            out += '\\';
+        }
+        out += c;
+    }
+    return out + "\"";
+}
+
+/// declare -p, or declare with no names: every variable, or the ones named,
+/// with their attributes: r for readonly, x for exported.
 std::string declare_listing(const ShellContext& context, const std::vector<std::string>& names) {
     std::map<std::string, std::string> all = context.env;
     for (const auto& [name, value] : context.vars) {
@@ -1059,11 +1088,24 @@ std::string declare_listing(const ShellContext& context, const std::vector<std::
         if (!names.empty() && std::find(names.begin(), names.end(), name) == names.end()) {
             continue;
         }
-        listing += context.env.contains(name) ? "declare -x " : "declare -- ";
-        listing += name;
-        listing += "=\"";
-        listing += value;
-        listing += "\"\n";
+        // bash's order: i, l, n, r, u, x.
+        std::string attributes;
+        const auto attribute = context.var_attributes.find(name);
+        const char kind = attribute == context.var_attributes.end() ? 0 : attribute->second;
+        if (kind == 'i' || kind == 'l' || kind == 'n') {
+            attributes += kind;
+        }
+        if (context.readonly.contains(name)) {
+            attributes += 'r';
+        }
+        if (kind == 'u') {
+            attributes += 'u';
+        }
+        if (context.env.contains(name)) {
+            attributes += 'x';
+        }
+        listing += "declare -" + (attributes.empty() ? std::string("-") : attributes) + " " + name +
+                   "=" + declare_quoted(value) + "\n";
     }
     return listing;
 }
@@ -1073,6 +1115,8 @@ struct ReadOptions {
     char delimiter = '\n';
     std::optional<std::size_t> count;
     std::vector<std::string> names;
+    std::optional<std::string> timeout;  ///< -t
+    std::optional<std::string> fd;       ///< -u
 };
 
 /// read's options. Returns the error to print for a bad one.
@@ -1085,6 +1129,10 @@ std::optional<std::string> parse_read(const std::vector<std::string>& argv, Read
         } else if ((word == "-p" || word == "-t" || word == "-u" || word == "-a") && has_value) {
             if (word == "-a") {
                 options.names.push_back(argv[i + 1]);
+            } else if (word == "-t") {
+                options.timeout = argv[i + 1];
+            } else if (word == "-u") {
+                options.fd = argv[i + 1];
             }
             ++i;
         } else if ((word == "-n" || word == "-N") && has_value) {
@@ -1445,14 +1493,12 @@ int Interpreter::b_export(Args& argv, Io& io) {
     if (names.empty()) {
         std::string listing;
         for (const auto& [name, value] : ctx_->env) {
-            if (ctx_->persona == Persona::Busybox) {
+            if (ctx_->persona == Persona::Busybox || dash()) {
                 listing += "export " + name + "=" + shell_quote(value) + "\n";
             } else {
-                listing += "declare -x ";
-                listing += name;
-                listing += "=\"";
-                listing += value;
-                listing += "\"\n";
+                listing +=
+                    std::string(ctx_->readonly.contains(name) ? "declare -rx " : "declare -x ") +
+                    name + "=" + declare_quoted(value) + "\n";
             }
         }
         out(io, listing);
@@ -1560,11 +1606,28 @@ int Interpreter::b_local(Args& argv, Io& io) {
     }
     if (options.names.empty() || options.print) {
         out(io, declare_listing(*ctx_, options.names));
-        return 0;
+        int status = 0;
+        for (const auto& name : options.names) {
+            if (!ctx_->vars.contains(name) && !ctx_->env.contains(name)) {
+                err(io, prefix() + argv.front() + ": " + name + ": not found\n");
+                status = 1;
+            }
+        }
+        return status;
     }
-    const bool scoped = function_depth_ > 0 && !locals_.empty();
+    const bool scoped = function_depth_ > 0 && !locals_.empty() && !options.global;
     int status = 0;
     for (const auto& word : options.names) {
+        if (options.attribute != 0 && !dash()) {
+            const auto assignment = script::split_assignment(word);
+            const std::string name = assignment.name.empty() ? word : assignment.name;
+            if (script::is_name(name) &&
+                (ctx_->var_attributes.contains(name) ||
+                 ctx_->var_attributes.size() < limits::kMaxShellVariables)) {
+                ctx_->var_attributes[name] = options.attribute;
+            }
+        }
+        const util::ScopedValue naming(naming_reference_, options.attribute == 'n');
         if (!declare_one(word, argv.front(), scoped, options.do_export, options.do_readonly, io)) {
             status = 1;
         }
@@ -1629,10 +1692,42 @@ int Interpreter::b_read(Args& argv, Io& io) {
         err(io, prefix() + *error);
         return error->find("invalid option") != std::string::npos ? 2 : 1;
     }
+    if (!dash() && options.fd) {
+        const std::string& fd = *options.fd;
+        if (fd.empty() || fd.find_first_not_of("0123456789") != std::string::npos) {
+            err(io, prefix() + "read: " + fd + ": invalid file descriptor specification\n");
+            return 1;
+        }
+        if (fd != "0") {
+            // Only standard input is open for reading here.
+            err(io, prefix() + "read: " + fd + ": invalid file descriptor: Bad file descriptor\n");
+            return 1;
+        }
+    }
+    const bool no_input = !io.input || io.input->pos >= io.input->data.size();
+    if (!dash() && options.timeout) {
+        const std::string& timeout = *options.timeout;
+        if (!valid_duration(timeout) ||
+            timeout.find_first_not_of("0123456789.") != std::string::npos) {
+            err(io, prefix() + "read: " + timeout + ": invalid timeout specification\n");
+            return 1;
+        }
+        const bool zero = timeout.find_first_not_of("0.") == std::string::npos;
+        if (zero) {
+            return no_input ? 1 : 0;  // -t 0 only asks whether input is waiting
+        }
+        if (no_input && ctx_->interactive && arg0_.empty()) {
+            // Nothing typed before the timeout: bash returns 128 + SIGALRM.
+            for (const auto& name : options.names) {
+                (void)set_var(name, "", io);
+            }
+            return 142;
+        }
+    }
 
     // A terminal has no queued input here: the session's next line is a new
     // command, not an answer. read behaves as at end of file.
-    if (!io.input || io.input->pos >= io.input->data.size()) {
+    if (no_input) {
         for (const auto& name : options.names) {
             (void)set_var(name, "", io);
         }
@@ -1827,8 +1922,12 @@ int Interpreter::b_exit(Args& argv, Io& io) {
 
 int Interpreter::b_cd(Args& argv, Io& io) {
     std::vector<std::string> operands;
+    bool physical = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         if ((argv[i] == "-L" || argv[i] == "-P" || argv[i] == "--") && operands.empty()) {
+            if (argv[i] != "--") {
+                physical = argv[i] == "-P";
+            }
             continue;
         }
         operands.push_back(argv[i]);
@@ -1866,7 +1965,30 @@ int Interpreter::b_cd(Args& argv, Io& io) {
         return 0;
     }
 
-    const std::string path = ctx_->resolve(target);
+    std::string path = ctx_->resolve(target);
+    // CDPATH: a relative name that does not start with . or .. is looked
+    // for under each of its directories first; one found that way is
+    // printed, as the shell did not go where the name alone says.
+    if (const auto cdpath = get_var("CDPATH");
+        cdpath && !cdpath->empty() && !target.starts_with('/') && target != "." && target != ".." &&
+        !target.starts_with("./") && !target.starts_with("../")) {
+        std::size_t at = 0;
+        for (int tries = 0; at <= cdpath->size() && tries < 64; ++tries) {
+            const auto colon = cdpath->find(':', at);
+            const std::string base = cdpath->substr(at, colon - at);
+            at = colon == std::string::npos ? cdpath->size() + 1 : colon + 1;
+            const std::string candidate = ctx_->resolve((base.empty() ? "." : base) + "/" + target);
+            if (const VfsNode* found = ctx_->vfs.find(candidate);
+                found != nullptr && found->is_directory) {
+                path = candidate;
+                print = print || !base.empty();
+                break;
+            }
+        }
+    }
+    if (physical) {
+        path = ctx_->vfs.canonical(path, true).value_or(path);
+    }
     const VfsNode* node = ctx_->vfs.find(path);
     const auto fail = [&](const std::string& reason) {
         if (ash) {
@@ -1947,9 +2069,35 @@ int Interpreter::type_not_found(const std::string& name, bool brief, Io& io) {
 int Interpreter::b_type(Args& argv, Io& io) {
     bool brief = false;
     bool path_only = false;
+    bool every = false;        // -a: every way the name could run
+    bool no_function = false;  // -f: functions are not looked up
     int status = 0;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& name = argv[i];
+        if (!dash() && name.size() > 1 && name[0] == '-' &&
+            name.find_first_not_of("aftpP", 1) == std::string::npos) {
+            brief = brief || name.find('t') != std::string::npos;
+            path_only = path_only || name.find_first_of("pP") != std::string::npos;
+            every = every || name.find('a') != std::string::npos;
+            no_function = no_function || name.find('f') != std::string::npos;
+            continue;
+        }
+        if (every && !path_only) {
+            status = type_every(name, brief, no_function, io) ? status : 1;
+            continue;
+        }
+        if (no_function && ctx_->functions.contains(name)) {
+            // Past the function, the name is what it would be without one.
+            auto saved = ctx_->functions.extract(name);
+            const auto description = lacks_builtin(name) ? std::nullopt : describe(name);
+            ctx_->functions.insert(std::move(saved));
+            if (!description) {
+                status = type_not_found(name, brief, io);
+            } else {
+                out(io, (brief ? description->first : description->second) + "\n");
+            }
+            continue;
+        }
         if (name == "-t") {
             brief = true;
         } else if (name == "-p" || name == "-P") {
@@ -1973,6 +2121,62 @@ int Interpreter::b_type(Args& argv, Io& io) {
         }
     }
     return status;
+}
+
+bool Interpreter::type_every(const std::string& name, bool brief, bool no_function, Io& io) {
+    std::vector<std::pair<std::string, std::string>> found;
+    if (const auto alias = ctx_->aliases.find(name); alias != ctx_->aliases.end()) {
+        found.emplace_back("alias", name + " is aliased to `" + alias->second + "'");
+    }
+    // describe() with the alias and function out of the way gives the
+    // keyword or builtin layer, if the name has one.
+    auto alias = ctx_->aliases.extract(name);
+    auto function = ctx_->functions.extract(name);
+    const auto layer = lacks_builtin(name) ? std::nullopt : describe(name);
+    if (!alias.empty()) {
+        ctx_->aliases.insert(std::move(alias));
+    }
+    if (!function.empty()) {
+        ctx_->functions.insert(std::move(function));
+    }
+    if (layer && layer->first == "keyword") {
+        found.push_back(*layer);
+    }
+    if (!no_function && ctx_->functions.contains(name)) {
+        found.emplace_back("function", name + " is a function");
+    }
+    if (layer && layer->first == "builtin") {
+        found.push_back(*layer);
+    }
+    // Then every directory on PATH that holds it: on a merged /usr both
+    // /usr/bin and /bin do.
+    if (!command_path(name).empty()) {
+        const std::string path = get_var("PATH").value_or("");
+        std::size_t at = 0;
+        for (int dirs = 0; at <= path.size() && dirs < 64; ++dirs) {
+            const auto colon = path.find(':', at);
+            const std::string dir = path.substr(at, colon - at);
+            at = colon == std::string::npos ? path.size() + 1 : colon + 1;
+            const std::string candidate = (dir.empty() ? "." : dir) + "/" + name;
+            if (const VfsNode* node = ctx_->vfs.find(ctx_->resolve(candidate));
+                node != nullptr && !node->is_directory) {
+                found.emplace_back("file", name + " is " + candidate);
+            }
+        }
+        if (found.empty() || found.back().first != "file") {
+            found.emplace_back("file", name + " is " + command_path(name));
+        }
+    }
+    if (found.empty()) {
+        (void)type_not_found(name, brief, io);
+        return false;
+    }
+    std::string text;
+    for (const auto& [kind, line] : found) {
+        text += (brief ? kind : line) + "\n";
+    }
+    out(io, text);
+    return true;
 }
 
 int Interpreter::command_v(const std::string& name, Io& io, int status) {
@@ -2139,14 +2343,39 @@ int Interpreter::b_unalias(Args& argv, Io& io) {
 int Interpreter::b_ulimit(Args& argv, Io& io) {
     std::string flag = "-f";
     std::string value;
+    bool hard = false;  // -H; -S, the soft limit, is what is shown by default
     for (std::size_t i = 1; i < argv.size(); ++i) {
         if (argv[i].starts_with('-')) {
-            flag = argv[i];
+            hard = hard || argv[i].find('H') != std::string::npos;
+            std::string letters = argv[i];
+            std::erase_if(letters, [](char c) { return c == 'H' || c == 'S'; });
+            if (letters.size() > 1) {
+                flag = letters;
+            }
         } else {
             value = argv[i];
         }
     }
     const char which = flag.size() > 1 ? flag.back() : 'f';
+    // The hard limits a systemd session gets on Ubuntu 22.04 where they
+    // differ from the soft ones: open files, core size and stack.
+    const auto hard_value = [](char letter) -> std::optional<std::string> {
+        switch (letter) {
+            case 'n':
+                return "524288";
+            case 'c':
+            case 's':
+                return "unlimited";
+            default:
+                return std::nullopt;
+        }
+    };
+    if (hard && value.empty() && !ash() && !dash() && flag.find('a') == std::string::npos) {
+        if (const auto limit = hard_value(which)) {
+            out(io, *limit + "\n");
+            return 0;
+        }
+    }
     if (!value.empty()) {
         if (value != "unlimited" &&
             (value.find_first_not_of("0123456789") != std::string::npos || value.size() > 20)) {
@@ -2195,6 +2424,27 @@ int Interpreter::b_ulimit(Args& argv, Io& io) {
         return 0;
     }
     if (flag.find('a') != std::string::npos) {
+        if (hard) {
+            out(io,
+                "real-time non-blocking time  (microseconds, -R) unlimited\n"
+                "core file size              (blocks, -c) unlimited\n"
+                "data seg size               (kbytes, -d) unlimited\n"
+                "scheduling priority                 (-e) 0\n"
+                "file size                   (blocks, -f) unlimited\n"
+                "pending signals                     (-i) 15405\n"
+                "max locked memory           (kbytes, -l) 498572\n"
+                "max memory size             (kbytes, -m) unlimited\n"
+                "open files                          (-n) 524288\n"
+                "pipe size                (512 bytes, -p) 8\n"
+                "POSIX message queues         (bytes, -q) 819200\n"
+                "real-time priority                  (-r) 0\n"
+                "stack size                  (kbytes, -s) unlimited\n"
+                "cpu time                   (seconds, -t) unlimited\n"
+                "max user processes                  (-u) 15405\n"
+                "virtual memory              (kbytes, -v) unlimited\n"
+                "file locks                          (-x) unlimited\n");
+            return 0;
+        }
         out(io,
             "real-time non-blocking time  (microseconds, -R) unlimited\n"
             "core file size              (blocks, -c) 0\n"
@@ -2633,11 +2883,101 @@ void Interpreter::print_shopt(
     }
 }
 
+namespace {
+
+/// bash 5.1's shopt options, in its order, with the default of an
+/// interactive login shell on Ubuntu 22.04 (its .bashrc and bash-completion
+/// included) and of a non-interactive one, such as bash -c.
+struct ShoptDefault {
+    std::string_view name;
+    bool interactive;
+    bool script;
+};
+
+constexpr std::array<ShoptDefault, 53> kShoptDefaults{{
+    {"assoc_expand_once", false, false},
+    {"autocd", false, false},
+    {"cdable_vars", false, false},
+    {"cdspell", false, false},
+    {"checkhash", false, false},
+    {"checkjobs", false, false},
+    {"checkwinsize", true, true},
+    {"cmdhist", true, true},
+    {"compat31", false, false},
+    {"compat32", false, false},
+    {"compat40", false, false},
+    {"compat41", false, false},
+    {"compat42", false, false},
+    {"compat43", false, false},
+    {"compat44", false, false},
+    {"complete_fullquote", true, true},
+    {"direxpand", false, false},
+    {"dirspell", false, false},
+    {"dotglob", false, false},
+    {"execfail", false, false},
+    {"expand_aliases", true, false},
+    {"extdebug", false, false},
+    {"extglob", true, false},
+    {"extquote", true, true},
+    {"failglob", false, false},
+    {"force_fignore", true, true},
+    {"globasciiranges", true, true},
+    {"globstar", false, false},
+    {"gnu_errfmt", false, false},
+    {"histappend", true, false},
+    {"histreedit", false, false},
+    {"histverify", false, false},
+    {"hostcomplete", true, true},
+    {"huponexit", false, false},
+    {"inherit_errexit", false, false},
+    {"interactive_comments", true, true},
+    {"lastpipe", false, false},
+    {"lithist", false, false},
+    {"localvar_inherit", false, false},
+    {"localvar_unset", false, false},
+    {"login_shell", true, false},
+    {"mailwarn", false, false},
+    {"no_empty_cmd_completion", false, false},
+    {"nocaseglob", false, false},
+    {"nocasematch", false, false},
+    {"nullglob", false, false},
+    {"progcomp", true, true},
+    {"progcomp_alias", false, false},
+    {"promptvars", true, true},
+    {"restricted_shell", false, false},
+    {"shift_verbose", false, false},
+    {"sourcepath", true, true},
+    {"xpg_echo", false, false},
+}};
+
+}  // namespace
+
 int Interpreter::b_shopt(Args& argv, Io& io) {
-    const std::map<std::string_view, bool*> options{{"dotglob", &ctx_->dotglob},
-                                                    {"failglob", &ctx_->failglob},
-                                                    {"globstar", &ctx_->globstar},
-                                                    {"nullglob", &ctx_->nullglob}};
+    const std::map<std::string_view, bool*> globbing{{"dotglob", &ctx_->dotglob},
+                                                     {"failglob", &ctx_->failglob},
+                                                     {"globstar", &ctx_->globstar},
+                                                     {"nullglob", &ctx_->nullglob}};
+    const bool interactive = ctx_->interactive && arg0_.empty() && subshells_ == 0;
+    const auto row_of = [](std::string_view name) {
+        return std::ranges::find(kShoptDefaults, name, &ShoptDefault::name);
+    };
+    const auto state_of = [&](std::string_view name) {
+        if (const auto found = globbing.find(name); found != globbing.end()) {
+            return *found->second;
+        }
+        if (const auto set = ctx_->shopt_set.find(name); set != ctx_->shopt_set.end()) {
+            return set->second;
+        }
+        const auto* row = row_of(name);
+        return interactive ? row->interactive : row->script;
+    };
+    const auto set_state = [&](std::string_view name, bool value) {
+        if (const auto found = globbing.find(name); found != globbing.end()) {
+            *found->second = value;
+        } else if (name != "login_shell" && name != "restricted_shell") {
+            ctx_->shopt_set[std::string(name)] = value;  // the read only two stay
+        }
+    };
     std::size_t first = 1;
     const auto parsed_flags = shopt_flags(argv, first);
     if (!parsed_flags) {
@@ -2653,9 +2993,10 @@ int Interpreter::b_shopt(Args& argv, Io& io) {
     }
 
     if (first == argv.size()) {
-        for (const auto& [name, state] : options) {
-            if ((!enable && !disable) || *state == enable) {
-                print_shopt(io, flags, name, *state, quiet);
+        for (const auto& row : kShoptDefaults) {
+            const bool state = state_of(row.name);
+            if ((!enable && !disable) || state == enable) {
+                print_shopt(io, flags, row.name, state, quiet);
             }
         }
         return 0;
@@ -2663,19 +3004,20 @@ int Interpreter::b_shopt(Args& argv, Io& io) {
 
     int status = 0;
     for (; first < argv.size(); ++first) {
-        const auto found = options.find(argv[first]);
-        if (found == options.end()) {
+        const std::string& name = argv[first];
+        if (row_of(name) == kShoptDefaults.end()) {
             if (!quiet) {
-                err(io, builtin_prefix("shopt") + argv[first] + ": invalid shell option name\n");
+                err(io, builtin_prefix("shopt") + name + ": invalid shell option name\n");
             }
             status = 1;
         } else if (enable || disable) {
-            *found->second = enable;
+            set_state(name, enable);
         } else {
-            if (!*found->second) {
+            const bool state = state_of(name);
+            if (!state) {
                 status = 1;
             }
-            print_shopt(io, flags, found->first, *found->second, quiet);
+            print_shopt(io, flags, name, state, quiet);
         }
     }
     return status;
@@ -2710,19 +3052,42 @@ std::map<int, ShellContext::BackgroundJob>::iterator Interpreter::find_job(std::
 
 int Interpreter::b_disown(Args& argv, Io& io) {
     auto& jobs = ctx_->background_jobs;
-    if (argv.size() == 2 && argv[1] == "-a") {
-        jobs.clear();
+    std::size_t i = 1;
+    bool all = false;
+    bool running = false;
+    bool keep = false;  // -h: the job stays, only SIGHUP passes it by
+    for (; i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
+        if (argv[i] == "--") {
+            ++i;
+            break;
+        }
+        if (const auto bad = argv[i].find_first_not_of("ahr", 1); bad != std::string::npos) {
+            err(io,
+                builtin_prefix("disown") + "-" + argv[i].substr(bad, 1) +
+                    ": invalid option\ndisown: usage: disown [-h] [-ar] [jobspec ... | pid "
+                    "...]\n");
+            return 2;
+        }
+        all = all || argv[i].find('a') != std::string::npos;
+        running = running || argv[i].find('r') != std::string::npos;
+        keep = keep || argv[i].find('h') != std::string::npos;
+    }
+    if (i == argv.size() && (all || running)) {
+        // Every job here has finished, so -r alone finds none to take.
+        if (all && !running && !keep) {
+            jobs.clear();
+        }
         return 0;
     }
 
-    const bool explicit_jobs = argv.size() > 1;
+    const bool explicit_jobs = i < argv.size();
     int status = 0;
-    for (std::size_t i = 1; i < std::max<std::size_t>(2, argv.size()); ++i) {
-        const auto& spec = explicit_jobs ? argv[i] : "%+";
+    for (std::size_t at = i; at < std::max<std::size_t>(i + 1, argv.size()); ++at) {
+        const std::string spec = explicit_jobs ? argv[at] : "%+";
         const auto job = find_job(spec);
         if (job == jobs.end()) {
             status = no_such_job("disown", spec, io);
-        } else {
+        } else if (!keep) {
             jobs.erase(job);
         }
     }
@@ -2732,6 +3097,9 @@ int Interpreter::b_disown(Args& argv, Io& io) {
 int Interpreter::b_jobs(Args& argv, Io& io) {
     std::size_t i = 1;
     const char* letters = dash() ? "lp" : "lnprs";
+    if (!dash() && i + 1 < argv.size() && argv[i] == "-x") {
+        return jobs_x(argv, i + 1, io);
+    }
     for (; i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
         if (argv[i] == "--") {
             ++i;
@@ -2750,34 +3118,87 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
                 "[args]\n");
         return 2;
     }
-    const bool print_pids = std::any_of(
-        argv.begin() + 1, argv.begin() + static_cast<std::ptrdiff_t>(i), [](const auto& flag) {
-            return flag.find('p') != std::string::npos;
-        });
+    const auto has_flag = [&](char letter) {
+        return std::any_of(argv.begin() + 1,
+                           argv.begin() + static_cast<std::ptrdiff_t>(i),
+                           [letter](const auto& flag) {
+                               return flag != "--" && flag.find(letter) != std::string::npos;
+                           });
+    };
+    const bool print_pids = has_flag('p');
+    const bool long_form = has_flag('l');
+    // Every job here has finished: -r lists none of them, and -n and -s
+    // only what changed or stopped, which a reported job has not.
+    if (has_flag('r') || has_flag('s')) {
+        return 0;
+    }
+    auto& jobs = ctx_->background_jobs;
+    const int current = jobs.empty() ? 0 : jobs.rbegin()->first;
+    const int previous = jobs.size() < 2 ? 0 : std::prev(jobs.end(), 2)->first;
     const auto print_job = [&](const auto& entry) {
         const auto& [id, job] = entry;
         if (print_pids) {
             out(io, std::to_string(job.pid) + "\n");
-        } else {
-            out(io, std::format("[{}]  Done\n", id));
+            return;
         }
+        const char mark = id == current ? '+' : (id == previous ? '-' : ' ');
+        const std::string state = job.status == 0 ? "Done" : std::format("Exit {}", job.status);
+        const std::string pid = long_form ? std::to_string(job.pid) + " " : "";
+        if (!dash()) {
+            // "[%d]%c " then, with -l, "%5d", then the state in 24 columns.
+            const std::string lead = std::format(
+                "[{}]{} {}", id, mark, long_form ? std::format("{:>5} ", job.pid) : " ");
+            out(io, std::format("{}{:<24}{}\n", lead, state, job.command));
+            return;
+        }
+        // dash and ash pad the state so the command starts in column 34;
+        // dash marks the job one column further right than ash.
+        std::string lead = std::format("[{}]   ", id);
+        lead[lead.size() - (plain_dash() ? 2 : 3)] = mark;
+        lead += pid + state;
+        const std::size_t pad = lead.size() < 33 ? 33 - lead.size() : 1;
+        out(io, lead + std::string(pad, ' ') + job.command + "\n");
     };
+    std::vector<int> reported;
     if (i == argv.size()) {
-        for (const auto& entry : ctx_->background_jobs) {
+        for (const auto& entry : jobs) {
             print_job(entry);
+            reported.push_back(entry.first);
         }
-        return 0;
     }
     int status = 0;
     for (; i < argv.size(); ++i) {
         const auto job = find_job(argv[i]);
-        if (job == ctx_->background_jobs.end()) {
+        if (job == jobs.end()) {
             status = no_such_job("jobs", argv[i], io);
         } else {
             print_job(*job);
+            reported.push_back(job->first);
+        }
+    }
+    // A finished job is dropped once it has been reported, -p aside.
+    if (!print_pids) {
+        for (const int id : reported) {
+            jobs.erase(id);
         }
     }
     return status;
+}
+
+int Interpreter::jobs_x(const Args& argv, std::size_t from, Io& io) {
+    // jobs -x: each job spec among the arguments becomes the job's pid,
+    // then the command runs with them.
+    Args command(argv.begin() + static_cast<std::ptrdiff_t>(from), argv.end());
+    for (auto& word : command) {
+        if (word.starts_with('%')) {
+            const auto job = find_job(word);
+            if (job == ctx_->background_jobs.end()) {
+                return no_such_job("jobs", word, io);
+            }
+            word = std::to_string(job->second.pid);
+        }
+    }
+    return run_program(std::move(command), io, "jobs");
 }
 
 int Interpreter::b_fg(Args& argv, Io& io) {
@@ -2785,6 +3206,13 @@ int Interpreter::b_fg(Args& argv, Io& io) {
     if (!dash()) {
         if (!ctx_->interactive || !ctx_->has_terminal()) {
             err(io, builtin_prefix(name) + "no job control\n");
+            return 1;
+        }
+        const std::string spec = argv.size() > 1 ? argv[1] : "%+";
+        if (const auto job = find_job(spec); job != ctx_->background_jobs.end()) {
+            // Every job here has finished by the time fg or bg could reach it.
+            ctx_->background_jobs.erase(job);
+            err(io, builtin_prefix(name) + "job has terminated\n");
             return 1;
         }
         return no_such_job(name, argv.size() > 1 ? argv[1] : "current", io);
@@ -2806,29 +3234,72 @@ int Interpreter::b_wait(Args& argv, Io& io) {
         return illegal_option("wait", argv[i], io);
     }
     bool any = false;
+    std::string pid_variable;  // -p: where bash puts the pid it waited for
     for (; !dash() && i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
         if (argv[i] == "--") {
             ++i;
             break;
         }
-        if (argv[i].find_first_not_of("nf", 1) != std::string::npos) {
-            const auto bad = argv[i].find_first_not_of("nf", 1);
+        const std::string& flag = argv[i];
+        if (const auto bad = flag.find_first_not_of("nfp", 1); bad != std::string::npos) {
             err(io,
-                builtin_prefix("wait") + "-" + argv[i].substr(bad, 1) +
+                builtin_prefix("wait") + "-" + flag.substr(bad, 1) +
                     ": invalid option\nwait: usage: wait [-fn] [-p var] [id ...]\n");
             return 2;
         }
-        any = any || argv[i].find('n') != std::string::npos;
+        if (const auto p = flag.find('p'); p != std::string::npos) {
+            if (p + 1 < flag.size()) {
+                pid_variable = flag.substr(p + 1);
+            } else if (i + 1 < argv.size()) {
+                pid_variable = argv[++i];
+            } else {
+                err(io,
+                    builtin_prefix("wait") +
+                        "-p: option requires an argument\nwait: usage: wait [-fn] [-p var] [id "
+                        "...]\n");
+                return 2;
+            }
+        }
+        any = any || flag.substr(0, flag.find('p')).find('n') != std::string::npos;
     }
-    // wait -n with no job running has nothing to wait for.
-    if (any && i == argv.size()) {
-        return 127;
+    if (!pid_variable.empty()) {
+        unset_var(pid_variable);
+    }
+    const auto waited = [&](int pid) {
+        if (!pid_variable.empty()) {
+            (void)set_var(pid_variable, std::to_string(pid), io);
+        }
+    };
+    if (any) {
+        // wait -n reports one finished job, the oldest among those named,
+        // and forgets it; with none to report there is nothing to wait for.
+        auto& jobs = ctx_->background_jobs;
+        auto chosen = jobs.end();
+        if (i == argv.size()) {
+            chosen = jobs.begin();
+        }
+        for (; i < argv.size() && chosen == jobs.end(); ++i) {
+            chosen = find_job(argv[i]);
+        }
+        if (chosen == jobs.end()) {
+            return 127;
+        }
+        const int status = chosen->second.status;
+        waited(chosen->second.pid);
+        jobs.erase(chosen);
+        return status;
     }
     int status = 0;
+    if (i == argv.size() && !ctx_->background_jobs.empty()) {
+        // wait with no id waits for them all, reaps them and returns 0.
+        ctx_->background_jobs.clear();
+        return 0;
+    }
     for (; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (const auto job = find_job(word); job != ctx_->background_jobs.end()) {
             status = job->second.status;
+            waited(job->second.pid);
             continue;
         }
         if (word.starts_with('%')) {
@@ -3029,16 +3500,115 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
     return status;
 }
 
+namespace {
+
+/// Linux's signal names, 1 to 31; 32 and 33 belong to the C library.
+constexpr std::array<std::string_view, 31> kLinuxSignals = {
+    "HUP",  "INT",  "QUIT", "ILL",    "TRAP",   "ABRT",  "BUS",  "FPE",  "KILL", "USR1", "SEGV",
+    "USR2", "PIPE", "ALRM", "TERM",   "STKFLT", "CHLD",  "CONT", "STOP", "TSTP", "TTIN", "TTOU",
+    "URG",  "XCPU", "XFSZ", "VTALRM", "PROF",   "WINCH", "IO",   "PWR",  "SYS"};
+
+/// A signal's name as bash prints it, without SIG: 34 to 64 are the real
+/// time ones, named from both ends as bash names them.
+std::string linux_signal_name(int number) {
+    if (number >= 1 && number <= 31) {
+        return std::string(kLinuxSignals.at(static_cast<std::size_t>(number - 1)));
+    }
+    if (number == 34) {
+        return "RTMIN";
+    }
+    if (number == 64) {
+        return "RTMAX";
+    }
+    if (number > 34 && number <= 49) {
+        return "RTMIN+" + std::to_string(number - 34);
+    }
+    if (number >= 50 && number < 64) {
+        return "RTMAX-" + std::to_string(64 - number);
+    }
+    return {};
+}
+
+}  // namespace
+
+int Interpreter::kill_list(const Args& argv, Io& io) {
+    if (argv.size() > 2) {
+        // kill -l NAME gives its number, kill -l NUMBER its name; a number
+        // above 128 is an exit status, the signal that ended a command.
+        int status = 0;
+        for (std::size_t i = 2; i < argv.size(); ++i) {
+            const std::string& word = argv[i];
+            if (is_integer(word)) {
+                std::int64_t number = to_integer(word);
+                if (number > 128) {
+                    number -= 128;
+                }
+                const std::string name =
+                    number >= 1 && number <= 64 ? linux_signal_name(static_cast<int>(number)) : "";
+                if (!name.empty()) {
+                    out(io, name + "\n");
+                    continue;
+                }
+            } else {
+                std::string name = word;
+                std::ranges::transform(name, name.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::toupper(c));
+                });
+                if (name.starts_with("SIG")) {
+                    name.erase(0, 3);
+                }
+                bool found = false;
+                for (int number = 1; number <= 64 && !found; ++number) {
+                    if (linux_signal_name(number) == name) {
+                        out(io, std::to_string(number) + "\n");
+                        found = true;
+                    }
+                }
+                if (found) {
+                    continue;
+                }
+            }
+            err(io, prefix() + "kill: " + word + ": invalid signal specification\n");
+            status = 1;
+        }
+        return status;
+    }
+    std::string text;
+    if (dash()) {
+        for (const auto name : kLinuxSignals) {
+            text += std::string(name) + "\n";  // dash: the names, one a line
+        }
+        out(io, text);
+        return 0;
+    }
+    // bash: "%2d) SIG%s", a tab after each, a new line after every fifth.
+    int column = 0;
+    for (int number = 1; number <= 64; ++number) {
+        const std::string name = linux_signal_name(number);
+        if (name.empty()) {
+            continue;
+        }
+        text += std::format("{:>2}) SIG{}", number, name);
+        if (++column < 5) {
+            text += '\t';
+        } else {
+            text += '\n';
+            column = 0;
+        }
+    }
+    if (column != 0) {
+        text += '\n';
+    }
+    out(io, text);
+    return 0;
+}
+
 int Interpreter::b_kill(Args& argv, Io& io) {
     if (ash()) {
         return ash_kill(argv, io);
     }
-    if (argv.size() > 1 && argv[1] == "-l") {
-        out(io,
-            " 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n"
-            " 6) SIGABRT\t 7) SIGBUS\t 8) SIGFPE\t 9) SIGKILL\t10) SIGUSR1\n"
-            "11) SIGSEGV\t12) SIGUSR2\t13) SIGPIPE\t14) SIGALRM\t15) SIGTERM\n");
-        return 0;
+    if (argv.size() > 1 && (argv[1] == "-l" || argv[1] == "-L")) {
+        return kill_list(argv, io);
     }
     int status = 0;
     bool any = false;
@@ -3250,6 +3820,7 @@ std::size_t wrapped_command(const std::vector<std::string>& argv) {
         }
         const bool takes_value =
             (self == "nice" && option == "-n") ||
+            (self == "stdbuf" && (option == "-i" || option == "-o" || option == "-e")) ||
             (self == "timeout" && (option == "-s" || option == "-k" || option == "--signal" ||
                                    option == "--kill-after")) ||
             (self == "sudo" &&
@@ -3290,6 +3861,66 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
     }
 
     std::size_t i = wrapped_command(argv);
+    int adjustment = 0;
+    if (self == "nice" || self == "stdbuf") {
+        bool any_mode = false;
+        for (std::size_t at = 1; at < i; ++at) {
+            const std::string& option = argv[at];
+            if (option == "--") {
+                break;
+            }
+            std::string value;
+            if (option.starts_with("--") && option.find('=') != std::string::npos) {
+                value = option.substr(option.find('=') + 1);  // --adjustment=5, --output=L
+            } else if (option.size() > 2 && option[1] != '-' &&
+                       (self == "stdbuf" || option[1] == 'n')) {
+                value = option.substr(2);  // -n5, -oL
+            } else if (option.size() > 1 && option[1] != '-' && self == "nice" &&
+                       option.find_first_not_of("0123456789", 1) == std::string::npos) {
+                value = option.substr(1);  // the old -5
+            } else if (at + 1 < i) {
+                value = argv[++at];
+            }
+            if (self == "stdbuf") {
+                any_mode = true;
+                const bool size =
+                    !value.empty() && value.find_first_not_of("0123456789") == std::string::npos;
+                if (value != "L" && value != "0" && !size) {
+                    err(io,
+                        "stdbuf: invalid mode '" + value +
+                            "'\nTry 'stdbuf --help' for more information.\n");
+                    return 125;
+                }
+                continue;
+            }
+            const bool sign = !value.empty() && (value[0] == '-' || value[0] == '+');
+            if (value.size() == (sign ? 1U : 0U) || value.size() > 6 ||
+                value.find_first_not_of("0123456789", sign ? 1 : 0) != std::string::npos) {
+                err(io,
+                    "nice: invalid adjustment '" + value +
+                        "'\nTry 'nice --help' for more information.\n");
+                return 125;
+            }
+            adjustment = std::stoi(value);
+        }
+        if (self == "nice" && i == 1) {
+            adjustment = 10;  // no option: 10, as nice(1) adds by default
+        }
+        if (self == "stdbuf" && !any_mode) {
+            err(io,
+                "stdbuf: you must specify a buffering mode option\nTry 'stdbuf --help' for more "
+                "information.\n");
+            return 125;
+        }
+        if (self == "nice" && i >= argv.size()) {
+            out(io, std::to_string(niceness_) + "\n");  // with no command, the niceness
+            return 0;
+        }
+        if (self == "stdbuf" && i >= argv.size()) {
+            err(io, "stdbuf: missing operand\nTry 'stdbuf --help' for more information.\n");
+            return 125;
+        }
+    }
     if (self == "timeout") {
         if (i >= argv.size()) {
             err(io, "timeout: missing operand\nTry 'timeout --help' for more information.\n");
@@ -3319,6 +3950,8 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
     if (self == "nohup" && terminal_ != nullptr && io.fds[1] == terminal_) {
         return run_nohup(std::move(rest), io);
     }
+    // The kernel keeps a niceness between -20 and 19.
+    const util::ScopedValue nice_scope(niceness_, std::clamp(niceness_ + adjustment, -20, 19));
     return dispatch(std::move(rest), io, line_);
 }
 
@@ -3674,15 +4307,42 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
             return 1;
         }
     }
+    // The session does not wait, but the time it would have slept is kept
+    // for time to report. GNU sleep adds its operands up.
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        std::string number = argv[i];
+        double scale = 1000;
+        if (number == "inf" || number == "infinity") {
+            slept_ms_ = kMaxSleptMs;
+            continue;
+        }
+        if (const char unit = number.back();
+            std::string_view("smhd").find(unit) != std::string_view::npos) {
+            scale = unit == 'm' ? 60000 : unit == 'h' ? 3600000 : unit == 'd' ? 86400000 : 1000;
+            number.pop_back();
+        }
+        const double ms = std::strtod(number.c_str(), nullptr) * scale;
+        slept_ms_ = std::min<std::uint64_t>(
+            kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(std::min(ms, 1e15)));
+    }
     return 0;
 }
 
 int Interpreter::b_time(Args& argv, Io& io) {
     int status = 0;
+    const std::uint64_t before = slept_ms_;
+    const std::size_t work_before = work_;
     if (argv.size() > 1) {
         status = dispatch(Args(argv.begin() + 1, argv.end()), io, line_);
     }
-    err(io, "\nreal\t0m0.002s\nuser\t0m0.001s\nsys\t0m0.000s\n");
+    // Real time is what the command slept and a little more; user time
+    // grows with the work it did.
+    const std::uint64_t user = 1 + (work_ - work_before) / 2000;
+    const std::uint64_t real = slept_ms_ - before + 1 + user;
+    const auto field = [](std::uint64_t ms) {
+        return std::format("{}m{}.{:03}s", ms / 60000, ms / 1000 % 60, ms % 1000);
+    };
+    err(io, "\nreal\t" + field(real) + "\nuser\t" + field(user) + "\nsys\t" + field(0) + "\n");
     return status;
 }
 
@@ -3711,6 +4371,304 @@ int Interpreter::b_busybox(Args& argv, Io& io) {
         return run_handler(*registry_->find(applet), rest, io, line_);
     }
     return own == nullptr ? 127 : run_handler(*own, argv, io, line_);
+}
+
+// --- times, the directory stack and the rarer bash builtins ------------------
+
+namespace {
+
+/// bash 5.1's builtins, in the order enable lists them.
+constexpr std::array<std::string_view, 61> kBashBuiltins = {
+    ".",      ":",       "[",         "alias",    "bg",       "bind",    "break",    "builtin",
+    "caller", "cd",      "command",   "compgen",  "complete", "compopt", "continue", "declare",
+    "dirs",   "disown",  "echo",      "enable",   "eval",     "exec",    "exit",     "export",
+    "false",  "fc",      "fg",        "getopts",  "hash",     "help",    "history",  "jobs",
+    "kill",   "let",     "local",     "logout",   "mapfile",  "popd",    "printf",   "pushd",
+    "pwd",    "read",    "readarray", "readonly", "return",   "set",     "shift",    "shopt",
+    "source", "suspend", "test",      "times",    "trap",     "true",    "type",     "typeset",
+    "ulimit", "umask",   "unalias",   "unset",    "wait"};
+
+/// The device's ash 1.19 builtins, in its table's order, which help prints.
+constexpr std::array<std::string_view, 44> kAshBuiltins = {
+    ".",       ":",        "[",        "[[",      "alias", "bg",      "break",  "cd",    "chdir",
+    "command", "continue", "echo",     "eval",    "exec",  "exit",    "export", "false", "fg",
+    "getopts", "hash",     "help",     "history", "jobs",  "kill",    "let",    "local", "printf",
+    "pwd",     "read",     "readonly", "return",  "set",   "shift",   "source", "test",  "times",
+    "trap",    "true",     "type",     "ulimit",  "umask", "unalias", "unset",  "wait"};
+
+}  // namespace
+
+int Interpreter::b_times(Args& /*argv*/, Io& io) {
+    // The shell's own time grows with the work it did; its children, which
+    // here are handlers inside it, take none of their own. ash counts in
+    // clock ticks of 10 ms, dash prints microseconds, bash milliseconds.
+    const std::size_t user_ms = 4 + work_ / 2000;
+    const std::size_t system_ms = 2 + work_ / 8000;
+    const auto field = [&](std::size_t ms) {
+        if (plain_dash()) {
+            return std::format("{}m{}.{:06}s", ms / 60000, ms / 1000 % 60, ms % 1000 * 1000);
+        }
+        if (ash()) {
+            ms -= ms % 10;
+        }
+        return std::format("{}m{}.{:03}s", ms / 60000, ms / 1000 % 60, ms % 1000);
+    };
+    out(io, field(user_ms) + " " + field(system_ms) + "\n" + field(0) + " " + field(0) + "\n");
+    return 0;
+}
+
+int Interpreter::b_dirstack(Args& argv, Io& io) {
+    const std::string& name = argv.front();
+    auto& stack = ctx_->dir_stack;
+    const std::string home = get_var("HOME").value_or("");
+    const auto shown = [&](const std::string& dir, bool full) {
+        if (!full && !home.empty() && (dir == home || dir.starts_with(home + "/"))) {
+            return "~" + dir.substr(home.size());
+        }
+        return dir;
+    };
+    const auto list = [&](bool full, bool lines, bool numbered) {
+        std::vector<std::string> all{ctx_->cwd};
+        all.insert(all.end(), stack.begin(), stack.end());
+        std::string text;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            if (numbered) {
+                text += std::format("{:>2}  {}\n", i, shown(all[i], full));
+            } else {
+                text += shown(all[i], full) + (lines || i + 1 == all.size() ? "\n" : " ");
+            }
+        }
+        out(io, text);
+    };
+    const auto change_to = [&](const std::string& dir) {
+        Args cd{"cd", dir};
+        Io quiet = io;
+        return b_cd(cd, quiet);
+    };
+    if (name == "dirs") {
+        bool full = false;
+        bool lines = false;
+        bool numbered = false;
+        for (std::size_t i = 1; i < argv.size(); ++i) {
+            const std::string& flag = argv[i];
+            if (flag == "-c") {
+                stack.clear();
+                return 0;
+            }
+            if (flag.size() < 2 || flag[0] != '-' ||
+                flag.find_first_not_of("lpv", 1) != std::string::npos) {
+                err(io,
+                    builtin_prefix("dirs") + flag +
+                        ": invalid option\ndirs: usage: dirs [-clpv] [+N] [-N]\n");
+                return 2;
+            }
+            full = full || flag.find('l') != std::string::npos;
+            lines = lines || flag.find('p') != std::string::npos;
+            numbered = numbered || flag.find('v') != std::string::npos;
+        }
+        list(full, lines, numbered);
+        return 0;
+    }
+    if (name == "popd") {
+        if (stack.empty()) {
+            err(io, builtin_prefix("popd") + "directory stack empty\n");
+            return 1;
+        }
+        const std::string next = stack.front();
+        if (change_to(next) != 0) {
+            return 1;
+        }
+        stack.erase(stack.begin());
+        list(false, false, false);
+        return 0;
+    }
+    // pushd
+    const std::string previous = ctx_->cwd;
+    if (argv.size() < 2) {
+        if (stack.empty()) {
+            err(io, builtin_prefix("pushd") + "no other directory\n");
+            return 1;
+        }
+        const std::string next = stack.front();
+        if (change_to(next) != 0) {
+            return 1;
+        }
+        stack.front() = previous;
+    } else {
+        const std::string& dir = argv[1];
+        const std::string path = ctx_->resolve(dir);
+        const VfsNode* node = ctx_->vfs.find(path);
+        if (node == nullptr || !node->is_directory) {
+            err(io,
+                builtin_prefix("pushd") + dir + ": " +
+                    (node == nullptr ? "No such file or directory" : "Not a directory") + "\n");
+            return 1;
+        }
+        if (change_to(dir) != 0) {
+            return 1;
+        }
+        constexpr std::size_t kMaxStack = 256;
+        if (stack.size() >= kMaxStack) {
+            stack.pop_back();
+        }
+        stack.insert(stack.begin(), previous);
+    }
+    list(false, false, false);
+    return 0;
+}
+
+int Interpreter::b_help(Args& argv, Io& io) {
+    if (!ash()) {
+        // bash's own help text is not kept word for word: the header is
+        // its, the list gives the names without their synopses, and a
+        // builtin's page is answered with nothing.
+        if (argv.size() > 1) {
+            const std::string& topic = argv[1];
+            if (std::ranges::find(kBashBuiltins, topic) != kBashBuiltins.end()) {
+                return 0;
+            }
+            err(io,
+                builtin_prefix("help") + "no help topics match `" + topic +
+                    "'.  Try `help help' or `man -k " + topic + "' or `info " + topic + "'.\n");
+            return 1;
+        }
+        std::string text =
+            "GNU bash, version 5.1.16(1)-release (x86_64-pc-linux-gnu)\n"
+            "These shell commands are defined internally.  Type `help' to see this list.\n"
+            "Type `help name' to find out more about the function `name'.\n"
+            "Use `info bash' to find out more about the shell in general.\n"
+            "Use `man -k' or `info' to find out more about commands not in this list.\n"
+            "\n"
+            "A star (*) next to a name means that the command is disabled.\n"
+            "\n";
+        for (std::size_t i = 0; i < kBashBuiltins.size(); i += 2) {
+            const auto cell = [&](std::size_t at) {
+                const std::string_view name = kBashBuiltins.at(at);
+                return std::string(ctx_->disabled_builtins.contains(name) ? "*" : " ") +
+                       std::string(name);
+            };
+            text += i + 1 < kBashBuiltins.size() ? std::format("{:<36}{}\n", cell(i), cell(i + 1))
+                                                 : cell(i) + "\n";
+        }
+        out(io, text);
+        return 0;
+    }
+    // BusyBox ash: a tab, then the names a space apart, a new line once a
+    // line passes 60 columns.
+    std::string text = "Built-in commands:\n------------------\n";
+    std::size_t column = 0;
+    for (const auto name : kAshBuiltins) {
+        const std::string piece = (column == 0 ? "\t" : " ") + std::string(name);
+        text += piece;
+        column += piece.size();
+        if (column > 60) {
+            text += "\n";
+            column = 0;
+        }
+    }
+    out(io, text + "\n\n");
+    return 0;
+}
+
+int Interpreter::b_builtin(Args& argv, Io& io) {
+    if (argv.size() < 2) {
+        return 0;
+    }
+    Args rest(argv.begin() + 1, argv.end());
+    const std::string& name = rest.front();
+    if (std::ranges::find(kBashBuiltins, name) == kBashBuiltins.end()) {
+        err(io, builtin_prefix("builtin") + name + ": not a shell builtin\n");
+        return 1;
+    }
+    if (is_builtin(name)) {
+        return (this->*builtins().at(name))(rest, io);
+    }
+    if (const CommandHandler* handler = registry_->find(name); handler != nullptr) {
+        return run_handler(*handler, rest, io, line_);
+    }
+    err(io, builtin_prefix("builtin") + name + ": not a shell builtin\n");
+    return 1;
+}
+
+int Interpreter::b_enable(Args& argv, Io& io) {
+    bool disable = false;
+    bool list_all = false;
+    std::size_t i = 1;
+    for (; i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-'; ++i) {
+        const std::string& flag = argv[i];
+        if (const auto bad = flag.find_first_not_of("anpsfd", 1); bad != std::string::npos) {
+            err(io,
+                builtin_prefix("enable") + "-" + flag.substr(bad, 1) +
+                    ": invalid option\nenable: usage: enable [-a] [-dnps] [-f filename] "
+                    "[name ...]\n");
+            return 2;
+        }
+        if (flag.find_first_of("fd") != std::string::npos) {
+            // Loading a builtin from a shared object: this bash has none.
+            err(io,
+                builtin_prefix("enable") + "cannot open shared object " +
+                    (i + 1 < argv.size() ? argv[i + 1] : std::string()) +
+                    ": cannot open shared object file: No such file or directory\n");
+            return 1;
+        }
+        disable = disable || flag.find('n') != std::string::npos;
+        list_all = list_all || flag.find('a') != std::string::npos;
+    }
+    if (i == argv.size()) {
+        std::string text;
+        for (const auto name : kBashBuiltins) {
+            const bool off = ctx_->disabled_builtins.contains(name);
+            if (list_all || off == disable) {
+                text += std::string(off ? "enable -n " : "enable ") + std::string(name) + "\n";
+            }
+        }
+        out(io, text);
+        return 0;
+    }
+    int status = 0;
+    for (; i < argv.size(); ++i) {
+        if (std::ranges::find(kBashBuiltins, argv[i]) == kBashBuiltins.end()) {
+            err(io, builtin_prefix("enable") + argv[i] + ": not a shell builtin\n");
+            status = 1;
+        } else if (disable) {
+            ctx_->disabled_builtins.insert(argv[i]);
+        } else {
+            ctx_->disabled_builtins.erase(argv[i]);
+        }
+    }
+    return status;
+}
+
+int Interpreter::b_caller(Args& /*argv*/, Io& io) {
+    // Outside a function there is no frame to report. Inside one called
+    // from the prompt, the frame is line 1 of a file with no name.
+    if (function_depth_ == 0) {
+        return 1;
+    }
+    out(io, "1 NULL\n");
+    return 0;
+}
+
+int Interpreter::b_bind(Args& /*argv*/, Io& io) {
+    // A shell that is not interactive has no line editor to bind; the
+    // prompt's bindings are kept but not listed.
+    if (!ctx_->interactive || !arg0_.empty()) {
+        err(io, builtin_prefix("bind") + "warning: line editing not enabled\n");
+    }
+    return 0;
+}
+
+int Interpreter::b_suspend(Args& argv, Io& io) {
+    const bool force = argv.size() > 1 && argv[1] == "-f";
+    if (!ctx_->interactive || !arg0_.empty() || subshells_ > 0) {
+        err(io, builtin_prefix("suspend") + "cannot suspend: no job control\n");
+        return 1;
+    }
+    if (!force) {
+        err(io, builtin_prefix("suspend") + "cannot suspend a login shell\n");
+        return 1;
+    }
+    return 0;
 }
 
 }  // namespace arapuca::ssh

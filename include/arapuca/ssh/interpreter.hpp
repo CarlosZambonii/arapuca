@@ -175,6 +175,10 @@ private:
     int run_loop(const Node& node, Io& io);
     int run_for(const Node& node, Io& io);
     int run_arith_for(const Node& node, Io& io);
+    /// bash's select: the menu and PS3 on standard error, then one answer a
+    /// round from standard input, until break or the end of the input.
+    int run_select(const Node& node, const Args& items, Io& io);
+    [[nodiscard]] std::string select_menu(const Args& items) const;
     int run_case(const Node& node, Io& io);
     int run_subshell(const Node& body, Io& io);
     int run_condition(const Node& node, Io& io);
@@ -391,6 +395,9 @@ private:
     [[nodiscard]] std::string missing_command_message(const std::string& self, bool ash) const;
     /// type's answer for a name it cannot find, and its status.
     int type_not_found(const std::string& name, bool brief, Io& io);
+    /// type -a for one name: every alias, keyword, function, builtin and
+    /// file it names. False when it names nothing.
+    bool type_every(const std::string& name, bool brief, bool no_function, Io& io);
     /// command -v for one name: the status so far, or the failure.
     int command_v(const std::string& name, Io& io, int status);
     int b_time(Args& argv, Io& io);
@@ -399,10 +406,26 @@ private:
     int ash_kill(Args& argv, Io& io);
     /// kill -l as BusyBox ash has it.
     int ash_kill_list(const Args& argv, Io& io);
+    /// kill -l as bash and dash have it: every Linux signal, or the name or
+    /// number of the ones given.
+    int kill_list(const Args& argv, Io& io);
     // trap, jobs, fg, bg, wait and getopts: a session with no job running,
     // worded as each shell words it.
     int b_trap(Args& argv, Io& io);
     int b_jobs(Args& argv, Io& io);
+    /// jobs -x: job specs in the arguments become pids, then the command runs.
+    int jobs_x(const Args& argv, std::size_t from, Io& io);
+    int b_times(Args& argv, Io& io);
+    /// pushd, popd and dirs over the session's directory stack.
+    int b_dirstack(Args& argv, Io& io);
+    /// help: ash's list of builtins; bash's pages are not kept.
+    int b_help(Args& argv, Io& io);
+    /// builtin NAME: run the builtin, skipping functions and programs.
+    int b_builtin(Args& argv, Io& io);
+    int b_enable(Args& argv, Io& io);
+    int b_caller(Args& argv, Io& io);
+    int b_bind(Args& argv, Io& io);
+    int b_suspend(Args& argv, Io& io);
     int b_disown(Args& argv, Io& io);
     std::map<int, ShellContext::BackgroundJob>::iterator find_job(std::string_view spec);
     int b_shopt(Args& argv, Io& io);
@@ -527,6 +550,13 @@ private:
     /// The pid a background job was forked as, for the simple command that
     /// is the whole job: it runs as that process, so $! names it. 0 else.
     int job_pid_ = 0;
+    /// declare -n is setting a reference's own value, not its target's.
+    bool naming_reference_ = false;
+    /// The niceness nice gave the commands it runs.
+    int niceness_ = 0;
+    /// What sleep would have slept, for time to report; a year at most.
+    static constexpr std::uint64_t kMaxSleptMs = 365ULL * 86400 * 1000;
+    std::uint64_t slept_ms_ = 0;
     std::size_t loop_depth_ = 0;
     std::size_t function_depth_ = 0;
     std::size_t source_depth_ = 0;

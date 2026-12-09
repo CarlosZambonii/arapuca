@@ -756,6 +756,9 @@ private:
         if (word == "for") {
             return parse_for();
         }
+        if (word == "select" && !dash()) {
+            return parse_for(true);
+        }
         if (word == "case") {
             return parse_case();
         }
@@ -863,11 +866,11 @@ private:
         return name;
     }
 
-    MutableNode parse_for() {
-        expect_word("for");
+    MutableNode parse_for(bool select = false) {
+        expect_word(select ? "select" : "for");
 
         // for (( init; test; step )), bash only.
-        if (lookahead_.empty() && !dash()) {
+        if (!select && lookahead_.empty() && !dash()) {
             lexer_.skip_blanks();
             const auto source = lexer_.source();
             const auto at = lexer_.position();
@@ -899,6 +902,7 @@ private:
         const Token name = take_loop_variable();
         auto node = make(Node::Kind::For);
         node->name = name.text;
+        node->select = select;
 
         skip_newlines();
         if (at_word("in")) {

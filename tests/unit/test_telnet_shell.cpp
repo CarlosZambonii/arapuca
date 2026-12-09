@@ -63,7 +63,8 @@ TEST(BusyboxShell, BannerHelpListsSimulatedBuiltins) {
     Shell shell = make_shell();
     const auto result = shell.execute("help");
     EXPECT_EQ(result.status, 0);
-    EXPECT_NE(result.output.find("cd echo exit export help pwd"), std::string::npos);
+    // ash 1.19's own table, not a short list of a few names.
+    EXPECT_NE(result.output.find("\t. : [ [[ alias bg break cd chdir command"), std::string::npos);
 }
 
 TEST(BusyboxShell, WgetUrlIsCapturedForTheEngine) {

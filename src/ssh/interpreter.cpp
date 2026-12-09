@@ -485,6 +485,36 @@ int Interpreter::run_body(const Node& node, Io& io) {
     return execute(node, io);
 }
 
+namespace {
+
+/// The command of a job as jobs prints it: its words as typed, a pipeline
+/// joined with " | ". Anything else is shown by its first simple command.
+std::string job_text(const script::Node& node) {
+    using script::Node;
+    if (node.kind == Node::Kind::Simple) {
+        std::string text;
+        for (const auto* part : {&node.assignments, &node.words}) {
+            for (const auto& word : *part) {
+                text += (text.empty() ? "" : " ") + word;
+            }
+        }
+        return text.substr(0, 256);
+    }
+    std::string text;
+    for (const auto& child : node.children) {
+        const std::string part = job_text(*child);
+        if (!part.empty()) {
+            text += (text.empty() ? "" : (node.kind == Node::Kind::Pipeline ? " | " : "; ")) + part;
+        }
+        if (text.size() >= 256) {
+            break;
+        }
+    }
+    return text.substr(0, 256);
+}
+
+}  // namespace
+
 int Interpreter::run_list(const Node& node, Io& io) {
     int status = ctx_->last_status;
     for (std::size_t i = 0; i < node.children.size(); ++i) {
@@ -519,9 +549,15 @@ int Interpreter::run_list(const Node& node, Io& io) {
             if (ctx_->background_jobs.size() >= kMaxBackgroundJobs) {
                 ctx_->background_jobs.erase(ctx_->background_jobs.begin());
             }
-            const int id = ctx_->next_job_id++;
+            // Job numbers start again at 1 once the table is empty, and
+            // otherwise follow the highest one in use.
+            const int id =
+                ctx_->background_jobs.empty() ? 1 : ctx_->background_jobs.rbegin()->first + 1;
+            ctx_->next_job_id = id + 1;
             ctx_->background_jobs.emplace(
-                id, ShellContext::BackgroundJob{ctx_->last_background_pid, job_status});
+                id,
+                ShellContext::BackgroundJob{
+                    ctx_->last_background_pid, job_status, job_text(*node.children[i])});
             // bash and BusyBox ash on a terminal both announce the job; a
             // telnetd login has one. dash only runs scripts here.
             if (ctx_->interactive && depth_ == 0 &&
@@ -674,6 +710,9 @@ int Interpreter::run_for(const Node& node, Io& io) {
     const Args items = node.has_in ? expand_words(node.words, io) : ctx_->positional;
     int status = 0;
     const util::ScopedCounter leave(loop_depth_);
+    if (node.select) {
+        return run_select(node, items, io);
+    }
 
     for (const auto& item : items) {
         charge(1);
@@ -688,6 +727,98 @@ int Interpreter::run_for(const Node& node, Io& io) {
                 throw;
             }
             break;
+        } catch (ContinueSignal& signal) {
+            if (signal.levels > 1) {
+                --signal.levels;
+                throw;
+            }
+        }
+    }
+    return status;
+}
+
+std::string Interpreter::select_menu(const Args& items) const {
+    // bash's layout: numbered entries down columns that fit $COLUMNS, and
+    // one entry a line when they would all fit on a single row.
+    if (items.empty()) {
+        return {};
+    }
+    const std::size_t index_width = std::to_string(items.size()).size();
+    std::size_t longest = 0;
+    for (const auto& item : items) {
+        longest = std::max(longest, item.size());
+    }
+    const std::size_t entry = index_width + 2 + longest;
+    std::size_t columns_wide = 80;
+    if (const auto columns = get_var("COLUMNS");
+        columns && !columns->empty() &&
+        columns->find_first_not_of("0123456789") == std::string::npos && columns->size() < 5) {
+        columns_wide = std::max<std::size_t>(1, std::stoul(*columns));
+    }
+    std::size_t cols = std::max<std::size_t>(1, columns_wide / (entry + 2));
+    std::size_t rows = (items.size() + cols - 1) / cols;
+    cols = (items.size() + rows - 1) / rows;
+    if (rows == 1) {
+        rows = cols;
+        cols = 1;
+    }
+    std::string text;
+    for (std::size_t row = 0; row < rows; ++row) {
+        std::string line;
+        for (std::size_t col = 0; col < cols; ++col) {
+            const std::size_t at = row + col * rows;
+            if (at >= items.size()) {
+                break;
+            }
+            std::string cell = std::format("{:>{}}) {}", at + 1, index_width, items[at]);
+            if (col + 1 < cols && at + rows < items.size()) {
+                cell.resize(entry + 2, ' ');
+            }
+            line += cell;
+        }
+        text += line + "\n";
+    }
+    return text;
+}
+
+int Interpreter::run_select(const Node& node, const Args& items, Io& io) {
+    int status = 0;
+    bool show_menu = true;
+    for (std::size_t round = 0; round < 4096; ++round) {
+        charge(1 + items.size());
+        if (show_menu) {
+            err(io, select_menu(items));
+        }
+        err(io, get_var("PS3").value_or("#? "));
+        if (!io.input || io.input->pos >= io.input->data.size()) {
+            // End of input: select gives up, and so does its status.
+            return 1;
+        }
+        auto [line, found] = read_record(*io.input, false, '\n', std::nullopt);
+        (void)found;
+        show_menu = line.empty();
+        if (line.empty()) {
+            continue;  // an empty answer shows the menu again
+        }
+        (void)set_var("REPLY", line, io);
+        std::string choice;
+        if (line.find_first_not_of("0123456789") == std::string::npos && line.size() < 10) {
+            const auto number = std::stoul(line);
+            if (number >= 1 && number <= items.size()) {
+                choice = items[number - 1];
+            }
+        }
+        if (!set_var(node.name, choice, io)) {
+            return 1;
+        }
+        try {
+            status = execute(*node.body, io);
+        } catch (BreakSignal& signal) {
+            if (signal.levels > 1) {
+                --signal.levels;
+                throw;
+            }
+            return status;
         } catch (ContinueSignal& signal) {
             if (signal.levels > 1) {
                 --signal.levels;
@@ -1461,10 +1592,13 @@ std::string Interpreter::command_path(std::string_view name) const {
         return {};
     }
     static const std::set<std::string, std::less<>> kShellOnly = {
-        "cd",      "export", "set",     "unset",   "shift",    "source",  ".",        "eval",
-        "exec",    "exit",   "return",  "break",   "continue", "local",   "readonly", "declare",
-        "typeset", "alias",  "unalias", "hash",    "type",     "command", "ulimit",   "umask",
-        "let",     "read",   "logout",  "history", "[[",       ":"};
+        "cd",      "export",    "set",      "unset",   "shift",    "source",  ".",        "eval",
+        "exec",    "exit",      "return",   "break",   "continue", "local",   "readonly", "declare",
+        "typeset", "alias",     "unalias",  "hash",    "type",     "command", "ulimit",   "umask",
+        "let",     "read",      "logout",   "history", "[[",       ":",       "shopt",    "pushd",
+        "popd",    "dirs",      "help",     "builtin", "enable",   "caller",  "bind",     "suspend",
+        "disown",  "jobs",      "wait",     "fg",      "bg",       "trap",    "getopts",  "times",
+        "mapfile", "readarray", "complete", "compgen"};
     if (kShellOnly.contains(name)) {
         return {};
     }
@@ -1976,7 +2110,17 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
 }
 
 std::optional<std::string> Interpreter::get_var(std::string_view name) const {
-    const std::string key(name);
+    std::string key(name);
+    // A name reference reads the variable it names, one level deep.
+    if (const auto attribute = ctx_->var_attributes.find(key);
+        attribute != ctx_->var_attributes.end() && attribute->second == 'n') {
+        if (const auto target = ctx_->vars.find(key); target != ctx_->vars.end() &&
+                                                      script::is_name(target->second) &&
+                                                      target->second != key) {
+            key = target->second;
+            name = key;
+        }
+    }
     if (const auto var = ctx_->vars.find(key); var != ctx_->vars.end()) {
         return var->second;
     }
@@ -1992,7 +2136,39 @@ std::optional<std::string> Interpreter::get_var(std::string_view name) const {
     return special(name);
 }
 
-bool Interpreter::set_var(const std::string& name, std::string value, Io& io) {
+bool Interpreter::set_var(const std::string& given, std::string value, Io& io) {
+    std::string name = given;
+    if (const auto attribute = ctx_->var_attributes.find(given);
+        attribute != ctx_->var_attributes.end()) {
+        switch (attribute->second) {
+            case 'n':
+                // Assigning through a reference assigns what it names; the
+                // reference itself is set once, by declare -n.
+                if (!naming_reference_) {
+                    if (const auto target = ctx_->vars.find(given);
+                        target != ctx_->vars.end() && script::is_name(target->second) &&
+                        target->second != given) {
+                        name = target->second;
+                    }
+                }
+                break;
+            case 'i':
+                value = std::to_string(arithmetic(value, io));
+                break;
+            case 'l':
+                std::ranges::transform(value, value.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                break;
+            case 'u':
+                std::ranges::transform(value, value.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::toupper(c));
+                });
+                break;
+            default:
+                break;
+        }
+    }
     if (ctx_->readonly.contains(name)) {
         if (ash()) {
             dash_fatal(io, name + ": is read only");
@@ -2030,6 +2206,7 @@ bool Interpreter::set_var(const std::string& name, std::string value, Io& io) {
 }
 
 void Interpreter::unset_var(const std::string& name) {
+    ctx_->var_attributes.erase(name);
     if (const auto var = ctx_->vars.find(name); var != ctx_->vars.end()) {
         ctx_->variable_bytes -= std::min(ctx_->variable_bytes, var->second.size());
         ctx_->vars.erase(var);

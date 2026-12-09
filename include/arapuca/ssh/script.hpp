@@ -110,6 +110,10 @@ struct Node {
     /// For: false when there was no `in`, which iterates over "$@".
     bool has_in = false;
 
+    /// For: a bash select, which shows the words as a menu and reads the
+    /// choice, instead of a for.
+    bool select = false;
+
     /// Case: the patterns of each item, raw; the bodies are in `children`.
     std::vector<std::vector<std::string>> patterns;
 
