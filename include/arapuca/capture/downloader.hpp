@@ -38,6 +38,7 @@ enum class DownloadOutcome : std::uint8_t {
     BlockedAddress,  ///< the resolved address failed the policy
     TooLarge,
     Timeout,
+    Cancelled,  ///< the sensor stopped before or during the transfer
     ConnectFailed,
     HttpError,
     Empty,

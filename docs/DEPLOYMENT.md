@@ -215,6 +215,8 @@ has no such field.
 - `bad_scheme` means the downloader refused the protocol. Telnet can record
   FTP and TFTP requests, but the downloader accepts HTTP and HTTPS only.
 - `timeout`, `connect_failed` and `http_error` indicate download failures.
+- `cancelled` means the sensor stopped before or during the transfer. It is
+  not a download failure.
 - `ok` with `quarantined=false` and an error calls for checking the stored
   error locally, along with the quarantine mount and write access for UID
   10001. Run `docker exec --user 10001:10001 arapuca test -w /var/lib/arapuca/quarantine`

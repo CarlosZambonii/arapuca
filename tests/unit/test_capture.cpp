@@ -315,7 +315,8 @@ TEST(Downloader, CancelledFetchReturnsWithoutConnecting) {
     const Downloader downloader;
     const std::atomic<bool> cancel{true};
     const auto result = downloader.fetch("http://example.invalid/sample", &cancel);
-    EXPECT_EQ(DownloadOutcome::Timeout, result.outcome);
+    EXPECT_EQ(DownloadOutcome::Cancelled, result.outcome);
+    EXPECT_EQ("cancelled", arapuca::capture::to_string(result.outcome));
     EXPECT_EQ("cancelled at shutdown", result.error);
 }
 

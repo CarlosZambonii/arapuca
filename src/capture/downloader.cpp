@@ -115,6 +115,7 @@ std::string_view to_string(DownloadOutcome outcome) {
         case DownloadOutcome::BlockedAddress: return "blocked_address";
         case DownloadOutcome::TooLarge:       return "too_large";
         case DownloadOutcome::Timeout:        return "timeout";
+        case DownloadOutcome::Cancelled:      return "cancelled";
         case DownloadOutcome::ConnectFailed:  return "connect_failed";
         case DownloadOutcome::HttpError:      return "http_error";
         case DownloadOutcome::Empty:          return "empty";
@@ -149,7 +150,7 @@ DownloadResult Downloader::fetch(const std::string& url, const std::atomic<bool>
     }
 
     if (cancel != nullptr && cancel->load()) {
-        result.outcome = DownloadOutcome::Timeout;
+        result.outcome = DownloadOutcome::Cancelled;
         result.error = "cancelled at shutdown";
         return result;
     }
@@ -241,7 +242,7 @@ DownloadResult Downloader::fetch(const std::string& url, const std::atomic<bool>
     }
 
     if (code == CURLE_ABORTED_BY_CALLBACK) {
-        result.outcome = DownloadOutcome::Timeout;
+        result.outcome = DownloadOutcome::Cancelled;
         result.error = "cancelled at shutdown";
         return result;
     }

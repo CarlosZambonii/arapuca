@@ -228,7 +228,7 @@ download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 | Field | Type | Notes |
 |-------|------|-------|
 | `url` | string | What the attacker asked for |
-| `outcome` | string | `ok`, `bad_scheme`, `blocked_address`, `too_large`, `timeout`, `connect_failed`, `http_error`, `empty`, `internal_error` |
+| `outcome` | string | `ok`, `bad_scheme`, `blocked_address`, `too_large`, `timeout`, `cancelled`, `connect_failed`, `http_error`, `empty`, `internal_error` |
 | `http_status` | integer | Always present. `0` when no HTTP response arrived: a refused or blocked address, a timeout, a connection failure, a bad scheme |
 | `content_type` | string | When supplied by the server |
 | `tls_unverified` | boolean | True when certificate verification failed and the download was retried without it |
