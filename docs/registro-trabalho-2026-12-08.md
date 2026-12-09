@@ -82,12 +82,16 @@ Gate completo (`scripts/verify.sh`) em `17ba189`, com as correções seguintes e
 - Suíte Debug final em `b4d8804`: 1.575 testes, todos passaram. O teste IPv6 do Telnet é pulado aqui porque esta máquina tem o IPv6 desligado no loopback.
 - `scripts/check_no_exec.sh`: passou dentro do gate.
 
-## Achados sem correção
+## Itens finais (9 de dezembro)
 
-- Os outros 59 textos de uso do BusyBox vêm da versão 1.36, não da 1.19.4 (por exemplo, `awk -e` só existe na 1.36).
-- Toda sessão SSH mostra o bash com o pid 41124.
-- `declare -a FUNCNAME` sem valor ainda não aparece como array declarado, e `GROUPS` começa vazio.
+Quatro achados da auditoria ficaram para o fim e foram resolvidos assim:
+
+- `a0d60d9` - `FUNCNAME` é a pilha de chamadas: a função atual primeiro, depois as que a chamaram; fora de qualquer função aparece declarada sem valor, como no bash. `GROUPS` e `DIRSTACK` ganham valor quando são lidos pelo nome, como no bash. `id` aceita `-u`, `-g`, `-G` e `-n`.
+- `4e38e93` - cada sessão SSH tem seus próprios pids de sshd e bash, crescentes entre sessões e com início diferente a cada execução. `ps`, `ps aux`, `$$`, `$PPID`, `kill` e `/proc/loadavg` mostram os mesmos pids. Antes, toda sessão mostrava o bash 41124.
+- Textos de uso do BusyBox: os 16 textos que faltavam vêm da versão 1.19.4; os outros 57 continuam com o texto da 1.36, por decisão de Carlos. Na 1.19.4 o texto depende das opções compiladas no binário, e o shell falso lê do texto as opções que cada applet aceita: trocar o texto mudaria o que funciona (por exemplo, `tar -czf`, comum em bots, passaria a falhar) e exigiria editar à mão 17 casos comparados com o BusyBox real.
 - Esta máquina não tem o runtime ASan do LLVM 18 (`libclang_rt.asan`), então os alvos de fuzz não linkam aqui. O CI tem o runtime.
+
+Validação depois destes itens: suíte Debug 1.579/1.579, suíte Clang 1.579/1.579 e build completo do clang-tidy sem nenhum aviso. Os sanitizers e o build Release não foram repetidos depois destes três commits; o CI os roda no push.
 
 ## Pendências de Carlos
 
