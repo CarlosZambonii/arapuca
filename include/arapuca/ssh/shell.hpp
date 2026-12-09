@@ -53,6 +53,9 @@ struct ShellContext {
     std::deque<std::string> history;
     /// Bytes held in `history`, kept beside it so the byte cap needs no scan.
     std::size_t history_bytes = 0;
+    /// ~/.bash_history has been read into the front of `history`, as a
+    /// login bash reads it before the first prompt.
+    bool history_file_loaded = false;
     /// Exported variables: what `env` prints and what a command inherits.
     std::map<std::string, std::string> env;
     /// Shell variables that were never exported.
@@ -103,6 +106,16 @@ struct ShellContext {
     bool globstar = false;
     bool dotglob = false;
     bool failglob = false;
+    /// The other shopt options the session set or unset; an option not here
+    /// has bash's default. They are listed and kept, and change nothing else.
+    std::map<std::string, bool, std::less<>> shopt_set;
+    /// pushd's stack, the top first, the current directory not included.
+    std::vector<std::string> dir_stack;
+    /// declare's attributes on a variable: i (integer), l and u (case),
+    /// n (a name reference, whose value names the variable it stands for).
+    std::map<std::string, char, std::less<>> var_attributes;
+    /// Builtins enable -n turned off.
+    std::set<std::string, std::less<>> disabled_builtins;
     unsigned file_mask = 0022;
     std::map<char, std::string> resource_limits;
 
@@ -115,6 +128,8 @@ struct ShellContext {
     struct BackgroundJob {
         int pid;
         int status;
+        /// The command as jobs prints it.
+        std::string command;
     };
 
     std::map<int, BackgroundJob> background_jobs;
