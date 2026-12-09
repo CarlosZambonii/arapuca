@@ -44,8 +44,10 @@ public:
         std::string err;
         std::vector<std::string> urls;
         std::vector<std::string> unknown;
-        /// Set when output for the terminal was dropped at the pipe cap.
+        /// Set when output, or errors, for the terminal were dropped at the
+        /// pipe cap.
         bool truncated = false;
+        bool err_truncated = false;
     };
 
     Interpreter(const CommandRegistry& registry, ShellContext& context, Streams& streams);
@@ -492,8 +494,16 @@ private:
     /// The start of an error from a BusyBox applet run inside ash, such as
     /// test: its name as the shell was started, with no line.
     [[nodiscard]] std::string ash_applet_prefix() const {
+        if (!applet_name_.empty()) {
+            return applet_name_ + ": ";
+        }
         return arg0_.empty() ? "-sh: " : "sh: ";
     }
+
+    /// A builtin run as the device's applet of the same name: BusyBox prints
+    /// the usage for a lone --help (test excepted) and for the applets that
+    /// need an operand and got none, before the applet itself runs.
+    int run_builtin_applet(Builtin builtin, Args& argv, Io& io);
 
     /// A builtin of bash that dash does not have: dash looks for a program
     /// of that name and finds none.
@@ -524,6 +534,15 @@ private:
     /// The absolute path a command name resolves to, or empty.
     [[nodiscard]] std::string command_path(std::string_view name) const;
     [[nodiscard]] static bool is_builtin(std::string_view name);
+    /// A builtin of this shell, as type and command -v report it: the
+    /// interpreter's own, or one the registry answers (history in bash and
+    /// ash), less the ones this shell lacks.
+    [[nodiscard]] bool has_builtin(std::string_view name) const;
+    /// The directories whose commands run by their bare name too.
+    [[nodiscard]] static const std::set<std::string, std::less<>>& bin_dirs();
+    /// A name with a slash as type and command -v give it: the name itself
+    /// when running it would find a command, or empty.
+    [[nodiscard]] std::string slash_path(const std::string& name) const;
     [[nodiscard]] bool can_write(std::string_view path) const;
     bool test_expression(const Args& args, std::size_t begin, std::size_t end, Io& io, int& status);
     [[nodiscard]] std::optional<bool> test_string(std::string_view op,
@@ -595,6 +614,9 @@ private:
     /// The builtin whose text is running, as dash names it in the errors of
     /// that text: eval. Empty inside any other builtin.
     std::string dash_command_;
+    /// The BusyBox applet a builtin now runs as (`busybox kill`, /bin/kill):
+    /// its errors name the applet, not the shell.
+    std::string applet_name_;
     /// The functions being run, innermost last, for $FUNCNAME.
     std::vector<std::string> function_names_;
 };

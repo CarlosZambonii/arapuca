@@ -337,6 +337,9 @@ void SshService::Session::emit_command(const std::string& line,
     if (result.output_truncated) {
         event.detail["output_truncated"] = true;
     }
+    if (result.error_truncated) {
+        event.detail["error_truncated"] = true;
+    }
     if (!stdin_data.empty()) {
         // `ssh host sh < script` sends the commands on standard input. They
         // are the session's real content, so they are recorded with it.

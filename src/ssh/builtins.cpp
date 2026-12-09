@@ -139,6 +139,9 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"printf", &Interpreter::b_printf},
         {"test", &Interpreter::b_test},
         {"[", &Interpreter::b_test},
+        // Typed, [[ is parsed as a compound command; this is the BusyBox
+        // applet of that name, run as busybox [[ or by its path.
+        {"[[", &Interpreter::b_test},
         {"set", &Interpreter::b_set},
         {"shift", &Interpreter::b_shift},
         {"unset", &Interpreter::b_unset},
@@ -820,7 +823,13 @@ bool Interpreter::test_expression(
 
 int Interpreter::b_test(Args& argv, Io& io) {
     std::size_t end = argv.size();
-    if (argv.front() == "[") {
+    if (argv.front() == "[[") {
+        if (argv.back() != "]]" || argv.size() < 2) {
+            err(io, ash_applet_prefix() + "missing ]]\n");
+            return 2;
+        }
+        --end;
+    } else if (argv.front() == "[") {
         if (argv.back() != "]") {
             if (ash()) {
                 err(io, ash_applet_prefix() + "missing ]\n");
@@ -2045,7 +2054,14 @@ std::optional<std::pair<std::string, std::string>> Interpreter::describe(
     if (ctx_->functions.contains(name)) {
         return std::pair<std::string, std::string>{"function", name + " is a function"};
     }
-    if (is_builtin(name) && (command_path(name).empty() || kAlsoPrograms.contains(name))) {
+    if (name.find('/') != std::string::npos) {
+        const std::string path = slash_path(name);
+        if (path.empty()) {
+            return std::nullopt;
+        }
+        return std::pair<std::string, std::string>{"file", name + " is " + path};
+    }
+    if (has_builtin(name) && (command_path(name).empty() || kAlsoPrograms.contains(name))) {
         return std::pair<std::string, std::string>{"builtin", name + " is a shell builtin"};
     }
     const std::string path = command_path(name);
@@ -2089,7 +2105,7 @@ int Interpreter::b_type(Args& argv, Io& io) {
         if (no_function && ctx_->functions.contains(name)) {
             // Past the function, the name is what it would be without one.
             auto saved = ctx_->functions.extract(name);
-            const auto description = lacks_builtin(name) ? std::nullopt : describe(name);
+            const auto description = describe(name);
             ctx_->functions.insert(std::move(saved));
             if (!description) {
                 status = type_not_found(name, brief, io);
@@ -2112,7 +2128,7 @@ int Interpreter::b_type(Args& argv, Io& io) {
                 }
                 continue;
             }
-            const auto description = lacks_builtin(name) ? std::nullopt : describe(name);
+            const auto description = describe(name);
             if (!description) {
                 status = type_not_found(name, brief, io);
                 continue;
@@ -2132,7 +2148,7 @@ bool Interpreter::type_every(const std::string& name, bool brief, bool no_functi
     // keyword or builtin layer, if the name has one.
     auto alias = ctx_->aliases.extract(name);
     auto function = ctx_->functions.extract(name);
-    const auto layer = lacks_builtin(name) ? std::nullopt : describe(name);
+    const auto layer = describe(name);
     if (!alias.empty()) {
         ctx_->aliases.insert(std::move(alias));
     }
@@ -2184,10 +2200,11 @@ int Interpreter::command_v(const std::string& name, Io& io, int status) {
         out(io, name + "\n");
         return status;
     }
-    const std::string path = command_path(name);
+    const std::string path =
+        name.find('/') != std::string::npos ? slash_path(name) : command_path(name);
     if (!path.empty()) {
         out(io, path + "\n");
-    } else if (is_builtin(name) && !lacks_builtin(name)) {
+    } else if (has_builtin(name)) {
         out(io, name + "\n");
     } else {
         return dash() ? 127 : 1;
@@ -4366,7 +4383,7 @@ int Interpreter::b_busybox(Args& argv, Io& io) {
     if (applet != "busybox" && built_with &&
         (is_builtin(applet) || registry_->find(applet) != nullptr)) {
         if (const auto builtin = builtins().find(applet); builtin != builtins().end()) {
-            return (this->*builtin->second)(rest, io);
+            return run_builtin_applet(builtin->second, rest, io);
         }
         return run_handler(*registry_->find(applet), rest, io, line_);
     }
@@ -4397,6 +4414,22 @@ constexpr std::array<std::string_view, 44> kAshBuiltins = {
     "trap",    "true",     "type",     "ulimit",  "umask", "unalias", "unset",  "wait"};
 
 }  // namespace
+
+bool Interpreter::has_builtin(std::string_view name) const {
+    if (lacks_builtin(name)) {
+        return false;
+    }
+    if (is_builtin(name)) {
+        return true;
+    }
+    if (dash() || registry_->find(name) == nullptr) {
+        return false;
+    }
+    if (ash()) {
+        return std::ranges::find(kAshBuiltins, name) != kAshBuiltins.end();
+    }
+    return std::ranges::find(kBashBuiltins, name) != kBashBuiltins.end();
+}
 
 int Interpreter::b_times(Args& /*argv*/, Io& io) {
     // The shell's own time grows with the work it did; its children, which

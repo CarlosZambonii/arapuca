@@ -12,6 +12,12 @@
 // absent, and the answers of ps, df, free and ifconfig, which describe the
 // device rather than the host.
 //
+// Changed to 1.19.4 where it differs: an applet's --help fails with status
+// 1 there (libbb/appletlib.c sets xfunc_error_retval to EXIT_FAILURE before
+// bb_show_usage); 1.36 exits 0. Its bb_show_usage also ends a usage with
+// two newlines, keeps the space in "Usage: whoami ", and says "No help
+// available." with a period.
+//
 // To add a case, run it through `env -i PATH=/usr/bin:/bin HOME=/root
 // busybox sh -c` in an empty directory, with no input, and copy the three
 // results here.
@@ -1282,6 +1288,7 @@ List directory contents
 	-r	Reverse sort order
 	-w N	Format N columns wide
 	--color[={always,never,auto}]
+
 )gold",
      1},
     {R"gold(rm /nx)gold",
@@ -1301,6 +1308,7 @@ Remove (unlink) FILEs
 	-i	Always prompt before removing
 	-f	Never prompt
 	-R,-r	Recurse
+
 )gold",
      1},
     {R"gold(rm)gold",
@@ -1314,6 +1322,7 @@ Remove (unlink) FILEs
 	-i	Always prompt before removing
 	-f	Never prompt
 	-R,-r	Recurse
+
 )gold",
      1},
     {R"gold(mkdir /nx/y)gold",
@@ -1331,6 +1340,7 @@ Create DIRECTORY
 
 	-m MODE	Mode
 	-p	No error if exists; make parent directories as needed
+
 )gold",
      1},
     {R"gold(cp /nx /tmp/a)gold",
@@ -1360,6 +1370,7 @@ Copy SOURCEs to DEST
 	-T	Refuse to copy if DEST is a directory
 	-t DIR	Copy all SOURCEs into DIR
 	-u	Copy only newer files
+
 )gold",
      1},
     {R"gold(mv /nx /tmp/a)gold",
@@ -1381,6 +1392,7 @@ Rename SOURCE to DEST, or move SOURCEs to DIRECTORY
 	-n	Don't overwrite an existing file
 	-T	Refuse to move if DEST is a directory
 	-t DIR	Move all SOURCEs into DIR
+
 )gold",
      1},
     {R"gold(touch /nx/y)gold",
@@ -1405,6 +1417,7 @@ MODE is octal number (bit pattern sstrwxrwxrwx) or [ugoa]{+|-|=}[rwxXst]
 	-c	List changed files
 	-v	Verbose
 	-f	Hide errors
+
 )gold",
      1},
     {R"gold(chown root /nx)gold",
@@ -1427,6 +1440,7 @@ Create a link LINK or DIR/TARGET to the specified TARGET(s)
 	-S SUF	Use suffix instead of ~ when making backup files
 	-T	Treat LINK as a file, not DIR
 	-v	Verbose
+
 )gold",
      1},
     {R"gold(ln /nx /tmp/z)gold",
@@ -1496,6 +1510,7 @@ Search for PATTERN in FILEs (or stdin)
 	-C N	Same as '-A N -B N'
 	-e PTRN	Pattern to match
 	-f FILE	Read pattern from file
+
 )gold",
      2},
     {R"gold(sed p /nx)gold",
@@ -1519,6 +1534,7 @@ or: sed [-i[SFX]] [-nrE] CMD [FILE]...
 
 If no -e or -f, the first non-option argument is the sed command string.
 Remaining arguments are input files (stdin if none).
+
 )gold",
      1},
     {R"gold(awk 1 /nx)gold",
@@ -1578,6 +1594,7 @@ Translate, squeeze, or delete characters from stdin, writing to stdout
 	-c	Take complement of STRING1
 	-d	Delete input characters coded STRING1
 	-s	Squeeze multiple output characters of STRING2 into one character
+
 )gold",
      1},
     {R"gold(basename)gold",
@@ -1590,6 +1607,7 @@ Strip directory path and SUFFIX from FILE
 
 	-a		All arguments are FILEs
 	-s SUFFIX	Remove SUFFIX (implies -a)
+
 )gold",
      1},
     {R"gold(dirname)gold",
@@ -1599,6 +1617,7 @@ Strip directory path and SUFFIX from FILE
 Usage: dirname FILENAME
 
 Strip non-directory suffix from FILENAME
+
 )gold",
      1},
     {R"gold(which)gold",
@@ -1610,15 +1629,17 @@ Usage: which [-a] COMMAND...
 Locate COMMAND
 
 	-a	Show all matches
+
 )gold",
      1},
     {R"gold(whoami x)gold",
      R"gold()gold",
      R"gold(BusyBox v1.19.4 (2018-11-15 13:19:42 CST) multi-call binary.
 
-Usage: whoami
+Usage: whoami 
 
 Print the user name associated with the current effective user id
+
 )gold",
      1},
     {R"gold(hostname -z)gold",
@@ -1635,6 +1656,7 @@ Show or set hostname or DNS domain name
 	-d	DNS domain name
 	-f	Fully qualified domain name
 	-F FILE	Use FILE's content as hostname
+
 )gold",
      1},
     {R"gold(uname -z)gold",
@@ -1655,6 +1677,7 @@ Print system information
 	-v	Kernel version
 	-i	Hardware platform
 	-o	OS name
+
 )gold",
      1},
     {R"gold(netstat -z)gold",
@@ -1677,6 +1700,7 @@ Display networking information
 		Else: all socket types
 	-e	Other/more information
 	-n	Don't resolve names
+
 )gold",
      1},
     {R"gold(seq)gold",
@@ -1690,6 +1714,7 @@ FIRST, INC default to 1.
 
 	-w	Pad to last with leading zeros
 	-s SEP	String separator
+
 )gold",
      1},
     {R"gold(yes x | head -2)gold",
@@ -1712,8 +1737,9 @@ Print FILEs to stdout
 	-t	...and tabs as ^I
 	-e	...and end lines with $
 	-A	Same as -vte
+
 )gold",
-     0},
+     1},
     {R"gold(ls --version)gold",
      R"gold()gold",
      R"gold(ls: unrecognized option '--version'
@@ -1751,6 +1777,7 @@ List directory contents
 	-r	Reverse sort order
 	-w N	Format N columns wide
 	--color[={always,never,auto}]
+
 )gold",
      1},
     {R"gold(md5sum)gold",
@@ -1769,6 +1796,7 @@ Copy stdin to each FILE, and also to stdout
 
 	-a	Append to the given FILEs, don't overwrite
 	-i	Ignore interrupt signals (SIGINT)
+
 )gold",
      1},
     // BusyBox 1.19's uptime reads no options (uptime.c: "getopt not
@@ -1792,6 +1820,7 @@ With more than one FILE, precede each with a filename header.
 			(b:*512 k:*1024 m:*1024^2)
 	-q		Never print headers
 	-v		Always print headers
+
 )gold",
      1},
     {R"gold(true --help)gold",

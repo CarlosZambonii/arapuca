@@ -365,8 +365,11 @@ void Interpreter::write(std::string* target, std::string_view text) {
     charge(1 + text.size() / 16);
     const std::size_t room =
         limits::kMaxPipeBytes - std::min(limits::kMaxPipeBytes, target->size());
-    if (text.size() > room && (target == &streams_->out || target == &streams_->err)) {
+    if (text.size() > room && target == &streams_->out) {
         streams_->truncated = true;
+    }
+    if (text.size() > room && target == &streams_->err) {
+        streams_->err_truncated = true;
     }
     target->append(text.substr(0, room));
 }
@@ -545,6 +548,9 @@ int Interpreter::run_list(const Node& node, Io& io) {
             }
             restore(std::move(saved));
             ctx_->last_background_pid = job_pid;
+            if (ctx_->pid_lease != nullptr) {
+                (void)ctx_->pid_lease->claim(job_pid);
+            }
             constexpr std::size_t kMaxBackgroundJobs = 64;
             if (ctx_->background_jobs.size() >= kMaxBackgroundJobs) {
                 ctx_->background_jobs.erase(ctx_->background_jobs.begin());
@@ -1622,7 +1628,7 @@ std::string Interpreter::command_path(std::string_view name) const {
         return search_path(*ctx_, name);
     }
     const bool known =
-        registry_->find(name) != nullptr || (is_builtin(name) && !lacks_builtin(name));
+        !lacks_builtin(name) && (registry_->find(name) != nullptr || is_builtin(name));
     if (!known) {
         return {};
     }
@@ -1633,6 +1639,57 @@ std::string Interpreter::command_path(std::string_view name) const {
         return {};
     }
     return (kSbin.contains(name) ? "/usr/sbin/" : "/usr/bin/") + std::string(name);
+}
+
+int Interpreter::run_builtin_applet(Builtin builtin, Args& argv, Io& io) {
+    if (!registry_->requires_files()) {
+        return (this->*builtin)(argv, io);
+    }
+    const std::string name = argv.front();
+    static const std::set<std::string, std::less<>> kNeedOperand = {"kill", "printf", "sleep"};
+    const bool help = argv.size() == 2 && argv[1] == "--help" && name != "test";
+    if (help || (argv.size() == 1 && kNeedOperand.contains(name))) {
+        if (const auto usage = registry_->usage(name)) {
+            err(io, *usage);
+            return 1;
+        }
+    }
+    const util::ScopedValue<std::string> applet(applet_name_, name);
+    if (name == "pwd") {
+        // The applet reads no arguments; ash's builtin takes -L and -P.
+        Args bare{name};
+        return (this->*builtin)(bare, io);
+    }
+    return (this->*builtin)(argv, io);
+}
+
+const std::set<std::string, std::less<>>& Interpreter::bin_dirs() {
+    static const std::set<std::string, std::less<>> kBinDirs = {
+        "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"};
+    return kBinDirs;
+}
+
+std::string Interpreter::slash_path(const std::string& name) const {
+    // What run_path would run: a command named by its directory, or a file
+    // that may be executed. Either way the shell names it as it was typed.
+    const std::string resolved = ctx_->resolve(name);
+    const VfsNode* node = ctx_->vfs.find(resolved);
+    const std::string base(basename_of(resolved));
+    const bool device = registry_->requires_files();
+    const bool command_file =
+        device ? node != nullptr && !node->is_directory : node == nullptr || !node->is_directory;
+    if (bin_dirs().contains(dirname_of(resolved)) && command_file &&
+        (registry_->find(base) != nullptr || is_builtin(base) ||
+         registry_->find(resolved) != nullptr)) {
+        return name;
+    }
+    if (node == nullptr || node->is_directory) {
+        return {};
+    }
+    const std::string& mode = node->mode;
+    const bool executable =
+        mode.size() >= 10 && (mode[3] == 'x' || mode[6] == 'x' || mode[9] == 'x' || mode[3] == 's');
+    return executable ? name : std::string();
 }
 
 bool Interpreter::is_builtin(std::string_view name) {
@@ -1656,8 +1713,7 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
     const std::string base(basename_of(resolved));
 
     // /usr/bin/wget and /bin/./uname are the commands themselves.
-    static const std::set<std::string, std::less<>> kBinDirs = {
-        "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"};
+    const auto& kBinDirs = bin_dirs();
     // On a device the file must be there. A link to the BusyBox binary, in
     // any directory, runs the applet it is named after, and a name the
     // binary was not built with gets BusyBox's own answer.
@@ -1685,7 +1741,7 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
         }
         if (const auto builtin = builtins().find(base); builtin != builtins().end()) {
             const util::ScopedValue<std::string> command(dash_command_, std::string());
-            return (this->*builtin->second)(argv, io);
+            return run_builtin_applet(builtin->second, argv, io);
         }
         if (const CommandHandler* handler = registry_->find(resolved)) {
             argv.front() = resolved;

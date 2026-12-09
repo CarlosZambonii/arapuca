@@ -122,7 +122,8 @@ std::optional<char> unknown_letter(std::string_view applet,
 std::optional<ssh::CommandOutcome> check_arguments(std::string_view applet,
                                                    std::string_view usage,
                                                    const std::vector<std::string>& argv) {
-    const std::string full = std::string(kHeader) + std::string(usage);
+    const std::string full =
+        busybox_usage(applet).value_or(std::string(kHeader) + std::string(usage));
     const auto refuse = [&](std::string lead, int status) {
         ssh::CommandOutcome outcome;
         outcome.error = std::move(lead) + full;
@@ -150,7 +151,9 @@ std::optional<ssh::CommandOutcome> check_arguments(std::string_view applet,
             continue;
         }
         if (word == "--help") {
-            return refuse({}, 0);
+            // BusyBox 1.19 shows a usage and fails, --help or not; 1.2x
+            // later made --help succeed.
+            return refuse({}, 1);
         }
         if (word.starts_with("--")) {
             // A long option the usage names, such as wget's
@@ -322,18 +325,84 @@ std::string busybox_words(std::string_view applet, std::string_view error) {
 
 }  // namespace
 
-std::optional<std::string> busybox_usage(std::string_view applet) {
-    if (const auto usage = usage_of(applet)) {
-        return std::string(kHeader) + std::string(*usage);
+namespace {
+
+/// BusyBox 1.19 chattr prints its usage for a -v with no value, a flag
+/// letter it does not know, or no file after the flags.
+bool chattr_shows_usage(const std::vector<std::string>& argv) {
+    static constexpr std::string_view kFlags = "ASDacdijsTtu";
+    std::size_t i = 1;
+    for (; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-R") {
+            continue;
+        }
+        if (word == "-v") {
+            if (++i >= argv.size()) {
+                return true;
+            }
+            continue;
+        }
+        if (word.empty() || (word[0] != '-' && word[0] != '+' && word[0] != '=')) {
+            break;
+        }
+        if (word.find_first_not_of(kFlags, 1) != std::string::npos) {
+            return true;
+        }
     }
-    return std::nullopt;
+    return i >= argv.size();
+}
+
+/// printenv NAME...: each value it finds, and status 1 when one is missing.
+/// BusyBox takes no options, so -x is a name too.
+ssh::CommandOutcome printenv_values(const ssh::ShellContext& context,
+                                    const std::vector<std::string>& argv) {
+    ssh::CommandOutcome outcome;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const auto found = context.env.find(argv[i]);
+        if (found == context.env.end()) {
+            outcome.status = 1;
+        } else {
+            outcome.output += found->second + "\n";
+        }
+    }
+    return outcome;
+}
+
+}  // namespace
+
+std::optional<std::string> busybox_usage(std::string_view applet) {
+    const auto usage = usage_of(applet);
+    if (!usage) {
+        return std::nullopt;
+    }
+    // bb_show_usage in 1.19 writes "Usage: ", the name, a space and the
+    // text, then two newlines: the space stays when the applet takes
+    // nothing, as in "Usage: true ".
+    std::string text = std::string(kHeader) + std::string(*usage) + "\n";
+    const std::string line = "\nUsage: " + std::string(applet);
+    if (const auto at = text.find(line);
+        at != std::string::npos && text.compare(at + line.size(), 1, "\n") == 0) {
+        text.insert(at + line.size(), " ");
+    }
+    return text;
 }
 
 void add_applet_words(ssh::CommandRegistry& registry) {
     // Applets that read no options at all, or parse their own: only a lone
     // --help, which BusyBox catches before the applet runs, prints a usage.
-    static constexpr std::array<std::string_view, 7> kOwnArguments = {
-        "ps", "free", "uptime", "top", "who", "find", "init"};
+    static constexpr std::array<std::string_view, 12> kOwnArguments = {"ps",
+                                                                       "free",
+                                                                       "uptime",
+                                                                       "top",
+                                                                       "who",
+                                                                       "find",
+                                                                       "init",
+                                                                       "sh",
+                                                                       "pwd",
+                                                                       "echo",
+                                                                       "printenv",
+                                                                       "chattr"};
     for (const auto& name : registry.names()) {
         const ssh::CommandHandler* handler = registry.find(name);
         if (handler == nullptr || name == "busybox" || name == "/bin/busybox") {
@@ -343,11 +412,15 @@ void add_applet_words(ssh::CommandRegistry& registry) {
             registry.add(name,
                          [inner = *handler, name](ssh::ShellContext& context,
                                                   const std::vector<std::string>& argv) {
-                             if (argv.size() == 2 && argv[1] == "--help") {
+                             if ((argv.size() == 2 && argv[1] == "--help") ||
+                                 (name == "chattr" && chattr_shows_usage(argv))) {
                                  ssh::CommandOutcome outcome;
                                  outcome.error = busybox_usage(name).value_or("");
                                  outcome.status = 1;
                                  return outcome;
+                             }
+                             if (name == "printenv" && argv.size() > 1) {
+                                 return printenv_values(context, argv);
                              }
                              return inner(context, argv);
                          });

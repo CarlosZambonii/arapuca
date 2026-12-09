@@ -25,15 +25,18 @@ int ShellContext::allocate_pid() {
     // One more try than there are taken pids always meets a free one, while
     // the range is larger than that; the range is tens of thousands, and
     // the taken pids a few dozen.
-    const std::size_t attempts = reserved_pids.size() + daemons.size() + 2;
+    // Other sessions' pids count among the taken ones.
+    const std::size_t attempts = reserved_pids.size() + daemons.size() + 2 +
+                                 (pid_lease != nullptr ? PidLease::held_count() : 0);
     for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
         const int candidate = next_pid;
         next_pid = candidate >= max_pid() ? kFirstUserPid : candidate + 1;
-        const bool taken = candidate == pid ||
-                           std::ranges::find(reserved_pids, candidate) != reserved_pids.end() ||
-                           std::ranges::any_of(daemons, [candidate](const Daemon& d) {
-                               return d.pid == candidate;
-                           });
+        const bool taken =
+            candidate == pid ||
+            std::ranges::find(reserved_pids, candidate) != reserved_pids.end() ||
+            std::ranges::any_of(daemons,
+                                [candidate](const Daemon& d) { return d.pid == candidate; }) ||
+            (pid_lease != nullptr && pid_lease->held_by_other(candidate));
         if (!taken) {
             return candidate;
         }
@@ -699,6 +702,8 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     if (context_.interactive) {
         streams.out += streams.err;
         streams.err.clear();
+        streams.truncated = streams.truncated || streams.err_truncated;
+        streams.err_truncated = false;
     }
     result.output = std::move(streams.out);
     if (result.output.size() > kMaxOutputBytes) {
@@ -711,6 +716,10 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     result.error = std::move(streams.err);
     if (result.error.size() > kMaxOutputBytes) {
         result.error.resize(kMaxOutputBytes);
+        result.error_truncated = true;
+    }
+    if (streams.err_truncated) {
+        result.error_truncated = true;
     }
     result.urls = std::move(streams.urls);
     result.unknown_commands = std::move(streams.unknown);

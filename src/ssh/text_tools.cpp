@@ -1571,7 +1571,6 @@ void CommandRegistry::add_text_tools() {
     add("base64", cmd_base64);
     add("sed", cmd_sed);
     add("awk", cmd_awk);
-    add("gawk", cmd_awk);
     add("mawk", cmd_awk);
     add("md5sum", [](ShellContext& context, const std::vector<std::string>& argv) {
         return cmd_hashsum(context, argv, false);

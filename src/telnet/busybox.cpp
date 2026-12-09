@@ -332,6 +332,7 @@ CommandRegistry busybox_registry() {
         registry.remove(missing);
     }
     add_applet_words(registry);
+    registry.set_usage(busybox_usage);
 
     return registry;
 }

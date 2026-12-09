@@ -2126,20 +2126,31 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
 /// The shell's pid: the camera has forked a few thousand times in its
 /// five days, a few more each minute and one more for each login, and
 /// wraps past 32767 as Linux does.
-int shell_pid() {
+int shell_pid(ssh::PidLease& lease) {
     static std::atomic<unsigned> sessions{0};
     const unsigned index = sessions.fetch_add(1) % 32467U;
     const auto minutes = static_cast<unsigned>(seconds_running() / 60.0) % 32467U;
     // The shell and its first child, pid + 1, never take a daemon's pid,
     // and pid + 1 stays at or under max_pid(), 32767.
     int pid = 300 + static_cast<int>((21576U + minutes * 2U + index * 3U) % 32467U);
-    const auto taken = [](int candidate) {
-        return std::ranges::any_of(running(), [&](const Process& p) { return p.pid == candidate; });
+    // Another session's shell, daemon or job holds its pid as long as that
+    // session lives.
+    const auto taken = [&lease](int candidate) {
+        return lease.held_by_other(candidate) ||
+               std::ranges::any_of(running(), [&](const Process& p) { return p.pid == candidate; });
     };
-    while (taken(pid) || taken(pid + 1)) {
-        pid += 2;
+    for (;;) {
+        while (taken(pid) || taken(pid + 1)) {
+            pid += 2;
+            if (pid + 1 > 32767) {
+                pid = 300;
+            }
+        }
+        // Two sessions may pick the same pid at once: one claim wins.
+        if (lease.claim(pid)) {
+            return pid;
+        }
     }
-    return pid;
 }
 
 }  // namespace
@@ -2147,7 +2158,8 @@ int shell_pid() {
 void start_device_session(ShellContext& context) {
     // procfs shows its entries at the time they are first looked at: now.
     context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
-    context.pid = shell_pid();
+    context.pid_lease = std::make_shared<ssh::PidLease>();
+    context.pid = shell_pid(*context.pid_lease);
     context.first_child_pid = context.pid + 1;
     context.next_pid = context.pid + 1;
     context.reserved_pids.clear();
@@ -2215,6 +2227,10 @@ bool start_device_daemon(ShellContext& context,
     // The daemon is the command's child: it forks, and the parent exits.
     ShellContext::Daemon daemon;
     daemon.pid = context.allocate_pid();
+    // Another session may claim the same free pid first: take the next.
+    while (context.pid_lease != nullptr && !context.pid_lease->claim(daemon.pid)) {
+        daemon.pid = context.allocate_pid();
+    }
     daemon.port = port;
     daemon.comm = comm_of(argv.front());
     for (const auto& word : argv) {

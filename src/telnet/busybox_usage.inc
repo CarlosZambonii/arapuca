@@ -1,7 +1,26 @@
 // Generated from BusyBox applet --help texts. The text after the version
-// line of each applet's usage, as `applet --help` prints it.
+// line of each applet's usage, as `applet --help` prints it. [, [[, ash,
+// chattr, echo, false, kill, lsattr, printenv, printf, pwd, sh, sleep, su,
+// test and true come from the usage macros of the BusyBox 1.19.4 source.
 // NOLINTBEGIN
-constexpr std::array<std::pair<std::string_view, std::string_view>, 59> kUsage = {{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 75> kUsage = {{
+    {"[", R"BB(
+Usage: [ EXPRESSION ]
+
+Check file types, compare values etc. Return a 0/1 exit code
+depending on logical value of EXPRESSION
+)BB"},
+    {"[[", R"BB(
+Usage: [[ EXPRESSION ]
+
+Check file types, compare values etc. Return a 0/1 exit code
+depending on logical value of EXPRESSION
+)BB"},
+    {"ash", R"BB(
+Usage: ash [-/+OPTIONS] [-/+o OPT]... [-c 'SCRIPT' [ARG0 [ARGS]] / FILE [ARGS]]
+
+Unix shell interpreter
+)BB"},
     {"awk", R"BB(
 Usage: awk [OPTIONS] [AWK_PROGRAM] [FILE]...
 
@@ -29,6 +48,30 @@ Print FILEs to stdout
 	-t	...and tabs as ^I
 	-e	...and end lines with $
 	-A	Same as -vte
+)BB"},
+    {"chattr", R"BB(
+Usage: chattr [-R] [-+=AacDdijsStTu] [-v VERSION] [FILE]...
+
+Change file attributes on an ext2 fs
+
+Modifiers:
+	-	Remove attributes
+	+	Add attributes
+	=	Set attributes
+Attributes:
+	A	Don't track atime
+	a	Append mode only
+	c	Enable compress
+	D	Write dir contents synchronously
+	d	Don't backup with dump
+	i	Cannot be modified (immutable)
+	j	Write all data to journal first
+	s	Zero disk storage when deleted
+	S	Write file contents synchronously
+	t	Disable tail-merging of partial blocks with other files
+	u	Allow file to be undeleted
+	-R	Recurse
+	-v	Set the file's version/generation number
 )BB"},
     {"chmod", R"BB(
 Usage: chmod [-Rcvf] MODE[,MODE]... FILE...
@@ -171,8 +214,17 @@ Usage: dirname FILENAME
 
 Strip non-directory suffix from FILENAME
 )BB"},
+    {"echo", R"BB(
+Usage: echo [-neE] [ARG]...
+
+Print the specified ARGs to stdout
+
+	-n	Suppress trailing newline
+	-e	Interpret backslash escapes (i.e., \t=tab)
+	-E	Don't interpret backslash escapes (default)
+)BB"},
     {"egrep", R"BB(
-No help available
+No help available.
 )BB"},
     {"env", R"BB(
 Usage: env [-i0] [-u NAME]... [-] [NAME=VALUE]... [PROG ARGS]
@@ -218,8 +270,13 @@ lexicographical. Pattern matches return the string matched between
 \( and \) or null; if \( and \) are not used, they return the number
 of characters matched or 0.
 )BB"},
+    {"false", R"BB(
+Usage: false 
+
+Return an exit code of FALSE (1)
+)BB"},
     {"fgrep", R"BB(
-No help available
+No help available.
 )BB"},
     {"free", R"BB(
 Usage: free 
@@ -333,6 +390,13 @@ ip tunnel add|change|del|show [NAME]
 ip neigh show|flush [to PREFIX] [dev DEV] [nud STATE]
 ip rule [list] | add|del SELECTOR ACTION
 )BB"},
+    {"kill", R"BB(
+Usage: kill [-l] [-SIG] PID...
+
+Send a signal (default: TERM) to given PIDs
+
+	-l	List all signal names and numbers
+)BB"},
     {"ln", R"BB(
 Usage: ln [-sfnbtv] [-S SUF] TARGET... LINK|DIR
 
@@ -379,6 +443,17 @@ List directory contents
 	-r	Reverse sort order
 	-w N	Format N columns wide
 	--color[={always,never,auto}]
+)BB"},
+    {"lsattr", R"BB(
+Usage: lsattr [-Radlv] [FILE]...
+
+List file attributes on an ext2 fs
+
+	-R	Recurse
+	-a	Don't hide entries starting with .
+	-d	List directory entries instead of contents
+	-l	List long flag names
+	-v	List the file's version/generation number
 )BB"},
     {"md5sum", R"BB(
 Usage: md5sum [-c[sw]] [FILE]...
@@ -439,12 +514,29 @@ Display networking information
 	-e	Other/more information
 	-n	Don't resolve names
 )BB"},
+    {"printenv", R"BB(
+Usage: printenv [VARIABLE]...
+
+Print environment VARIABLEs.
+If no VARIABLE specified, print all.
+)BB"},
+    {"printf", R"BB(
+Usage: printf FORMAT [ARGUMENT]...
+
+Format and print ARGUMENT(s) according to FORMAT,
+where FORMAT controls the output exactly as in C printf
+)BB"},
     {"ps", R"BB(
 Usage: ps 
 
 Show list of processes
 
 This version of ps accepts no options
+)BB"},
+    {"pwd", R"BB(
+Usage: pwd 
+
+Print the full filename of the current working directory
 )BB"},
     {"rm", R"BB(
 Usage: rm [-irf] FILE...
@@ -478,6 +570,11 @@ FIRST, INC default to 1.
 	-w	Pad to last with leading zeros
 	-s SEP	String separator
 )BB"},
+    {"sh", R"BB(
+Usage: sh [-/+OPTIONS] [-/+o OPT]... [-c 'SCRIPT' [ARG0 [ARGS]] / FILE [ARGS]]
+
+Unix shell interpreter
+)BB"},
     {"sha256sum", R"BB(
 Usage: sha256sum [-c[sw]] [FILE]...
 
@@ -486,6 +583,12 @@ Print or check SHA256 checksums
 	-c	Check sums against list in FILEs
 	-s	Don't output anything, status code shows success
 	-w	Warn about improperly formatted checksum lines
+)BB"},
+    {"sleep", R"BB(
+Usage: sleep [N]...
+
+Pause for a time equal to the total of the args given, where each arg can
+have an optional suffix of (s)econds, (m)inutes, (h)ours, or (d)ays
 )BB"},
     {"sort", R"BB(
 Usage: sort [-nrughMcszbdfiokt] [-o FILE] [-k START[.OFS][OPTS][,END[.OFS][OPTS]] [-t CHAR] [FILE]...
@@ -509,6 +612,16 @@ Sort lines of text
 	-s	Stable (don't sort ties alphabetically)
 	-u	Suppress duplicate lines
 	-z	NUL terminated input and output
+)BB"},
+    {"su", R"BB(
+Usage: su [OPTIONS] [-] [USER]
+
+Run shell under USER (by default, root)
+
+	-,-l	Clear environment, run shell as login shell
+	-p,-m	Do not set new $HOME, $SHELL, $USER, $LOGNAME
+	-c CMD	Command to pass to 'sh -c'
+	-s SH	Shell to use instead of user's default
 )BB"},
     {"tail", R"BB(
 Usage: tail [OPTIONS] [FILE]...
@@ -563,6 +676,12 @@ Copy stdin to each FILE, and also to stdout
 	-a	Append to the given FILEs, don't overwrite
 	-i	Ignore interrupt signals (SIGINT)
 )BB"},
+    {"test", R"BB(
+Usage: test EXPRESSION ]
+
+Check file types, compare values etc. Return a 0/1 exit code
+depending on logical value of EXPRESSION
+)BB"},
     {"tftp", R"BB(
 Usage: tftp [OPTIONS] HOST [PORT]
 
@@ -611,6 +730,11 @@ Translate, squeeze, or delete characters from stdin, writing to stdout
 	-c	Take complement of STRING1
 	-d	Delete input characters coded STRING1
 	-s	Squeeze multiple output characters of STRING2 into one character
+)BB"},
+    {"true", R"BB(
+Usage: true 
+
+Return an exit code of TRUE (0)
 )BB"},
     {"uname", R"BB(
 Usage: uname [-amnrspvio]

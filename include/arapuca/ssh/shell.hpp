@@ -13,6 +13,7 @@
 #pragma once
 
 #include <arapuca/ssh/command_line.hpp>
+#include <arapuca/ssh/pid_lease.hpp>
 #include <arapuca/ssh/script.hpp>
 #include <arapuca/ssh/shell_memory.hpp>
 #include <arapuca/ssh/vfs.hpp>
@@ -24,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -144,6 +146,10 @@ struct ShellContext {
     [[nodiscard]] int max_pid() const;
     /// Pids of processes the persona always runs, never handed out.
     std::vector<int> reserved_pids;
+    /// The device persona's hold on its long lived pids against the other
+    /// sessions; allocate_pid skips what they hold. Null for the SSH
+    /// persona, whose pids are part of its fixed ps text.
+    std::shared_ptr<PidLease> pid_lease;
 
     /// The next free pid for a child of this shell.
     int allocate_pid();
@@ -345,10 +351,24 @@ public:
     void add_applet(std::string name);
     [[nodiscard]] bool is_applet(std::string_view name) const;
 
+    /// The text BusyBox prints for `NAME --help`, banner included, or
+    /// nothing. The device sets it; the shell asks it when one of its own
+    /// builtins, such as kill or printf, runs as the applet of that name.
+    using UsageLookup = std::function<std::optional<std::string>(std::string_view)>;
+
+    void set_usage(UsageLookup lookup) {
+        usage_ = std::move(lookup);
+    }
+
+    [[nodiscard]] std::optional<std::string> usage(std::string_view name) const {
+        return usage_ ? usage_(name) : std::nullopt;
+    }
+
 private:
     std::unordered_map<std::string, CommandHandler> handlers_;
     std::set<std::string, std::less<>> without_file_;
     std::set<std::string, std::less<>> applets_;
+    UsageLookup usage_;
     bool require_files_ = false;
 };
 
@@ -378,6 +398,9 @@ public:
         /// True when the output was cut at the per line cap. The attacker
         /// sees no marker, as a real pipe gives none; the event records it.
         bool output_truncated = false;
+        /// The same for standard error, which is apart from the output only
+        /// in a one shot command; at a terminal it joins the output first.
+        bool error_truncated = false;
     };
 
     /// Run one line, or one script for a one shot command. Nothing is

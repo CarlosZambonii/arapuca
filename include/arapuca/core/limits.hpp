@@ -182,6 +182,11 @@ inline constexpr std::size_t kMaxUrlsPerLine = 64;
 inline constexpr std::size_t kMaxTelnetSessions = 256;
 inline constexpr std::size_t kMaxTelnetSessionsPerIp = 8;
 
+/// Pids one device session holds against the others: its shell, its
+/// daemons and its background jobs. Times kMaxTelnetSessions it stays well
+/// under the 32467 pids the camera hands out, so a free pid always remains.
+inline constexpr std::size_t kMaxLeasedPids = 96;
+
 /// Bytes read from a Telnet client before a newline before the line is cut.
 /// A client that never sends a newline cannot grow the buffer without bound.
 inline constexpr std::size_t kMaxTelnetLine = 8192;

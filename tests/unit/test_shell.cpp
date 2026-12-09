@@ -1,6 +1,8 @@
 #include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/shell.hpp>
 
+#include "command_lookup_probe.hpp"
+
 #include <gtest/gtest.h>
 
 #include <string>
@@ -131,6 +133,21 @@ TEST(Shell, CutOutputIsFlagged) {
     const auto big = sh.execute("seq 1 40000");
     EXPECT_TRUE(big.output_truncated);
     EXPECT_FALSE(sh.execute("echo small").output_truncated);
+}
+
+// 02-P06: a one shot command keeps standard error apart, and a cut there
+// is flagged too; the text still carries no marker.
+TEST(Shell, CutErrorIsFlagged) {
+    auto ctx = context();
+    ctx.interactive = false;
+    Shell sh(registry(), std::move(ctx));
+    const auto big = sh.execute("seq 1 40000 >&2");
+    EXPECT_TRUE(big.error_truncated);
+    EXPECT_FALSE(big.output_truncated);
+    EXPECT_EQ(big.error.size(), Shell::kMaxOutputBytes);
+    EXPECT_TRUE(big.error.starts_with("1\n2\n"));
+    EXPECT_EQ(big.error.find("truncat"), std::string::npos);
+    EXPECT_FALSE(sh.execute("echo small >&2").error_truncated);
 }
 
 // --include used to be split into letters and turned on -i, -n, -c, -l and
@@ -631,4 +648,31 @@ TEST(Shell, MkdirPastTheDepthBoundSaysSo) {
     }
     EXPECT_EQ("mkdir: cannot create directory '" + deep + "': File name too long\n1\n",
               run(sh, "mkdir -p " + deep + "; echo $?"));
+}
+
+// M25/M26: command -v, type, which and running a command agree, in bash
+// and in the sh -c dash.
+TEST(Shell, EveryWayToLookACommandUpAgrees) {
+    const ShellContext base = context();
+    const auto make = [&base] { return Shell(registry(), base); };
+    EXPECT_EQ(arapuca::test::lookup_disagreements(make, registry().names()),
+              std::vector<std::string>{});
+    EXPECT_EQ(arapuca::test::lookup_disagreements(make, registry().names(), true),
+              std::vector<std::string>{});
+}
+
+TEST(Shell, LookupsFindWhatRunsAndNothingElse) {
+    auto sh = shell();
+    // history is a bash builtin that the fake shell answers as a command.
+    EXPECT_EQ(run(sh, "type history; command -v history"), "history is a shell builtin\nhistory\n");
+    EXPECT_EQ(run(sh, "which iptables-nft iptables-legacy"),
+              "/usr/sbin/iptables-nft\n/usr/sbin/iptables-legacy\n");
+    // Ubuntu 22.04 has python3 and no python, php or gawk.
+    EXPECT_EQ(run(sh, "command -v python php gawk; echo $?"), "1\n");
+    EXPECT_EQ(run(sh, "python -V"), "bash: python: command not found\n");
+    // A name with a slash is looked up as the file it names.
+    EXPECT_EQ(run(sh, "command -v /usr/bin/ls; type /usr/bin/ls"),
+              "/usr/bin/ls\n/usr/bin/ls is /usr/bin/ls\n");
+    EXPECT_EQ(run(sh, "command -v /usr/bin/nope; echo $?"), "1\n");
+    EXPECT_EQ(run(sh, "type /etc/passwd; echo $?"), "bash: type: /etc/passwd: not found\n1\n");
 }

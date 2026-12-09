@@ -34,6 +34,7 @@ add_library(arapuca_core
     ssh/interpreter.cpp
     ssh/line_editor.cpp
     ssh/pattern.cpp
+    ssh/pid_lease.cpp
     ssh/printf_format.cpp
     ssh/regex.cpp
     ssh/script_parser.cpp

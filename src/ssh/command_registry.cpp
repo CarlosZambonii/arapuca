@@ -918,6 +918,8 @@ const std::vector<KnownProgram>& known_programs() {
         {"ifconfig", "/usr/sbin/ifconfig", "man8/ifconfig.8.gz"},
         {"ip", "/usr/sbin/ip", "man8/ip.8.gz"},
         {"iptables", "/usr/sbin/iptables", "man8/iptables.8.gz"},
+        {"iptables-legacy", "/usr/sbin/iptables-legacy", "man8/iptables-legacy.8.gz"},
+        {"iptables-nft", "/usr/sbin/iptables-nft", "man8/iptables-nft.8.gz"},
         {"kill", "/usr/bin/kill", "man1/kill.1.gz"},
         {"ln", "/usr/bin/ln", "man1/ln.1.gz"},
         {"ls", "/usr/bin/ls", "man1/ls.1.gz"},
@@ -2924,8 +2926,9 @@ CommandRegistry CommandRegistry::standard() {
         return cmd_head_tail(context, argv, false);
     });
 
-    for (const char* interpreter :
-         {"python", "python3", "python3.10", "perl", "sh", "bash", "php"}) {
+    // Ubuntu 22.04 has python3 and perl, and no python or php until a
+    // package brings them: those two are not found, as there.
+    for (const char* interpreter : {"python3", "python3.10", "perl", "sh", "bash"}) {
         registry.add(interpreter, cmd_interpreter);
     }
 

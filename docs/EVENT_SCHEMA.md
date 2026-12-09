@@ -136,6 +136,7 @@ rules may not share an `id`.
 | `unknown` | boolean | True when no handler claimed the command. High signal: automated traffic repeats itself |
 | `segments` | integer | Commands on the line, so `a; b && c` is three |
 | `output_truncated` | boolean | Present, `true`, when the answer was cut at the 64 KiB per line cap. The attacker's terminal shows no marker |
+| `error_truncated` | boolean | Present, `true`, when a one shot command's standard error was cut at the same cap, again with no marker. From 9 December 2026; Telnet never has it, as its errors join the output |
 
 ### `ssh.channel_denied`
 
