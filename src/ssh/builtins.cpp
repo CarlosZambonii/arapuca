@@ -878,7 +878,7 @@ int Interpreter::run_double_bracket(const std::vector<std::string>& raw, Io& io)
     // the pattern, and charged to the same budget. bash sets the array
     // BASH_REMATCH: the whole match, then each group, "" for a group that
     // took no part; no match leaves it empty.
-    hooks.regex = [this, &io, &budget](const std::string& left, const std::string& pattern) {
+    hooks.regex = [this, &budget](const std::string& left, const std::string& pattern) {
         try {
             const Regex regex(pattern, Regex::Flavor::Extended);
             const auto found = regex.search(left, 0, budget);
