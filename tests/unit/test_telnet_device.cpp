@@ -983,6 +983,7 @@ TEST(TelnetDevice, DateReadsAndSetsTheClock) {
     EXPECT_EQ(run(shell, "date -d yesterday; echo $?"), "date: invalid date 'yesterday'\n1\n");
     // Setting it moves the session's clock, which the next date shows.
     EXPECT_EQ(run(shell, "date 010100002030 >/dev/null; date +%Y"), "2030\n");
+}
 
 TEST(TelnetDevice, TheLoginReadsEtcProfile) {
     Shell shell = make_session();
