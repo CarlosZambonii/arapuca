@@ -17,10 +17,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <random>
 #include <system_error>
 #include <utility>
 
@@ -29,6 +31,22 @@ namespace {
 
 using core::Event;
 using core::EventType;
+
+/// The sshd pid of the next SSH session. Sessions get rising pids, as a
+/// host's logins do, from a start that differs at each run; the range
+/// keeps a pid at five digits, the width ps gives it.
+int next_session_pid() {
+    constexpr int kFirst = 30000;
+    constexpr int kSpan = 60000;
+    static std::atomic<int> counter{[] {
+        std::random_device device;
+        return static_cast<int>(device() % static_cast<unsigned>(kSpan));
+    }()};
+    // Other processes run between two logins: a step of 40 to 167.
+    const int step = 40 + static_cast<int>(std::random_device{}() % 128U);
+    const int at = counter.fetch_add(step) % kSpan;
+    return kFirst + (at < 0 ? at + kSpan : at);
+}
 
 /// Peer address of a libssh session, as text. Empty when it cannot be read,
 /// which must not be fatal: an event with no source is still an event.
@@ -698,6 +716,7 @@ ShellContext SshService::Session::new_context() const {
     // names no host, as utmp does, rather than a made up one.
     context.client_address = source_ip_;
     context.client_port = source_port_;
+    assign_session_pids(context, next_session_pid());
     return context;
 }
 

@@ -7,6 +7,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <format>
 #include <optional>
 #include <semaphore>
 #include <span>
@@ -830,6 +831,15 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     result.exit_requested = context_.exit_requested;
     context_.env["PWD"] = context_.cwd;
     return result;
+}
+
+void assign_session_pids(ShellContext& context, int sshd_pid) {
+    context.parent_pid = sshd_pid;
+    context.pid = sshd_pid + 2;
+    context.first_child_pid = sshd_pid + 68;
+    context.next_pid = context.first_child_pid;
+    context.vfs.set_generated("/proc/loadavg",
+                              std::format("0.08 0.12 0.09 1/187 {}\n", context.first_child_pid));
 }
 
 }  // namespace arapuca::ssh

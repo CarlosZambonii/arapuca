@@ -95,11 +95,12 @@ bool compare_integers(std::string_view op, std::int64_t a, std::int64_t b) {
     return a >= b;
 }
 
-/// The fake processes `kill` knows about, matching what `ps aux` shows.
-bool known_pid(std::int64_t pid) {
-    static constexpr std::array<std::int64_t, 9> kPids = {
-        1, 412, 655, 1104, 1210, 2031, 41122, 41124, 41880};
-    return std::find(kPids.begin(), kPids.end(), pid) != kPids.end();
+/// The fake processes `kill` knows about, matching what `ps aux` shows:
+/// the host's, then the session's sshd and shell.
+bool known_pid(const ShellContext& context, std::int64_t pid) {
+    static constexpr std::array<std::int64_t, 7> kPids = {1, 412, 655, 1104, 1210, 2031, 41880};
+    return std::find(kPids.begin(), kPids.end(), pid) != kPids.end() || pid == context.parent_pid ||
+           pid == context.pid;
 }
 
 /// Whether `kill` finds a process. The device persona has a directory in
@@ -108,7 +109,7 @@ bool process_exists(const ShellContext& context, std::int64_t pid) {
     if (context.persona == Persona::Busybox) {
         return pid > 0 && context.vfs.is_directory("/proc/" + std::to_string(pid));
     }
-    return known_pid(pid);
+    return known_pid(context, pid);
 }
 
 bool valid_duration(std::string_view text) {

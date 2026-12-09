@@ -161,6 +161,9 @@ struct ShellContext {
     /// children take pids from first_child_pid on; next_pid is the one the
     /// command now being run has.
     int pid = 41124;
+    /// $PPID of the SSH shell: the sshd process of the session, which
+    /// `ps aux` shows as "sshd: user [priv]".
+    int parent_pid = 41122;
     int last_background_pid = 0;
 
     struct BackgroundJob {
@@ -272,6 +275,12 @@ struct ShellContext {
     /// Why find(operand) gave null, as the strerror text GNU tools print.
     [[nodiscard]] std::string missing_reason(std::string_view operand) const;
 };
+
+/// Gives an SSH session its own pids from `sshd_pid`, the session's sshd:
+/// the shell two past it and its children 68 past it, as a login shows
+/// them, and /proc/loadavg's last pid to match. Two sessions then do not
+/// show one shell pid.
+void assign_session_pids(ShellContext& context, int sshd_pid);
 
 /// A program which and whereis know: its name, its path, and its manual
 /// page under /usr/share/man (empty when none is installed).

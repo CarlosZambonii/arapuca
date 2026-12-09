@@ -35,6 +35,23 @@ std::string run(Shell& sh, const std::string& line) {
     return sh.execute(line).output;
 }
 
+// Each SSH session has its own sshd and shell pids, and ps, $$, $PPID,
+// kill and /proc/loadavg all show the same ones.
+TEST(ShellContext, ASessionShowsItsOwnPids) {
+    ShellContext ctx = context();
+    arapuca::ssh::assign_session_pids(ctx, 52310);
+    Shell sh(registry(), std::move(ctx));
+    EXPECT_EQ(run(sh, "echo $$ $PPID"), "52312 52310\n");
+    EXPECT_EQ(run(sh, "ps"),
+              "    PID TTY          TIME CMD\n"
+              "  52312 pts/0    00:00:00 bash\n"
+              "  52378 pts/0    00:00:00 ps\n");
+    EXPECT_NE(run(sh, "ps aux").find("root       52310  0.0"), std::string::npos);
+    EXPECT_EQ(run(sh, "kill -0 52310 52312; echo $?; kill -0 41124; echo $?"),
+              "0\nbash: kill: (41124) - No such process\n1\n");
+    EXPECT_EQ(run(sh, "cat /proc/loadavg"), "0.08 0.12 0.09 1/187 52378\n");
+}
+
 // A device's static daemons keep their pids, and allocation wraps at
 // the highest pid the way the kernel does instead of counting past it.
 TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {

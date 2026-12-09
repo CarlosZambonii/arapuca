@@ -2192,7 +2192,7 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
         if (ctx_->persona == Persona::Busybox) {
             return arg0_.empty() ? "61" : std::to_string(ctx_->pid);
         }
-        return "41122";
+        return std::to_string(ctx_->parent_pid);
     }
     if (dash()) {
         return std::nullopt;  // dash sets none of bash's own variables

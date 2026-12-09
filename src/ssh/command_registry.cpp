@@ -722,16 +722,19 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
             "postgres    1210  0.0  2.3 398124 46512 ?        Ss   Oct28   1:47 "
             "/usr/lib/postgresql/14/bin/postgres\n"
             "deploy      2031  0.1  3.4 918244 68120 ?        Ssl  Oct28   4:02 "
-            "/opt/app/bin/app --config /opt/app/.env\n"
-            "root       41122  0.0  0.3  17204  6980 ?        Ss   03:11  0:00 sshd: " +
+            "/opt/app/bin/app --config /opt/app/.env\n" +
+            std::format("root       {:>5}  0.0  0.3  17204  6980 ?        Ss   03:11  0:00 sshd: ",
+                        context.parent_pid) +
             context.username + " [priv]\n" +
             "deploy     41880  0.0  0.1   9284  3120 ?        S    06:25  0:00 "
             "/bin/sh /opt/app/scripts/sync.sh\n");
     }
     return ok(
-        "    PID TTY          TIME CMD\n"
-        "  41124 pts/0    00:00:00 bash\n"
-        "  41190 pts/0    00:00:00 ps\n");
+        std::format("    PID TTY          TIME CMD\n"
+                    "{:>7} pts/0    00:00:00 bash\n"
+                    "{:>7} pts/0    00:00:00 ps\n",
+                    context.pid,
+                    context.next_pid));
 }
 
 CommandOutcome cmd_top(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
