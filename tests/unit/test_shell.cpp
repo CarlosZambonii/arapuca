@@ -627,7 +627,7 @@ TEST(Shell, GlobQuestionMarkTakesOneUtf8Character) {
 
 TEST(Shell, PromptFollowsPs1AndPs2) {
     Shell sh = shell();
-    (void)run(sh, "PS1='[\\u@\\h \\W]\\$ '; PS2='more> '");
+    (void)run(sh, R"(PS1='[\u@\h \W]\$ '; PS2='more> ')");
     EXPECT_EQ("[root@" + sh.context().hostname.substr(0, sh.context().hostname.find('.')) + " ~]# ",
               sh.prompt());
     (void)run(sh, "cd /var/log");

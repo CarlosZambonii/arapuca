@@ -49,15 +49,11 @@ struct ShellContext {
     std::string username = "root";
     std::string hostname = "srv-web-03";
     std::string cwd = "/root";
-    Persona persona = Persona::Bash;
     Vfs vfs;
     /// A deque, because the cap drops from the front on every new line.
     std::deque<std::string> history;
     /// Bytes held in `history`, kept beside it so the byte cap needs no scan.
     std::size_t history_bytes = 0;
-    /// ~/.bash_history has been read into the front of `history`, as a
-    /// login bash reads it before the first prompt.
-    bool history_file_loaded = false;
     /// Exported variables: what `env` prints and what a command inherits.
     std::map<std::string, std::string> env;
     /// Shell variables that were never exported.
@@ -116,7 +112,6 @@ struct ShellContext {
     /// The word getopts reads next, counted from 1: OPTIND itself in ash
     /// and dash, one more than bash shows while inside a word.
     std::int64_t getopts_next = 1;
-    bool exit_requested = false;
     int last_status = 0;
 
     /// An interactive login shell (the SSH shell request, the Telnet session)
@@ -138,6 +133,18 @@ struct ShellContext {
     bool globstar = false;
     bool dotglob = false;
     bool failglob = false;
+    Persona persona = Persona::Bash;
+    /// ~/.bash_history has been read into the front of `history`, as a
+    /// login bash reads it before the first prompt.
+    bool history_file_loaded = false;
+    bool exit_requested = false;
+    /// Whether the standard output of the command now being run is the
+    /// session's terminal. ls prints columns only then: into a pipe, a file
+    /// or an exec channel without a pty it prints one name per line.
+    bool output_is_terminal = true;
+    /// An exec request that came after a pty request, as `ssh -t host cmd`
+    /// sends. The command is not interactive but its output is a terminal.
+    bool exec_pty = false;
     /// The other shopt options the session set or unset; an option not here
     /// has bash's default. They are listed and kept, and change nothing else.
     std::map<std::string, bool, std::less<>> shopt_set;
@@ -148,7 +155,6 @@ struct ShellContext {
     std::map<std::string, char, std::less<>> var_attributes;
     /// Builtins enable -n turned off.
     std::set<std::string, std::less<>> disabled_builtins;
-    unsigned file_mask = 0022;
     std::map<char, std::string> resource_limits;
 
     /// $$ and $!. The pid matches the bash line `ps` shows. The shell's
@@ -224,6 +230,7 @@ struct ShellContext {
     std::size_t variable_bytes = 0;
     /// State of the generator behind $RANDOM.
     std::uint32_t random_state = 0;
+    unsigned file_mask = 0022;
     /// Interpreter time this session has spent, against
     /// limits::kMaxSessionShellMillis.
     std::chrono::nanoseconds shell_time{0};
@@ -232,13 +239,6 @@ struct ShellContext {
     /// pipeline, a redirected file or a here document. Handlers that read
     /// stdin, such as cat and grep with no file, read it from here.
     std::string input;
-    /// Whether the standard output of the command now being run is the
-    /// session's terminal. ls prints columns only then: into a pipe, a file
-    /// or an exec channel without a pty it prints one name per line.
-    bool output_is_terminal = true;
-    /// An exec request that came after a pty request, as `ssh -t host cmd`
-    /// sends. The command is not interactive but its output is a terminal.
-    bool exec_pty = false;
     /// The width the client gave for its terminal, which ls fills.
     std::size_t terminal_columns = 80;
 

@@ -226,18 +226,25 @@ TEST(ConfigValidate, EmptySensorNameIsRejected) {
     EXPECT_THROW({ (void)config.validate_and_clamp(); }, ConfigError);
 }
 
+/// Whether validate_and_clamp refuses a configuration with a ConfigError.
+bool refused(Config config) {
+    try {
+        (void)config.validate_and_clamp();
+    } catch (const ConfigError&) {
+        return true;
+    }
+    return false;
+}
+
 // The name reaches NRQL in the export tools and a file name in the
 // quarantine manifest, so it has the tools' rule: a letter or digit, then
 // letters, digits, '-' and '_', at most 128 characters.
 TEST(ConfigValidate, SensorNameHasTheToolsFormat) {
     for (const char* bad : {"\"a b\"", "\"-lead\"", "\"x'y\"", "\"a/b\""}) {
-        Config config = Config::parse(std::string("sensor_name: ") + bad + "\n");
-        EXPECT_THROW({ (void)config.validate_and_clamp(); }, ConfigError) << bad;
+        EXPECT_TRUE(refused(Config::parse(std::string("sensor_name: ") + bad + "\n"))) << bad;
     }
-    Config long_name = Config::parse("sensor_name: " + std::string(129, 'a') + "\n");
-    EXPECT_THROW({ (void)long_name.validate_and_clamp(); }, ConfigError);
-    Config good = Config::parse("sensor_name: arapuca-au-sydney_1\n");
-    EXPECT_NO_THROW({ (void)good.validate_and_clamp(); });
+    EXPECT_TRUE(refused(Config::parse("sensor_name: " + std::string(129, 'a') + "\n")));
+    EXPECT_FALSE(refused(Config::parse("sensor_name: arapuca-au-sydney_1\n")));
 }
 
 TEST(ConfigValidate, CollidingPortsAreRejected) {
@@ -298,12 +305,11 @@ TEST(ConfigValidate, ZeroLimitsAreRefused) {
                              "capture:\n  max_sample_bytes: 0\n",
                              "capture:\n  quarantine_max_files: 0\n",
                              "capture:\n  quarantine_max_total_bytes: 0\n"}) {
-        Config config = Config::parse(yaml);
-        EXPECT_THROW((void)config.validate_and_clamp(), ConfigError) << yaml;
+        EXPECT_TRUE(refused(Config::parse(yaml))) << yaml;
     }
     Config vt = Config::parse("capture:\n  virustotal:\n    requests_per_day: 0\n");
     vt.capture.virustotal_enabled = true;
-    EXPECT_THROW((void)vt.validate_and_clamp(), ConfigError);
+    EXPECT_TRUE(refused(vt));
 }
 
 TEST(ConfigValidate, AnAbsurdTimeoutIsClampedAndReported) {

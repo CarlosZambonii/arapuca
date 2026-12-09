@@ -756,7 +756,7 @@ TEST_F(QuarantineTest, CaptureEventsCarryPortsGeoAndAVirusTotalOutcome) {
     EXPECT_EQ(40123, events.front().src_port);
     EXPECT_EQ(2222, events.front().dst_port);
     ASSERT_TRUE(events.front().geo.has_value());
-    EXPECT_EQ("FR", events.front().geo->country_iso);
+    EXPECT_EQ("FR", events.front().geo.value_or(arapuca::core::Geo{}).country_iso);
 }
 
 }  // namespace

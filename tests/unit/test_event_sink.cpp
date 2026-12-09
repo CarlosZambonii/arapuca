@@ -153,12 +153,12 @@ TEST_F(SinkTest, FlushesAutomaticallyAfterTheConfiguredCount) {
 }
 
 TEST_F(SinkTest, FlushesPendingEventAfterTheIntervalWithoutAnotherWrite) {
-    constexpr auto interval = std::chrono::milliseconds{200};
-    JsonlFileSink sink(path_, 2, interval);
+    constexpr auto kInterval = std::chrono::milliseconds{200};
+    JsonlFileSink sink(path_, 2, kInterval);
     sink.write(make_event("one"));
     ASSERT_TRUE(read_lines().empty());
 
-    std::this_thread::sleep_for(interval);
+    std::this_thread::sleep_for(kInterval);
     sink.flush_if_due();
 
     const auto lines = read_lines();

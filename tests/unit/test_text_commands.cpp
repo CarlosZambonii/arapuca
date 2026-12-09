@@ -100,7 +100,7 @@ TEST(TextCommands, SortModes) {
 
 TEST(TextCommands, UniqWritesItsSecondOperand) {
     Shell sh = shell();
-    run(sh, "printf 'a\\na\\nb\\n' > /tmp/in");
+    run(sh, R"(printf 'a\na\nb\n' > /tmp/in)");
     EXPECT_EQ(run(sh, "uniq /tmp/in /tmp/out"), "");
     EXPECT_EQ(run(sh, "cat /tmp/out"), "a\nb\n");
     const auto extra = sh.execute("uniq /tmp/in /tmp/out /tmp/z");

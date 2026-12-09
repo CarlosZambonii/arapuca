@@ -260,15 +260,28 @@ rules:
     EXPECT_FALSE(mapper.match(EventType::SshCommand, "ps").has_value());
 }
 
+/// Whether the mapper refuses a rule file with a MitreError.
+bool refuses(const char* yaml) {
+    try {
+        (void)MitreMapper::from_yaml(yaml);
+    } catch (const MitreError&) {
+        return true;
+    }
+    return false;
+}
+
 TEST(MitreMapper, MalformedIdsMissingTacticsAndRepeatsAreRejected) {
+    // Two rules with one id: one string over two lines.
+    const char* const repeated_id =
+        "rules:\n  - { id: a, technique_id: T1110, technique: X, tactic: Y, pattern: p }\n"
+        "  - { id: a, technique_id: T1105, technique: Z, tactic: Y, pattern: q }\n";
     for (const char* yaml :
          {"rules:\n  - { id: a, technique_id: T110, technique: X, tactic: Y, pattern: p }\n",
           "rules:\n  - { id: a, technique_id: T1110.1, technique: X, tactic: Y, pattern: p }\n",
           "rules:\n  - { id: a, technique_id: t1110, technique: X, tactic: Y, pattern: p }\n",
           "rules:\n  - { id: a, technique_id: T1110, technique: X, pattern: p }\n",
-          "rules:\n  - { id: a, technique_id: T1110, technique: X, tactic: Y, pattern: p }\n"
-          "  - { id: a, technique_id: T1105, technique: Z, tactic: Y, pattern: q }\n"}) {
-        EXPECT_THROW((void)MitreMapper::from_yaml(yaml), MitreError) << yaml;
+          repeated_id}) {
+        EXPECT_TRUE(refuses(yaml)) << yaml;
     }
     EXPECT_NO_THROW((void)MitreMapper::from_yaml(
         "rules:\n  - { id: a, technique_id: T1059.004, technique: X, tactic: Y, pattern: p }\n"));

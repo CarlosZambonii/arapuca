@@ -174,8 +174,10 @@ TEST(Sanitize, C1AndBidiControlsAreEscaped) {
                        "b",
                        100)
                   .text);
-    EXPECT_EQ("x\\xe2\\x80\\xaey", sanitize("x\xE2\x80\xAEy", 100).text);
-    EXPECT_EQ("\\xe2\\x81\\xa6", sanitize("\xE2\x81\xA6", 100).text);
+    // The override and isolate characters are built from their bytes, so
+    // that no literal in this file holds one.
+    EXPECT_EQ("x\\xe2\\x80\\xaey", sanitize(std::string("x\xE2\x80") + "\xAEy", 100).text);
+    EXPECT_EQ("\\xe2\\x81\\xa6", sanitize(std::string("\xE2\x81") + "\xA6", 100).text);
     EXPECT_EQ("\\xd8\\x9c", sanitize("\xD8\x9C", 100).text);
     // Ordinary text in the same ranges stays as it was.
     EXPECT_EQ("caf\xC3\xA9 \xC2\xA0 \xE2\x80\x94",
@@ -183,7 +185,7 @@ TEST(Sanitize, C1AndBidiControlsAreEscaped) {
 }
 
 TEST(Sanitize, AnEscapedSequenceIsNeverCutInHalf) {
-    const auto result = sanitize("ab\xE2\x80\xAE", 10);
+    const auto result = sanitize(std::string("ab\xE2\x80") + "\xAE", 10);
     EXPECT_TRUE(result.truncated);
     EXPECT_EQ("ab", result.text);
 }
