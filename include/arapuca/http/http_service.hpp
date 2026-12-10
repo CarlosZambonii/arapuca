@@ -100,7 +100,7 @@ private:
     /// carried: form fields, a JSON body or an Authorization header.
     void record_login(const httplib::Request& request) const;
     void register_login_routes(const std::string& server_header);
-    void register_catch_all(const std::string& server_header);
+    void register_catch_all(const std::string& server_header, const std::string& hostname);
 
     /// The port the listener bound, or the configured port before listen.
     /// Error pages and events report the bound port, never a literal.

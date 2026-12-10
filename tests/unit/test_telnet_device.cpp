@@ -60,12 +60,14 @@ Shell make() {
 }
 
 /// A Telnet login as the service makes one: the camera's pids, its /proc
-/// entries and its clock.
-Shell make_session() {
+/// entries and its clock. `device_ip` is the camera's address on its LAN;
+/// the default is the one the firmware ships with.
+Shell make_session(std::string_view device_ip = "192.168.1.10") {
     ShellContext context;
     context.persona = Persona::Busybox;
     context.cwd = "/";
     context.hostname = "LocalHost";
+    context.device_ip = std::string(device_ip);
     context.local_port = 23;
     context.client_address = "203.0.113.7";
     context.client_port = 40000;
@@ -679,6 +681,36 @@ TEST(TelnetDevice, TheNetworkCommandsTellOneStory) {
     EXPECT_NE(std::string::npos,
               run(shell, "cat /proc/net/route").find("eth0\t00000000\t0101A8C0"));
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/net/dev").find("  eth0:"));
+}
+
+// The same story, told about another device: every network answer derives
+// from the configured address, the gateway is the .1 of its /24 and the
+// network its .0.
+TEST(TelnetDevice, TheNetworkCommandsFollowTheConfiguredDeviceAddress) {
+    Shell shell = make_session("10.20.30.40");
+    EXPECT_NE(std::string::npos,
+              run(shell, "ifconfig")
+                  .find("inet addr:10.20.30.40  Bcast:10.20.30.255  Mask:255.255.255.0\n"));
+    EXPECT_NE(
+        std::string::npos,
+        run(shell, "ip addr").find("    inet 10.20.30.40/24 brd 10.20.30.255 scope global eth0\n"));
+    EXPECT_EQ("default via 10.20.30.1 dev eth0 \n10.20.30.0/24 dev eth0  src 10.20.30.40 \n",
+              run(shell, "ip route"));
+    EXPECT_EQ("8.8.8.8 via 10.20.30.1 dev eth0  src 10.20.30.40 \n    cache \n",
+              run(shell, "ip route get 8.8.8.8"));
+    // An address on the device's own /24 needs no gateway.
+    EXPECT_EQ("10.20.30.99 dev eth0  src 10.20.30.40 \n    cache \n",
+              run(shell, "ip route get 10.20.30.99"));
+    const std::string netstat = run(shell, "netstat");
+    EXPECT_NE(std::string::npos, netstat.find("10.20.30.40:23"));
+    EXPECT_NE(std::string::npos, netstat.find("203.0.113.7:40000"));
+    EXPECT_NE(std::string::npos, netstat.find("ESTABLISHED"));
+    EXPECT_NE(std::string::npos, run(shell, "netstat -rn").find("0.0.0.0         10.20.30.1"));
+    // /proc/net/route carries the gateway and the network in /proc hex.
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/net/route").find("eth0\t00000000\t011E140A"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/net/route").find("eth0\t001E140A\t00000000"));
 }
 
 TEST(TelnetDevice, NothingOfTheUbuntuHostLeaksFromTheStatusCommands) {

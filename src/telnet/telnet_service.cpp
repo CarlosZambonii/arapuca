@@ -470,6 +470,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     ssh::ShellContext context;
     context.username = username_.empty() ? "root" : username_;
     context.hostname = service_.deps_.config->telnet.hostname;
+    context.device_ip = service_.deps_.config->telnet.device_ip;
     context.cwd = "/";
     context.persona = ssh::Persona::Busybox;
     context.vfs = *service_.deps_.filesystem;

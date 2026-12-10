@@ -100,6 +100,24 @@ def test_build_without_a_hostname_file_keeps_the_daemon_default():
     assert shell_export.build(tree)["hostname"] == "srv-web-03"
 
 
+def test_build_renames_the_host_when_told_to():
+    # A sensor configured as another host: the export renames it in every
+    # file, as Vfs::rename_host does for the daemon, so the page and the
+    # honeypot do not name different hosts.
+    tree = _tree()
+    tree["root"]["etc"]["children"]["hosts"] = {
+        "type": "file",
+        "content": "127.0.0.1 localhost\n127.0.1.1 srv-web-03\n",
+    }
+    payload = shell_export.build(tree, hostname="srv-au-01")
+    assert payload["hostname"] == "srv-au-01"
+    assert payload["files"]["/etc/hostname"]["content"] == "srv-au-01\n"
+    assert payload["files"]["/etc/hosts"]["content"] == (
+        "127.0.0.1 localhost\n127.0.1.1 srv-au-01\n"
+    )
+    assert payload["files"]["/etc/shadow"]["content"].startswith("root:!:19000")
+
+
 def test_the_committed_export_matches_the_filesystem_the_daemon_loads():
     """The page claims its terminal answers what the honeypot would answer.
 

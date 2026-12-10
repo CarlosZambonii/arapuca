@@ -589,6 +589,67 @@ std::string proc_net_dev() {
     return text;
 }
 
+int number(std::string_view text, int fallback) {
+    int value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end != text.data() ? value : fallback;
+}
+
+/// Dotted quad to a number and back, for masks and broadcasts.
+std::optional<std::uint32_t> quad_value(std::string_view text) {
+    std::uint32_t value = 0;
+    std::size_t start = 0;
+    for (int k = 0; k < 4; ++k) {
+        const std::size_t end = k < 3 ? text.find('.', start) : text.size();
+        if (end == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const std::string_view piece = text.substr(start, end - start);
+        const int part = number(piece, -1);
+        if (part < 0 || part > 255 || piece.empty() || piece.size() > 3) {
+            return std::nullopt;
+        }
+        value = (value << 8U) | static_cast<std::uint32_t>(part);
+        start = end + 1;
+    }
+    return value;
+}
+
+std::string quad_text(std::uint32_t value) {
+    return std::format(
+        "{}.{}.{}.{}", value >> 24U, (value >> 16U) & 0xFFU, (value >> 8U) & 0xFFU, value & 0xFFU);
+}
+
+/// The device's LAN, derived from its configured address: the gateway is the
+/// .1 of its /24, the network its .0, the broadcast its .255. A malformed
+/// address falls back to the shipped one: the configuration loader rejects
+/// it, so this only fires for a hand built context.
+struct DeviceNetwork {
+    std::string address;
+    std::string gateway;
+    std::string network;
+    std::string broadcast;
+    std::string prefix;
+};
+
+DeviceNetwork device_network(std::string_view device_ip) {
+    const std::uint32_t address = quad_value(device_ip).value_or(0xC0A8010AU);  // 192.168.1.10
+    const std::string network = quad_text(address & 0xFFFFFF00U);
+    const std::string prefix = network.substr(0, network.rfind('.') + 1);
+    return {quad_text(address), prefix + "1", network, prefix + "255", prefix};
+}
+
+/// An IPv4 address as /proc/net/tcp prints it: the four bytes in network
+/// order read as one little-endian word, so 192.168.1.1 is 0101A8C0.
+std::string proc_hex(std::string_view dotted) {
+    const std::uint32_t value = quad_value(dotted).value_or(0);
+    return std::format("{:02X}{:02X}{:02X}{:02X}",
+                       value & 0xFFU,
+                       (value >> 8U) & 0xFFU,
+                       (value >> 16U) & 0xFFU,
+                       value >> 24U);
+}
+
 /// A line of /proc/net/route, udp or raw, padded to 127 columns as the
 /// kernel pads it.
 std::string route_line(std::string text) {
@@ -600,14 +661,17 @@ std::string unix_line(std::string_view text) {
     return std::string(text) + "\n";
 }
 
-void add_network_files(ssh::Vfs& vfs) {
+void add_network_files(ssh::Vfs& vfs, std::string_view device_ip) {
     vfs.add_generated("/proc/net/dev", proc_net_dev());
+    const DeviceNetwork net = device_network(device_ip);
     vfs.add_generated(
         "/proc/net/route",
         route_line("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\t"
                    "Window\tIRTT") +
-            route_line("eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0") +
-            route_line("eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0"));
+            route_line("eth0\t00000000\t" + proc_hex(net.gateway) +
+                       "\t0003\t0\t0\t0\t00000000\t0\t0\t0") +
+            route_line("eth0\t" + proc_hex(net.network) +
+                       "\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0"));
     // Sofia answers the XiongMai search tool on 34569 and ONVIF discovery
     // on 3702. Both socket tables list their listeners in the kernel's
     // 32 bucket listen-hash order (port & 31: 9, then 22) and number the
@@ -664,11 +728,6 @@ void refresh_clock_files(ShellContext& context) {
 // The commands.
 
 /// A decimal number at the start of `text`, or `fallback`.
-int number(std::string_view text, int fallback) {
-    int value = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    return error == std::errc{} && end != text.data() ? value : fallback;
-}
 
 CommandOutcome ok(std::string text) {
     CommandOutcome outcome;
@@ -1635,31 +1694,6 @@ CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& ar
     return ok(std::move(out));
 }
 
-/// Dotted quad to a number and back, for masks and broadcasts.
-std::optional<std::uint32_t> quad_value(std::string_view text) {
-    std::uint32_t value = 0;
-    std::size_t start = 0;
-    for (int k = 0; k < 4; ++k) {
-        const std::size_t end = k < 3 ? text.find('.', start) : text.size();
-        if (end == std::string_view::npos) {
-            return std::nullopt;
-        }
-        const std::string_view piece = text.substr(start, end - start);
-        const int part = number(piece, -1);
-        if (part < 0 || part > 255 || piece.empty() || piece.size() > 3) {
-            return std::nullopt;
-        }
-        value = (value << 8U) | static_cast<std::uint32_t>(part);
-        start = end + 1;
-    }
-    return value;
-}
-
-std::string quad_text(std::uint32_t value) {
-    return std::format(
-        "{}.{}.{}.{}", value >> 24U, (value >> 16U) & 0xFFU, (value >> 8U) & 0xFFU, value & 0xFFU);
-}
-
 /// The state of `name` as the session sees it: what it changed, or the
 /// values the firmware brings up.
 ssh::ShellContext::InterfaceState interface_state(const ShellContext& context,
@@ -1671,7 +1705,7 @@ ssh::ShellContext::InterfaceState interface_state(const ShellContext& context,
     if (name == "lo") {
         return {"127.0.0.1", "255.0.0.0", true, {}};
     }
-    return {"192.168.1.10", "255.255.255.0", true, {}};
+    return {device_network(context.device_ip).address, "255.255.255.0", true, {}};
 }
 
 ssh::ShellContext::InterfaceState& changed_interface(ShellContext& context, std::string_view name) {
@@ -1916,23 +1950,24 @@ std::optional<std::string> dotted_quad(const std::string& text) {
     return std::format("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
 }
 
-CommandOutcome ip_route(const std::vector<std::string>& rest) {
+CommandOutcome ip_route(const ShellContext& context, const std::vector<std::string>& rest) {
     const std::string action = rest.empty() ? std::string("show") : rest.front();
     if (action == "get" && rest.size() >= 2) {
         const auto target = dotted_quad(rest[1]);
         if (!target) {
             return refusal("ip: an inet prefix is expected rather than \"" + rest[1] + "\"\n");
         }
-        const bool local = target->starts_with("192.168.1.");
-        return ok(*target + (local ? std::string() : std::string(" via 192.168.1.1")) +
-                  " dev eth0  src 192.168.1.10 \n    cache \n");
+        const DeviceNetwork net = device_network(context.device_ip);
+        const bool local = target->starts_with(net.prefix);
+        return ok(*target + (local ? std::string() : std::string(" via ") + net.gateway) +
+                  " dev eth0  src " + net.address + " \n    cache \n");
     }
     if (!is_show(action)) {
         return ok({});  // add, del: root may, and nothing prints
     }
-    return ok(
-        "default via 192.168.1.1 dev eth0 \n"
-        "192.168.1.0/24 dev eth0  src 192.168.1.10 \n");
+    const DeviceNetwork net = device_network(context.device_ip);
+    return ok("default via " + net.gateway + " dev eth0 \n" + net.network + "/24 dev eth0  src " +
+              net.address + " \n");
 }
 
 /// `ip addr add|del A/N`: the extra address list of one interface. A
@@ -2026,7 +2061,7 @@ CommandOutcome cmd_ip(ShellContext& context, const std::vector<std::string>& arg
         return ip_show_links(context, rest, address, inet_only);
     }
     if (std::string_view("route").starts_with(object)) {
-        return ip_route(rest);
+        return ip_route(context, rest);
     }
     return refusal(busybox_usage("ip").value_or(""));
 }
@@ -2247,20 +2282,23 @@ std::string unix_row(const std::string& line, const NetstatOptions& options) {
                        path);
 }
 
-std::string netstat_routes(bool numeric) {
+std::string netstat_routes(const ShellContext& context, bool numeric) {
+    const DeviceNetwork net = device_network(context.device_ip);
     return std::format(
         "Kernel IP routing table\n"
         "Destination     Gateway         Genmask         Flags   MSS Window  irtt Iface\n"
-        "{:<15.15} 192.168.1.1     0.0.0.0         UG        0 0          0 eth0\n"
-        "192.168.1.0     {:<15.15} 255.255.255.0   U         0 0          0 eth0\n",
+        "{:<15.15} {}     0.0.0.0         UG        0 0          0 eth0\n"
+        "{}     {:<15.15} 255.255.255.0   U         0 0          0 eth0\n",
         numeric ? "0.0.0.0" : "default",
+        net.gateway,
+        net.network,
         numeric ? "0.0.0.0" : "*");
 }
 
 CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& argv) {
     const NetstatOptions options = netstat_options(argv);
     if (options.route) {
-        return ok(netstat_routes(options.numeric));
+        return ok(netstat_routes(context, options.numeric));
     }
     const std::string& protocols = options.protocols;
     std::string out;
@@ -2354,7 +2392,7 @@ void start_device_session(ShellContext& context) {
     shell.on_terminal = true;
     add_process_files(context.vfs, shell, user_id);
     point_proc_self(context, context.pid);
-    add_network_files(context.vfs);
+    add_network_files(context.vfs, context.device_ip);
     context.before_command = refresh_clock_files;
     refresh_clock_files(context);
 }

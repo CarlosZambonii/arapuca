@@ -145,11 +145,14 @@ std::string host_without_port(const std::string& host) {
 /// Fill an Apache style error template: the configured server header, the
 /// Host header with its port stripped, and the port the listener bound.
 /// The version and the port used to be literals in the templates, which is
-/// how a service listening on 8080 answered "Port 80".
+/// how a service listening on 8080 answered "Port 80". A request with no
+/// Host header at all falls back to `hostname`: the host this sensor
+/// impersonates, so the page does not name a host the sensor is not.
 std::string error_page(std::string_view page_template,
                        const std::string& host,
                        std::uint16_t port,
-                       const std::string& server_header) {
+                       const std::string& server_header,
+                       const std::string& hostname) {
     std::string page(page_template);
     const auto fill = [&page](std::string_view marker, const std::string& value) {
         const auto position = page.find(marker);
@@ -159,21 +162,23 @@ std::string error_page(std::string_view page_template,
     };
     fill("__SERVER__", server_header);
     const std::string shown = host_without_port(printable_host(host));
-    fill("__HOST__", shown.empty() ? "srv-web-03" : shown);
+    fill("__HOST__", shown.empty() ? hostname : shown);
     fill("__PORT__", std::to_string(port));
     return page;
 }
 
 std::string not_found_page(const std::string& host,
                            std::uint16_t port,
-                           const std::string& server_header) {
-    return error_page(kNotFound, host, port, server_header);
+                           const std::string& server_header,
+                           const std::string& hostname) {
+    return error_page(kNotFound, host, port, server_header, hostname);
 }
 
 std::string method_not_allowed_page(const std::string& host,
                                     std::uint16_t port,
-                                    const std::string& server_header) {
-    return error_page(kMethodNotAllowed, host, port, server_header);
+                                    const std::string& server_header,
+                                    const std::string& hostname) {
+    return error_page(kMethodNotAllowed, host, port, server_header, hostname);
 }
 
 /// The methods the catch all answers. Anything else is a 405, as Apache
@@ -710,15 +715,16 @@ void HttpService::register_login_routes(const std::string& server_header) {
     }
 }
 
-void HttpService::register_catch_all(const std::string& server_header) {
+void HttpService::register_catch_all(const std::string& server_header,
+                                     const std::string& hostname) {
     auto& server = impl_->server;
 
     // Real catch all routes rather than the error handler. cpp-httplib does
     // not read a request body for a route it has no handler for, and the body
     // of a POST to an unknown path is exactly the kind of thing worth
     // recording.
-    const auto handler = [this, server_header](const httplib::Request& request,
-                                               httplib::Response& response) {
+    const auto handler = [this, server_header, hostname](const httplib::Request& request,
+                                                         httplib::Response& response) {
         const auto& logins = login_paths();
         if (std::find(logins.begin(), logins.end(), request.path) != logins.end() ||
             request.path == "/manager/html") {
@@ -729,7 +735,7 @@ void HttpService::register_catch_all(const std::string& server_header) {
             response.set_header("Allow", "GET,POST,HEAD");
             response.set_content(
                 method_not_allowed_page(
-                    request.get_header_value("Host"), effective_port(), server_header),
+                    request.get_header_value("Host"), effective_port(), server_header, hostname),
                 "text/html; charset=iso-8859-1");
             return;
         }
@@ -758,7 +764,8 @@ void HttpService::register_catch_all(const std::string& server_header) {
         (void)record_request(request, response, "", 404, server_header);
         response.status = 404;
         response.set_content(
-            not_found_page(request.get_header_value("Host"), effective_port(), server_header),
+            not_found_page(
+                request.get_header_value("Host"), effective_port(), server_header, hostname),
             "text/html; charset=iso-8859-1");
     };
 
@@ -769,8 +776,8 @@ void HttpService::register_catch_all(const std::string& server_header) {
     server.Delete(".*", handler);
     server.Options(".*", handler);
 
-    server.set_error_handler([this, server_header](const httplib::Request& request,
-                                                   httplib::Response& response) {
+    server.set_error_handler([this, server_header, hostname](const httplib::Request& request,
+                                                             httplib::Response& response) {
         // A 429 is the rate limiter's answer, already counted. Recording it
         // would hand the flood the bus it was refused.
         const bool admitted = t_screened || impl_->server.admit_unscreened(
@@ -783,7 +790,7 @@ void HttpService::register_catch_all(const std::string& server_header) {
             response.set_header("Allow", std::string(kAllow));
             response.set_content(
                 method_not_allowed_page(
-                    request.get_header_value("Host"), effective_port(), server_header),
+                    request.get_header_value("Host"), effective_port(), server_header, hostname),
                 "text/html; charset=iso-8859-1");
         }
         if (!t_recorded && response.status != 429 && admitted) {
@@ -791,7 +798,8 @@ void HttpService::register_catch_all(const std::string& server_header) {
         }
         if (response.status == 404 && response.body.empty()) {
             response.set_content(
-                not_found_page(request.get_header_value("Host"), effective_port(), server_header),
+                not_found_page(
+                    request.get_header_value("Host"), effective_port(), server_header, hostname),
                 "text/html; charset=iso-8859-1");
         }
         return httplib::Server::HandlerResponse::Handled;
@@ -815,7 +823,7 @@ void HttpService::start() {
     }
 
     impl_->server.set_max_sessions(deps_.config->http.max_sessions);
-    decoys_ = DecoyStore::from_directory(deps_.config->http.decoy_dir);
+    decoys_ = DecoyStore::from_directory(deps_.config->http.decoy_dir, deps_.config->ssh.hostname);
 
     auto& server = impl_->server;
     const auto& config = deps_.config->http;
@@ -827,7 +835,9 @@ void HttpService::start() {
         config.server_header.empty() ? std::string("Apache/2.4.52 (Ubuntu)") : config.server_header;
 
     register_login_routes(server_header);
-    register_catch_all(server_header);
+    // The error pages fall back to the SSH host's name when a request
+    // carries no Host header: the HTTP trap is that same host's Apache.
+    register_catch_all(server_header, deps_.config->ssh.hostname);
 
     // "::" is one dual stack socket, IPv4 peers included; a host with IPv6
     // turned off cannot bind it and gets the IPv4 listener instead.

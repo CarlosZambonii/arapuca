@@ -70,6 +70,20 @@ TEST(ConfigParse, PartialFileKeepsDefaultsForAbsentKeys) {
     // Untouched keys keep their defaults rather than being zeroed.
     EXPECT_EQ(8080, config.http.port);
     EXPECT_FALSE(config.ssh.banner.empty());
+    // The device identity defaults: the host the shell answers as and the
+    // camera's address on its LAN.
+    EXPECT_EQ("srv-web-03", config.ssh.hostname);
+    EXPECT_EQ("LocalHost", config.telnet.hostname);
+    EXPECT_EQ("192.168.1.10", config.telnet.device_ip);
+}
+
+TEST(ConfigParse, ReadsTheDeviceIdentity) {
+    const Config config = Config::parse(
+        "ssh:\n  hostname: srv-au-01\ntelnet:\n  hostname: cam-au-01\n  device_ip: "
+        "10.20.30.40\n");
+    EXPECT_EQ("srv-au-01", config.ssh.hostname);
+    EXPECT_EQ("cam-au-01", config.telnet.hostname);
+    EXPECT_EQ("10.20.30.40", config.telnet.device_ip);
 }
 
 TEST(ConfigParse, ReadsEverySection) {
@@ -251,6 +265,24 @@ TEST(ConfigValidate, SensorNameHasTheToolsFormat) {
     }
     EXPECT_TRUE(refused(Config::parse("sensor_name: " + std::string(129, 'a') + "\n")));
     EXPECT_FALSE(refused(Config::parse("sensor_name: arapuca-au-sydney_1\n")));
+}
+
+// The name is substituted into the fake filesystem and into HTTP error
+// pages, so a quote or a slash in it would break the file that carries it
+// or the page that prints it. The address is the LAN the device code
+// derives a gateway, a network and a broadcast from, so a name or a prefix
+// here would silently build a wrong LAN.
+TEST(ConfigValidate, DeviceIdentityIsValidated) {
+    for (const char* bad : {"\"bad host\"", "\"-lead\"", "\"trail.\"", "\"\""}) {
+        EXPECT_TRUE(refused(Config::parse(std::string("ssh:\n  hostname: ") + bad + "\n"))) << bad;
+    }
+    EXPECT_FALSE(refused(Config::parse("ssh:\n  hostname: srv-au-01\n")));
+    for (const char* bad :
+         {"\"not-an-ip\"", "\"256.1.1.1\"", "\"1.2.3\"", "\"1.2.3.4.5\"", "\"192.168.1.10/24\""}) {
+        EXPECT_TRUE(refused(Config::parse(std::string("telnet:\n  device_ip: ") + bad + "\n")))
+            << bad;
+    }
+    EXPECT_FALSE(refused(Config::parse("telnet:\n  device_ip: 10.20.30.40\n")));
 }
 
 TEST(ConfigValidate, CollidingPortsAreRejected) {

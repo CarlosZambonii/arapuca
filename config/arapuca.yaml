@@ -45,6 +45,10 @@ ssh:
   # What an attacker sees. A honeypot advertising libssh would be fingerprinted
   # before the brute force even started.
   banner: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4"
+  # The host the shell answers as: the prompt, `hostname`, `uname -a`, the
+  # HTTP error pages and the fake filesystem's /etc/hostname. A sensor that
+  # impersonates another host sets this one value.
+  hostname: "srv-web-03"
   host_key: /var/lib/arapuca/state/ssh_host_ed25519_key
   credentials_file: credentials.yaml
   filesystem_file: filesystem.yaml
@@ -61,6 +65,9 @@ telnet:
   # Shown before the login prompt. A real device often sends its model here.
   banner: ""
   hostname: "LocalHost"
+  # The camera's address on its LAN. ifconfig, `ip route`, netstat and the
+  # /proc/net files all derive from it: the gateway is the .1 of its /24.
+  device_ip: "192.168.1.10"
   credentials_file: telnet_credentials.yaml
   filesystem_file: telnet_filesystem.yaml
   max_sessions: 256

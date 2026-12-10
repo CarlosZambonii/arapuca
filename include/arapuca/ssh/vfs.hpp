@@ -204,6 +204,14 @@ public:
     void share_inode(std::string_view source, std::string_view target);
     void remove_generated(std::string_view absolute_path);
 
+    /// Replace the emulated host's name in every file content: /etc/hostname,
+    /// /etc/hosts and the fabricated logs all name it. Called once at startup
+    /// with the configured hostname, so a sensor that answers as another host
+    /// does not have its own files contradict it. Link targets are left
+    /// alone: no link in the shipped trees names the host. A no-op when the
+    /// names match or the old name is empty.
+    void rename_host(const std::string& from, const std::string& to);
+
     [[nodiscard]] std::size_t node_count() const;
 
     /// Bytes written by write_file in this session, against

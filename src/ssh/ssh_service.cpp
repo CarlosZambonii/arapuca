@@ -718,6 +718,9 @@ std::string SshService::Session::read_exec_stdin() {
 ShellContext SshService::Session::new_context() const {
     ShellContext context;
     context.username = username_;
+    // The host this sensor impersonates, from the configuration rather than
+    // the struct default: the prompt, `hostname` and `uname -a` all read it.
+    context.hostname = service_.deps_.config->ssh.hostname;
     context.cwd = context.home();
     context.vfs = *service_.deps_.filesystem;
     context.terminal_columns = columns_;

@@ -42,7 +42,9 @@ using namespace std::chrono_literals;
 /// Owns a running honeypot and everything it borrows.
 class Honeypot {
 public:
-    Honeypot() {
+    /// `ssh_hostname` names the host the shell answers as; empty keeps the
+    /// shipped one.
+    explicit Honeypot(const std::string& ssh_hostname = "") {
         key_dir_ =
             std::filesystem::temp_directory_path() /
             ("arapuca-itest-" + std::to_string(::getpid()) + "-" + std::to_string(next_instance()));
@@ -50,6 +52,9 @@ public:
 
         config_.sensor_name = "arapuca-itest";
         config_.ssh.port = 0;  // ephemeral, so parallel runs do not collide
+        if (!ssh_hostname.empty()) {
+            config_.ssh.hostname = ssh_hostname;
+        }
         config_.ssh.host_key = key_dir_ / "host_ed25519";
         config_.ssh.session_timeout = 5s;
         config_.ssh.max_sessions = 16;
@@ -388,6 +393,24 @@ TEST(SshServer, AcceptedLoginReachesAShell) {
     const auto events = honeypot.events();
     EXPECT_TRUE(Honeypot::has(events, EventType::SshSessionStart));
     EXPECT_TRUE(Honeypot::has(events, EventType::SshSessionEnd));
+}
+
+// The prompt names the host the sensor is configured as, not the shipped
+// one: the shell reads ssh.hostname from the configuration.
+TEST(SshServer, PromptNamesTheConfiguredHost) {
+    Honeypot honeypot("srv-au-01");
+    std::string banner;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
+        ASSERT_TRUE(client.open_session_channel());
+        ASSERT_TRUE(client.request_shell());
+        banner = client.read_for(500ms);
+    }
+
+    EXPECT_NE(std::string::npos, banner.find("root@srv-au-01"));
+    EXPECT_EQ(std::string::npos, banner.find("srv-web-03"));
 }
 
 TEST(SshServer, CommandsAreAnsweredAndRecorded) {

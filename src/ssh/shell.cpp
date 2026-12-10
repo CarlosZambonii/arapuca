@@ -443,7 +443,10 @@ void show_connection(ShellContext& context) {
                      inode + " 1 c2e1c000 100 0 0 10 -1");
         }
         if (remote) {
-            table += line("   " + std::to_string(slot) + ": 0A01A8C0:0017 " + *remote + ":" +
+            // The camera's own address, as /proc prints it, from the
+            // configured device address rather than the shipped one.
+            const std::string local = proc_net_address(context.device_ip).value_or("0A01A8C0");
+            table += line("   " + std::to_string(slot) + ": " + local + ":0017 " + *remote + ":" +
                           hex(context.client_port, 4) +
                           " 01 00000000:00000000 02:000AFC8E 00000000     0        0 21877 4 "
                           "c2e1d200 20 4 31 10 -1");

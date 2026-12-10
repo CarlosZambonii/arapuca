@@ -107,8 +107,9 @@ std::vector<std::string> DecoyStore::paths() const {
     return out;
 }
 
-DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory) {
-    DecoyStore store = default_decoys();
+DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory,
+                                      const std::string& hostname) {
+    DecoyStore store = default_decoys(hostname);
 
     std::error_code ec;
     if (directory.empty() || !std::filesystem::is_directory(directory, ec)) {
@@ -157,7 +158,7 @@ DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory) {
     return store;
 }
 
-DecoyStore default_decoys() {
+DecoyStore default_decoys(const std::string& hostname) {
     DecoyStore store;
 
     const Decoy env{
@@ -265,7 +266,7 @@ DecoyStore default_decoys() {
               // Only the heading. The server version, the clock, the uptime
               // and the counters are added per request by the HTTP service,
               // so they move the way a live server's do.
-              Decoy{"Apache Server Status for srv-web-03\n", "text/plain", "server-status"});
+              Decoy{"Apache Server Status for " + hostname + "\n", "text/plain", "server-status"});
 
     return store;
 }

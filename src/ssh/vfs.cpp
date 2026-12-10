@@ -907,4 +907,22 @@ std::size_t Vfs::node_count() const {
     return count;
 }
 
+void Vfs::rename_host(const std::string& from, const std::string& to) {
+    if (from.empty() || from == to) {
+        return;
+    }
+    // NOLINTNEXTLINE(misc-no-recursion)
+    const auto walk = [&from, &to](VfsNode& node, auto&& self) -> void {
+        for (std::size_t at = node.content.find(from); at != std::string::npos;
+             at = node.content.find(from, at + to.size())) {
+            node.content.replace(at, from.size(), to);
+        }
+        for (auto& [name, child] : node.children) {
+            (void)name;
+            self(child, self);
+        }
+    };
+    walk(root_, walk);
+}
+
 }  // namespace arapuca::ssh

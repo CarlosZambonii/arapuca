@@ -48,6 +48,10 @@ enum class Persona : std::uint8_t {
 struct ShellContext {
     std::string username = "root";
     std::string hostname = "srv-web-03";
+    /// The device's address on its LAN, for the Telnet persona's network
+    /// commands and /proc files. The SSH persona leaves the default: its
+    /// own address is the one in its fake /etc/hosts.
+    std::string device_ip = "192.168.1.10";
     std::string cwd = "/root";
     Vfs vfs;
     /// A deque, because the cap drops from the front on every new line.

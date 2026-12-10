@@ -27,12 +27,17 @@ using namespace std::chrono_literals;
 class Honeypot {
 public:
     /// A max_sessions of zero keeps the configured default; a test that
-    /// wants a low global cap passes one.
-    explicit Honeypot(std::size_t max_sessions = 0) {
+    /// wants a low global cap passes one. `ssh_hostname` names the host the
+    /// sensor impersonates, for the error pages and the decoys; empty keeps
+    /// the shipped one.
+    explicit Honeypot(std::size_t max_sessions = 0, const std::string& ssh_hostname = "") {
         config_.sensor_name = "arapuca-itest";
         config_.http.port = 0;
         config_.http.max_body_recorded = 2048;
         config_.http.server_header = "Apache/2.4.52 (Ubuntu)";
+        if (!ssh_hostname.empty()) {
+            config_.ssh.hostname = ssh_hostname;
+        }
         if (max_sessions != 0) {
             config_.http.max_sessions = max_sessions;
         }
@@ -240,6 +245,26 @@ TEST(HttpServer, ErrorPagesShowTheBoundPort) {
     EXPECT_EQ(405, unrouted->status);
     EXPECT_NE(std::string::npos, unrouted->body.find(port));
     EXPECT_EQ(std::string::npos, unrouted->body.find("Port 80"));
+}
+
+// The error pages and the server-status decoy name the host the sensor
+// impersonates, from ssh.hostname, not the shipped literal.
+TEST(HttpServer, ErrorPagesAndDecoysNameTheConfiguredHost) {
+    const Honeypot honeypot(0, "srv-au-01");
+    auto client = client_for(honeypot.port());
+
+    const auto status = client.Get("/server-status");
+    ASSERT_TRUE(status);
+    EXPECT_EQ(200, status->status);
+    EXPECT_NE(std::string::npos, status->body.find("Apache Server Status for srv-au-01"));
+
+    // A Host header that strips to nothing: the 404 falls back to the
+    // configured host rather than the shipped one.
+    const auto not_found = client.Get("/nothing/here", httplib::Headers{{"Host", "!!!"}});
+    ASSERT_TRUE(not_found);
+    EXPECT_EQ(404, not_found->status);
+    EXPECT_NE(std::string::npos, not_found->body.find("srv-au-01"));
+    EXPECT_EQ(std::string::npos, not_found->body.find("srv-web-03"));
 }
 
 TEST(HttpServer, UnknownPathGetsAPlausible404) {

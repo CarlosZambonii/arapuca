@@ -344,7 +344,12 @@ int main(int argc, char** argv) {
         // --- SSH ----------------------------------------------------------
         const auto registry = arapuca::ssh::CommandRegistry::standard();
         const auto credentials = arapuca::ssh::AuthPolicy::from_file(config.ssh.credentials_file);
-        const auto filesystem = arapuca::ssh::Vfs::from_file(config.ssh.filesystem_file);
+        auto filesystem = arapuca::ssh::Vfs::from_file(config.ssh.filesystem_file);
+        // The shipped filesystem names its host srv-web-03, the default in
+        // SshConfig. A sensor configured as another host renames it in
+        // /etc/hostname, /etc/hosts and the fabricated logs, so `hostname`
+        // and `cat /etc/hostname` agree; the Telnet tree names no host.
+        filesystem.rename_host("srv-web-03", config.ssh.hostname);
         arapuca::core::log().info("loaded {} credentials and {} filesystem nodes",
                                   credentials.size(),
                                   filesystem.node_count());

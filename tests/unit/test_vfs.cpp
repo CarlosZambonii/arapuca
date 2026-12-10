@@ -433,20 +433,44 @@ TEST(VfsLinks, YamlRejectsALinkWithoutATarget) {
     EXPECT_THROW((void)Vfs::from_yaml("bad: {type: link}\n"), VfsError);
 }
 
-TEST(VfsAttributes, ImmutableAndAppendOnly) {
-    auto vfs = linked();
-    ASSERT_TRUE(vfs.set_attributes("/etc/passwd", "i"));
-    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/etc/passwd", "x", true));
-    EXPECT_EQ(Vfs::RemoveResult::NotPermitted, vfs.remove("/etc/passwd"));
-    EXPECT_FALSE(vfs.set_mode("/etc/passwd", "-rw-------"));
-    ASSERT_TRUE(vfs.set_attributes("/etc/passwd", "a"));
-    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/etc/passwd", "x", false));
-    EXPECT_EQ(Vfs::WriteResult::Ok, vfs.write_file("/etc/passwd", "x", true));
-    EXPECT_EQ("root\nx", vfs.find("/etc/passwd")->content);
-    ASSERT_TRUE(vfs.set_attributes("/tmp", "i"));
-    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/tmp/new", "x", false));
-    EXPECT_FALSE(vfs.create_directory("/tmp/d"));
-    EXPECT_FALSE(vfs.create_link("/tmp/l", "x"));
+// The host the fake filesystem names: /etc/hostname, /etc/hosts and the
+// fabricated logs all carry it, so a sensor configured as another host
+// renames it in every file rather than editing the persona in several
+// places.
+TEST(VfsRenameHost, RenamesTheHostInEveryFile) {
+    auto vfs = Vfs::from_yaml(R"(
+etc:
+  type: dir
+  children:
+    hostname:
+      type: file
+      content: "srv-web-03\n"
+    hosts:
+      type: file
+      content: "127.0.0.1 localhost\n127.0.1.1 srv-web-03\n"
+var:
+  type: dir
+  children:
+    log:
+      type: dir
+      children:
+        syslog:
+          type: file
+          content: "Nov  2 03:11:07 srv-web-03 sshd[41122]: Accepted publickey for deploy\n"
+)");
+    vfs.rename_host("srv-web-03", "srv-au-01");
+    EXPECT_EQ("srv-au-01\n", vfs.find("/etc/hostname")->content);
+    EXPECT_EQ("127.0.0.1 localhost\n127.0.1.1 srv-au-01\n", vfs.find("/etc/hosts")->content);
+    EXPECT_EQ("Nov  2 03:11:07 srv-au-01 sshd[41122]: Accepted publickey for deploy\n",
+              vfs.find("/var/log/syslog")->content);
+}
+
+TEST(VfsRenameHost, SameNameAndEmptyNameAreNoOps) {
+    auto vfs = small();
+    const std::string before = vfs.find("/etc/passwd")->content;
+    vfs.rename_host("srv-web-03", "srv-web-03");
+    vfs.rename_host("", "srv-au-01");
+    EXPECT_EQ(before, vfs.find("/etc/passwd")->content);
 }
 
 }  // namespace

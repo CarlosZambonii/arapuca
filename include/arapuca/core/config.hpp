@@ -33,6 +33,11 @@ struct SshConfig {
     bool enabled = true;
     std::uint16_t port = 2222;
     std::string banner = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4";
+    // The host the shell answers as: the prompt, `hostname`, `uname -a`,
+    // the HTTP error pages and the fake filesystem's /etc/hostname all name
+    // it. A sensor that impersonates another host sets this one value
+    // rather than editing the persona in several places.
+    std::string hostname = "srv-web-03";
     // The state directory, not the install directory: it is the volume
     // that survives a container restart (and the one writable path in the
     // read-only container), so the key stays the same across deploys. The
@@ -52,6 +57,10 @@ struct TelnetConfig {
     std::uint16_t port = 2323;
     std::string banner;  // sent before the login prompt; empty sends none
     std::string hostname = "LocalHost";
+    // The camera's address on its LAN. ifconfig, `ip route`, netstat and the
+    // /proc/net files all derive from it: the gateway is the .1 of its /24,
+    // the network its .0. A second sensor answers as its own device.
+    std::string device_ip = "192.168.1.10";
     std::filesystem::path credentials_file = "config/telnet_credentials.yaml";
     std::filesystem::path filesystem_file = "config/telnet_filesystem.yaml";
     std::size_t max_sessions = 256;

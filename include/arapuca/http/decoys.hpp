@@ -30,7 +30,10 @@ class DecoyStore {
 public:
     /// Load every file in `directory`. A missing directory is not an error:
     /// the honeypot still serves its admin panel and its catch all.
-    [[nodiscard]] static DecoyStore from_directory(const std::filesystem::path& directory);
+    /// `hostname` names the host the built in server-status decoy reports;
+    /// the default is the host this sensor impersonates out of the box.
+    [[nodiscard]] static DecoyStore from_directory(const std::filesystem::path& directory,
+                                                   const std::string& hostname = "srv-web-03");
 
     /// Register a decoy under one or more request paths.
     void add(const std::string& path, Decoy decoy);
@@ -49,6 +52,8 @@ private:
 
 /// The decoys the honeypot serves when no directory is configured. Built in
 /// rather than required on disk, so a bare checkout is still a working trap.
-[[nodiscard]] DecoyStore default_decoys();
+/// `hostname` is the host the server-status decoy reports; the default is
+/// the host this sensor impersonates out of the box.
+[[nodiscard]] DecoyStore default_decoys(const std::string& hostname = "srv-web-03");
 
 }  // namespace arapuca::http

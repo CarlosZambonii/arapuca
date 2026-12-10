@@ -173,6 +173,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
                    {"enabled",
                     "port",
                     "banner",
+                    "hostname",
                     "host_key",
                     "credentials_file",
                     "filesystem_file",
@@ -183,6 +184,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
         read(ssh, "enabled", config.ssh.enabled);
         read_port(ssh, "port", config.ssh.port);
         read(ssh, "banner", config.ssh.banner);
+        read(ssh, "hostname", config.ssh.hostname);
         read_path(ssh, "host_key", config.ssh.host_key);
         read_path(ssh, "credentials_file", config.ssh.credentials_file);
         read_path(ssh, "filesystem_file", config.ssh.filesystem_file);
@@ -201,6 +203,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
                     "port",
                     "banner",
                     "hostname",
+                    "device_ip",
                     "credentials_file",
                     "filesystem_file",
                     "max_sessions",
@@ -211,6 +214,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
         read_port(telnet, "port", config.telnet.port);
         read(telnet, "banner", config.telnet.banner);
         read(telnet, "hostname", config.telnet.hostname);
+        read(telnet, "device_ip", config.telnet.device_ip);
         read_path(telnet, "credentials_file", config.telnet.credentials_file);
         read_path(telnet, "filesystem_file", config.telnet.filesystem_file);
         read(telnet, "max_sessions", config.telnet.max_sessions);
@@ -332,6 +336,48 @@ bool valid_sensor_name(const std::string& name) {
            std::all_of(name.begin(), name.end(), name_char);
 }
 
+/// A host name as the shell prints it and the filesystem file carries it:
+/// letters, digits, '-' and '.', at most 64 characters, starting and ending
+/// in a letter or digit. The name is substituted into the fake filesystem
+/// and into HTTP error pages, so a quote or a slash in it would break the
+/// file that carries it or the page that prints it.
+bool valid_hostname(const std::string& name) {
+    const auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    };
+    const auto name_char = [&alnum](char c) { return alnum(c) || c == '-' || c == '.'; };
+    return !name.empty() && name.size() <= 64 && alnum(name.front()) && alnum(name.back()) &&
+           std::all_of(name.begin(), name.end(), name_char);
+}
+
+/// Four dot separated octets. The device code derives the gateway, the
+/// network and the broadcast from this address, so a name or a prefix here
+/// would silently build a wrong LAN.
+bool valid_ipv4(const std::string& address) {
+    std::size_t start = 0;
+    for (int part = 0; part < 4; ++part) {
+        // The last part runs to the end of the string, so a fifth part
+        // lands inside it and fails the digit check below.
+        const std::size_t dot = part == 3 ? address.size() : address.find('.', start);
+        if (dot == std::string::npos || dot == start || dot - start > 3) {
+            return false;
+        }
+        int value = 0;
+        for (std::size_t i = start; i < dot; ++i) {
+            const char c = address[i];
+            if (c < '0' || c > '9') {
+                return false;
+            }
+            value = value * 10 + (c - '0');
+        }
+        if (value > 255) {
+            return false;
+        }
+        start = dot + 1;
+    }
+    return true;
+}
+
 }  // namespace
 
 std::vector<std::string> Config::validate_and_clamp() {
@@ -344,6 +390,19 @@ std::vector<std::string> Config::validate_and_clamp() {
         throw ConfigError(
             "sensor_name must be a letter or digit followed by letters, digits, "
             "'-' or '_', at most 128 characters");
+    }
+    if (!valid_hostname(ssh.hostname)) {
+        throw ConfigError(
+            "ssh.hostname must be a hostname: letters, digits, '-' and '.', "
+            "at most 64 characters");
+    }
+    if (!valid_hostname(telnet.hostname)) {
+        throw ConfigError(
+            "telnet.hostname must be a hostname: letters, digits, '-' and '.', "
+            "at most 64 characters");
+    }
+    if (!valid_ipv4(telnet.device_ip)) {
+        throw ConfigError("telnet.device_ip must be an IPv4 address");
     }
     if (events.path.empty()) {
         throw ConfigError("events.path must not be empty");
