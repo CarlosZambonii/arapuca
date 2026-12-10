@@ -168,7 +168,7 @@ namespace {
     std::unique_ptr<arapuca::ssh::Shell> shell;
     if (context.persona == arapuca::ssh::Persona::Busybox) {
         // A BusyBox shell is only ever reached through a login, so the
-        // device session — its pids, its /proc entries, its clock — is
+        // device session (its pids, its /proc entries, its clock) is
         // part of the entry point, and the fuzzer builds it that way.
         arapuca::telnet::start_device_session(context);
         shell = std::make_unique<arapuca::ssh::Shell>(kBusyboxRegistry, std::move(context));
@@ -255,8 +255,8 @@ namespace {
 [[maybe_unused]] void fuzz_device(std::string_view input) {
     // The camera as a Telnet login makes it: the BusyBox registry, the
     // device session (its pids, /proc entries and clock), and the input as
-    // one command line. The applets that walk the camera — find, du, mount,
-    // ps, the /proc files — are what this target reaches, through the same
+    // one command line. The applets that walk the camera (find, du, mount,
+    // ps, the /proc files) are what this target reaches, through the same
     // entry point the service uses.
     static const auto kRegistry = arapuca::telnet::busybox_registry();
     static const auto kFilesystem = device_filesystem();
@@ -282,8 +282,8 @@ namespace {
 [[maybe_unused]] void fuzz_busybox_applets(std::string_view input) {
     // The applet wrapper alone: the BusyBox registry without the device
     // session, one command per line, so a single input exercises many
-    // option parsings — an unknown letter, an option with no value, too
-    // few or too many operands — the code that turns GNU messages into
+    // option parsings (an unknown letter, an option with no value, too
+    // few or too many operands) and the code that turns GNU messages into
     // BusyBox's words.
     static const auto kRegistry = arapuca::telnet::busybox_registry();
     static const auto kFilesystem = device_filesystem();
@@ -358,7 +358,7 @@ namespace {
 [[maybe_unused]] void fuzz_capture_engine(std::string_view input) {
     // The engine without the network: every URL is rebuilt on a blocked
     // host, so the downloader refuses before connecting and the target
-    // exercises the queue, the worker, the event and the lookup handoff —
+    // exercises the queue, the worker, the event and the lookup handoff,
     // never an egress. A lookup asked for directly covers the same handoff
     // without a download behind it.
     const auto dir = std::filesystem::temp_directory_path() /
@@ -446,7 +446,7 @@ namespace {
 
 [[maybe_unused]] void fuzz_http_service(std::string_view input) {
     // The HTTP honeypot over the wire: request parsing, routing, decoy
-    // lookup and the catch all, with whatever bytes an attacker sends —
+    // lookup and the catch all, with whatever bytes an attacker sends,
     // including a request that never ends, which the half-close answers.
     struct Honeypot {
         Honeypot() {
@@ -479,7 +479,7 @@ namespace {
 
 [[maybe_unused]] void fuzz_ssh_service(std::string_view input) {
     // The SSH honeypot over the wire: the handshake against arbitrary
-    // bytes, and — when the bytes happen to speak SSH — the login and the
+    // bytes, and (when the bytes happen to speak SSH) the login and the
     // shell. The session timeout is short, so a connection that sends
     // nothing cannot hold a session thread past the next input.
     struct Honeypot {

@@ -533,8 +533,8 @@ CommandOutcome cmd_cd(ShellContext& context, const std::vector<std::string>& arg
 }
 
 CommandOutcome cmd_pwd(ShellContext& context, const std::vector<std::string>& argv) {
-    // BusyBox 1.19.4's pwd takes no options at all — its usage is just
-    // "pwd" — so on the camera every argument is ignored and the directory
+    // BusyBox 1.19.4's pwd takes no options at all (its usage is just
+    // "pwd"), so on the camera every argument is ignored and the directory
     // is printed, even -x. The -L/-P handling below is the GNU shell's.
     if (context.persona == Persona::Busybox) {
         return ok(context.cwd + "\n");

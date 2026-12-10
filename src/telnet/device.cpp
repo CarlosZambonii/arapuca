@@ -1148,7 +1148,7 @@ void add_subtree(const ssh::VfsNode& node,
 /// /proc/mtd, with what the fake tree holds under the point as used.
 /// Anything else not in the table still reports nothing, and df leaves it
 /// out, as BusyBox does for a filesystem with no blocks (proc, sysfs and
-/// ramfs, for instance) — zero blocks is their real size, not a gap.
+/// ramfs, for instance): zero blocks is their real size, not a gap.
 FsUsage usage_of(const ShellContext& context, const Mount& mount) {
     FsUsage usage = usage_of(mount.dir);
     if (usage.blocks != 0) {
@@ -1659,7 +1659,7 @@ CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& a
 }
 
 // who: the logins in the shared utmp, and this session's own entry
-// when it is not one of them — a unit test's shell never registers, so
+// when it is not one of them; a unit test's shell never registers, so
 // it still sees its own pts/0 line.
 CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& argv) {
     bool header = false;

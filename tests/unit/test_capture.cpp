@@ -1061,7 +1061,7 @@ TEST_F(QuarantineTest, AVtLookupCarriesTheDownloadsTechnique) {
 }
 
 // A lookup asked for after stop() still gets its event, at once, with the
-// reason — a stored sample never loses its vt_lookup pairing to shutdown.
+// reason: a stored sample never loses its vt_lookup pairing to shutdown.
 TEST_F(QuarantineTest, AlookupAfterStopIsAnsweredWithTheReason) {
     arapuca::core::Config settings;
     settings.capture.enabled = true;

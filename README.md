@@ -55,7 +55,7 @@ those files is fabricated and opens nothing.
 for a BusyBox device rather than a server. It answers as one: the factory
 default credentials those bots spray, the `/bin/busybox <applet>` probe they
 fingerprint with, an ARM `uname`, and a BusyBox ash shell. The camera's ash
-does not expand braces — `echo {a,b}` and `echo {1..3}` print literally —
+does not expand braces (`echo {a,b}` and `echo {1..3}` print literally)
 because real BusyBox ash has no brace expansion; `set -o braceexpand` turns
 it on for the session. The sensor records
 FTP and TFTP requests. The capture worker downloads samples over HTTP and HTTPS.

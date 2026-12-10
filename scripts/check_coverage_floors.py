@@ -38,8 +38,8 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     xml_path = Path(argv[1])
-    floors_path = Path(argv[2]) if len(argv) == 3 else Path(__file__).with_name(
-        "coverage-floors.tsv"
+    floors_path = (
+        Path(argv[2]) if len(argv) == 3 else Path(__file__).with_name("coverage-floors.tsv")
     )
     floors = load_floors(floors_path)
 

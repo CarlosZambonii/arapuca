@@ -134,8 +134,8 @@ private:
     /// What a subshell restores when it ends. Shell state only: the
     /// filesystem is deliberately not here. A real shell forks, so a
     /// subshell, a pipeline stage, a background job and a command
-    /// substitution all share the parent's filesystem — a file one of them
-    /// creates stays — while variables, the working directory, options and
+    /// substitution all share the parent's filesystem (a file one of them
+    /// creates stays), while variables, the working directory, options and
     /// traps do not leak back. Snapshotting the VFS would make the fake
     /// shell roll back files a real one keeps.
     struct Snapshot {
@@ -763,8 +763,8 @@ private:
     [[noreturn]] void builtin_fatal(Io& io, std::string_view name, const std::string& message);
 
     /// The status an expansion error ends a line with: 1 at a terminal and
-    /// in a bash script — a script file and stdin both exit 1 in real bash,
-    /// verified on this machine — and 2 in dash, whose fatal errors exit 2
+    /// in a bash script (a script file and stdin both exit 1 in real bash,
+    /// verified on this machine) and 2 in dash, whose fatal errors exit 2
     /// (its unbound variable already leaves through dash_fatal with 2; this
     /// is the same answer for the paths that reach here).
     [[nodiscard]] int expansion_failure() const {

@@ -1511,7 +1511,7 @@ std::string options_tail(std::string_view options) {
 
 /// Remount the filesystem already on `dir`: the device and type, when
 /// named, must be the ones mounted there, and a filesystem that is
-/// read-only by design (cramfs) cannot be remounted read-write — the
+/// read-only by design (cramfs) cannot be remounted read-write: the
 /// kernel refuses that with EROFS instead of reporting success and
 /// staying read-only. Otherwise the ro/rw in `options` is applied to
 /// the /proc/mounts line and the remount succeeds; with neither, the

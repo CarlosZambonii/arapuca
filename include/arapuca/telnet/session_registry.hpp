@@ -1,8 +1,8 @@
 // The logins on this camera, shared by every Telnet session: the utmp
 // the fake has, so uptime counts real users and who lists every login.
 //
-// The SSH side has no such registry either — its w shows only its own
-// entry — so this one is Telnet's for now; SSH should follow in a later
+// The SSH side has no such registry either (its w shows only its own
+// entry), so this one is Telnet's for now; SSH should follow in a later
 // pass rather than sharing one table across two personas' shells.
 #pragma once
 
@@ -25,7 +25,7 @@ struct TelnetSessionEntry {
 };
 
 /// The shared utmp. Entries are added at login and removed at logout; a
-/// session that never registers — the unit tests' shells — simply is not
+/// session that never registers (the unit tests' shells) simply is not
 /// in it, and uptime/who fall back to the one session they see.
 class TelnetSessionRegistry {
 public:

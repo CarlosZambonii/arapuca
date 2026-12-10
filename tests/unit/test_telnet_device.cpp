@@ -1253,7 +1253,7 @@ TEST(TelnetDevice, WhoNamesNoHostWhenThePeerIsUnknown) {
 TEST(TelnetDevice, UptimeAndWhoCountEveryRegisteredLogin) {
     using arapuca::telnet::telnet_sessions;
     // Two other logins, on other peers: this shell is a third user, and
-    // who lists all three — the two registered entries and its own pts/0.
+    // who lists all three: the two registered entries and its own pts/0.
     const auto first =
         telnet_sessions().add("root", "198.51.100.1:40001", std::chrono::system_clock::now());
     const auto second =

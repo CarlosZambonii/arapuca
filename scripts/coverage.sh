@@ -25,7 +25,7 @@ MIN_BRANCH="${MIN_BRANCH:-55}"
 # Per-file floors live in scripts/coverage-floors.tsv, one line per .cpp
 # file, measured the same way (see the header of that file). gcovr has no
 # per-file fail-under, so scripts/check_coverage_floors.py reads the XML
-# below and fails on the first file under its floor — or on a file the
+# below and fails on the first file under its floor, or on a file the
 # measurement stopped covering at all.
 
 if ! command -v gcovr >/dev/null 2>&1; then
