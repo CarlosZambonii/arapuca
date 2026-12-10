@@ -55,6 +55,9 @@ root:
           DISTRIB_DESCRIPTION="Ubuntu 22.04.3 LTS"
       debian_version:
         type: file
+        # Not a mistake: on Ubuntu this names the Debian base the release
+        # was built from, and 22.04 (jammy) says bookworm/sid. It is not
+        # the Ubuntu version; lsb-release above carries that.
         content: "bookworm/sid\n"
       timezone:
         type: file
@@ -147,8 +150,6 @@ root:
           /usr/bin/sh
           /bin/dash
           /usr/bin/dash
-          /usr/bin/tmux
-          /usr/bin/screen
       group:
         type: file
         content: |

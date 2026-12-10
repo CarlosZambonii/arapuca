@@ -130,6 +130,14 @@ TEST(HostFiles, ReleaseFilesNameTheSameUbuntu) {
               run("uname -r; awk '{print $3}' /proc/version"));
 }
 
+// /etc/shells names login shells only: tmux and screen are not login
+// shells on Ubuntu, and no such binaries exist in this filesystem.
+TEST(HostFiles, ShellsListsOnlyLoginShells) {
+    EXPECT_EQ("# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n"
+              "/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n",
+              run("cat /etc/shells"));
+}
+
 TEST(HostFiles, LscpuAgreesWithCpuinfoAndFlattensInAPipe) {
     EXPECT_EQ(
         "Model name:                         Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\n",
