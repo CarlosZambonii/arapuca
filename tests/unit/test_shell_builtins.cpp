@@ -89,10 +89,9 @@ TEST(ShellBuiltins, KillWithAnInvalidSignalIsAnError) {
     EXPECT_EQ("bash: kill: FOO: invalid signal specification\n1\n",
               run(sh, "kill -FOO $$; echo $?"));
     EXPECT_EQ("0\n", run(sh, "kill -s TERM $$; echo $?"));
-    // The job an invalid signal named is still there afterwards. The ten
-    // foreground commands above each took a pid — a kill and an echo per
-    // line — so the background job runs as 41200, not the first child pid.
-    EXPECT_EQ("[1] 41200\nbash: kill: FOO: invalid signal specification\n1\n",
+    // The job an invalid signal named is still there afterwards. kill and
+    // echo are builtins and took no pid, so the job is the first child.
+    EXPECT_EQ("[1] 41190\nbash: kill: FOO: invalid signal specification\n1\n",
               run(sh, "sleep 30 & kill -s FOO $!; echo $?"));
     EXPECT_EQ("[1]+  Done                    sleep 30\n", run(sh, "jobs"));
 }

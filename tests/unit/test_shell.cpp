@@ -44,19 +44,19 @@ TEST(ShellContext, ASessionShowsItsOwnPids) {
     arapuca::ssh::assign_session_pids(ctx, 52310);
     Shell sh(registry(), std::move(ctx));
     EXPECT_EQ(run(sh, "echo $$ $PPID"), "52312 52310\n");
-    // echo is a builtin and takes a pid like any foreground command, so
-    // it took 52378 first and ps itself runs as 52379.
+    // echo is a bash builtin and runs inside the shell, with no fork and
+    // no pid, so ps is the first child and runs as 52378.
     EXPECT_EQ(run(sh, "ps"),
               "    PID TTY          TIME CMD\n"
               "  52312 pts/0    00:00:00 bash\n"
-              "  52379 pts/0    00:00:00 ps\n");
+              "  52378 pts/0    00:00:00 ps\n");
     EXPECT_NE(run(sh, "ps aux").find("root       52310  0.0"), std::string::npos);
     EXPECT_EQ(run(sh, "kill -0 52310 52312; echo $?; kill -0 41124; echo $?"),
               "0\nbash: kill: (41124) - No such process\n1\n");
     EXPECT_EQ(run(sh, "cat /proc/loadavg"), "0.08 0.12 0.09 1/187 52378\n");
 }
 
-// H11: a foreground command takes the next pid in bash too, not just in
+// H11: a foreground program takes the next pid in bash too, not just in
 // the BusyBox persona: two in a row never share one, and the pid
 // /proc/self/status names is the one the command itself ran as.
 TEST(ShellContext, ForegroundCommandsTakeDistinctPids) {
@@ -65,6 +65,19 @@ TEST(ShellContext, ForegroundCommandsTakeDistinctPids) {
     Shell sh(registry(), std::move(ctx));
     EXPECT_EQ("Pid:\t52378\n", run(sh, "grep '^Pid:' /proc/self/status"));
     EXPECT_EQ("Pid:\t52379\n", run(sh, "grep '^Pid:' /proc/self/status"));
+}
+
+// A bash builtin runs inside the shell: it takes no pid, so the next
+// program still gets the first free one, and the Ubuntu persona never
+// gets the device's per-process /proc entries, whose exe is BusyBox.
+TEST(ShellContext, BashBuiltinsTakeNoPidAndProcStaysUbuntu) {
+    ShellContext ctx = context();
+    arapuca::ssh::assign_session_pids(ctx, 52310);
+    Shell sh(registry(), std::move(ctx));
+    EXPECT_EQ("", run(sh, ":; true; echo -n; cd ."));
+    EXPECT_EQ("Pid:\t52378\n", run(sh, "grep '^Pid:' /proc/self/status"));
+    EXPECT_EQ(std::string::npos, run(sh, "ls -l /proc/self/exe; ls /proc").find("busybox"));
+    EXPECT_EQ(std::string::npos, run(sh, "ls /proc").find("52378"));
 }
 
 // An SSH session reserves its sshd's pid, as a Telnet session reserves

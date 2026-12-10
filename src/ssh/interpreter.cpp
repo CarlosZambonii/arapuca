@@ -1516,14 +1516,19 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     if (const auto builtin = builtins().find(name); builtin != builtins().end() && !missing) {
         // A builtin names itself in its own messages.
         const util::ScopedValue<std::string> command(dash_command_, std::string());
-        // A foreground builtin is a process like any other command: it
-        // takes the next pid, the way run_handler allocates one, so ps and
-        // /proc/self name it while it runs. A background job's builtin
-        // takes the job's pid the same way.
-        // No pid left means no /proc entry for this command; the builtin
-        // still runs, as the shell has nothing else to say.
-        const int command_pid =
-            job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
+        // On the device a builtin is a BusyBox applet, a process like any
+        // other command: it takes the next pid, so ps and /proc/self name
+        // it while it runs, and a background job's builtin takes the
+        // job's pid the same way. bash and dash run their builtins inside
+        // the shell itself, with no fork: no pid, and /proc/self stays the
+        // shell's own.
+        int command_pid = 0;
+        if (ctx_->persona == Persona::Busybox) {
+            // No pid left means no /proc entry for this command; the
+            // builtin still runs, as the shell has nothing else to say.
+            command_pid =
+                job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
+        }
         const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
         if (command_pid != 0) {
             telnet::add_device_command(*ctx_, argv);
@@ -1536,7 +1541,6 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
         };
         const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,
                                                                                     remove_process);
-        refresh_proc_self(argv.front());
         return (this->*builtin->second)(argv, io);
     }
     if (name.find('/') != std::string::npos) {
@@ -1705,16 +1709,21 @@ int Interpreter::run_handler(const CommandHandler& handler,
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
     ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
-    // No pid left means no /proc entry for this command; the handler
-    // still runs, as the shell has nothing else to say.
+    // A program is a fork in every persona, so it takes the next pid and
+    // two in a row never share one. No pid left means no /proc entry for
+    // this command; the handler still runs, as the shell has nothing else
+    // to say. Only the device's /proc is built per process (BusyBox
+    // applets, /proc/self a link to the pid); the Ubuntu persona keeps
+    // its own /proc, which refresh_proc_self rewrites below.
     const int command_pid =
         job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
     const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
-    if (command_pid != 0) {
+    const bool device = ctx_->persona == Persona::Busybox;
+    if (device && command_pid != 0) {
         telnet::add_device_command(*ctx_, argv);
     }
-    const auto remove_process = [this, command_pid](const ShellContext*) {
-        if (command_pid != 0) {
+    const auto remove_process = [this, command_pid, device](const ShellContext*) {
+        if (device && command_pid != 0) {
             ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
             telnet::point_proc_self(*ctx_, ctx_->pid);
         }
