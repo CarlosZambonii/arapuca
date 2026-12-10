@@ -289,12 +289,20 @@ int main(int argc, char** argv) {
                                               request.source_ip);
                     return;
                 }
-                (void)capture.submit({std::move(request.url),
-                                      std::move(request.session_id),
-                                      std::move(request.source_ip),
-                                      request.source_port,
-                                      request.local_port,
-                                      std::move(request.geo)});
+                // A refusal here is not a lost URL: the gate above admits at
+                // most total_per_hour captures an hour, so a failure cannot
+                // spam the log, and each one is a download the operator
+                // expected to happen. Queue full means the engine is behind;
+                // not running means it never started.
+                const std::string source_ip = request.source_ip;
+                if (!capture.submit({std::move(request.url),
+                                     std::move(request.session_id),
+                                     std::move(request.source_ip),
+                                     request.source_port,
+                                     request.local_port,
+                                     std::move(request.geo)})) {
+                    arapuca::core::log().warn("capture of a URL from {} was refused", source_ip);
+                }
             };
         if (config.capture.enabled) {
             capture.start();
