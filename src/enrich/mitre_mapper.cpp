@@ -281,7 +281,18 @@ MitreMapper MitreMapper::from_yaml(const std::string& yaml_text) {
     mapper.rules_.reserve(rules.size());
     std::set<std::string> seen;
     for (std::size_t index = 0; index < rules.size(); ++index) {
-        MitreRule rule = parse_rule(rules[index], index);
+        // parse_rule throws MitreError for a rule that is wrong, but a value
+        // of the wrong YAML type (a sequence where a string belongs, a word
+        // where a bool belongs) throws YAML::BadConversion from .as<>(). That
+        // is a rule error too, not a crash the operator has to decode: it
+        // comes back as a MitreError naming the rule, like the rest.
+        MitreRule rule;
+        try {
+            rule = parse_rule(rules[index], index);
+        } catch (const YAML::Exception& error) {
+            throw MitreError("rule " + std::to_string(index) + " has a value of the wrong type: " +
+                             error.what());
+        }
         // Rules are first match, so a second rule with the same id is either
         // dead or a copy edited in one place only.
         if (!seen.insert(rule.id).second) {

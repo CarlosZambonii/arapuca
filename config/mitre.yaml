@@ -18,9 +18,19 @@
 #
 # Prefer contains and prefix over regex. These rules run on the session thread
 # for every single command an attacker types.
+#
+# Four rules below match every subject of their event type (pattern `.*`).
+# That is deliberate, not a catch-all left by accident: for those events the
+# event itself is the signal. Any login attempt against a honeypot is a brute
+# force attempt, any download the capture engine was asked for is an ingress
+# tool transfer, and any refused SSH channel is a remote-services attempt.
+# Each one says so where it sits, so a later reader does not "fix" it into a
+# narrower pattern and silently drop the technique.
 
 rules:
   # --- Credential access ---------------------------------------------------
+  # Deliberate default: any auth attempt on a honeypot is a brute force
+  # attempt. The event type is the signal; there is no subject to narrow on.
   - id: ssh-brute-force
     technique_id: T1110
     technique: Brute Force
@@ -29,6 +39,8 @@ rules:
     match: regex
     pattern: ".*"
 
+  # Deliberate default, as ssh-brute-force above: a login attempt is the
+  # brute force, whatever the form carried.
   - id: http-brute-force
     technique_id: T1110
     technique: Brute Force
@@ -111,6 +123,8 @@ rules:
     match: regex
     pattern: "\\b(wget|curl|tftp|ftpget|scp|rsync|aria2c)\\b"
 
+  # Deliberate default: the capture engine only downloads what a command
+  # asked for, so any download event is an ingress tool transfer already.
   - id: capture-download
     technique_id: T1105
     technique: Ingress Tool Transfer
@@ -120,13 +134,17 @@ rules:
     pattern: ".*"
 
   # --- Discovery -----------------------------------------------------------
+  # `free` is a word of ordinary English ("feel free", "free trial"), so it
+  # only counts in command position: at the start, after a separator, or
+  # after sudo. The rest of the group is safe with \b on both sides because
+  # none of those words appears in ordinary prose.
   - id: system-information-discovery
     technique_id: T1082
     technique: System Information Discovery
     tactic: Discovery
     event_types: [ssh.command, telnet.command]
     match: regex
-    pattern: "\\b(uname|lscpu|lsb_release|hostnamectl|/proc/cpuinfo|/proc/meminfo|dmidecode|free|df|printenv)\\b|^env\\s*$"
+    pattern: "\\b(uname|lscpu|lsb_release|hostnamectl|/proc/cpuinfo|/proc/meminfo|dmidecode|df|printenv)\\b|(^|[;&|]\\s*|sudo\\s+)free\\b|^env\\s*$"
 
   - id: account-discovery
     technique_id: T1087.001
@@ -150,7 +168,7 @@ rules:
     tactic: Discovery
     event_types: [ssh.command, telnet.command]
     match: regex
-    pattern: "\\b(ps |ps$|top|htop|pgrep)"
+    pattern: "\\b(ps |ps$|top\\b|htop\\b|pgrep\\b)"
 
   # --- Execution and persistence -------------------------------------------
   # Before unix-shell: `nc -e /bin/sh` is a reverse shell over a raw
@@ -203,6 +221,8 @@ rules:
     match: regex
     pattern: "\\b(crontab|/etc/cron|systemd-run|\\.timer\\b)"
 
+  # Deliberate default: a refused channel is the remote-services attempt;
+  # the channel type in the subject adds nothing to the technique.
   - id: remote-services-ssh
     technique_id: T1021.004
     technique: "Remote Services: SSH"
