@@ -2284,6 +2284,11 @@ struct GrepOptions {
     bool whole_line = false;
     bool recursive = false;
     bool pattern_specified = false;
+    /// -a/--text: read a binary file as text. -I: skip binary files.
+    /// -b/--byte-offset: print the byte offset of each match.
+    bool text = false;
+    bool skip_binary = false;
+    bool byte_offset = false;
     std::size_t before = 0;
     std::size_t after = 0;
     std::string argument_error;
@@ -2358,6 +2363,15 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
             case 'w':
                 options.word = true;
                 break;
+            case 'a':
+                options.text = true;
+                break;
+            case 'I':
+                options.skip_binary = true;
+                break;
+            case 'b':
+                options.byte_offset = true;
+                break;
             case 'r':
             case 'R':
                 options.recursive = true;
@@ -2378,7 +2392,7 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
 void grep_long_option(std::string_view word, GrepOptions& options) {
     const auto eq = word.find('=');
     const std::string_view name = word.substr(0, eq);
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 18> kFlags = {{
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 19> kFlags = {{
         {"--ignore-case", "i"},
         {"--invert-match", "v"},
         {"--count", "c"},
@@ -2396,7 +2410,8 @@ void grep_long_option(std::string_view word, GrepOptions& options) {
         {"--line-regexp", "x"},
         {"--recursive", "r"},
         {"--dereference-recursive", "R"},
-        {"--text", ""},
+        {"--text", "a"},
+        {"--byte-offset", "b"},
     }};
     for (const auto& [long_name, flags] : kFlags) {
         if (name == long_name && eq == std::string_view::npos) {
@@ -2418,8 +2433,23 @@ void grep_long_option(std::string_view word, GrepOptions& options) {
             options.exclude_dir.push_back(value);
             return;
         }
+        if (name == "--binary-files") {
+            if (value == "text") {
+                options.text = true;
+            } else if (value == "binary") {
+                options.text = false;
+                options.skip_binary = false;
+            } else if (value == "without-match") {
+                options.skip_binary = true;
+            } else {
+                options.argument_error = "grep: invalid argument '" + value +
+                                         "' for '--binary-files'\nTry 'grep --help' for more "
+                                         "information.\n";
+            }
+            return;
+        }
     }
-    if (name == "--color" || name == "--colour" || name == "--binary-files" || name == "--label") {
+    if (name == "--color" || name == "--colour" || name == "--label") {
         return;
     }
     options.argument_error = "grep: unrecognized option '" + std::string(word) +
@@ -2706,11 +2736,29 @@ public:
         return grep_needles(options_, needles_);
     }
 
-    /// Search one source. Returns true when any line was selected.
-    bool search(const std::string& name, std::string_view content, bool many, std::string& out) {
+    /// Search one source. Returns true when any line was selected. A binary
+    /// file is not printed line by line: with -I it is skipped outright,
+    /// with -a it is read as text, and otherwise a match is one line on
+    /// standard error, as GNU grep reports it, with -c and -l keeping their
+    /// counts and names.
+    bool search(const std::string& name,
+                std::string_view content,
+                bool many,
+                std::string& out,
+                std::string& err) {
+        const bool binary = !options_.text && content.find('\0') != std::string_view::npos;
+        if (binary && options_.skip_binary) {
+            return false;
+        }
         const bool silent = options_.quiet || options_.count_only || options_.names_only;
         std::size_t count = 0;
         const auto lines = lines_of(content);
+        // The byte offset of each line's first byte, for -b.
+        std::vector<std::size_t> offsets(lines.size());
+        for (std::size_t i = 0, at = 0; i < lines.size(); ++i) {
+            offsets[i] = at;
+            at += lines[i].size() + 1;
+        }
         const bool with_context =
             !silent && !options_.only_matching && (options_.before != 0 || options_.after != 0);
         std::vector<bool> selected(with_context ? lines.size() : 0);
@@ -2725,23 +2773,27 @@ public:
                 continue;
             }
             ++count;
-            if (silent) {
+            if (silent || binary) {
                 continue;
             }
             if (with_context) {
                 selected[i] = true;
             } else {
-                write_selection(name, i + 1, many, line, hits, out);
+                write_selection(name, i + 1, many, line, hits, offsets[i], out);
             }
         }
-        if (with_context) {
-            write_context(name, many, lines, selected, out);
+        if (with_context && !binary) {
+            write_context(name, many, lines, selected, offsets, out);
         }
         if (options_.count_only) {
             out += (many ? name + ":" : "") + std::to_string(count) + "\n";
         }
         if (options_.names_only && count > 0) {
             out += name + "\n";
+        }
+        if (binary && count > 0 && !options_.count_only && !options_.names_only &&
+            !options_.quiet) {
+            err += "grep: " + name + ": binary file matches\n";
         }
         return count > 0;
     }
@@ -2752,13 +2804,20 @@ private:
                          bool many,
                          const std::string& line,
                          const std::vector<std::pair<std::size_t, std::size_t>>& hits,
+                         std::size_t line_offset,
                          std::string& out) const {
         if (!options_.only_matching || options_.invert) {
-            write_line(name, number, many, line, out);
+            write_line(name, number, many, line, out, ':', offset_of(line_offset));
             return;
         }
         for (const auto& [begin, end] : hits) {
-            write_line(name, number, many, line.substr(begin, end - begin), out);
+            write_line(name,
+                       number,
+                       many,
+                       line.substr(begin, end - begin),
+                       out,
+                       ':',
+                       offset_of(line_offset + begin));
         }
     }
 
@@ -2766,6 +2825,7 @@ private:
                        bool many,
                        const std::vector<std::string>& lines,
                        const std::vector<bool>& selected,
+                       const std::vector<std::size_t>& offsets,
                        std::string& out) const {
         std::size_t next = 0;
         bool started = false;
@@ -2781,7 +2841,13 @@ private:
             started = true;
             next = std::max(begin, next);
             for (; next < end && out.size() < limits::kMaxPipeBytes; ++next) {
-                write_line(name, next + 1, many, lines[next], out, selected[next] ? ':' : '-');
+                write_line(name,
+                           next + 1,
+                           many,
+                           lines[next],
+                           out,
+                           selected[next] ? ':' : '-',
+                           offset_of(offsets[next]));
             }
         }
     }
@@ -2843,18 +2909,28 @@ private:
         return any;
     }
 
+    /// The -b offset to print, or nothing when -b was not given.
+    [[nodiscard]] std::optional<std::size_t> offset_of(std::size_t offset) const {
+        return options_.byte_offset ? std::optional<std::size_t>(offset) : std::nullopt;
+    }
+
     void write_line(const std::string& name,
                     std::size_t number,
                     bool many,
                     const std::string& text,
                     std::string& out,
-                    char separator = ':') const {
+                    char separator = ':',
+                    std::optional<std::size_t> offset = std::nullopt) const {
         if (many) {
             out += name;
             out += separator;
         }
         if (options_.numbers) {
             out += std::to_string(number);
+            out += separator;
+        }
+        if (offset) {
+            out += std::to_string(*offset);
             out += separator;
         }
         out += text;
@@ -2894,7 +2970,7 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
     const bool many = (recursive_directory || options.files.size() > 1) && !options.no_names;
     bool matched_any = false;
     for (const auto& [name, content] : sources) {
-        matched_any = run.search(name, content, many, outcome.output) || matched_any;
+        matched_any = run.search(name, content, many, outcome.output, outcome.error) || matched_any;
     }
     if (options.quiet) {
         outcome.output.clear();

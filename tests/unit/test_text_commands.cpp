@@ -119,6 +119,39 @@ TEST(TextCommands, GrepIncludeAndExcludeFilter) {
     EXPECT_EQ(run(sh, "grep -l hit /tmp/g/a.c /tmp/g/b.h --include=*.h"), "/tmp/g/b.h\n");
 }
 
+// H21: -a reads a binary file as text, -I skips it, a match in one is a
+// single line on stderr, and -b prints byte offsets.
+TEST(TextCommands, GrepTextBinaryAndByteOffset) {
+    Shell sh = shell();
+    run(sh, "printf 'hello\\0world\\nfoo hello\\n' > /tmp/bin");
+    EXPECT_EQ(run(sh, "grep hello /tmp/bin"), "grep: /tmp/bin: binary file matches\n");
+    EXPECT_EQ(0, sh.execute("grep hello /tmp/bin").status);
+    EXPECT_EQ(run(sh, "grep -l hello /tmp/bin"), "/tmp/bin\n");
+    EXPECT_EQ(run(sh, "grep -c hello /tmp/bin"), "2\n");
+    EXPECT_EQ(0, sh.execute("grep -q hello /tmp/bin").status);
+    EXPECT_EQ("", run(sh, "grep -I hello /tmp/bin"));
+    EXPECT_EQ(1, sh.execute("grep -I hello /tmp/bin").status);
+    EXPECT_EQ("", run(sh, "grep --binary-files=without-match hello /tmp/bin"));
+    EXPECT_EQ(1, sh.execute("grep --binary-files=without-match hello /tmp/bin").status);
+    EXPECT_EQ(2, sh.execute("grep --binary-files=nope hello /tmp/bin").status);
+    const std::string as_text("hello\0world\nfoo hello\n", 22);
+    EXPECT_EQ(run(sh, "grep -a hello /tmp/bin"), as_text);
+    EXPECT_EQ(run(sh, "grep --binary-files=text hello /tmp/bin"), as_text);
+    EXPECT_EQ(run(sh, "printf 'hello\\0world\\n' | grep hello"),
+              "grep: (standard input): binary file matches\n");
+    EXPECT_EQ(run(sh, "printf 'hello world\\nfoo hello\\n' | grep -b hello"),
+              "0:hello world\n12:foo hello\n");
+    EXPECT_EQ(run(sh, "printf 'hello world\\nfoo hello\\n' | grep -b -n hello"),
+              "1:0:hello world\n2:12:foo hello\n");
+    EXPECT_EQ(run(sh, "printf 'hello world\\nfoo hello\\n' | grep -b -o hello"),
+              "0:hello\n16:hello\n");
+    EXPECT_EQ(run(sh, "printf 'hello world\\nfoo hello\\n' | grep -b -o -n hello"),
+              "1:0:hello\n2:16:hello\n");
+    run(sh, "printf 'hello world\\n' > /tmp/t1; printf 'foo hello\\n' > /tmp/t2");
+    EXPECT_EQ(run(sh, "grep -b hello /tmp/t1 /tmp/t2"),
+              "/tmp/t1:0:hello world\n/tmp/t2:0:foo hello\n");
+}
+
 TEST(DeviceFileCommands, FindAgeFollowsTheClock) {
     using namespace std::chrono;
     Shell sh = device();
