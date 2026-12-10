@@ -1676,8 +1676,17 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
 }
 
 std::string Interpreter::command_path(std::string_view name) const {
-    if (name.empty() || name.find('/') != std::string_view::npos) {
+    if (name.empty()) {
         return {};
+    }
+    if (name.find('/') != std::string_view::npos) {
+        // What type and command -v already do for a slash name: the file it
+        // names, so hash works for it too. The BusyBox binary itself is not
+        // a program this shell hashes, as before.
+        if (name == "/bin/busybox") {
+            return {};
+        }
+        return slash_path(std::string(name));
     }
     static const std::set<std::string, std::less<>> kShellOnly = {
         "cd",      "export",    "set",      "unset",   "shift",    "source",  ".",        "eval",

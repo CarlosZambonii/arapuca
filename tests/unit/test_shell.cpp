@@ -694,6 +694,15 @@ TEST(Shell, EveryWayToLookACommandUpAgrees) {
 
 // M25: `command` runs only what $PATH finds; -p searches the default
 // PATH, and a missing PATH is the shell's default one.
+// M26: hash works for a slash name, as type and command -v already do.
+TEST(Shell, HashWorksForASlashName) {
+    auto sh = shell();
+    EXPECT_EQ(run(sh, "hash /usr/bin/ls; echo $?"), "0\n");
+    EXPECT_EQ(run(sh, "hash /usr/bin/nope; echo $?"), "bash: hash: /usr/bin/nope: not found\n1\n");
+    EXPECT_EQ(run(sh, "type -p /usr/bin/ls"), "/usr/bin/ls\n");
+    EXPECT_EQ(run(sh, "hash /bin/busybox; echo $?"), "bash: hash: /bin/busybox: not found\n1\n");
+}
+
 TEST(Shell, CommandRunsOnlyWhatThePathFinds) {
     auto sh = shell();
     EXPECT_EQ(run(sh, "command ls /etc/hostname"), "/etc/hostname\n");
