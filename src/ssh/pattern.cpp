@@ -113,6 +113,9 @@ std::size_t bracket_item(const Pattern& pattern, std::size_t i, char32_t c, bool
     if (dash + 1 < pattern.text.size() && special(pattern, dash, '-') &&
         !special(pattern, dash + 1, ']')) {
         const auto [high, high_size] = unit_at(pattern.text, dash + 1, pattern.multibyte);
+        // A reversed range matches nothing: c >= low && c <= high is false
+        // for every c when low is past high, which is what bash does with
+        // [z-a]. No special case is needed, or wanted.
         found = found || (c >= low && c <= high);
         return dash + 1 + high_size;
     }
