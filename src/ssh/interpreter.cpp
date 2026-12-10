@@ -345,7 +345,10 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
     }
 
     for (auto& [path, buffer] : persistent_) {
-        if (account(buffer->size())) {
+        // A file removed while open keeps its descriptor on Linux, and
+        // what is written goes to the removed file: the path is not
+        // created again.
+        if (ctx_->vfs.find(path) != nullptr && account(buffer->size())) {
             (void)ctx_->vfs.write_file(path, *buffer, true);
         }
         (void)account();
@@ -1422,6 +1425,11 @@ void Interpreter::record_exec_fds(const RedirectScope& scope) {
                 // A buffer this scope did not open: a coprocess, a pipe.
                 ctx_->exec_fds.at(fd).reset();
             }
+        } else if (scope.io.open_null.at(fd)) {
+            // Open on /dev/null, or on a file removed since: writes
+            // vanish, and the descriptor is still there to dup.
+            ctx_->exec_fds.at(fd) =
+                ShellContext::ExecFd{ShellContext::ExecFd::Kind::Null, -1, {}, 0};
         } else {
             ctx_->exec_fds.at(fd).reset();
         }
@@ -1457,11 +1465,25 @@ void Interpreter::seed_exec_fds(Io& io) {
                 break;
             }
             case ShellContext::ExecFd::Kind::OutputFile: {
+                if (ctx_->vfs.find(record->path) == nullptr) {
+                    // Removed since `exec` opened it. The descriptor stays
+                    // open, and from now on it writes to the removed file,
+                    // which a later file of the same name never sees.
+                    ctx_->exec_fds.at(fd) =
+                        ShellContext::ExecFd{ShellContext::ExecFd::Kind::Null, -1, {}, 0};
+                    io.fds.at(fd) = nullptr;
+                    io.open_null.at(fd) = true;
+                    break;
+                }
                 auto buffer = std::make_unique<std::string>();
                 io.fds.at(fd) = buffer.get();
                 persistent_.emplace_back(record->path, std::move(buffer));
                 break;
             }
+            case ShellContext::ExecFd::Kind::Null:
+                io.fds.at(fd) = nullptr;
+                io.open_null.at(fd) = true;
+                break;
         }
     }
 }
@@ -1493,6 +1515,11 @@ int Interpreter::with_redirects(const std::vector<Redirect>& redirects,
 
     const int status = action(scope.io);
     for (auto& [path, buffer] : scope.files) {
+        // Removed while the command ran, as in `{ rm f; echo x; } > f`:
+        // the output went to the removed file, and no path holds it.
+        if (ctx_->vfs.find(path) == nullptr) {
+            continue;
+        }
         if (!account(buffer->size()) ||
             ctx_->vfs.write_file(path, *buffer, true) == Vfs::WriteResult::Limit) {
             err(io, prefix(line) + "write error: No space left on device\n");
