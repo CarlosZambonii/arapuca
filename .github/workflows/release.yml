@@ -91,6 +91,8 @@ jobs:
     permissions:
       contents: write
       packages: read
+      # Reading the Container run and its artifacts, to fetch the SBOM.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,25 +131,6 @@ jobs:
           name: arapucad-linux-amd64
           path: dist
 
-      # A checksum file beside the binary, so a download can be checked
-      # against the release page. The binary links against the Ubuntu 24.04
-      # libraries the image carries; the image remains the supported way to
-      # run it.
-      - name: Checksum the attachments
-        run: |
-          set -euo pipefail
-          version="${{ needs.verify.outputs.version }}"
-          mv dist/arapucad "dist/arapucad-${version}-linux-amd64"
-          (cd dist && sha256sum arapucad-* > SHA256SUMS && cat SHA256SUMS)
-          {
-            echo
-            echo "## Binary"
-            echo
-            echo "\`arapucad-${version}-linux-amd64\` is the binary the release tests ran"
-            echo "against, built on Ubuntu 24.04 and linked against its libraries."
-            echo "Check it with \`sha256sum -c SHA256SUMS\`."
-          } >> notes.md
-
       # The notes tell people to pull :v<version>, and docker.yml builds that
       # tag from the same push, in parallel and more slowly. A release page
       # whose pull command fails for its first half hour is a broken release,
@@ -169,6 +152,79 @@ jobs:
           echo "::error::$image did not appear within an hour; check the docker.yml run for this tag" >&2
           exit 1
 
+      # The bill of materials is built by docker.yml from the published
+      # image and uploaded as the `sbom` artifact; the release attaches
+      # the same file, so the release page carries what the image
+      # contains without rebuilding it here. The wait above only proves
+      # the manifest exists, and the SBOM is uploaded after it, so this
+      # step polls for the artifact itself and fails if the Container
+      # run finishes without one.
+      - name: Fetch the bill of materials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ needs.verify.outputs.version }}"
+          head_sha=$(git rev-parse HEAD)
+          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?head_sha=${head_sha}&per_page=5" \
+            --jq '.workflow_runs[0].id')
+          [ -n "$run_id" ] && [ "$run_id" != "null" ] || {
+            echo "::error::no Container run found for ${head_sha}" >&2
+            exit 1
+          }
+          count=0
+          for _ in $(seq 1 30); do
+            count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
+              --jq '[.artifacts[] | select(.name == "sbom")] | length')
+            if [ "$count" != "0" ]; then
+              echo "found the sbom artifact on Container run ${run_id}"
+              break
+            fi
+            status=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '.status')
+            if [ "$status" = "completed" ]; then
+              echo "::error::Container run ${run_id} finished without an sbom artifact" >&2
+              exit 1
+            fi
+            sleep 60
+          done
+          [ "$count" != "0" ] || {
+            echo "::error::no sbom artifact appeared on run ${run_id} within 30 minutes" >&2
+            exit 1
+          }
+          gh run download "$run_id" --name sbom --dir sbom-tmp
+          sbom_file=$(find sbom-tmp -name 'arapuca-sbom.cdx.json' -type f | head -1)
+          [ -n "$sbom_file" ] || {
+            echo "::error::sbom artifact did not contain arapuca-sbom.cdx.json" >&2
+            exit 1
+          }
+          mv "$sbom_file" "dist/arapuca-sbom-${version}.cdx.json"
+          rm -rf sbom-tmp
+
+      # A checksum file beside the binary and the bill of materials, so a
+      # download can be checked against the release page. The binary links
+      # against the Ubuntu 24.04 libraries the image carries; the image
+      # remains the supported way to run it.
+      - name: Checksum the attachments
+        run: |
+          set -euo pipefail
+          version="${{ needs.verify.outputs.version }}"
+          mv dist/arapucad "dist/arapucad-${version}-linux-amd64"
+          (cd dist && sha256sum arapucad-* arapuca-sbom-* > SHA256SUMS && cat SHA256SUMS)
+          {
+            echo
+            echo "## Binary"
+            echo
+            echo "\`arapucad-${version}-linux-amd64\` is the binary the release tests ran"
+            echo "against, built on Ubuntu 24.04 and linked against its libraries."
+            echo "Check it with \`sha256sum -c SHA256SUMS\`."
+            echo
+            echo "## Bill of materials"
+            echo
+            echo "\`arapuca-sbom-${version}.cdx.json\` is the CycloneDX bill of"
+            echo "materials for the published image, built by the Container"
+            echo "workflow from that image. Check it with \`sha256sum -c SHA256SUMS\`."
+          } >> notes.md
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -179,4 +235,4 @@ jobs:
             --title "Arapuca ${tag}" \
             --notes-file notes.md \
             --verify-tag \
-            dist/arapucad-* dist/SHA256SUMS
+            dist/arapucad-* dist/arapuca-sbom-* dist/SHA256SUMS

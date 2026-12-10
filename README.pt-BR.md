@@ -301,7 +301,9 @@ include/arapuca/  src/        cabeçalhos públicos e implementação
   telnet/                     servidor Telnet, câmera BusyBox, shell falso
   http/                       painel admin, iscas, registro de requisições
   capture/                    política de endereço, download, quarentena, VirusTotal
-config/                       credenciais, filesystem, regras ATT&CK, iscas, logins e filesystem Telnet
+config/                       credenciais, filesystem, regras ATT&CK, iscas
+  telnet_credentials.yaml     logins do Telnet: padrões de fábrica da tabela do Mirai
+  telnet_filesystem.yaml      filesystem do Telnet: câmera XiongMai, applets BusyBox
 deploy/                       Dockerfile, compose, cloud-init, Terraform, Ansible
 tools/                        exportação NerdGraph e geração de relatório
 tests/                        unitários, integração e alvos de fuzzing
