@@ -1,5 +1,6 @@
 // Text and file commands against the real tools' output: GNU coreutils,
 // grep and findutils for the SSH host, BusyBox for the Telnet device.
+#include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/shell.hpp>
 #include <arapuca/ssh/shell_text.hpp>
 #include <arapuca/telnet/busybox.hpp>
@@ -53,6 +54,25 @@ TEST(TextCommands, HeadWithANegativeCountKeepsAllButTheLast) {
     EXPECT_EQ(run(sh, "printf '1\\n2\\n3\\n4\\n' | head -n -1"), "1\n2\n3\n");
     EXPECT_EQ(run(sh, "printf '1\\n2\\n' | head -n -5"), "");
     EXPECT_EQ(run(sh, "printf 'abcdef' | head -c -2"), "abcd");
+}
+
+// SHELL-N6: output past the pipe cap truncates silently with status 0,
+// as cat does: the cap is a resource bound, not a failure of the command.
+TEST(TextCommands, HeadAndTailTruncateSilentlyAtThePipeCap) {
+    Shell sh = shell();
+    const std::string big(arapuca::limits::kMaxPipeBytes, 'x');
+    ASSERT_EQ(arapuca::ssh::Vfs::WriteResult::Ok,
+              sh.context().vfs.write_file("/tmp/big1", big, false));
+    ASSERT_EQ(arapuca::ssh::Vfs::WriteResult::Ok,
+              sh.context().vfs.write_file("/tmp/big2", big, false));
+    const auto headed = sh.execute("head -c 100000 /tmp/big1 /tmp/big2");
+    EXPECT_EQ(arapuca::limits::kMaxPipeBytes, headed.output.size());
+    EXPECT_EQ("", headed.error);
+    EXPECT_EQ(0, headed.status);
+    const auto tailed = sh.execute("tail -c 100000 /tmp/big1 /tmp/big2");
+    EXPECT_EQ(arapuca::limits::kMaxPipeBytes, tailed.output.size());
+    EXPECT_EQ("", tailed.error);
+    EXPECT_EQ(0, tailed.status);
 }
 
 TEST(TextCommands, TailFromAByte) {

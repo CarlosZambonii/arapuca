@@ -2656,6 +2656,11 @@ CommandOutcome cmd_head_tail(ShellContext& context,
             shown_header = true;
         }
         outcome.output += select_head_tail(*text, from_start, options);
+        // The pipe cap truncates silently, as it does for cat, grep and
+        // the rest: the cap is a resource bound, not a failure of the
+        // command, so there is no warning and no non-zero status. A real
+        // head of the same input would print it all and exit 0; this one
+        // prints what the pipe holds and exits 0 the same way.
         if (outcome.output.size() >= limits::kMaxPipeBytes) {
             outcome.output.resize(limits::kMaxPipeBytes);
             break;
