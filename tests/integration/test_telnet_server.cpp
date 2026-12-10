@@ -299,6 +299,36 @@ TEST(TelnetServer, TheTailOfACutLineIsNotRunAsACommand) {
     client.send("exit\r\n");
 }
 
+// kMaxTelnetLine: a line past the limit is cut at exactly the limit, not
+// shorter and not at the next read — the limit's worth of bytes is the
+// command that runs, and the rest is the tail the previous test drops.
+TEST(TelnetServer, ALinePastTheLimitIsCutAtExactlyTheLimit) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+
+    (void)client.read_until("login: ");
+    client.send("root\r\n");
+    (void)client.read_until("Password: ");
+    client.send("xc3511\r\n");
+    (void)client.read_until("# ");
+    // "echo " plus more x's than the limit, terminator included: the
+    // command that runs is "echo " and the limit less those five bytes.
+    client.send("echo " + std::string(9000, 'x') + "\r\n");
+    const std::string output = client.read_until("# ");
+    EXPECT_NE(output.find(std::string(arapuca::limits::kMaxTelnetLine - 5, 'x')),
+              std::string::npos);
+    EXPECT_EQ(output.find(std::string(arapuca::limits::kMaxTelnetLine - 4, 'x')),
+              std::string::npos);
+    client.send("exit\r\n");
+
+    const auto events = honeypot.events();
+    const auto commands = TelnetHoneypot::of_type(events, EventType::TelnetCommand);
+    ASSERT_EQ(commands.size(), 2U);  // the echo, then exit
+    EXPECT_EQ(commands.front().detail.at("command").get<std::string>().size(),
+              arapuca::limits::kMaxTelnetLine);
+}
+
 TEST(TelnetServer, BackspaceCorrectsTheLineAndCountsAsEditing) {
     TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());
@@ -355,7 +385,7 @@ TEST(TelnetServer, AnActiveSessionOutlivesTheIdleTimeout) {
 // A connection over the per address limit is turned away without an event;
 // the count is what the lifecycle event reports.
 TEST(TelnetServer, RefusedConnectionsAreCounted) {
-    const TelnetHoneypot honeypot;
+    TelnetHoneypot honeypot;
     std::vector<std::unique_ptr<RawClient>> clients;
     for (int i = 0; i < 8; ++i) {
         clients.push_back(std::make_unique<RawClient>(honeypot.port()));
@@ -364,6 +394,13 @@ TEST(TelnetServer, RefusedConnectionsAreCounted) {
     const RawClient extra(honeypot.port());
     (void)extra.read_until("login: ");
     EXPECT_EQ(1U, honeypot.service().refused());
+
+    // M53: the refusal published nothing of its own — the eight admitted
+    // sessions each published their start, and that is every event. The
+    // count reaches the log through the lifecycle heartbeat, not here.
+    const auto events = honeypot.events();
+    EXPECT_EQ(TelnetHoneypot::of_type(events, EventType::TelnetSessionStart).size(), 8U);
+    EXPECT_EQ(events.size(), 8U);
 }
 
 TEST(TelnetServer, StopDisconnectsAnOpenSession) {

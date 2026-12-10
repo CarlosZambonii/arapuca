@@ -899,7 +899,10 @@ TEST(TelnetDevice, TelnetdForegroundRefusals) {
 }
 
 // L16: an unknown option is an error with the usage, as top and who do
-// for theirs, and the usage's own -K and -S are accepted.
+// for theirs, and the usage's own -K and -S are accepted. They stay
+// without effect: -K needs a login under the fake daemon to close on,
+// and -S needs a syslog sink and a connection to log, and the daemon
+// has neither (see telnetd_letter).
 TEST(TelnetDevice, TelnetdRefusesUnknownOptions) {
     Shell shell = make_session();
     const std::string bad = run(shell, "telnetd -z; echo $?");
@@ -1050,6 +1053,26 @@ TEST(TelnetDevice, DfShowsAnUnknownFlashMountAndKeepsZeroBlockMountsHidden) {
     EXPECT_EQ(run(other, "df | grep -c ' /var/mnt$'"), "1\n");
     EXPECT_EQ("/dev/mtdblock0             256         0       256   0% /var/mnt\n",
               run(other, "df /var/mnt | tail -n1"));
+}
+
+// M42: the camera's own pseudo-filesystems report zero blocks because
+// that is what statfs() gives for them on a real kernel, not because
+// the table forgot them: df hides them without -a and shows the zeros
+// by path, as a live Linux df does for /proc, /sys and /dev/pts.
+TEST(TelnetDevice, DfShowsZeroBlocksForThePseudoFilesystems) {
+    Shell shell = make_session();
+    EXPECT_EQ(run(shell, "df | grep -c proc"), "0\n");
+    EXPECT_EQ(run(shell, "df | grep -c sysfs"), "0\n");
+    EXPECT_EQ(run(shell, "df | grep -c devpts"), "0\n");
+    EXPECT_EQ("proc                         0         0         0   0% /proc\n",
+              run(shell, "df /proc | tail -n1"));
+    EXPECT_EQ("sysfs                        0         0         0   0% /sys\n",
+              run(shell, "df /sys | tail -n1"));
+    EXPECT_EQ("devpts                       0         0         0   0% /dev/pts\n",
+              run(shell, "df /dev/pts | tail -n1"));
+    EXPECT_EQ(run(shell, "df -a | grep -c proc"), "1\n");
+    EXPECT_EQ(run(shell, "df -a | grep -c sysfs"), "1\n");
+    EXPECT_EQ(run(shell, "df -a | grep -c devpts"), "1\n");
 }
 
 TEST(TelnetDevice, FindRejectsExec) {
