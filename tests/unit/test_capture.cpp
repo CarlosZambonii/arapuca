@@ -999,6 +999,67 @@ TEST_F(QuarantineTest, ABlockedAddressNamesItsRangeAndHasNoSize) {
     EXPECT_TRUE(events.front().detail.contains("error"));
 }
 
+// A blocked or refused download transferred nothing, so it is not an
+// ingress tool transfer even though the capture-download rule matches any
+// URL: the mapper here is the shipped one, so the rule would match if the
+// engine asked. A bad scheme fails the same way.
+TEST_F(QuarantineTest, FailedDownloadsCarryNoMitre) {
+    const auto mitre =
+        arapuca::enrich::MitreMapper::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/mitre.yaml");
+    ASSERT_TRUE(
+        mitre.match(arapuca::core::EventType::CaptureDownload, "http://example.com/x").has_value())
+        << "the shipped capture-download rule must match, or this test proves nothing";
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("http://169.254.169.254/latest/meta-data/")));
+    ASSERT_TRUE(engine.submit(job_for("ftp://example.com/sample")));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(2U, events.size());
+    for (const auto& event : events) {
+        EXPECT_FALSE(event.mitre.has_value())
+            << "a failed download is not an ingress tool transfer: "
+            << event.detail.at("outcome").get<std::string>();
+    }
+}
+
+// The lookup names what was downloaded, not just its hash: the technique
+// of the download event rides along with the job to the vt_lookup event.
+TEST_F(QuarantineTest, AVtLookupCarriesTheDownloadsTechnique) {
+    const auto mitre =
+        arapuca::enrich::MitreMapper::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/mitre.yaml");
+    const auto technique =
+        mitre.match(arapuca::core::EventType::CaptureDownload, "http://example.com/x");
+    ASSERT_TRUE(technique.has_value());
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    arapuca::capture::VtJob lookup{
+        std::string(64, 'a'), job_for("http://example.com/x"), technique};
+    engine.request_lookup(std::move(lookup));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ(arapuca::core::EventType::CaptureVtLookup, events.front().type);
+    ASSERT_TRUE(events.front().mitre.has_value());
+    EXPECT_EQ("T1105", events.front().mitre->technique_id);
+    EXPECT_EQ("Ingress Tool Transfer", events.front().mitre->technique);
+    EXPECT_EQ("Command and Control", events.front().mitre->tactic);
+}
+
 // A lookup asked for after stop() still gets its event, at once, with the
 // reason — a stored sample never loses its vt_lookup pairing to shutdown.
 TEST_F(QuarantineTest, AlookupAfterStopIsAnsweredWithTheReason) {

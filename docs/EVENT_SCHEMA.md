@@ -69,8 +69,10 @@ field of the event, its subject:
 | `http.login_attempt` | `username` |
 | `capture.download` | `url` |
 
-The session start and end events, `capture.vt_lookup` and
-`honeypot.lifecycle` are not mapped.
+The session start and end events and `honeypot.lifecycle` are not mapped.
+`capture.vt_lookup` is not matched against the rules either: it carries the
+technique of the download that produced the sample, when that download had
+one (see below).
 
 The rule file is checked at startup: a `technique_id` must be `T` and four
 digits with an optional `.` and three, every rule needs a `tactic`, and two
@@ -228,6 +230,10 @@ interesting than a successful one. Since 8 December 2026 the envelope
 carries the `src_port`, `dst_port` and `geo` of the session that asked for the
 download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 
+The `mitre` envelope field is present only when the download succeeded
+(`outcome` is `ok`): a blocked or failed download transferred nothing, so
+it is not an ingress tool transfer, even though the rule matches any URL.
+
 | Field | Type | Notes |
 |-------|------|-------|
 | `url` | string | What the attacker asked for |
@@ -253,6 +259,9 @@ Emitted once for every sample that reached the quarantine, so each stored
 `capture.download` has one. Before 8 December 2026 none was emitted for a
 duplicate or with VirusTotal disabled. Lookups run on their own worker, so
 the event can come well after its download; join the two by `sha256`.
+
+The envelope carries the `mitre` technique of the download that produced
+the sample (T1105, Ingress Tool Transfer), when the download event had one.
 
 | Field | Type | Notes |
 |-------|------|-------|

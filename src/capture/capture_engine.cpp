@@ -197,7 +197,6 @@ void CaptureEngine::process(const CaptureJob& job) {
     const std::string public_url =
         util::sanitize(util::redact_url(job.url), limits::kMaxCaptureUrl).text;
     event.detail["url"] = public_url;
-    event.mitre = mitre_->match(EventType::CaptureDownload, job.url);
 
     const DownloadResult download = downloader_.fetch(job.url, &cancel_);
     event.detail["outcome"] = std::string(to_string(download.outcome));
@@ -238,6 +237,12 @@ void CaptureEngine::process(const CaptureJob& job) {
         return;
     }
 
+    // The technique is attached only once a tool actually arrived. A
+    // blocked or failed download transferred nothing, so it is not an
+    // ingress tool transfer, even though the rule itself matches any URL
+    // (config/mitre.yaml).
+    event.mitre = mitre_->match(EventType::CaptureDownload, job.url);
+
     if (quarantine_ == nullptr) {
         event.detail["quarantined"] = false;
         (void)bus_->publish(std::move(event));
@@ -267,6 +272,9 @@ void CaptureEngine::process(const CaptureJob& job) {
     }
 
     const std::string sha256 = stored.sha256;
+    // Captured before the publish moves the event away: the lookup names
+    // what was downloaded, not just its hash.
+    const std::optional<core::Mitre> download_mitre = event.mitre;
     (void)bus_->publish(std::move(event));
     if (sha256.empty()) {
         return;
@@ -275,7 +283,7 @@ void CaptureEngine::process(const CaptureJob& job) {
     // Every stored sample gets a vt_lookup event, so the two always pair up,
     // and one that was not looked up says why. A duplicate was looked up the
     // first time, and the free tier is too small to spend twice on one hash.
-    VtJob lookup{sha256, job};
+    VtJob lookup{sha256, job, download_mitre};
     if (virustotal_ == nullptr) {
         VtReport report;
         report.status = VtStatus::Disabled;
@@ -346,6 +354,7 @@ void CaptureEngine::publish_lookup(const VtJob& job, const VtReport& report) {
     vt_event.src_port = job.origin.source_port;
     vt_event.dst_port = job.origin.local_port;
     vt_event.geo = job.origin.geo;
+    vt_event.mitre = job.mitre;
     vt_event.detail = {{"sha256", job.sha256},
                        {"vt_status", std::string(to_string(report.status))},
                        {"vt_detections", report.detections},

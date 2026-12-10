@@ -123,8 +123,10 @@ rules:
     match: regex
     pattern: "\\b(wget|curl|tftp|ftpget|scp|rsync|aria2c)\\b"
 
-  # Deliberate default: the capture engine only downloads what a command
-  # asked for, so any download event is an ingress tool transfer already.
+  # Outcome-aware, not pattern-aware: the rule matches any URL, by design,
+  # and the engine only asks for the match once the download succeeded. A
+  # blocked or failed download transferred nothing, so it carries no
+  # technique even though the pattern would match its URL.
   - id: capture-download
     technique_id: T1105
     technique: Ingress Tool Transfer

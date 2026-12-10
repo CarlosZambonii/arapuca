@@ -44,10 +44,13 @@ struct CaptureJob {
 };
 
 /// A stored sample waiting for its VirusTotal lookup, with the session it
-/// came from so the lookup event carries the same envelope.
+/// came from so the lookup event carries the same envelope. `mitre` is the
+/// technique of the download that produced the sample, when the download
+/// event carried one; process() copies it from there.
 struct VtJob {
     std::string sha256;
     CaptureJob origin;
+    std::optional<core::Mitre> mitre = std::nullopt;
 };
 
 class CaptureEngine {
