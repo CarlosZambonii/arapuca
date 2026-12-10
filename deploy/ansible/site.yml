@@ -15,7 +15,6 @@
 # they would sit in the shell history and in every `ps` listing:
 #   export NEW_RELIC_LICENSE_KEY=... MAXMIND_ACCOUNT_ID=... MAXMIND_LICENSE_KEY=...
 #   ansible-playbook -i inventory/hosts.yml site.yml
-# An -e on the command line still overrides, for a one off.
 
 - name: Provision the Arapuca sensor
   hosts: all
