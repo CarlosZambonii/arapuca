@@ -147,6 +147,51 @@ def test_collect_session_drops_blank_commands(monkeypatch):
     assert len(session["commands"]) == 4  # the blank one is gone
 
 
+def test_collect_sessions_diversifies_by_country_and_service(monkeypatch):
+    # Five copies of one AD/telnet script are not five replays: at most two
+    # per (country, service) first, then the busiest of what is left, and
+    # the list comes back in the order the attacks happened.
+    import itertools
+
+    counter = itertools.count()
+    variants = [
+        ("AD", "telnet", "enable", 4000),
+        ("AD", "telnet", "system", 3000),
+        ("AD", "telnet", "shell", 2000),
+        ("AD", "telnet", "id", 1000),
+        ("FR", "ssh", "uname -a", 5000),
+        ("FR", "ssh", "ps", 0),
+    ]
+
+    def _rows_for(query, **_kwargs):
+        country, service, first, offset = variants[next(counter) % len(variants)]
+        rows = _session_rows()
+        rows[0] = {
+            **rows[0],
+            "command": first,
+            "geo.country_iso": country,
+            "event_type": f"{service}.command",
+            "timestamp": 1_700_000_000_000 + offset * 1000,
+        }
+        return rows
+
+    monkeypatch.setattr(live_export, "run_nrql", _rows_for)
+    results = {"top_sessions": [{"facet": f"01JBQ3ABCDE{i}", "commands": 54} for i in range(6)]}
+    sessions = live_export.collect_sessions(_api(), results)
+    assert len(sessions) == live_export.REPLAY_SESSIONS
+    assert sum(1 for item in sessions if item["country"] == "FR") == 2
+    assert sum(1 for item in sessions if item["country"] == "AD") == 3
+    # The AD sessions picked are the three busiest; the fourth busiest,
+    # "id", is the one left out.
+    assert {item["commands"][0]["command"] for item in sessions if item["country"] == "AD"} == {
+        "enable",
+        "system",
+        "shell",
+    }
+    started = [item["started_at"] for item in sessions]
+    assert started == sorted(started)
+
+
 def test_collect_sessions_returns_one_entry_per_busy_session(monkeypatch):
     # Each session gets its own first command, so the picker sees two
     # different attacks instead of one script twice.
@@ -252,6 +297,7 @@ def _results_for_build():
             {"facet": ["admin", "None"], "tries": 4},
         ],
         "techniques": [{"facet": ["T1105", "Ingress Tool Transfer"], "events": 9}],
+        "classified": [{"classified": 900}],
         "recent": [
             {
                 "timestamp": 1_700_000_000_000,
@@ -286,6 +332,81 @@ def _results_for_build():
         ],
         "top_sessions": [],
     }
+
+
+def test_build_generated_at_has_no_fractional_seconds():
+    # The committed file still carries microseconds from before PR #18;
+    # build() already strips them, and this pins that down.
+    import re
+
+    payload = live_export.build(_results_for_build(), None)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", payload["generated_at"])
+
+
+def test_build_reports_unlocated_and_classified_events():
+    # 1380 events, 756 located: 624 have no country at all. 900 carry a
+    # MITRE technique; the rest are logins and session starts and ends.
+    payload = live_export.build(_results_for_build(), None)
+    assert payload["totals"]["unlocated_events"] == 624
+    assert payload["totals"]["classified_events"] == 900
+
+
+def test_build_merges_rows_that_read_identically_on_the_page():
+    # Two uncommon usernames are one "[username withheld]" line, two
+    # withheld passwords one "(withheld)" line, and pairs that differ only
+    # behind a withheld label merge too; the sums do not change.
+    results = _results_for_build()
+    results["usernames"] = [
+        {"facet": "alice", "tries": 10},
+        {"facet": "bob", "tries": 7},
+        {"facet": "root", "tries": 30},
+    ]
+    results["passwords"] = [
+        {"facet": "123456", "tries": 40, "sources": 9},
+        {"facet": "hunter2", "tries": 3, "sources": 1},
+        {"facet": "hunter3", "tries": 5, "sources": 1},
+    ]
+    results["pairs"] = [
+        {"facet": ["alice", "hunter2"], "tries": 6},
+        {"facet": ["bob", "hunter2"], "tries": 4},
+        {"facet": ["root", "123456"], "tries": 31},
+    ]
+    results["commands"] = [
+        {"facet": ["./x", "None", "None"], "seen": 5},
+        {"facet": ["./y", "None", "None"], "seen": 3},
+        {"facet": ["uname -a", "T1082", "System Information Discovery"], "seen": 4},
+        {"facet": ["uname -a", "None", "None"], "seen": 2},
+    ]
+    payload = live_export.build(results, None)
+    assert payload["usernames"] == [
+        {"label": "root", "value": 30},
+        {"label": "[username withheld]", "value": 17},
+    ]
+    assert payload["passwords"] == [
+        {"label": "123456", "value": 40},
+        {"label": "(withheld)", "value": 8},
+    ]
+    assert payload["pairs"] == [
+        {"username": "root", "password": "123456", "tries": 31},
+        {
+            "username": "[username withheld]",
+            "password": "",
+            "password_withheld": True,
+            "tries": 10,
+        },
+    ]
+    # The two technique-less "[command withheld]" rows merge; the same
+    # label with a technique, and without one, stay separate rows.
+    assert payload["commands"] == [
+        {"label": "[command withheld]", "value": 8},
+        {
+            "label": "uname -a",
+            "value": 4,
+            "technique_id": "T1082",
+            "technique": "System Information Discovery",
+        },
+        {"label": "uname -a", "value": 2},
+    ]
 
 
 def test_build_shapes_the_payload():
