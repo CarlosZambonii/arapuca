@@ -266,6 +266,21 @@
                   fi
               done
           done
+          # The same policy for IPv6, so a captured fetch cannot reach the
+          # LAN or the metadata service over v6 once the VCN or the instance
+          # has an address: unique local, link-local (which is where the
+          # IPv6 metadata address lives) and loopback. Skipped outright on
+          # a host with no ip6tables, so the IPv4 guard above still installs.
+          if command -v ip6tables >/dev/null 2>&1; then
+              RANGES6="fc00::/7 fe80::/10 ::1/128"
+              for range in $RANGES6; do
+                  for bridge in docker0 'br-+'; do
+                      if ! ip6tables -w -C DOCKER-USER -i "$bridge" -d "$range" -j DROP 2>/dev/null; then
+                          ip6tables -w -I DOCKER-USER -i "$bridge" -d "$range" -j DROP
+                      fi
+                  done
+              done
+          fi
       notify: Reload the egress guard unit
 
     - name: Install the container egress guard unit
