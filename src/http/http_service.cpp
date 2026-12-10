@@ -607,7 +607,7 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
         impl_->session_for(util::unmapped_address(request.remote_addr), request.remote_port);
     event.src_ip = raw.remote_address;
     event.src_port = raw.remote_port;
-    event.dst_port = deps_.config->http.port;
+    event.dst_port = effective_port();
     event.detail = summary.detail;
     event.detail["status"] = status;
     if (!decoy_label.empty()) {
@@ -646,7 +646,7 @@ void HttpService::record_login(const httplib::Request& request) const {
         impl_->session_for(util::unmapped_address(request.remote_addr), request.remote_port);
     event.src_ip = util::unmapped_address(request.remote_addr);
     event.src_port = static_cast<std::uint16_t>(request.remote_port);
-    event.dst_port = deps_.config->http.port;
+    event.dst_port = effective_port();
     event.detail = {{"username", util::sanitize(credentials.username, limits::kMaxUsername).text},
                     {"password", credentials.password_supplied ? "[redacted]" : ""},
                     {"credential_source", credentials.source},

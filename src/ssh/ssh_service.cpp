@@ -283,7 +283,11 @@ Event SshService::Session::make_event(EventType type) {
     event.session_id = id_;
     event.src_ip = source_ip_;
     event.src_port = source_port_;
-    event.dst_port = service_.deps_.config->ssh.port;
+    // The port the listener bound, not the configured one: the tests bind
+    // zero and the kernel chooses, and an event naming port 0 names nothing.
+    // Before listen nothing is bound yet, so the configured port stands in.
+    const std::uint16_t bound = service_.port();
+    event.dst_port = bound != 0 ? bound : service_.deps_.config->ssh.port;
     event.geo = geo_;
     return event;
 }

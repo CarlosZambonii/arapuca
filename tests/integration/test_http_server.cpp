@@ -256,6 +256,8 @@ TEST(HttpServer, UnknownPathGetsAPlausible404) {
     ASSERT_EQ(1U, requests.size());
     EXPECT_EQ(404, requests.front().detail.at("status").get<int>());
     EXPECT_FALSE(requests.front().detail.contains("decoy"));
+    // The configured port is 0 in the tests; the event names the bound one.
+    EXPECT_EQ(honeypot.port(), requests.front().dst_port);
 }
 
 TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {

@@ -325,6 +325,10 @@ TEST(SshServer, OneConnectionGetsALimitedNumberOfPasswords) {
     const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
     EXPECT_LE(attempts.size(), arapuca::limits::kMaxAuthAttemptsPerConnection);
     EXPECT_GE(attempts.size(), 3U);
+    // The configured port is 0 in the tests; the events name the bound one.
+    for (const auto& attempt : attempts) {
+        EXPECT_EQ(honeypot.port(), attempt.dst_port);
+    }
 }
 
 // A refused public key is still recorded with its type and fingerprint:

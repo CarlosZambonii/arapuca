@@ -246,6 +246,10 @@ TEST(TelnetServer, AcceptsAWeakCredentialAndDropsIntoBusybox) {
     const auto auths = TelnetHoneypot::of_type(events, EventType::TelnetAuthAttempt);
     ASSERT_FALSE(auths.empty());
     EXPECT_TRUE(auths.front().detail.at("accepted").get<bool>());
+    // The configured port is 0 in the tests; the events name the bound one.
+    for (const auto& event : events) {
+        EXPECT_EQ(honeypot.port(), event.dst_port);
+    }
 }
 
 // A client in character mode sends its corrections raw. The command that
