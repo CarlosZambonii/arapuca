@@ -197,6 +197,24 @@ TEST(MitreMapper, NonSequenceRulesAreRejected) {
     EXPECT_THROW({ (void)MitreMapper::from_yaml("rules:\n  a: b\n"); }, MitreError);
 }
 
+// A misspelled key must not silently drop the field it was meant to be: the
+// rule still loads, and the unknown key is reported. The warning goes to the
+// log, so the test pins the load behaviour, not the log line.
+TEST(MitreMapper, UnknownKeysAreIgnoredAndTheRuleStillLoads) {
+    const auto mapper = MitreMapper::from_yaml(
+        "ruels: 1\n"
+        "rules:\n"
+        "  - id: transfer\n"
+        "    technique_id: T1105\n"
+        "    technique: Ingress Tool Transfer\n"
+        "    tactic: Command and Control\n"
+        "    event_types: [ssh.command]\n"
+        "    pattern: \"wget\"\n"
+        "    tehnic: Ingress Tool Transfer\n");
+    EXPECT_EQ(1U, mapper.size());
+    EXPECT_TRUE(mapper.match(EventType::SshCommand, "wget http://example.com/x").has_value());
+}
+
 // Attacker input is bounded before it reaches a matcher, so worst case cost
 // per event stays flat no matter how long the command line is.
 TEST(MitreMapper, LongSubjectIsCappedNotRejected) {

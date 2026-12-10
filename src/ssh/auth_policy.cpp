@@ -1,8 +1,11 @@
+#include <arapuca/core/logging.hpp>
 #include <arapuca/ssh/auth_policy.hpp>
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <utility>
 
@@ -10,6 +13,24 @@ namespace arapuca::ssh {
 namespace {
 
 constexpr std::string_view kAny = "*";
+
+/// Report keys a mapping does not know, same wording as
+/// Config::check_keys. A misspelled `password` is otherwise silently
+/// ignored and the credential never matches, which reads as a wrong
+/// password rather than a broken file.
+void warn_unknown_keys(const YAML::Node& node,
+                       const std::string& section,
+                       std::initializer_list<std::string_view> known) {
+    if (!node.IsMap()) {
+        return;
+    }
+    for (const auto& item : node) {
+        const auto key = item.first.as<std::string>();
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            core::log().warn("unknown key '{}.{}' ignored", section, key);
+        }
+    }
+}
 
 }  // namespace
 
@@ -29,6 +50,7 @@ AuthPolicy AuthPolicy::from_yaml(const std::string& yaml_text) {
     if (!root.IsMap()) {
         throw AuthError("credentials file must be a mapping");
     }
+    warn_unknown_keys(root, "credentials", {"accept_after_failures", "credentials"});
 
     if (const YAML::Node after = root["accept_after_failures"]) {
         const auto value = after.as<int>();
@@ -53,6 +75,7 @@ AuthPolicy AuthPolicy::from_yaml(const std::string& yaml_text) {
             throw AuthError("credential " + std::to_string(index) +
                             " needs a username and a password");
         }
+        warn_unknown_keys(entry, "credential " + std::to_string(index), {"username", "password"});
         Credential credential;
         credential.username = entry["username"].as<std::string>();
         // Quoting matters here: 123456 is a number in YAML, and this field has

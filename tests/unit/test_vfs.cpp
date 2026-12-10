@@ -58,6 +58,24 @@ TEST(Vfs, LoadsATree) {
     EXPECT_FALSE(vfs.exists("/etc/nothing"));
 }
 
+// A misspelled key must not silently drop the field it was meant to be: the
+// entry still loads, and the unknown key is reported. The warning goes to
+// the log, so the test pins the load behaviour, not the log line.
+TEST(Vfs, UnknownKeysAreIgnoredAndTheEntryStillLoads) {
+    const auto vfs = Vfs::from_yaml(R"(
+etc:
+  type: dir
+  children:
+    passwd:
+      type: file
+      contnet: "root:x:0:0:root:/root:/bin/bash\n"
+      content: "root:x:0:0:root:/root:/bin/bash\n"
+)");
+    const auto* node = vfs.find("/etc/passwd");
+    ASSERT_NE(nullptr, node);
+    EXPECT_NE(std::string::npos, node->content.find("root:x:0:0"));
+}
+
 TEST(Vfs, ReadsFileContent) {
     const auto vfs = small();
     const auto* node = vfs.find("/etc/passwd");

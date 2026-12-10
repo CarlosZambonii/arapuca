@@ -1,3 +1,4 @@
+#include <arapuca/core/logging.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 
 #include <yaml-cpp/yaml.h>
@@ -7,6 +8,7 @@
 #include <cctype>
 #include <cstddef>
 #include <fstream>
+#include <initializer_list>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -132,6 +134,25 @@ bool MitreRule::matches(core::EventType type, std::string_view subject) const {
 
 namespace {
 
+/// Report keys a mapping does not know. A misspelled `technique` or `match`
+/// is otherwise silently ignored and the rule loads half blind, the same way
+/// a misspelled limit in arapuca.yaml used to. Same wording as
+/// Config::check_keys; the loaders have no warnings channel, so it goes
+/// straight to the log.
+void warn_unknown_keys(const YAML::Node& node,
+                       const std::string& section,
+                       std::initializer_list<std::string_view> known) {
+    if (!node.IsMap()) {
+        return;
+    }
+    for (const auto& item : node) {
+        const auto key = item.first.as<std::string>();
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            core::log().warn("unknown key '{}.{}' ignored", section, key);
+        }
+    }
+}
+
 /// Build one rule, reporting every problem with the rule id so an operator can
 /// find it in a file of dozens.
 MitreRule parse_rule(const YAML::Node& node, std::size_t index) {
@@ -143,6 +164,16 @@ MitreRule parse_rule(const YAML::Node& node, std::size_t index) {
     MitreRule rule;
     rule.id = node["id"] ? node["id"].as<std::string>() : ("rule-" + std::to_string(index));
     const std::string context = where + " (" + rule.id + ")";
+    warn_unknown_keys(node,
+                      "mitre rule " + rule.id,
+                      {"id",
+                       "technique_id",
+                       "technique",
+                       "tactic",
+                       "pattern",
+                       "case_sensitive",
+                       "match",
+                       "event_types"});
 
     if (!node["technique_id"] || !node["technique"] || !node["pattern"]) {
         throw MitreError(context + " needs technique_id, technique and pattern");
@@ -242,6 +273,9 @@ MitreMapper MitreMapper::from_yaml(const std::string& yaml_text) {
     const YAML::Node rules = root.IsMap() ? root["rules"] : root;
     if (!rules || !rules.IsSequence()) {
         throw MitreError("MITRE rules must be a sequence under the key 'rules'");
+    }
+    if (root.IsMap()) {
+        warn_unknown_keys(root, "mitre", {"rules"});
     }
 
     mapper.rules_.reserve(rules.size());

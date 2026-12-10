@@ -1,4 +1,5 @@
 #include <arapuca/core/limits.hpp>
+#include <arapuca/core/logging.hpp>
 #include <arapuca/ssh/vfs.hpp>
 
 #include <yaml-cpp/yaml.h>
@@ -7,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <initializer_list>
 #include <optional>
 #include <ranges>
 #include <sstream>
@@ -99,6 +101,24 @@ std::optional<std::string> elf_content(const YAML::Node& node) {
     return std::nullopt;
 }
 
+/// Report keys a mapping does not know, same wording as
+/// Config::check_keys. A misspelled `content` is otherwise silently ignored
+/// and the file loads empty, which reads as a trap that says nothing rather
+/// than a broken description.
+void warn_unknown_keys(const YAML::Node& node,
+                       const std::string& section,
+                       std::initializer_list<std::string_view> known) {
+    if (!node.IsMap()) {
+        return;
+    }
+    for (const auto& item : node) {
+        const auto key = item.first.as<std::string>();
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            core::log().warn("unknown key '{}.{}' ignored", section, key);
+        }
+    }
+}
+
 /// The type of one entry and what goes with it: the mode, and a file's
 /// content and size or a link's target.
 void load_entry(const YAML::Node& node, VfsNode& target) {
@@ -140,7 +160,8 @@ void load_entry(const YAML::Node& node, VfsNode& target) {
 void build_tree(const YAML::Node& node,
                 VfsNode& target,
                 std::size_t depth,
-                const std::string& mtime) {
+                const std::string& mtime,
+                const std::string& path) {
     if (depth > Vfs::kMaxDepth) {
         throw VfsError("filesystem description nests deeper than the allowed limit");
     }
@@ -148,6 +169,19 @@ void build_tree(const YAML::Node& node,
         throw VfsError("every filesystem entry must be a mapping");
     }
 
+    warn_unknown_keys(node,
+                      "filesystem entry " + path,
+                      {"type",
+                       "mode",
+                       "content",
+                       "elf",
+                       "gzip",
+                       "size",
+                       "target",
+                       "owner",
+                       "group",
+                       "mtime",
+                       "children"});
     load_entry(node, target);
 
     if (!mtime.empty()) {
@@ -176,7 +210,7 @@ void build_tree(const YAML::Node& node,
                 name.find('/') != std::string::npos) {
                 throw VfsError("invalid entry name '" + name + "'");
             }
-            build_tree(child.second, target.children[name], depth + 1, mtime);
+            build_tree(child.second, target.children[name], depth + 1, mtime, path + "/" + name);
         }
     }
 }
@@ -265,6 +299,12 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
     if (!tree.IsMap()) {
         throw VfsError("filesystem description must be a mapping");
     }
+    if (root.IsMap() && root["root"]) {
+        // Only with a "root" key does this level have attributes of its own.
+        // A bare mapping's keys are entry names, checked one by one in
+        // build_tree below.
+        warn_unknown_keys(root, "filesystem", {"root", "mtime"});
+    }
 
     // A top level "mtime" dates every entry that names no time of its own,
     // as a firmware image built on one day does.
@@ -274,7 +314,7 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
     // The document describes the children of /, so a top level "root" key is
     // optional sugar rather than another level of nesting.
     if (tree["children"] || tree["type"]) {
-        build_tree(tree, vfs.root_, 0, mtime);
+        build_tree(tree, vfs.root_, 0, mtime, "/");
         vfs.root_.is_directory = true;
     } else {
         if (!mtime.empty()) {
@@ -285,7 +325,7 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
             if (name.empty() || name.find('/') != std::string::npos) {
                 throw VfsError("invalid top level entry name '" + name + "'");
             }
-            build_tree(child.second, vfs.root_.children[name], 1, mtime);
+            build_tree(child.second, vfs.root_.children[name], 1, mtime, "/" + name);
         }
     }
 
