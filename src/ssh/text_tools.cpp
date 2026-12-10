@@ -600,8 +600,9 @@ bool tr_class(std::string_view name, unsigned char c) {
     return name == "graph" && std::isgraph(c) != 0;
 }
 
-/// Expand a tr set: escapes, ranges and [:classes:].
-std::string expand_set(std::string_view spec) {
+/// Expand a tr set: escapes, ranges and [:classes:]. Nothing when a range
+/// runs backwards, as GNU tr refuses it, with the range in `bad_range`.
+std::optional<std::string> expand_set(std::string_view spec, std::string& bad_range) {
     const std::string text = decode_escapes(spec, EscapeStyle::Printf).text;
     std::string out;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -621,6 +622,10 @@ std::string expand_set(std::string_view spec) {
         if (i + 2 < text.size() && text[i + 1] == '-') {
             const auto low = static_cast<unsigned char>(text[i]);
             const auto high = static_cast<unsigned char>(text[i + 2]);
+            if (low > high) {
+                bad_range = std::string{text[i], '-', text[i + 2]};
+                return std::nullopt;
+            }
             for (unsigned c = low; c <= high; ++c) {
                 out.push_back(static_cast<char>(c));
             }
@@ -652,14 +657,16 @@ CommandOutcome cmd_tr(ShellContext& context, const std::vector<std::string>& arg
     bool remove = false;
     bool squeeze = false;
     bool complement = false;
+    bool truncate = false;  ///< -t: SET1 is cut to SET2's length
     std::vector<std::string> sets;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (word.size() > 1 && word[0] == '-' &&
-            word.find_first_not_of("dscC", 1) == std::string::npos) {
+            word.find_first_not_of("dscCt", 1) == std::string::npos) {
             remove = remove || word.find('d') != std::string::npos;
             squeeze = squeeze || word.find('s') != std::string::npos;
             complement = complement || word.find_first_of("cC") != std::string::npos;
+            truncate = truncate || word.find('t') != std::string::npos;
         } else {
             sets.push_back(word);
         }
@@ -676,21 +683,34 @@ CommandOutcome cmd_tr(ShellContext& context, const std::vector<std::string>& arg
                                "'\nTwo strings must be given when both deleting and squeezing "
                                "repeats.");
     }
-    const std::string first = expand_set(sets[0]);
-    const std::string second = sets.size() > 1 ? expand_set(sets[1]) : std::string();
-    const auto in_first = membership(first, complement);
+    std::string bad_range;
+    const std::optional<std::string> first = expand_set(sets[0], bad_range);
+    const std::optional<std::string> second =
+        sets.size() > 1 ? expand_set(sets[1], bad_range) : std::optional<std::string>("");
+    if (!first || !second) {
+        CommandOutcome outcome;
+        outcome.error =
+            "tr: range-endpoints of '" + bad_range + "' are in reverse collating sequence order\n";
+        outcome.status = 1;
+        return outcome;
+    }
+    const auto in_first = membership(*first, complement);
 
     std::array<char, 256> map{};
     for (std::size_t c = 0; c < map.size(); ++c) {
         map.at(c) = static_cast<char>(c);
     }
-    if (!remove && !second.empty()) {
-        for (std::size_t k = 0; k < first.size(); ++k) {
-            map.at(static_cast<unsigned char>(first[k])) = second[std::min(k, second.size() - 1)];
+    if (!remove && !second->empty()) {
+        for (std::size_t k = 0; k < first->size(); ++k) {
+            if (truncate && k >= second->size()) {
+                break;  // -t leaves the rest of SET1 unmapped
+            }
+            map.at(static_cast<unsigned char>((*first)[k])) =
+                (*second)[std::min(k, second->size() - 1)];
         }
     }
     // GNU squeezes SET2 whenever there is one, deleting or not.
-    const auto squeeze_set = membership(second.empty() ? first : second, false);
+    const auto squeeze_set = membership(second->empty() ? *first : *second, false);
 
     CommandOutcome outcome;
     char last = '\0';

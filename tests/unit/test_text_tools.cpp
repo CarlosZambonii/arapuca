@@ -32,6 +32,22 @@ std::chrono::milliseconds one_line_limit() {
     return std::chrono::milliseconds{arapuca::limits::kMaxShellMillis * Shell::kTimeScale + 2000};
 }
 
+// M72: -t truncates SET1 to SET2's length, and a reversed range is an
+// error, as GNU tr reports it.
+TEST(TextTools, TrTruncatesAndRefusesAReversedRange) {
+    auto sh = make();
+    EXPECT_EQ("xyc\n", sh.execute("printf 'abc\\n' | tr -t 'abc' 'xy'").output);
+    EXPECT_EQ("xyy\n", sh.execute("printf 'abc\\n' | tr 'abc' 'xy'").output);
+    EXPECT_EQ("xyc\n", sh.execute("printf 'abc\\n' | tr -t 'ab' 'xyz'").output);
+    const auto reversed = sh.execute("printf 'abc\\n' | tr 'z-a' 'x'");
+    EXPECT_EQ("", reversed.output);
+    EXPECT_EQ("tr: range-endpoints of 'z-a' are in reverse collating sequence order\n",
+              reversed.error);
+    EXPECT_EQ(1, reversed.status);
+    const auto reversed2 = sh.execute("printf 'abc\\n' | tr 'a' 'z-a'");
+    EXPECT_EQ(1, reversed2.status);
+}
+
 TEST(TextTools, Base64DecodedScriptRunsInTheSimulation) {
     auto sh = make();
     // echo 'id; uname -m' | base64 gives aWQ7IHVuYW1lIC1tCg==
