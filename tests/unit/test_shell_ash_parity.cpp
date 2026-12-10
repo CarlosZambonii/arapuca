@@ -2031,6 +2031,12 @@ TEST(AshLogin, ErrorsEndTheLineNotTheSession) {
     EXPECT_EQ("{a,b} x a\\tb\n", result.output);
     EXPECT_EQ("a b\n", shell.execute("set -o braceexpand; echo {a,b}").output);
     EXPECT_EQ("{a,b}\n", shell.execute("set +o braceexpand; echo {a,b}").output);
+    // A range is a brace expansion too, so it stays literal by default:
+    // real BusyBox ash expands neither form (dash, of the same lineage,
+    // prints both literally), and the opt-in expands both.
+    EXPECT_EQ("{1..3}\n", shell.execute("echo {1..3}").output);
+    EXPECT_EQ("1 2 3\n", shell.execute("set -o braceexpand; echo {1..3}").output);
+    EXPECT_EQ("{1..3}\n", shell.execute("set +o braceexpand; echo {1..3}").output);
 
     // An error in a subshell ends the subshell, and the line goes on.
     result = shell.execute("(shift x); x=$(shift x); echo after $?");
