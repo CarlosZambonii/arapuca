@@ -25,8 +25,8 @@ Present in every event, whatever its type.
 | `service` | string | `ssh`, `telnet`, `http`, `capture` or `honeypot`. Derived from `event_type` rather than stored, so the two cannot disagree |
 | `sensor` | string | Which honeypot produced this. Set from `sensor_name` or `ARAPUCA_SENSOR_NAME` |
 | `src_ip` | string | Attacker address. Empty when not applicable |
-| `src_port` | integer | Attacker source port |
-| `dst_port` | integer | Port on the honeypot that was reached |
+| `src_port` | integer | Attacker source port. `0` on `honeypot.lifecycle`, which belongs to no connection, and on `capture.*` before 8 December 2026 |
+| `dst_port` | integer | Port on the honeypot that was reached. `0` on `honeypot.lifecycle`, which belongs to no connection, and on `capture.*` before 8 December 2026 |
 | `session_id` | string | ULID. Present on everything that belongs to a session, absent otherwise |
 | `geo` | object | Absent when no GeoIP database is installed or the address has no entry |
 | `mitre` | object | Absent when no rule matched, which is normal |
@@ -72,7 +72,8 @@ The session start and end events, `capture.vt_lookup` and
 
 The rule file is checked at startup: a `technique_id` must be `T` and four
 digits with an optional `.` and three, every rule needs a `tactic`, and two
-rules may not share an `id`.
+rules may not share an `id`. A subject longer than 1024 characters is
+matched on its first 1024 characters (`kMaxSubject`).
 
 | Field | Type | Example |
 |-------|------|---------|

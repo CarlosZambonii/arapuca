@@ -13,7 +13,8 @@
 # username for an auth attempt, the URL for a download. An http.request is
 # tried with its path, then its query, its body as sent and its user agent,
 # and the first subject a rule matches wins. docs/EVENT_SCHEMA.md has the
-# full table.
+# full table. A subject longer than 1024 characters is matched on its first
+# 1024 characters (kMaxSubject in include/arapuca/enrich/mitre_mapper.hpp).
 #
 # Prefer contains and prefix over regex. These rules run on the session thread
 # for every single command an attacker types.
