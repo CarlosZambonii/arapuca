@@ -849,6 +849,10 @@ bool SshService::Session::handle_line(const std::string& line,
 void SshService::Session::interactive() {
     ShellContext context = new_context();
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
+    // The up arrow recalls what this session already ran. The history
+    // lives in the shell, so the editor reads it live; the shell outlives
+    // the session, and with it the pointer.
+    editor_.set_history(&shell_->context().history);
 
     // The last login is fixed on purpose: it is the "Accepted publickey for
     // deploy from 10.0.3.9" line in the fake /var/log/auth.log, and the

@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <deque>
 #include <string>
 
 namespace {
@@ -121,6 +122,147 @@ TEST(LineEditor, ArrowKeysAreConsumedAndMarkEditing) {
     EXPECT_EQ("ls", echo);
     EXPECT_EQ("ls", editor.buffer());
     EXPECT_TRUE(editor.used_line_editing());
+}
+
+// --- history recall -----------------------------------------------------
+
+TEST(LineEditor, UpArrowRecallsHistoryAndDownReturns) {
+    LineEditor editor;
+    const std::deque<std::string> history = {"ls -la", "pwd"};
+    editor.set_history(&history);
+    editor.feed("ec");
+    EXPECT_EQ("\b \b\b \bpwd", echo_of(editor, "\x1b[A"));
+    EXPECT_EQ("pwd", editor.buffer());
+    EXPECT_EQ("\b \b\b \b\b \bls -la", echo_of(editor, "\x1b[A"));
+    EXPECT_EQ("ls -la", editor.buffer());
+    // Past the oldest line: nothing changes.
+    EXPECT_TRUE(echo_of(editor, "\x1b[A").empty());
+    EXPECT_EQ("ls -la", editor.buffer());
+    EXPECT_EQ("\b \b\b \b\b \b\b \b\b \b\b \bpwd", echo_of(editor, "\x1b[B"));
+    EXPECT_EQ("pwd", editor.buffer());
+    EXPECT_EQ("\b \b\b \b\b \bec", echo_of(editor, "\x1b[B"));
+    EXPECT_EQ("ec", editor.buffer());
+    // Down with nothing recalled does nothing.
+    EXPECT_TRUE(echo_of(editor, "\x1b[B").empty());
+    EXPECT_EQ("ec", editor.buffer());
+}
+
+TEST(LineEditor, UpArrowWithNoHistoryDoesNothing) {
+    LineEditor editor;
+    editor.feed("ls");
+    EXPECT_TRUE(echo_of(editor, "\x1b[A").empty());
+    EXPECT_EQ("ls", editor.buffer());
+    EXPECT_TRUE(editor.used_line_editing());
+}
+
+TEST(LineEditor, RecallingThenEnteringLeavesTheLine) {
+    LineEditor editor;
+    const std::deque<std::string> history = {"whoami"};
+    editor.set_history(&history);
+    editor.feed("\x1b[A");
+    const auto steps = editor.feed("\r");
+    ASSERT_EQ(1U, steps.size());
+    EXPECT_EQ("whoami", steps[0].line);
+}
+
+// --- editing keys ---------------------------------------------------------
+
+TEST(LineEditor, CtrlAAndCtrlEMoveTheCursor) {
+    LineEditor editor;
+    editor.feed("hello");
+    editor.feed("\x01");  // Ctrl-A
+    editor.feed("X");
+    EXPECT_EQ("Xhello", editor.buffer());
+    editor.feed("\x05");  // Ctrl-E
+    editor.feed("!");
+    EXPECT_EQ("Xhello!", editor.buffer());
+}
+
+TEST(LineEditor, HomeAndEndKeysMoveTheCursor) {
+    LineEditor editor;
+    editor.feed("hello");
+    editor.feed("\x1b[H");
+    editor.feed("X");
+    EXPECT_EQ("Xhello", editor.buffer());
+    editor.feed("\x1b[F");
+    editor.feed("!");
+    EXPECT_EQ("Xhello!", editor.buffer());
+}
+
+TEST(LineEditor, LeftAndRightArrowsMoveTheCursor) {
+    LineEditor editor;
+    editor.feed("ab");
+    editor.feed("\x1b[D\x1b[D");
+    editor.feed("X");
+    EXPECT_EQ("Xab", editor.buffer());
+    editor.feed("\x1b[C");
+    editor.feed("Y");
+    EXPECT_EQ("XaYb", editor.buffer());
+}
+
+TEST(LineEditor, CtrlUKillsToTheStartOfTheLine) {
+    LineEditor editor;
+    editor.feed("hello world");
+    const std::string echo = echo_of(editor, "\x15");
+    EXPECT_EQ(11U * 3U, echo.size());  // one "\b \b" per erased character
+    EXPECT_TRUE(editor.buffer().empty());
+    // At the start of the line there is nothing to kill.
+    editor.feed("ab");
+    editor.feed("\x01");
+    EXPECT_TRUE(echo_of(editor, "\x15").empty());
+    EXPECT_EQ("ab", editor.buffer());
+}
+
+TEST(LineEditor, CtrlKKillsToTheEndOfTheLine) {
+    LineEditor editor;
+    editor.feed("hello");
+    editor.feed("\x01");  // Ctrl-A
+    editor.feed("\x0b");  // Ctrl-K
+    EXPECT_TRUE(editor.buffer().empty());
+    editor.feed("hello world");
+    editor.feed("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
+    const std::string echo = echo_of(editor, "\x0b");
+    EXPECT_EQ(5U * 2U, echo.size());  // blanks over "world", then back over them
+    EXPECT_EQ("hello ", editor.buffer());
+}
+
+TEST(LineEditor, CtrlWKillsTheWordBeforeTheCursor) {
+    LineEditor editor;
+    editor.feed("foo bar baz");
+    editor.feed("\x17");
+    EXPECT_EQ("foo bar ", editor.buffer());
+    editor.feed("\x17");
+    EXPECT_EQ("foo ", editor.buffer());
+    editor.feed("\x17");
+    EXPECT_TRUE(editor.buffer().empty());
+}
+
+TEST(LineEditor, CtrlDDeletesTheCharacterUnderTheCursor) {
+    LineEditor editor;
+    editor.feed("abcd");
+    editor.feed("\x1b[D\x1b[D");  // cursor under 'c'
+    editor.feed("\x04");
+    EXPECT_EQ("abd", editor.buffer());
+    // At the end of the line Ctrl-D does nothing.
+    editor.feed("\x05");  // Ctrl-E
+    editor.feed("\x04");
+    EXPECT_EQ("abd", editor.buffer());
+}
+
+TEST(LineEditor, DeleteKeyDeletesTheCharacterUnderTheCursor) {
+    LineEditor editor;
+    editor.feed("abcd");
+    editor.feed("\x1b[D\x1b[D");
+    editor.feed("\x1b[3~");
+    EXPECT_EQ("abd", editor.buffer());
+}
+
+TEST(LineEditor, BackspaceDeletesBeforeTheCursor) {
+    LineEditor editor;
+    editor.feed("abcd");
+    editor.feed("\x1b[D\x1b[D");
+    EXPECT_EQ("\bcd \b\b\b", echo_of(editor, "\x7f"));
+    EXPECT_EQ("acd", editor.buffer());
 }
 
 TEST(LineEditor, ScriptedPasteLeavesNoHumanSignals) {
