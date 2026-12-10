@@ -158,6 +158,11 @@ runcmd:
   # Persist the firewall rules and the drop policy now that the package exists.
   - [ sh, -c, "netfilter-persistent save || true" ]
   - [ sh, -c, "date -Is >> /var/log/arapuca-bootstrap.log" ]
+  # The 20auto-upgrades file only takes effect if the timers are enabled.
+  # The package enables them by default, but a failed install would leave a
+  # host that never patches itself, silently. Enabling is idempotent, and the
+  # state lands in the bootstrap log, so a later reader can see it.
+  - [ sh, -c, "systemctl enable apt-daily.timer apt-daily-upgrade.timer && systemctl is-enabled apt-daily-upgrade.timer >> /var/log/arapuca-bootstrap.log" ]
 
 # Apply everything on a clean boot rather than by restarting services
 # underneath a running cloud-init. See the long note in bootcmd.
