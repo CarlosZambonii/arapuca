@@ -210,6 +210,29 @@ std::string join(std::initializer_list<std::string_view> parts) {
     return out;
 }
 
+/// A path as the GNU tools quote it, without the quotes: shell_quote wraps
+/// a name that needs quoting in single quotes, escaping an inner one as
+/// '\''. A double-quoted name is unwrapped the same way.
+std::string unquoted(std::string_view path) {
+    if (path.size() >= 2 && path.front() == '\'' && path.back() == '\'') {
+        std::string out(path.substr(1, path.size() - 2));
+        std::string::size_type at = 0;
+        while ((at = out.find("'\\''", at)) != std::string::npos) {
+            out.replace(at, 4, "'");
+        }
+        return out;
+    }
+    if (path.size() >= 2 && path.front() == '"' && path.back() == '"') {
+        std::string out(path.substr(1, path.size() - 2));
+        std::string::size_type at = 0;
+        while ((at = out.find("\\\"", at)) != std::string::npos) {
+            out.replace(at, 2, "\"");
+        }
+        return out;
+    }
+    return std::string(path);
+}
+
 /// A GNU message about a quoted path, "cannot access 'P': R", in BusyBox's
 /// words for the same failure, without the applet's name.
 std::optional<std::string> quoted_form(std::string_view applet, std::string_view body) {
@@ -291,7 +314,8 @@ std::optional<std::string> busybox_line(std::string_view applet, std::string_vie
         return lead + "expected a list of bytes, characters, or fields";
     }
     // cat, uniq and the checksums: "can't open 'P': R"; a directory is a
-    // read error.
+    // read error. The path arrives as the GNU tools quoted it, and the
+    // quotes come off: BusyBox supplies its own.
     static constexpr std::array<std::string_view, 5> kOpeners = {
         "cat", "uniq", "md5sum", "sha256sum", "tee"};
     if (std::find(kOpeners.begin(), kOpeners.end(), applet) != kOpeners.end()) {
@@ -300,7 +324,7 @@ std::optional<std::string> busybox_line(std::string_view applet, std::string_vie
             if (reason == "Is a directory" && applet == "cat") {
                 return lead + "read error: Is a directory";
             }
-            return join({lead, "can't open '", body.substr(0, colon), "': ", reason});
+            return join({lead, "can't open '", unquoted(body.substr(0, colon)), "': ", reason});
         }
     }
     return std::string(line);

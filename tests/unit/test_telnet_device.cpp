@@ -964,6 +964,16 @@ TEST(TelnetDevice, ARunningCommandHasItsOwnProcEntry) {
               "cat: can't open '/proc/" + pid + "/comm': No such file or directory\n");
 }
 
+// L15: a path the GNU tools quoted for its spaces is named without those
+// quotes in the BusyBox error, which supplies its own.
+TEST(TelnetDevice, QuotedPathsLoseTheirQuotesInBusyBoxErrors) {
+    Shell shell = make_session();
+    EXPECT_EQ(run(shell, "cat '/tmp/my file'"),
+              "cat: can't open '/tmp/my file': No such file or directory\n");
+    EXPECT_EQ(run(shell, "md5sum '/tmp/my file'"),
+              "md5sum: can't open '/tmp/my file': No such file or directory\n");
+}
+
 TEST(TelnetDevice, WhoNamesNoHostWhenThePeerIsUnknown) {
     ShellContext context;
     context.persona = Persona::Busybox;
