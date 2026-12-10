@@ -9,14 +9,21 @@
 #include <curl/curl.h>
 
 #include <gtest/gtest.h>
+#include <mz.h>
+#include <mz_strm.h>
+#include <mz_zip.h>
+#include <mz_zip_rw.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -379,6 +386,170 @@ TEST_F(QuarantineTest, ArchiveIsAZipAndIsEncrypted) {
     // bare sample on sight.
     EXPECT_EQ(std::string::npos, content.find("secret payload bytes"));
     EXPECT_EQ(std::string::npos, content.find("password: infected"));
+}
+
+namespace {
+
+// Read the first entry of `archive` with `password` through minizip-ng's
+// reader, the same library the daemon now writes with. Empty on any failure,
+// including a wrong password: closing the entry verifies the CRC, and for
+// AES the authentication code, so garbage never comes back as a sample.
+std::optional<std::string> read_first_zip_entry(const std::filesystem::path& archive,
+                                                const std::string& password) {
+    void* reader = mz_zip_reader_create();
+    if (reader == nullptr) {
+        return std::nullopt;
+    }
+    mz_zip_reader_set_password(reader, password.c_str());
+    std::optional<std::string> out;
+    if (mz_zip_reader_open_file(reader, archive.string().c_str()) == MZ_OK &&
+        mz_zip_reader_goto_first_entry(reader) == MZ_OK &&
+        mz_zip_reader_entry_open(reader) == MZ_OK) {
+        std::string data;
+        std::array<char, 4096> buffer{};
+        std::int32_t read = 0;
+        while ((read = mz_zip_reader_entry_read(
+                    reader, buffer.data(), static_cast<std::int32_t>(buffer.size()))) > 0) {
+            data.append(buffer.data(), static_cast<std::size_t>(read));
+        }
+        if (read == 0 && mz_zip_reader_entry_close(reader) == MZ_OK) {
+            out = std::move(data);
+        }
+    }
+    mz_zip_reader_close(reader);
+    mz_zip_reader_delete(&reader);
+    return out;
+}
+
+// What the first central directory entry of `archive` says about its
+// cipher: the stored method, and, for a WinZip AES entry, the version and
+// strength the AES extra field (0x9901) carries plus the real method it
+// wraps. The strength is 1 for 128 bit, 2 for 192, 3 for 256. Empty when the
+// archive is not parseable or the entry is not AES.
+struct AesEntry {
+    int method = 0;
+    int version = 0;
+    int strength = 0;
+    int actual_method = 0;
+};
+
+std::optional<AesEntry> aes_entry_of(const std::string& archive) {
+    // End of central directory record: signature, then the central directory
+    // offset at +16. The record is the last 22 bytes when there is no
+    // comment, and the writer never writes one.
+    constexpr std::string_view kEocd = "PK\x05\x06";
+    constexpr std::string_view kCentral = "PK\x01\x02";
+    constexpr std::size_t kEocdBytes = 22;
+    if (archive.size() < kEocdBytes ||
+        std::string_view(archive).substr(archive.size() - kEocdBytes, 4) != kEocd) {
+        return std::nullopt;
+    }
+    const auto u16 = [&archive](std::size_t at) -> std::optional<std::uint16_t> {
+        if (at + 2 > archive.size()) {
+            return std::nullopt;
+        }
+        const auto* bytes = reinterpret_cast<const unsigned char*>(archive.data() + at);
+        return static_cast<std::uint16_t>(bytes[0] | (bytes[1] << 8));
+    };
+    const auto u32 = [&archive](std::size_t at) -> std::optional<std::uint32_t> {
+        if (at + 4 > archive.size()) {
+            return std::nullopt;
+        }
+        const auto* bytes = reinterpret_cast<const unsigned char*>(archive.data() + at);
+        return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8) |
+               (static_cast<std::uint32_t>(bytes[2]) << 16) |
+               (static_cast<std::uint32_t>(bytes[3]) << 24);
+    };
+    const auto cd_offset = u32(archive.size() - kEocdBytes + 16);
+    if (!cd_offset.has_value()) {
+        return std::nullopt;
+    }
+    const std::size_t cd = *cd_offset;
+    if (cd + 46 > archive.size() || std::string_view(archive).substr(cd, 4) != kCentral) {
+        return std::nullopt;
+    }
+    const auto method = u16(cd + 10);
+    const auto name_size = u16(cd + 28);
+    const auto extra_size = u16(cd + 30);
+    if (!method.has_value() || !name_size.has_value() || !extra_size.has_value()) {
+        return std::nullopt;
+    }
+    // Extra field blocks: header id and size, then the data. Scan them all:
+    // the writer puts the AES block beside others (zip64, the SHA-256 it
+    // records), not necessarily first.
+    std::size_t at = cd + 46 + *name_size;
+    const std::size_t end = at + *extra_size;
+    if (end > archive.size()) {
+        return std::nullopt;
+    }
+    while (at + 4 <= end) {
+        const auto id = u16(at);
+        const auto size = u16(at + 2);
+        if (!id.has_value() || !size.has_value() ||
+            at + 4 + static_cast<std::size_t>(*size) > end) {
+            return std::nullopt;
+        }
+        if (*id == 0x9901 && *size == 7) {
+            // AES extra field: version, vendor "AE", strength, real method.
+            const auto version = u16(at + 4);
+            const auto actual = u16(at + 9);
+            if (!version.has_value() || !actual.has_value()) {
+                return std::nullopt;
+            }
+            AesEntry entry;
+            entry.method = *method;
+            entry.version = *version;
+            entry.strength = static_cast<unsigned char>(archive[at + 8]);
+            entry.actual_method = *actual;
+            return entry;
+        }
+        at += 4 + static_cast<std::size_t>(*size);
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_F(QuarantineTest, StoredSampleRoundTrips) {
+    Quarantine quarantine(config());
+    const auto result = quarantine.store("secret payload bytes", "x.bin");
+    ASSERT_TRUE(result.stored);
+
+    const auto read = read_first_zip_entry(result.path, config().password);
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ("secret payload bytes", *read);
+}
+
+// New samples are WinZip AES-256, not the legacy ZipCrypto the writer used
+// before: the central directory records method 99, and the AES extra field
+// carries version 1 with strength 3 and the real method, deflate, inside it.
+TEST_F(QuarantineTest, NewArchivesUseAes256) {
+    Quarantine quarantine(config());
+    const auto result = quarantine.store("secret payload bytes", "x.bin");
+    ASSERT_TRUE(result.stored);
+
+    const auto aes = aes_entry_of(arapuca::testing::read_whole_file(result.path));
+    ASSERT_TRUE(aes.has_value());
+    EXPECT_EQ(99, aes->method);
+    EXPECT_EQ(1, aes->version);
+    EXPECT_EQ(3, aes->strength);
+    EXPECT_EQ(8, aes->actual_method);
+}
+
+// Samples stored before the AES switch use legacy ZipCrypto. They are still
+// readable: the fixture is a ZipCrypto archive written by Info-ZIP, the
+// canonical traditional-encryption writer, standing in for what the old
+// minizip writer produced.
+TEST_F(QuarantineTest, LegacyZipCryptoArchiveStillReads) {
+    const std::filesystem::path fixture =
+        std::filesystem::path(ARAPUCA_TEST_FIXTURES_DIR) / "legacy-zipcrypto.zip";
+    const auto read = read_first_zip_entry(fixture, config().password);
+    ASSERT_TRUE(read.has_value());
+    std::string expected;
+    for (int i = 0; i < 64; ++i) {
+        expected += "legacy sample payload\n";
+    }
+    EXPECT_EQ(expected, *read);
 }
 
 TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
