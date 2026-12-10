@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
 
 namespace {
@@ -47,6 +48,46 @@ TEST(HostFiles, NoContainerInTheCgroups) {
     EXPECT_EQ("systemd\n", run("cat /proc/1/comm"));
     // grep -c prints the zero and still exits 1.
     EXPECT_EQ("0\n1\n", run("grep -ci -e docker -e lxc -e kubepods /proc/self/cgroup; echo $?"));
+}
+
+// H24: ps, top, uptime and df read the session, not frozen strings: ps
+// lists the sshd, the shell and itself and no system process that is not
+// there, top counts those three, uptime starts at the session, and df
+// grows when a file is written to the fake filesystem.
+TEST(HostFiles, LiveCommandsReadTheSession) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    arapuca::ssh::assign_session_pids(context, 52310);
+    Shell sh(kRegistry, std::move(context));
+
+    const std::string aux = sh.execute("ps aux").output;
+    EXPECT_NE(aux.find("sshd: root [priv]"), std::string::npos);
+    EXPECT_NE(aux.find("-bash"), std::string::npos);
+    EXPECT_NE(aux.find("ps aux"), std::string::npos);
+    EXPECT_EQ(aux.find("/sbin/init"), std::string::npos);
+    EXPECT_EQ(aux.find("nginx"), std::string::npos);
+    EXPECT_EQ(aux.find("postgres"), std::string::npos);
+    EXPECT_EQ(aux.find("sync.sh"), std::string::npos);
+
+    const std::string top = sh.execute("top").output;
+    EXPECT_NE(top.find("Tasks: 3 total"), std::string::npos);
+    EXPECT_NE(top.find("MiB Mem :   3935.9 total"), std::string::npos);
+    EXPECT_EQ(top.find("systemd"), std::string::npos);
+    EXPECT_EQ(top.find("postgres"), std::string::npos);
+
+    // A session that just started has been up 0 minutes.
+    const std::string uptime = sh.execute("uptime").output;
+    EXPECT_NE(uptime.find(" up 0 min,  1 user,  load average: 0.08, 0.12, 0.09"),
+              std::string::npos);
+
+    // df counts the fake filesystem: writing a file grows the used space.
+    const std::string before = sh.execute("df | awk '/vda1/ {print $3}'").output;
+    sh.execute("seq 20000 > /tmp/big");
+    const std::string after = sh.execute("df | awk '/vda1/ {print $3}'").output;
+    EXPECT_LT(std::stoi(before), std::stoi(after));
+    EXPECT_NE(sh.execute("df -h").output.find("79G"), std::string::npos);
 }
 
 TEST(HostFiles, UptimeAndMemoryAgreeWithProc) {
@@ -268,6 +309,10 @@ TEST(HostFiles, TheAttackerSeesTheirOwnConnection) {
     context.interactive = false;
     context.client_address = "::ffff:203.0.113.9";
     context.client_port = 40000;
+    // H24: w and who read the session, not a frozen clock. Pin the login at
+    // 2026-11-02 06:30 UTC and 30 ms of shell time, as the expectations say.
+    context.login_time = std::chrono::system_clock::from_time_t(1793601000);
+    context.shell_time = std::chrono::milliseconds(30);
     Shell sh(kRegistry, std::move(context));
     EXPECT_EQ("tcp        0    312 10.0.3.14:22            203.0.113.9:40000       ESTABLISHED\n",
               sh.execute("netstat -tnp | grep ESTAB").output);
@@ -426,6 +471,8 @@ TEST(HostFilesReview, AnIpv6OrUnknownPeerIsNotReplaced) {
         context.interactive = false;
         context.client_address = std::move(address);
         context.client_port = 51234;
+        // H24: who reads the session's login time; pin it as above.
+        context.login_time = std::chrono::system_clock::from_time_t(1793601000);
         return Shell(kRegistry, std::move(context));
     };
     // An IPv6 peer is named as it is, not swapped for a made up IPv4 one;
