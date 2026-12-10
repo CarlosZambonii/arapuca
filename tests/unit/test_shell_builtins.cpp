@@ -279,6 +279,18 @@ TEST(ShellBuiltins, TimePortableOptionUsesPosixFormat) {
     EXPECT_EQ("real 0.00\nuser 0.00\nsys 0.00\n", run(sh, "time -p"));
 }
 
+// printf %c: the first byte of the argument, and a NUL byte for an empty
+// or missing one, as bash does. The quote rule that makes %d print the
+// code of 'a does not apply to %c.
+TEST(ShellBuiltins, PrintfPercentCPrintsANulForAnEmptyArgument) {
+    auto sh = bash_shell();
+    EXPECT_EQ("a", run(sh, "printf '%c' ab"));
+    EXPECT_EQ(std::string(1, '\0'), run(sh, "printf '%c' ''"));
+    EXPECT_EQ(std::string(1, '\0'), run(sh, "printf '%c'"));
+    EXPECT_EQ(std::string("  \0", 3), run(sh, "printf '%3c' ''"));
+    EXPECT_EQ("'\n", run(sh, "printf '%c\\n' \"'a\""));
+}
+
 // M81: set with no arguments prints plain name=value in bash 5.2, not the
 // declare -- form (only declare -p does that), and dash set has no LINENO
 // line. Both are pinned as they are, not changed.
