@@ -177,6 +177,26 @@ TEST_F(QuarantineTest, CaptureStopDrainsAcceptedJobs) {
     EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
 }
 
+// The "capture disabled" path in main() never reaches the engine, and the
+// engine itself must agree: with capture off, start() is a no-op and every
+// job is refused, so nothing is fetched and nothing is counted.
+TEST_F(QuarantineTest, DisabledCaptureRefusesEveryJob) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = false;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
+    engine.start();
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
+    engine.stop();
+    EXPECT_EQ(0U, engine.processed());
+    EXPECT_EQ(0U, engine.queued());
+    EXPECT_EQ(0U, engine.dropped());
+}
+
 TEST_F(QuarantineTest, CaptureStopDropsWhatTheDrainBudgetCannotCover) {
     arapuca::core::Config settings;
     settings.capture.enabled = true;
