@@ -608,17 +608,20 @@ void add_network_files(ssh::Vfs& vfs) {
             route_line("eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0") +
             route_line("eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0"));
     // Sofia answers the XiongMai search tool on 34569 and ONVIF discovery
-    // on 3702. The slot is the port's bucket in a 256 entry hash, and the
-    // kernel pads every line to 127 columns.
+    // on 3702. Both socket tables list their listeners in the kernel's
+    // 32 bucket listen-hash order (port & 31: 9, then 22) and number the
+    // rows from 0, as set_tcp_listeners does for /proc/net/tcp; the slots
+    // here used to be the ports' buckets in a 256 entry hash, which no
+    // table in the kernel uses. The kernel pads every line to 127 columns.
     const std::string socket_header =
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
         "timeout inode ref pointer drops";
     vfs.add_generated(
         "/proc/net/udp",
         route_line(socket_header) +
-            route_line("    9: 00000000:8709 00000000:0000 07 00000000:00000000 00:00000000 "
+            route_line("    0: 00000000:8709 00000000:0000 07 00000000:00000000 00:00000000 "
                        "00000000     0        0 1194 2 c2e19800 0") +
-            route_line("  118: 00000000:0E76 00000000:0000 07 00000000:00000000 00:00000000 "
+            route_line("    1: 00000000:0E76 00000000:0000 07 00000000:00000000 00:00000000 "
                        "00000000     0        0 1197 2 c2e19a00 0"));
     vfs.add_generated("/proc/net/raw", route_line(socket_header));
     // A socket with no address has no path column at all. Sofia's control

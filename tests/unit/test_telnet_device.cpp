@@ -328,6 +328,19 @@ TEST(TelnetDevice, ProcNetTcpIsTheCameraWithTheAttackerConnected) {
     EXPECT_EQ(table.find(":0016 "), std::string::npos);  // no sshd on the camera
 }
 
+// L17: /proc/net/udp uses the same order and slot numbering as
+// /proc/net/tcp: listeners in port & 31 bucket order, rows numbered
+// from 0, not buckets of a 256 entry hash.
+TEST(TelnetDevice, ProcNetUdpSharesTcpHashOrderAndRowNumbers) {
+    auto shell = make_session();
+    const std::string table = run(shell, "cat /proc/net/udp");
+    const std::string first = "    0: 00000000:8709 ";
+    const std::string second = "    1: 00000000:0E76 ";
+    EXPECT_NE(std::string::npos, table.find(first)) << table;
+    EXPECT_NE(std::string::npos, table.find(second)) << table;
+    EXPECT_LT(table.find(first), table.find(second));
+}
+
 TEST(TelnetDevice, ProcNetTcpIsInKernelOrderWithEvenLines) {
     auto shell = make();
     const std::string table = run(shell, "cat /proc/net/tcp");
