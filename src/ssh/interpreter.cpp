@@ -536,15 +536,20 @@ std::string job_text(const script::Node& node) {
 
 }  // namespace
 
-void Interpreter::run_background(const Node& job, Io& io) {
+int Interpreter::run_background(const Node& job, Io& io) {
     // A background job runs to completion here; a real one would run
     // alongside. Its status is always 0 to the shell that started it.
     Snapshot saved = snapshot();
     // The shell forks first: the job's pid is taken before anything in it
     // runs, and a simple command that is the whole job runs as that very
-    // process.
-    const int job_pid = ctx_->allocate_pid();
-    const util::ScopedValue job_scope(job_pid_, job.kind == Node::Kind::Simple ? job_pid : 0);
+    // process. With no pid left the fork fails, as in a real shell, and
+    // the job does not run at all.
+    const std::optional<int> job_pid = ctx_->allocate_pid();
+    if (!job_pid) {
+        err(io, prefix() + "fork: Resource temporarily unavailable\n");
+        return 1;
+    }
+    const util::ScopedValue job_scope(job_pid_, job.kind == Node::Kind::Simple ? *job_pid : 0);
     int job_status = 0;
     try {
         job_status = execute(job, io);
@@ -559,9 +564,9 @@ void Interpreter::run_background(const Node& job, Io& io) {
         throw;
     }
     restore(std::move(saved));
-    ctx_->last_background_pid = job_pid;
+    ctx_->last_background_pid = *job_pid;
     if (ctx_->pid_lease != nullptr) {
-        (void)ctx_->pid_lease->claim(job_pid);
+        (void)ctx_->pid_lease->claim(*job_pid);
     }
     if (ctx_->background_jobs.size() >= limits::kMaxBackgroundJobs) {
         ctx_->background_jobs.erase(ctx_->background_jobs.begin());
@@ -571,13 +576,14 @@ void Interpreter::run_background(const Node& job, Io& io) {
     const int id = ctx_->background_jobs.empty() ? 1 : ctx_->background_jobs.rbegin()->first + 1;
     ctx_->next_job_id = id + 1;
     ctx_->background_jobs.emplace(id,
-                                  ShellContext::BackgroundJob{job_pid, job_status, job_text(job)});
+                                  ShellContext::BackgroundJob{*job_pid, job_status, job_text(job)});
     // bash and BusyBox ash on a terminal both announce the job; a telnetd
     // login has one. dash only runs scripts here.
     if (ctx_->interactive && depth_ == 0 &&
         (ctx_->persona == Persona::Bash || ctx_->persona == Persona::Busybox)) {
-        err(io, "[" + std::to_string(id) + "] " + std::to_string(job_pid) + "\n");
+        err(io, "[" + std::to_string(id) + "] " + std::to_string(*job_pid) + "\n");
     }
+    return 0;
 }
 
 int Interpreter::run_list(const Node& node, Io& io) {
@@ -586,8 +592,7 @@ int Interpreter::run_list(const Node& node, Io& io) {
         errexit_exempt_ = false;
         const bool background = i < node.flags.size() && node.flags[i];
         if (background) {
-            run_background(*node.children[i], io);
-            status = 0;
+            status = run_background(*node.children[i], io);
         } else {
             status = execute(*node.children[i], io);
         }
@@ -1394,7 +1399,10 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
         // takes the job's pid the same way.
         int command_pid = 0;
         if (ctx_->persona == Persona::Busybox) {
-            command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid();
+            // No pid left means no /proc entry for this command; the
+            // builtin still runs, as the shell has nothing else to say.
+            command_pid =
+                job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
         }
         const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
         if (command_pid != 0) {
@@ -1575,7 +1583,9 @@ int Interpreter::run_handler(const CommandHandler& handler,
     ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
     int command_pid = 0;
     if (ctx_->persona == Persona::Busybox) {
-        command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid();
+        // No pid left means no /proc entry for this command; the handler
+        // still runs, as the shell has nothing else to say.
+        command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
     }
     const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
     if (command_pid != 0) {

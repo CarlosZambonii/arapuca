@@ -190,8 +190,10 @@ struct ShellContext {
     /// persona, whose pids are part of its fixed ps text.
     std::shared_ptr<PidLease> pid_lease;
 
-    /// The next free pid for a child of this shell.
-    int allocate_pid();
+    /// The next free pid for a child of this shell, or nothing when the
+    /// pid space is exhausted: the caller reports that instead of running
+    /// a child under a pid that is already taken.
+    std::optional<int> allocate_pid();
     /// True when pid was handed to a child of this shell, across a wrap.
     [[nodiscard]] bool allocated_child_pid(std::int64_t candidate) const;
 

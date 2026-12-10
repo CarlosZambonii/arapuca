@@ -2265,11 +2265,20 @@ bool start_device_daemon(ShellContext& context,
         return false;
     }
     // The daemon is the command's child: it forks, and the parent exits.
+    // With no pid left there is no daemon to start.
     ShellContext::Daemon daemon;
-    daemon.pid = context.allocate_pid();
+    const std::optional<int> pid = context.allocate_pid();
+    if (!pid) {
+        return false;
+    }
+    daemon.pid = *pid;
     // Another session may claim the same free pid first: take the next.
     while (context.pid_lease != nullptr && !context.pid_lease->claim(daemon.pid)) {
-        daemon.pid = context.allocate_pid();
+        const std::optional<int> next = context.allocate_pid();
+        if (!next) {
+            return false;
+        }
+        daemon.pid = *next;
     }
     daemon.port = port;
     daemon.comm = comm_of(argv.front());

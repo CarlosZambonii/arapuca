@@ -5,7 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -60,12 +62,12 @@ TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {
     context.persona = arapuca::ssh::Persona::Busybox;
     context.next_pid = 32766;
     context.reserved_pids = {300, 301};
-    EXPECT_EQ(32766, context.allocate_pid());
-    EXPECT_EQ(32767, context.allocate_pid());
-    EXPECT_EQ(302, context.allocate_pid());
+    EXPECT_EQ(32766, context.allocate_pid().value_or(-1));
+    EXPECT_EQ(32767, context.allocate_pid().value_or(-1));
+    EXPECT_EQ(302, context.allocate_pid().value_or(-1));
     context.next_pid = 409;
     context.reserved_pids = {409, 418};
-    EXPECT_EQ(410, context.allocate_pid());
+    EXPECT_EQ(410, context.allocate_pid().value_or(-1));
 }
 
 // kill must still know a child of this shell once allocation has wrapped.
@@ -641,6 +643,32 @@ TEST(Shell, PipestatusIsNotChangedByABackgroundJob) {
     EXPECT_EQ("0 1\n", run(sh, "true | false; false | true & echo ${PIPESTATUS[@]}"));
 }
 
+// With the whole pid space taken, allocation gives nothing back rather
+// than a pid it never checked: the fallback used to return next_pid
+// unchecked. The space is filled the way it fills in production, by other
+// sessions holding every pid through their leases, so the tries always
+// outnumber the taken pids by two and every candidate is taken. The
+// leases die with the test and release their holds.
+TEST(ShellContext, PidAllocationFailsWhenThePidSpaceIsExhausted) {
+    ShellContext context;
+    context.persona = arapuca::ssh::Persona::Busybox;
+    context.pid = 100;
+    context.next_pid = ShellContext::kFirstUserPid;
+    context.pid_lease = std::make_shared<arapuca::ssh::PidLease>();
+    std::vector<std::shared_ptr<arapuca::ssh::PidLease>> others;
+    int pid = ShellContext::kFirstUserPid;
+    while (pid <= context.max_pid()) {
+        auto lease = std::make_shared<arapuca::ssh::PidLease>();
+        for (std::size_t held = 0;
+             held < arapuca::limits::kMaxLeasedPids && pid <= context.max_pid();
+             ++held) {
+            ASSERT_TRUE(lease->claim(pid++));
+        }
+        others.push_back(std::move(lease));
+    }
+    EXPECT_EQ(std::nullopt, context.allocate_pid());
+}
+
 // With every pid in a long run taken, allocation still finds a free one.
 TEST(ShellContext, PidAllocationNeverReturnsATakenPid) {
     ShellContext context;
@@ -650,7 +678,7 @@ TEST(ShellContext, PidAllocationNeverReturnsATakenPid) {
     for (int pid = 1000; pid < 3000; ++pid) {
         context.reserved_pids.push_back(pid);
     }
-    EXPECT_EQ(3000, context.allocate_pid());
+    EXPECT_EQ(3000, context.allocate_pid().value_or(-1));
 }
 
 TEST(Shell, ReadsThroughAnInputDescriptorOpenedOnAFile) {

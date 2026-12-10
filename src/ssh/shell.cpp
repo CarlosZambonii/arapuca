@@ -24,7 +24,7 @@ int ShellContext::max_pid() const {
     return persona == Persona::Busybox ? 32767 : 4194303;
 }
 
-int ShellContext::allocate_pid() {
+std::optional<int> ShellContext::allocate_pid() {
     // One more try than there are taken pids always meets a free one, while
     // the range is larger than that; the range is tens of thousands, and
     // the taken pids a few dozen.
@@ -44,7 +44,10 @@ int ShellContext::allocate_pid() {
             return candidate;
         }
     }
-    return next_pid;
+    // Every try met a taken pid: the space is full, and the next pid in
+    // line is unchecked. Handing it out would put two processes on one
+    // pid, so there is no pid to give.
+    return std::nullopt;
 }
 
 bool ShellContext::allocated_child_pid(std::int64_t candidate) const {

@@ -194,8 +194,9 @@ private:
     int execute(const Node& node, Io& io);
     int execute_node(const Node& node, Io& io);
     int run_list(const Node& node, Io& io);
-    /// Runs one job of a list that ends in &, and records it.
-    void run_background(const Node& job, Io& io);
+    /// Runs one job of a list that ends in &, and records it. 1 when no
+    /// pid was left to run it under.
+    int run_background(const Node& job, Io& io);
     int run_and_or(const Node& node, Io& io);
     int run_pipeline(const Node& node, Io& io);
     int run_simple(const Node& node, Io& io);
