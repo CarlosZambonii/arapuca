@@ -3947,12 +3947,29 @@ int Interpreter::b_kill(Args& argv, Io& io) {
     std::size_t signal = 15;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if ((word == "-s" || word == "-n") && i + 1 < argv.size()) {
-            signal = busybox_signal(argv[++i]).value_or(signal);
+        if (word == "-s" || word == "-n") {
+            // An invalid signal is an error, as bash reports it, not a
+            // silent fall back to the previous signal.
+            if (i + 1 >= argv.size()) {
+                err(io, prefix() + "kill: " + word + ": option requires an argument\n");
+                return 1;
+            }
+            const std::string value = argv[++i];
+            if (const auto parsed = busybox_signal(value)) {
+                signal = *parsed;
+            } else {
+                err(io, prefix() + "kill: " + value + ": invalid signal specification\n");
+                return 1;
+            }
             continue;
         }
         if (word.starts_with('-')) {
-            signal = busybox_signal(std::string_view(word).substr(1)).value_or(signal);
+            if (const auto parsed = busybox_signal(std::string_view(word).substr(1))) {
+                signal = *parsed;
+            } else {
+                err(io, prefix() + "kill: " + word.substr(1) + ": invalid signal specification\n");
+                return 1;
+            }
             continue;
         }
         any = true;

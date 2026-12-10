@@ -77,6 +77,24 @@ TEST(ShellBuiltins, KillListsEveryLinuxSignal) {
     EXPECT_EQ("PWR\nSYS\n", run(sh, "dash -c 'kill -l' | tail -2"));
 }
 
+// H17: an invalid -s/-n value is an error, not a silent fall back to the
+// previous signal, and bash stops the kill instead of killing with it.
+TEST(ShellBuiltins, KillWithAnInvalidSignalIsAnError) {
+    auto sh = bash_shell();
+    EXPECT_EQ("bash: kill: FOO: invalid signal specification\n1\n",
+              run(sh, "kill -s FOO $$; echo $?"));
+    EXPECT_EQ("bash: kill: FOO: invalid signal specification\n1\n",
+              run(sh, "kill -n FOO $$; echo $?"));
+    EXPECT_EQ("bash: kill: -s: option requires an argument\n1\n", run(sh, "kill -s; echo $?"));
+    EXPECT_EQ("bash: kill: FOO: invalid signal specification\n1\n",
+              run(sh, "kill -FOO $$; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "kill -s TERM $$; echo $?"));
+    // The job an invalid signal named is still there afterwards.
+    EXPECT_EQ("[1] 41190\nbash: kill: FOO: invalid signal specification\n1\n",
+              run(sh, "sleep 30 & kill -s FOO $!; echo $?"));
+    EXPECT_EQ("[1]+  Done                    sleep 30\n", run(sh, "jobs"));
+}
+
 TEST(ShellBuiltins, UlimitHardLimitsDifferFromTheSoftOnes) {
     auto sh = bash_shell();
     EXPECT_EQ("524288\n1024\nunlimited\nunlimited\n",
