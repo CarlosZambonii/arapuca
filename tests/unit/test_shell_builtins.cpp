@@ -279,6 +279,16 @@ TEST(ShellBuiltins, TimePortableOptionUsesPosixFormat) {
     EXPECT_EQ("real 0.00\nuser 0.00\nsys 0.00\n", run(sh, "time -p"));
 }
 
+// M81: set with no arguments prints plain name=value in bash 5.2, not the
+// declare -- form (only declare -p does that), and dash set has no LINENO
+// line. Both are pinned as they are, not changed.
+TEST(ShellBuiltins, SetWithoutArgsPrintsPlainAssignments) {
+    auto sh = bash_shell();
+    EXPECT_EQ("FOO='bar baz'\n", run(sh, "FOO='bar baz'; set | grep '^FOO='"));
+    EXPECT_EQ("", run(sh, "FOO='bar baz'; set | grep '^declare -- FOO='"));
+    EXPECT_EQ("", run(sh, "dash -c 'set' | grep '^LINENO='"));
+}
+
 TEST(ShellBuiltins, NiceAndStdbufReadTheirValues) {
     auto sh = bash_shell();
     EXPECT_EQ("0\n5\n5\n10\n", run(sh, "nice; nice -n 5 nice; nice -5 nice; nice nice"));
