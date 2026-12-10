@@ -906,8 +906,9 @@ int Interpreter::run_case(const Node& node, Io& io) {
 }
 
 int Interpreter::run_subshell(const Node& body, Io& io) {
-    // A subshell's changes never reach its parent, however it ends: exit,
-    // break, return and an abort all restore the parent's state first.
+    // A subshell's shell state never reaches its parent, however it ends:
+    // exit, break, return and an abort all restore the parent's state
+    // first. Its files do: the filesystem is shared, as in a real shell.
     Snapshot saved = snapshot();
     const util::ScopedCounter inside(subshells_);
     ctx_->traps.clear();  // a subshell starts with no trap of its own

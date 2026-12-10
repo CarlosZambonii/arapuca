@@ -131,7 +131,13 @@ private:
         int status = 1;
     };
 
-    /// What a subshell restores when it ends.
+    /// What a subshell restores when it ends. Shell state only: the
+    /// filesystem is deliberately not here. A real shell forks, so a
+    /// subshell, a pipeline stage, a background job and a command
+    /// substitution all share the parent's filesystem — a file one of them
+    /// creates stays — while variables, the working directory, options and
+    /// traps do not leak back. Snapshotting the VFS would make the fake
+    /// shell roll back files a real one keeps.
     struct Snapshot {
         std::map<std::string, std::string> env;
         std::map<std::string, std::string> vars;

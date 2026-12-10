@@ -90,6 +90,27 @@ TEST(Shell, PipefailReportsTheFailedStage) {
     EXPECT_EQ("1 1 0\n", run(sh, "set -o pipefail; false | true; echo $? ${PIPESTATUS[*]}"));
 }
 
+// Real bash shares the filesystem with its subshells: a file a subshell,
+// a pipeline stage, a background job or a command substitution creates
+// stays, while its variables and working directory do not leak back.
+// Verified against bash on this machine before pinning it here.
+TEST(Shell, SubshellSharesTheFilesystemButNotShellState) {
+    auto sh = shell();
+    EXPECT_EQ("hi\n",
+              run(sh, "(echo hi > /tmp/subshell.txt; cd /tmp; X=from_subshell); "
+                      "cat /tmp/subshell.txt"));
+    EXPECT_EQ("unset\n", run(sh, "echo ${X-unset}"));
+    EXPECT_EQ("/root\n", run(sh, "pwd"));
+}
+
+TEST(Shell, PipelineStageAndBackgroundJobKeepTheirFiles) {
+    auto sh = shell();
+    EXPECT_EQ("hi\n", run(sh, "echo hi > /tmp/pipe.txt | cat; cat /tmp/pipe.txt"));
+    run(sh, "echo yo > /tmp/bg.txt &");
+    EXPECT_EQ("yo\n", run(sh, "cat /tmp/bg.txt"));
+    EXPECT_EQ("hi\n", run(sh, "x=$(echo hi > /tmp/cmdsubst.txt); cat /tmp/cmdsubst.txt"));
+}
+
 TEST(Shell, StoresShellOptionsAndLimits) {
     auto sh = shell();
     EXPECT_EQ("0077\n64\n0\n",
