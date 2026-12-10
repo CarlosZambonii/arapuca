@@ -54,6 +54,18 @@ TEST(ShellContext, ASessionShowsItsOwnPids) {
     EXPECT_EQ(run(sh, "cat /proc/loadavg"), "0.08 0.12 0.09 1/187 52378\n");
 }
 
+// An SSH session reserves its sshd's pid, as a Telnet session reserves
+// its device processes: allocation never hands it to a child, even
+// wrapped back onto it.
+TEST(ShellContext, SshSessionReservesItsSshdPid) {
+    ShellContext ctx = context();
+    arapuca::ssh::assign_session_pids(ctx, 52310);
+    ASSERT_EQ(1U, ctx.reserved_pids.size());
+    EXPECT_EQ(52310, ctx.reserved_pids.front());
+    ctx.next_pid = 52310;
+    EXPECT_EQ(52311, ctx.allocate_pid().value_or(-1));
+}
+
 // A device's static daemons keep their pids, and allocation wraps at
 // the highest pid the way the kernel does instead of counting past it.
 TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {

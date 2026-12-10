@@ -862,6 +862,11 @@ void assign_session_pids(ShellContext& context, int sshd_pid) {
     context.pid = sshd_pid + 2;
     context.first_child_pid = sshd_pid + 68;
     context.next_pid = context.first_child_pid;
+    // The processes the persona always runs, as Telnet's
+    // start_device_session reserves its device processes: the sshd. The
+    // shell's own pid is skipped by allocate_pid itself. Without this, a
+    // wrap of the allocation could hand the sshd's pid to a child.
+    context.reserved_pids = {sshd_pid};
     context.vfs.set_generated("/proc/loadavg",
                               std::format("0.08 0.12 0.09 1/187 {}\n", context.first_child_pid));
 }
