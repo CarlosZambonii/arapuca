@@ -764,6 +764,9 @@ void Vfs::set_generated(std::string_view absolute_path, std::string content) {
     VfsNode* node = path ? walk_from(root_, *path) : nullptr;
     if (node != nullptr && !node->is_directory && !node->is_link()) {
         node->content = std::move(content);
+        // A rewrite is a write: the stamp moves with the content, or a
+        // file rewritten before every command keeps its creation time.
+        stamp(*node);
     }
 }
 

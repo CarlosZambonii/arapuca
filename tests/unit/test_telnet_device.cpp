@@ -505,6 +505,17 @@ TEST(TelnetDevice, KernelThreadSigIgnAgreesBetweenStatAndStatus) {
               run(shell, "cat /proc/418/status").find("SigIgn:\t0000000000000000\n"));
 }
 
+// L26: /proc/uptime and /proc/loadavg are rewritten before every
+// command, so their stamps must be the camera's time, not the firmware
+// build date they load with. A file nothing rewrites keeps its stamp.
+TEST(TelnetDevice, RewrittenProcFilesCarryTheCurrentTime) {
+    Shell shell = make_session();
+    EXPECT_EQ(std::string::npos, run(shell, "ls -l /proc/uptime").find("2018"))
+        << run(shell, "ls -l /proc/uptime");
+    EXPECT_EQ(std::string::npos, run(shell, "ls -l /proc/loadavg").find("2018"));
+    EXPECT_NE(std::string::npos, run(shell, "ls -l /etc/passwd").find("2018"));
+}
+
 TEST(TelnetDevice, LoadavgCountsTheDaemonsTheSessionStarted) {
     Shell shell = make_session();
     const auto tasks = [&shell] {

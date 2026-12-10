@@ -208,6 +208,20 @@ TEST(VfsMutate, CreateDirectory) {
     EXPECT_FALSE(vfs.create_directory("/tmp/.hidden")) << "creating twice must fail";
 }
 
+// L26: rewriting a generated file moves its stamp with the content;
+// before, /proc/uptime kept its creation time no matter how often it
+// was rewritten.
+TEST(VfsMutate, SetGeneratedRestampsTheFile) {
+    auto vfs = small();
+    ASSERT_NE(nullptr, vfs.find("/etc/passwd"));
+    EXPECT_EQ("Nov  2 14:30", vfs.find("/etc/passwd")->mtime);
+    vfs.set_clock("Dec 10 06:00");
+    vfs.set_generated("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\n");
+    ASSERT_NE(nullptr, vfs.find("/etc/passwd"));
+    EXPECT_EQ("root:x:0:0:root:/root:/bin/sh\n", vfs.find("/etc/passwd")->content);
+    EXPECT_EQ("Dec 10 06:00", vfs.find("/etc/passwd")->mtime);
+}
+
 // The depth limit is the one the rest of the VFS already enforces
 // (kMaxDepth, 64): resolve and the loader refuse deeper paths, and a
 // directory created one level at a time must stop at the same line.

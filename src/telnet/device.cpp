@@ -648,11 +648,12 @@ std::string load_average_text(const ShellContext& context) {
 void refresh_clock_files(ShellContext& context) {
     const double uptime = device_uptime();
     const double idle = kIdleAtStart + seconds_running() * 0.88;
+    // First, so the rewrites below are stamped with this time, not the
+    // previous command's: set_generated stamps what it rewrites.
+    context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
     context.vfs.set_generated("/proc/uptime", std::format("{:.2f} {:.2f}\n", uptime, idle));
     context.vfs.set_generated("/proc/loadavg", load_average_text(context));
     context.vfs.set_generated("/proc/net/dev", proc_net_dev());
-    // A file made now carries the camera's time, as ls -l shows it.
-    context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
 }
 
 // ---------------------------------------------------------------------------
