@@ -73,3 +73,16 @@ On startup, Arapuca removes legacy passwords from canonical quarantine
 sidecars and the historical password comment from canonical ZIP archives.
 It replaces each artifact atomically and preserves the encrypted ZIP entries
 and their archive's modification time.
+
+## GeoIP database downloads
+
+The DB-IP Lite databases are downloaded over HTTPS only and checked for a
+valid gzip CRC, a plausible size (>= 1 MB), and the MaxMind DB metadata
+marker; a file that fails any check is not installed and the previous
+database stays (`deploy/ansible/site.yml`, the `arapuca-geoip-update`
+script). DB-IP publishes no checksum or signature for the Lite files, so the
+download cannot be verified against the publisher. The residual risk — a
+compromised db-ip.com serving a well-formed but wrong database — is
+accepted: the honeypot only reads the database to label events. A
+deployment with MaxMind credentials uses the `geoipupdate` path in the same
+playbook instead.
