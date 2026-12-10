@@ -91,6 +91,10 @@ private:
     struct Input {
         std::string data;
         std::size_t pos = 0;
+        /// The file this input reads, empty for stdin, a pipe or a
+        /// descriptor dup: `exec` records it so the descriptor survives
+        /// to the next line.
+        std::string path;
 
         [[nodiscard]] std::string_view rest() const {
             return std::string_view(data).substr(pos);
@@ -105,6 +109,10 @@ private:
         /// reads from. Shared, so two reads through one descriptor go on
         /// where the other stopped.
         std::array<std::shared_ptr<Input>, 10> inputs{};
+        /// A null fds entry that is still open: /dev/null, or a descriptor
+        /// open only for reading that was duped onto this one. Duping
+        /// from one succeeds; duping from a closed descriptor is an error.
+        std::array<bool, 10> open_null{};
     };
 
     // Control flow, unwound with exceptions so that break and return work
@@ -168,6 +176,9 @@ private:
         /// PIPESTATUS names the last foreground pipeline: a background job
         /// or a subshell does not change it for the shell that started it.
         std::vector<int> pipe_status;
+        /// The descriptors a bare `exec` left open: a subshell is a fork,
+        /// so what it opens stays with it.
+        std::array<std::optional<ShellContext::ExecFd>, 10> exec_fds;
     };
 
     /// Expansion output before field splitting: each byte carries how it got
@@ -256,6 +267,11 @@ private:
                        const std::function<int(Io&)>& action,
                        std::size_t line,
                        bool permanent = false);
+    /// What a bare `exec` left open, kept on the session so the next
+    /// line finds it: record the descriptors of one permanent scope,
+    /// and rebuild them for a fresh line.
+    void record_exec_fds(const RedirectScope& scope);
+    void seed_exec_fds(Io& io);
 
     int dispatch(Args argv, Io& io, std::size_t line);
     int call_function(const ShellContext::Function& function, Args argv, Io& io, std::size_t line);

@@ -44,14 +44,27 @@ TEST(ShellContext, ASessionShowsItsOwnPids) {
     arapuca::ssh::assign_session_pids(ctx, 52310);
     Shell sh(registry(), std::move(ctx));
     EXPECT_EQ(run(sh, "echo $$ $PPID"), "52312 52310\n");
+    // echo is a builtin and takes a pid like any foreground command, so
+    // it took 52378 first and ps itself runs as 52379.
     EXPECT_EQ(run(sh, "ps"),
               "    PID TTY          TIME CMD\n"
               "  52312 pts/0    00:00:00 bash\n"
-              "  52378 pts/0    00:00:00 ps\n");
+              "  52379 pts/0    00:00:00 ps\n");
     EXPECT_NE(run(sh, "ps aux").find("root       52310  0.0"), std::string::npos);
     EXPECT_EQ(run(sh, "kill -0 52310 52312; echo $?; kill -0 41124; echo $?"),
               "0\nbash: kill: (41124) - No such process\n1\n");
     EXPECT_EQ(run(sh, "cat /proc/loadavg"), "0.08 0.12 0.09 1/187 52378\n");
+}
+
+// H11: a foreground command takes the next pid in bash too, not just in
+// the BusyBox persona: two in a row never share one, and the pid
+// /proc/self/status names is the one the command itself ran as.
+TEST(ShellContext, ForegroundCommandsTakeDistinctPids) {
+    ShellContext ctx = context();
+    arapuca::ssh::assign_session_pids(ctx, 52310);
+    Shell sh(registry(), std::move(ctx));
+    EXPECT_EQ("Pid:\t52378\n", run(sh, "grep '^Pid:' /proc/self/status"));
+    EXPECT_EQ("Pid:\t52379\n", run(sh, "grep '^Pid:' /proc/self/status"));
 }
 
 // An SSH session reserves its sshd's pid, as a Telnet session reserves
@@ -279,6 +292,28 @@ TEST(Shell, ComparesVirtualModificationTimesAndInodes) {
               run(sh,
                   "touch a; touch b; ln b c; "
                   "test b -nt a && test a -ot b && test b -ef c && echo yes"));
+}
+
+// H19: the fixture files carry their own mtimes — /dev/null is Nov 2,
+// /usr/bin/cat Mar 23 2022 — so -nt and -ot read them, and two files
+// from the same Mar 23 batch are neither newer nor older than each
+// other. -ef follows links: awk is /etc/alternatives/awk is mawk.
+TEST(Shell, ComparesFixtureModificationTimesAndSymlinkIdentity) {
+    auto sh = shell();
+    EXPECT_EQ("yes\n",
+              run(sh,
+                  "test /dev/null -nt /usr/bin/cat && test /usr/bin/cat -ot /dev/null && "
+                  "echo yes"));
+    EXPECT_EQ("1\n", run(sh, "test /usr/bin/cat -nt /usr/bin/ls; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test /usr/bin/cat -ot /usr/bin/ls; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test /usr/bin/cat -nt /usr/bin/cat; echo $?"));
+    EXPECT_EQ("yes\n", run(sh, "test /usr/bin/awk -ef /usr/bin/mawk && echo yes"));
+    EXPECT_EQ("1\n", run(sh, "test /usr/bin/cat -ef /usr/bin/ls; echo $?"));
+    // A file made in this session is newer than every fixture file.
+    EXPECT_EQ("yes\n",
+              run(sh,
+                  "touch /tmp/new; test /tmp/new -nt /usr/bin/cat && "
+                  "test /usr/bin/cat -ot /tmp/new && echo yes"));
 }
 
 TEST(Shell, GrepUsesPatternFilesAndShowsContext) {
@@ -720,6 +755,28 @@ TEST(Shell, ReadsThroughAnInputDescriptorOpenedOnAFile) {
                   "echo $x$y"));
     EXPECT_EQ("first\n", run(sh, "echo first > /tmp/fd4; cat 4</tmp/fd4 <&4"));
     EXPECT_EQ("bash: 5: Bad file descriptor\n1\n", run(sh, "cat <&5; echo $?"));
+}
+
+// M75: `exec 3>&1` dups stdout onto fd 3, and `>&3` writes there, on the
+// command or made permanent with exec.
+TEST(Shell, OutputDescriptorDuplicatedToStdout) {
+    Shell sh = shell();
+    EXPECT_EQ("via-three\n", run(sh, "exec 3>&1; echo via-three >&3"));
+    EXPECT_EQ("via-three\n", run(sh, "exec 3>&1; echo via-three 1>&3"));
+}
+
+// M75: a bare `exec` leaves the descriptor open for the lines after it —
+// the shell itself keeps it — so `>&3` on the next line still writes to
+// stdout, and `exec 3<file` keeps reading where the last line stopped.
+TEST(Shell, ExecDescriptorsSurviveToLaterLines) {
+    Shell sh = shell();
+    (void)sh.execute("exec 3>&1");
+    EXPECT_EQ("later\n", run(sh, "echo later >&3"));
+    (void)sh.execute("printf 'one\\ntwo\\n' > /tmp/fd3b");
+    (void)sh.execute("exec 3</tmp/fd3b; read -u 3 first");
+    EXPECT_EQ("one/two\n", run(sh, "read -u 3 second; echo \"$first/$second\""));
+    (void)sh.execute("exec 3>&-");
+    EXPECT_EQ("bash: 3: Bad file descriptor\n1\n", run(sh, "echo hi >&3; echo $?"));
 }
 
 TEST(Shell, NoclobberKeepsAnExistingFileUnlessForced) {

@@ -870,6 +870,18 @@ a='b'
 )gold",
      R"gold()gold",
      0},
+    {R"gold(unset OLDPWD; cd -; echo $?)gold",
+     R"gold(/root
+0
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(OLDPWD=; cd -; echo $?)gold",
+     R"gold(/root
+0
+)gold",
+     R"gold()gold",
+     0},
     {R"gold(alias nx; echo $?)gold",
      R"gold(1
 )gold",

@@ -89,8 +89,10 @@ TEST(ShellBuiltins, KillWithAnInvalidSignalIsAnError) {
     EXPECT_EQ("bash: kill: FOO: invalid signal specification\n1\n",
               run(sh, "kill -FOO $$; echo $?"));
     EXPECT_EQ("0\n", run(sh, "kill -s TERM $$; echo $?"));
-    // The job an invalid signal named is still there afterwards.
-    EXPECT_EQ("[1] 41190\nbash: kill: FOO: invalid signal specification\n1\n",
+    // The job an invalid signal named is still there afterwards. The ten
+    // foreground commands above each took a pid — a kill and an echo per
+    // line — so the background job runs as 41200, not the first child pid.
+    EXPECT_EQ("[1] 41200\nbash: kill: FOO: invalid signal specification\n1\n",
               run(sh, "sleep 30 & kill -s FOO $!; echo $?"));
     EXPECT_EQ("[1]+  Done                    sleep 30\n", run(sh, "jobs"));
 }
@@ -369,6 +371,20 @@ TEST(ShellBuiltins, CdEmptyAndMultiArgAndHomeless) {
     EXPECT_EQ("0\n", run(sh, "cd \"\"; echo $?"));
     EXPECT_EQ("bash: cd: too many arguments\n1\n", run(sh, "cd a b; echo $?"));
     EXPECT_EQ("bash: cd: HOME not set\n1\n", run(sh, "unset HOME; cd; echo $?"));
+}
+
+// M77, the rest of cd's empty cases: bash treats an empty OLDPWD as
+// unset for `cd -`, while dash and ash fall through to "." — and stay
+// put, printing where they landed, when HOME is unset too. An empty
+// HOME stays put in bash as well.
+TEST(ShellBuiltins, CdEmptyOldpwdAndHomelessDash) {
+    auto sh = bash_shell();
+    EXPECT_EQ("bash: cd: OLDPWD not set\n1\n", run(sh, "OLDPWD=; cd -; echo $?"));
+    EXPECT_EQ("bash: cd: OLDPWD not set\n1\n", run(sh, "unset OLDPWD; cd -; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "HOME=; cd; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "sh -c 'unset HOME; cd; echo $?'"));
+    EXPECT_EQ("/root\n0\n", run(sh, "sh -c 'unset OLDPWD; cd -; echo $?'"));
+    EXPECT_EQ("/root\n0\n", run(sh, "sh -c 'OLDPWD=; cd -; echo $?'"));
 }
 
 TEST(ShellBuiltins, TypeAListsEveryWayANameRuns) {

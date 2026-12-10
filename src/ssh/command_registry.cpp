@@ -1046,12 +1046,15 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
         }
         return ok(out.str());
     }
+    // The shell and ps itself: ps names its own pid, which is the one
+    // the command took when it started, not the next one in line.
+    const int ps_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
     return ok(
         std::format("    PID TTY          TIME CMD\n"
                     "{:>7} pts/0    00:00:00 bash\n"
                     "{:>7} pts/0    00:00:00 ps\n",
                     context.pid,
-                    context.next_pid));
+                    ps_pid));
 }
 
 CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& argv) {

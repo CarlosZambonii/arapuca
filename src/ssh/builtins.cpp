@@ -2276,12 +2276,22 @@ std::optional<int> Interpreter::cd_target(const std::vector<std::string>& operan
     }
     const bool home = operands.empty();
     const auto value = get_var(home ? "HOME" : "OLDPWD");
-    if (!value.has_value()) {
-        if (home && ctx_->persona == Persona::Busybox) {
+    if (!value.has_value() || (!home && value->empty())) {
+        // No home to go to, or no previous directory for `cd -`: bash
+        // errors, while dash and ash fall through to ".", as their cd
+        // does when the variable is unset — and to the same "." when
+        // OLDPWD is empty. `cd -` prints where it landed, as a
+        // successful `cd -` does; going home prints nothing.
+        if (!dash()) {
+            err(io, prefix() + (home ? "cd: HOME not set\n" : "cd: OLDPWD not set\n"));
+            return 1;
+        }
+        if (home) {
             return 0;
         }
-        err(io, prefix() + (home ? "cd: HOME not set\n" : "cd: OLDPWD not set\n"));
-        return 1;
+        target = ".";
+        print = true;
+        return std::nullopt;
     }
     target = value.value();
     print = !home;
