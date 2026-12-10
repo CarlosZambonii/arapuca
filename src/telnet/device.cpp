@@ -1022,52 +1022,130 @@ std::vector<Mount> mounts(const ShellContext& context) {
 }
 
 /// A tmpfs the session mounted has the size the kernel gives it: size= from
-/// its options, or by default half the camera's 36588 KiB, which is also
-/// what /dev has. Its inode count is the kernel's default either way.
-/// Anything else not in the table reports nothing, and df leaves it out,
-/// as BusyBox does for a filesystem with no blocks (ramfs, for one).
-FsUsage usage_of(const Mount& mount) {
-    FsUsage usage = usage_of(mount.dir);
-    if (usage.blocks != 0 || mount.type != "tmpfs") {
-        return usage;
+/// The size of a flash partition in KiB, from /proc/mtd, or nothing when
+/// the device is not one of the camera's partitions: /dev/root is the
+/// romfs partition, mtdblock1.
+std::optional<std::uint64_t> mtd_size_kib(const ShellContext& context, std::string_view device) {
+    std::string_view number;
+    if (device == "/dev/root") {
+        number = "1";
+    } else if (device.starts_with("/dev/mtdblock")) {
+        number = device.substr(std::string_view("/dev/mtdblock").size());
+    } else {
+        return std::nullopt;
     }
-    constexpr std::uint64_t kRamKib = 36588;
-    // Half the RAM in whole 4 KiB pages, as the kernel rounds it.
-    std::uint64_t kib = kRamKib / 4 / 2 * 4;
-    const auto at = mount.options.find("size=");
-    if (at != std::string::npos) {
-        const std::string_view value = std::string_view(mount.options).substr(at + 5);
-        std::uint64_t number = 0;
-        const auto [end, error] =
-            std::from_chars(value.data(), value.data() + value.size(), number);
-        if (error == std::errc{} && number > 0) {
-            const char suffix = end < value.data() + value.size() ? *end : '\0';
-            switch (suffix) {
-                case 'k':
-                case 'K':
-                    kib = number;
-                    break;
-                case 'm':
-                case 'M':
-                    kib = number * 1024;
-                    break;
-                case 'g':
-                case 'G':
-                    kib = number * 1024 * 1024;
-                    break;
-                case '%':
-                    kib = kRamKib * std::min<std::uint64_t>(number, 100) / 100;
-                    break;
-                default:
-                    kib = (number + 1023) / 1024;
-                    break;
+    const std::string prefix = "mtd" + std::string(number) + ":";
+    for (const auto& line : lines_of(file_text(context, "/proc/mtd"))) {
+        if (!line.starts_with(prefix)) {
+            continue;
+        }
+        std::istringstream in(line.substr(prefix.size()));
+        std::uint64_t size = 0;
+        in >> std::hex >> size;
+        return size / 1024;
+    }
+    return std::nullopt;
+}
+
+/// What the fake tree holds under `dir`: the KiB of its files and how
+/// many there are.
+struct SubtreeUsage {
+    std::uint64_t kib = 0;
+    std::uint64_t files = 0;
+};
+
+// NOLINTBEGIN(misc-no-recursion): one call per directory level, and the
+// walk stops at Vfs::kMaxDepth levels.
+void add_subtree(const ssh::VfsNode& node,
+                 const std::string& path,
+                 const std::vector<Mount>& mounts,
+                 std::size_t depth,
+                 SubtreeUsage& out) {
+    if (depth > ssh::Vfs::kMaxDepth) {
+        return;
+    }
+    for (const auto& [name, child] : node.children) {
+        const std::string at = path == "/" ? "/" + name : path + "/" + name;
+        if (child.is_directory && !child.is_link()) {
+            // Another filesystem's files, not this one's.
+            if (std::ranges::any_of(mounts, [&](const Mount& mount) { return mount.dir == at; })) {
+                continue;
             }
+            add_subtree(child, at, mounts, depth + 1, out);
+        } else if (!child.is_link()) {
+            ++out.files;
+            out.kib += (child.size() + 1023) / 1024;
         }
     }
-    usage.blocks = kib;
-    usage.available = kib;
-    usage.inodes = 4573;
-    usage.inodes_free = 4572;
+}
+
+// NOLINTEND(misc-no-recursion)
+
+/// A tmpfs the session mounted has the size the kernel gives it: size= from
+/// its options, or by default half the camera's 36588 KiB, which is also
+/// what /dev has. Its inode count is the kernel's default either way.
+/// A filesystem on a flash partition takes the partition's size from
+/// /proc/mtd, with what the fake tree holds under the point as used.
+/// Anything else not in the table still reports nothing, and df leaves it
+/// out, as BusyBox does for a filesystem with no blocks (proc, sysfs and
+/// ramfs, for instance) — zero blocks is their real size, not a gap.
+FsUsage usage_of(const ShellContext& context, const Mount& mount) {
+    FsUsage usage = usage_of(mount.dir);
+    if (usage.blocks != 0) {
+        return usage;
+    }
+    if (mount.type == "tmpfs") {
+        constexpr std::uint64_t kRamKib = 36588;
+        // Half the RAM in whole 4 KiB pages, as the kernel rounds it.
+        std::uint64_t kib = kRamKib / 4 / 2 * 4;
+        const auto at = mount.options.find("size=");
+        if (at != std::string::npos) {
+            const std::string_view value = std::string_view(mount.options).substr(at + 5);
+            std::uint64_t number = 0;
+            const auto [end, error] =
+                std::from_chars(value.data(), value.data() + value.size(), number);
+            if (error == std::errc{} && number > 0) {
+                const char suffix = end < value.data() + value.size() ? *end : '\0';
+                switch (suffix) {
+                    case 'k':
+                    case 'K':
+                        kib = number;
+                        break;
+                    case 'm':
+                    case 'M':
+                        kib = number * 1024;
+                        break;
+                    case 'g':
+                    case 'G':
+                        kib = number * 1024 * 1024;
+                        break;
+                    case '%':
+                        kib = kRamKib * std::min<std::uint64_t>(number, 100) / 100;
+                        break;
+                    default:
+                        kib = (number + 1023) / 1024;
+                        break;
+                }
+            }
+        }
+        usage.blocks = kib;
+        usage.available = kib;
+        usage.inodes = 4573;
+        usage.inodes_free = 4572;
+        return usage;
+    }
+    if (const auto size = mtd_size_kib(context, mount.device)) {
+        SubtreeUsage under;
+        if (const ssh::VfsNode* root = context.vfs.find(mount.dir)) {
+            add_subtree(*root, mount.dir, mounts(context), 0, under);
+        }
+        usage.blocks = *size;
+        usage.used = std::min(*size, under.kib);
+        usage.available = *size - usage.used;
+        // cramfs counts its files and has none free; jffs2 reports none.
+        usage.inodes = mount.type == "cramfs" ? under.files : 0;
+        usage.inodes_free = 0;
+    }
     return usage;
 }
 
@@ -1184,11 +1262,11 @@ std::string df_header(DfOptions& options) {
                        options.posix ? "Capacity" : "Use%");
 }
 
-std::string df_line(const Mount& mount, const DfOptions& options) {
+std::string df_line(const ShellContext& context, const Mount& mount, const DfOptions& options) {
     if (mount.device == "rootfs") {
         return {};  // BusyBox skips it, as GNU df does
     }
-    FsUsage usage = usage_of(mount);
+    FsUsage usage = usage_of(context, mount);
     const std::uint64_t scale = options.inodes ? 1 : 1024;
     if (options.inodes) {
         usage.blocks = usage.inodes;
@@ -1237,8 +1315,8 @@ CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& arg
     const auto table = mounts(context);
     if (options.operands.empty()) {
         for (const auto& mount : table) {
-            if (usage_of(mount).blocks > 0 || options.all) {
-                outcome.output += df_line(mount, options);
+            if (usage_of(context, mount).blocks > 0 || options.all) {
+                outcome.output += df_line(context, mount, options);
             }
         }
     }
@@ -1254,7 +1332,7 @@ CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& arg
             continue;
         }
         if (const Mount* mount = mount_of(table, *path)) {
-            outcome.output += df_line(*mount, options);
+            outcome.output += df_line(context, *mount, options);
         }
     }
     return outcome;

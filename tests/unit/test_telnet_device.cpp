@@ -998,6 +998,27 @@ TEST(TelnetDevice, DfShowsATmpfsTheSessionMounted) {
                   .find(" 1024         0      1024   0% /var/a b\n"));
 }
 
+TEST(TelnetDevice, DfShowsAnUnknownFlashMountAndKeepsZeroBlockMountsHidden) {
+    auto shell = make_session();
+    // A proc mount the session made has no blocks on a real camera
+    // either: df leaves it out, and df <path> shows its zeros.
+    EXPECT_EQ(run(shell, "mount -t proc proc /mnt; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "df | grep -c proc"), "0\n");
+    const auto proc_line = run(shell, "df /mnt");
+    EXPECT_NE(proc_line.find("proc"), std::string::npos) << proc_line;
+    EXPECT_NE(proc_line.find("   0% /mnt"), std::string::npos) << proc_line;
+    // A flash partition mounted where the table does not know it takes
+    // its size from /proc/mtd: mtd0 is 256 KiB, and /var/mnt is empty.
+    auto other = make_session();
+    EXPECT_EQ(run(other, "mkdir /var/mnt; echo $?"), "0\n");
+    const auto mounts = run(other, "cat /proc/mounts");
+    other.context().vfs.set_generated("/proc/mounts",
+                                      mounts + "/dev/mtdblock0 /var/mnt jffs2 rw,relatime 0 0\n");
+    EXPECT_EQ(run(other, "df | grep -c ' /var/mnt$'"), "1\n");
+    EXPECT_EQ("/dev/mtdblock0             256         0       256   0% /var/mnt\n",
+              run(other, "df /var/mnt | tail -n1"));
+}
+
 TEST(TelnetDevice, FindRejectsExec) {
     auto shell = make_session();
     EXPECT_EQ("find: unrecognized: -exec\n", run(shell, "find /tmp -exec echo {} \\;"));
