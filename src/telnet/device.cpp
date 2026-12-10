@@ -2200,6 +2200,9 @@ void start_device_session(ShellContext& context) {
     context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
     context.pid_lease = std::make_shared<ssh::PidLease>();
     context.pid = shell_pid(*context.pid_lease);
+    // The login shell is telnetd's child: $PPID names it, the same way the
+    // SSH shell's parent_pid names its sshd.
+    context.parent_pid = kTelnetdPid;
     context.first_child_pid = context.pid + 1;
     context.next_pid = context.pid + 1;
     context.reserved_pids.clear();

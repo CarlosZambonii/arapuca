@@ -891,7 +891,10 @@ TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
               "-f: file size (blocks)             unlimited\n"
               "-t: cpu time (seconds)             unlimited\n");
     // The login shell is telnetd's child; a shell it starts is its own.
+    // $PPID is the session's parent_pid, not a literal: 61 is telnetd's
+    // pid on this camera, and the session says so through parent_pid.
     EXPECT_EQ(run(shell, "echo $PPID; sh -c 'echo $PPID' | grep -c \"^$$\\$\""), "61\n1\n");
+    EXPECT_EQ(std::to_string(shell.context().parent_pid) + "\n", run(shell, "echo $PPID"));
     const std::string set = run(shell, "set");
     EXPECT_NE(set.find("IFS=' \t\n'\n"), std::string::npos) << set;
     EXPECT_NE(set.find("PS1='\\w \\$ '\n"), std::string::npos) << set;
