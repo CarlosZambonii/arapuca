@@ -321,11 +321,12 @@ TEST(MitreMapper, WholeBotLinesKeepTheTellingTechnique) {
                            EventType::SshCommand,
                            "cd ~ && rm -rf .ssh && mkdir .ssh && echo \"ssh-rsa AAAA mdrfckr\""
                            ">>.ssh/authorized_keys && chmod -R go= ~/.ssh && cd ~"));
-    EXPECT_EQ("T1098.004",
-              technique_of(mapper,
-                           EventType::SshCommand,
-                           "whoami; echo ssh-rsa AAAA >> ~/.ssh/authorized_keys"));
-    EXPECT_EQ("T1003.008", technique_of(mapper, EventType::SshCommand, "uname -a; cat /etc/passwd"));
+    EXPECT_EQ(
+        "T1098.004",
+        technique_of(
+            mapper, EventType::SshCommand, "whoami; echo ssh-rsa AAAA >> ~/.ssh/authorized_keys"));
+    EXPECT_EQ("T1003.008",
+              technique_of(mapper, EventType::SshCommand, "uname -a; cat /etc/passwd"));
     EXPECT_EQ("T1105",
               technique_of(mapper,
                            EventType::SshCommand,
