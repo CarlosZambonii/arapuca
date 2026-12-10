@@ -3710,7 +3710,11 @@ std::pair<int, bool> Interpreter::wait_id(const std::string& word,
         if (!pid_variable.empty()) {
             (void)set_var(pid_variable, std::to_string(job->second.pid), io);
         }
-        return {job->second.status, false};
+        // Waiting reaps the job, as in bash: a second wait for the same
+        // job is "no such job", not a second report of its status.
+        const int status = job->second.status;
+        ctx_->background_jobs.erase(job);
+        return {status, false};
     }
     if (word.starts_with('%')) {
         return {no_such_job("wait", word, io), dash()};
@@ -4453,7 +4457,10 @@ int Interpreter::run_program(Args argv, Io& io, const std::string& caller) {
 namespace {
 
 struct XargsOptions {
-    std::size_t per_call = 0;  ///< -n or -L; 0 means all
+    std::size_t per_call = 0;  ///< -n: arguments per call; 0 means all
+    std::size_t per_line = 0;  ///< -L: input lines per call; 0 means not given
+    /// -L superseded by a later -n, or the other way round: GNU warns.
+    std::string superseded_warning;
     std::string replace;       ///< -I
     bool delimited = false;    ///< -0 or -d: split on `delimiter` only
     char delimiter = 0;
@@ -4475,8 +4482,26 @@ bool xargs_count(const std::vector<std::string>& argv, std::size_t& i, XargsOpti
         return false;
     }
     const std::string value = attached ? word.substr(2) : argv[++i];
-    if (word[1] == 'n' || word[1] == 'L') {
+    if (word[1] == 'n') {
+        if (options.per_line != 0) {
+            // GNU xargs: -L and -n are mutually exclusive, and the later
+            // one wins. The warning names the one being dropped.
+            options.superseded_warning =
+                "xargs: warning: options --max-lines and --max-args/-n are mutually exclusive, "
+                "ignoring previous --max-lines value\n";
+            options.per_line = 0;
+        }
         options.per_call = std::strtoul(value.c_str(), nullptr, 10);
+    } else if (word[1] == 'L') {
+        if (options.per_call != 0) {
+            options.superseded_warning =
+                "xargs: warning: options --max-args and -L are mutually exclusive, ignoring "
+                "previous --max-args value\n";
+            options.per_call = 0;
+        }
+        // -L counts lines, not arguments: it is a different limit from -n,
+        // not a spelling of it, so it gets its own field.
+        options.per_line = std::strtoul(value.c_str(), nullptr, 10);
     }
     return true;
 }
@@ -4652,10 +4677,49 @@ std::vector<std::vector<std::string>> xargs_calls(const std::vector<std::string>
     return calls;
 }
 
+/// -L: the unit is the line, not the word. Whole lines go into one call,
+/// up to per_line of them, so a line's words stay together where -n would
+/// have split them at the argument count. Blank lines are not lines, as in
+/// GNU xargs. (-n and -L are mutually exclusive in GNU xargs, so by the
+/// time this runs per_call is always 0; see xargs_count.)
+std::vector<std::vector<std::string>> xargs_line_calls(const std::vector<std::string>& command,
+                                                       std::string_view input,
+                                                       const XargsOptions& options) {
+    std::vector<std::vector<std::string>> calls;
+    std::vector<std::string> call = command;
+    std::size_t lines_in_call = 0;
+    const auto flush = [&]() {
+        if (call.size() > command.size()) {
+            calls.push_back(std::move(call));
+            call = command;
+            lines_in_call = 0;
+        }
+    };
+    for (const auto& line : split_lines(input)) {
+        const auto words = xargs_words(line);
+        if (words.empty()) {
+            continue;  // a blank line is not a line
+        }
+        if (lines_in_call >= options.per_line) {
+            flush();
+        }
+        call.insert(call.end(), words.begin(), words.end());
+        ++lines_in_call;
+        if (calls.size() >= limits::kMaxXargsCalls) {
+            break;
+        }
+    }
+    flush();
+    return calls;
+}
+
 }  // namespace
 
 int Interpreter::b_xargs(Args& argv, Io& io) {
     const XargsOptions options = parse_xargs(argv);
+    if (!options.superseded_warning.empty()) {
+        err(io, options.superseded_warning);
+    }
     Args command(argv.begin() + static_cast<std::ptrdiff_t>(std::min(options.first, argv.size())),
                  argv.end());
     if (command.empty()) {
@@ -4667,19 +4731,24 @@ int Interpreter::b_xargs(Args& argv, Io& io) {
         io.input->pos = io.input->data.size();
     }
     std::vector<std::string> items;
+    std::vector<std::vector<std::string>> calls;
     if (!options.replace.empty()) {
         items = xargs_lines(input);
     } else if (options.delimited) {
         items = xargs_pieces(input, options.delimiter);
+    } else if (options.per_line != 0) {
+        calls = xargs_line_calls(command, input, options);
     } else {
         items = xargs_words(input);
     }
-    if (items.empty() && (options.no_run_if_empty || !options.replace.empty())) {
+    if (items.empty() && calls.empty() && (options.no_run_if_empty || !options.replace.empty())) {
         return 0;
+    }
+    if (calls.empty()) {
+        calls = xargs_calls(command, items, options);
     }
 
     int status = 0;
-    auto calls = xargs_calls(command, items, options);
     for (std::size_t n = 0; n < calls.size() && n < limits::kMaxXargsCalls; ++n) {
         charge(1);
         if (options.trace) {

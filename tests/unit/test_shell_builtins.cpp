@@ -223,6 +223,25 @@ TEST(ShellBuiltins, WaitReportsAFinishedJobAndItsPid) {
     EXPECT_EQ(again.substr(4), run(sh, "jobs -x echo %1"));  // the spec becomes the pid
 }
 
+// wait -p: the pid lands in the variable for a named job, and for -n; with
+// no id bash waits for all the jobs and returns 0, and the variable is
+// cleared rather than set, because no one job's status is reported.
+TEST(ShellBuiltins, WaitPStoresThePidForANamedJobAndClearsItOtherwise) {
+    auto sh = bash_shell();
+    const std::string started = run(sh, "sleep 1 &");
+    const std::string pid = started.substr(4, started.size() - 5);  // "[1] <pid>\n"
+    EXPECT_EQ("0 " + pid + "\n", run(sh, "wait -p v %1; echo $? $v"));
+    // Already reaped: the error is on the terminal, then the 127.
+    EXPECT_EQ("bash: wait: %1: no such job\n127\n", run(sh, "wait -p v %1; echo $?"));
+    (void)run(sh, "sleep 1 &");  // one job for the no-id form to wait for
+    EXPECT_EQ("0\n", run(sh, "v=old; wait -p v; echo $?"));
+    EXPECT_EQ("\n", run(sh, "echo $v"));
+    // -p with an unknown job is 127 and the variable stays unset.
+    const auto bad = sh.execute("wait -p v %9; echo $?");
+    EXPECT_EQ("bash: wait: %9: no such job\n127\n", bad.output);
+    EXPECT_EQ("\n", run(sh, "echo $v"));
+}
+
 TEST(ShellBuiltins, HistoryStartsAfterTheSavedOne) {
     auto sh = bash_shell();
     // ~/.bash_history comes first; this line is numbered after it.
@@ -293,6 +312,51 @@ TEST(ShellBuiltins, CdFollowsCdpathAndResolvesLinksWithP) {
     EXPECT_EQ("/etc/ssh\n/etc/ssh\n", run(sh, "CDPATH=/etc; cd ssh; pwd"));
     EXPECT_EQ("/usr/bin\n", run(sh, "cd -P /bin; pwd"));  // /bin is a link on merged /usr
     EXPECT_EQ("/bin\n", run(sh, "cd -L /bin; pwd"));
+}
+
+// pwd -L/-P: the flag belongs to pwd itself, not only to cd. /bin is a link
+// on merged /usr, so the logical and physical directories differ there,
+// and the last of -L/-P wins.
+// ls -R/-t/-S/-r/-h: the sort flags were accepted and ignored until the
+// review; they now order the listing. A directory counts 4096 bytes, so
+// it leads -S; -t follows creation order, newest first.
+TEST(ShellBuiltins, LsSortsByTimeAndSizeReversesAndRecurses) {
+    auto sh = bash_shell();
+    run(sh,
+        "mkdir -p /tmp/ls/sub; printf 'xx' > /tmp/ls/small; printf 'xxxxxxxxxx' > "
+        "/tmp/ls/big; printf 'xxxxx' > /tmp/ls/mid; printf 'y' > /tmp/ls/sub/inner");
+    // The test shell is a terminal, so plain ls uses columns, as GNU ls
+    // does; -1 is the one-per-line form the order is read in.
+    EXPECT_EQ("big\nmid\nsmall\nsub\n", run(sh, "ls -1 /tmp/ls"));
+    EXPECT_EQ("mid\nbig\nsmall\nsub\n", run(sh, "ls -1t /tmp/ls"));
+    EXPECT_EQ("sub\nbig\nmid\nsmall\n", run(sh, "ls -1S /tmp/ls"));
+    EXPECT_EQ("sub\nsmall\nmid\nbig\n", run(sh, "ls -1r /tmp/ls"));
+    EXPECT_EQ("small\nmid\nbig\nsub\n", run(sh, "ls -1Sr /tmp/ls"));
+    EXPECT_EQ("sub\nsmall\nbig\nmid\n", run(sh, "ls -1tr /tmp/ls"));
+    EXPECT_EQ("/tmp/ls:\nbig\nmid\nsmall\nsub\n\n/tmp/ls/sub:\ninner\n",
+              run(sh, "ls -1R /tmp/ls"));
+    const std::string human = run(sh, "ls -lh /tmp/ls");
+    EXPECT_NE(std::string::npos, human.find("4.0K")) << human;
+    EXPECT_NE(std::string::npos, human.find("sub\n")) << human;
+    const std::string plain = run(sh, "ls -l /tmp/ls");
+    EXPECT_NE(std::string::npos, plain.find("4096")) << plain;
+    EXPECT_EQ(std::string::npos, human.find("4096"));
+}
+
+TEST(ShellBuiltins, PwdLogicalAndPhysicalDifferOnALink) {
+    auto sh = bash_shell();
+    EXPECT_EQ("/bin\n", run(sh, "cd /bin; pwd -L"));
+    EXPECT_EQ("/usr/bin\n", run(sh, "cd /bin; pwd -P"));
+    EXPECT_EQ("/bin\n", run(sh, "pwd"));
+    EXPECT_EQ("/usr/bin\n", run(sh, "pwd -LP"));
+    EXPECT_EQ("/bin\n", run(sh, "pwd -PL"));
+    EXPECT_EQ("/root\n", run(sh, "cd /root; pwd -P"));
+    const auto bad = sh.execute("pwd -x");
+    EXPECT_EQ(1, bad.status);
+    // Interactive shells merge stderr into the output.
+    EXPECT_EQ("pwd: invalid option -- 'x'\nTry 'pwd --help' for more information.\n",
+              bad.output);
+    EXPECT_EQ("", bad.error);
 }
 
 // M77: cd "" is a no-op that succeeds in bash and dash, cd with two
@@ -373,6 +437,25 @@ TEST(ShellBuiltins, NiceAndStdbufReadTheirValues) {
         "stdbuf: you must specify a buffering mode option\nTry 'stdbuf --help' for more "
         "information.\n125\n",
         run(sh, "stdbuf echo hi; echo $?"));
+}
+
+// timeout --signal/-s names the signal the timeout would send; the fake
+// shell never lets a command run long enough to need one, so the signal is
+// parsed and the command runs. --kill-after is consumed the same way.
+TEST(ShellBuiltins, TimeoutSignalIsParsedAndTheCommandRuns) {
+    auto sh = bash_shell();
+    EXPECT_EQ("hi\n", run(sh, "timeout --signal=TERM 5 echo hi"));
+    EXPECT_EQ("hi\n", run(sh, "timeout --signal TERM 5 echo hi"));
+    EXPECT_EQ("hi\n", run(sh, "timeout -s KILL 5 echo hi"));
+    EXPECT_EQ("hi\n", run(sh, "timeout -s TERM --kill-after 2 5 echo hi"));
+    EXPECT_EQ("hi\n", run(sh, "timeout -k 2 -s INT 5 echo hi"));
+    EXPECT_EQ("hi\n", run(sh, "timeout 5 echo hi"));
+    const auto missing = sh.execute("timeout --signal=TERM 5");
+    EXPECT_EQ(125, missing.status);
+    EXPECT_NE(std::string::npos, missing.output.find("timeout: missing operand"));
+    const auto bad = sh.execute("timeout --signal=TERM x echo hi");
+    EXPECT_EQ(125, bad.status);
+    EXPECT_NE(std::string::npos, bad.output.find("timeout: invalid time interval 'x'"));
 }
 
 TEST(ShellBuiltins, SelectShowsTheMenuAndReadsTheChoice) {

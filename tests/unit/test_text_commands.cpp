@@ -165,6 +165,44 @@ TEST(TextCommands, HeadTailFollowShowsTheCurrentContentsWithANote) {
               "directory\n");
 }
 
+// grep -A/-B/-C: context lines print around the match, non-contiguous
+// groups are separated by --, and with -n a context line takes - where a
+// match takes :. A non-number after -A is an error, not a silent zero.
+TEST(TextCommands, GrepContextLines) {
+    Shell sh = shell();
+    const char* input = "printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\n' | grep ";
+    EXPECT_EQ(run(sh, std::string(input) + "-A1 four"), "four\nfive\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-B1 four"), "three\nfour\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-C1 four"), "three\nfour\nfive\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-A 2 four"), "four\nfive\nsix\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-B 2 four"), "two\nthree\nfour\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-A1 -B1 four"), "three\nfour\nfive\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-A1 -n four"), "4:four\n5-five\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-B1 -n four"), "3-three\n4:four\n");
+    // Two matches with a gap between them: the groups stay separate.
+    EXPECT_EQ(run(sh, std::string(input) + "-A1 -e one -e six"),
+              "one\ntwo\n--\nsix\nseven\n");
+    // Overlapping context merges into one group, with no separator.
+    EXPECT_EQ(run(sh, std::string(input) + "-A2 -B2 four"), "two\nthree\nfour\nfive\nsix\n");
+    const auto bad = sh.execute("printf 'a\\n' | grep -A x a");
+    EXPECT_EQ(bad.status, 2);
+    // Interactive shells merge stderr into the output.
+    EXPECT_EQ(bad.output, "grep: invalid context length\n");
+}
+
+// cut -d with more than one character: POSIX names one delimiter
+// character, so the first one is the delimiter. GNU cut refuses a
+// multi-character delimiter instead; the POSIX reading is the decided
+// behaviour here, pinned rather than changed. "a::b" split on ':' has an
+// empty second field; split on "::" as a unit it would not.
+TEST(TextCommands, CutTakesTheFirstCharacterOfAMultiCharDelimiter) {
+    Shell sh = shell();
+    EXPECT_EQ(run(sh, "printf 'a::b\\n' | cut -d '::' -f2"), "\n");
+    EXPECT_EQ(run(sh, "printf 'a::b\\n' | cut -d '::' -f3"), "b\n");
+    EXPECT_EQ(run(sh, "printf 'aXbXc\\n' | cut -d 'XY' -f2"), "b\n");
+    EXPECT_EQ(0, sh.execute("printf 'a::b\\n' | cut -d '::' -f2").status);
+}
+
 TEST(TextCommands, GrepTextBinaryAndByteOffset) {
     Shell sh = shell();
     run(sh, "printf 'hello\\0world\\nfoo hello\\n' > /tmp/bin");

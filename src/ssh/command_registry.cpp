@@ -532,7 +532,42 @@ CommandOutcome cmd_cd(ShellContext& context, const std::vector<std::string>& arg
     return ok();
 }
 
-CommandOutcome cmd_pwd(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_pwd(ShellContext& context, const std::vector<std::string>& argv) {
+    // -L prints the logical directory, the path as typed: cd stores the
+    // resolved but unfollowed path in context.cwd, so that is already it.
+    // -P prints the physical one, every link replaced by its target. The
+    // last of -L/-P wins, as in bash; anything else is an invalid option.
+    bool physical = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--") {
+            break;
+        }
+        if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
+            for (const char flag : word.substr(1)) {
+                if (flag == 'L') {
+                    physical = false;
+                } else if (flag == 'P') {
+                    physical = true;
+                } else {
+                    return fail("pwd: invalid option -- '" + std::string(1, flag) +
+                                    "'\nTry 'pwd --help' for more information.\n",
+                                1);
+                }
+            }
+            continue;
+        }
+        // bash warns on stderr and prints anyway; the operand changes nothing.
+        CommandOutcome outcome;
+        outcome.error = "pwd: ignoring non-option arguments\n";
+        outcome.output = (physical ? context.vfs.canonical(context.cwd, true).value_or(context.cwd)
+                                   : context.cwd) +
+                         "\n";
+        return outcome;
+    }
+    if (physical) {
+        return ok(context.vfs.canonical(context.cwd, true).value_or(context.cwd) + "\n");
+    }
     return ok(context.cwd + "\n");
 }
 

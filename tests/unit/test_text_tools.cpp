@@ -98,9 +98,26 @@ TEST(TextTools, OutputStopsAtAPipe) {
 TEST(TextTools, LoopsInAwkAndSedStop) {
     auto sh = make();
     const auto started = std::chrono::steady_clock::now();
-    (void)sh.execute("awk 'BEGIN { while (1) x++ }'");
-    (void)sh.execute("awk 'BEGIN { for (;;) a[i++] = i }'");
-    (void)sh.execute("seq 1 5000 | sed 's/1/x/g; s/2/y/g; s/x*/z/g'");
+    // An awk loop that never ends is stopped by the work budget, not by the
+    // clock alone: it prints nothing and exits 0, as a BEGIN block that
+    // ran out of budget does.
+    const auto loop = sh.execute("awk 'BEGIN { while (1) x++ }'");
+    EXPECT_EQ("", loop.output);
+    EXPECT_EQ("", loop.error);
+    EXPECT_EQ(0, loop.status);
+    const auto forever = sh.execute("awk 'BEGIN { for (;;) a[i++] = i }'");
+    EXPECT_EQ("", forever.output);
+    // The array, not the loop, is what stops this one: it grows until the
+    // array limit, and awk reports it as a run time error, status 2.
+    EXPECT_EQ("awk: run time error: array too large\n", forever.error);
+    EXPECT_EQ(2, forever.status);
+    // sed over 5000 lines stops at the work budget too, but what it printed
+    // before stopping is the real transformation, checked against GNU sed:
+    // 1 -> z, 2 -> zyz, 3 -> z3z. The output is bounded either way.
+    const auto sed = sh.execute("seq 1 5000 | sed 's/1/x/g; s/2/y/g; s/x*/z/g'");
+    EXPECT_TRUE(sed.output.starts_with("z\nzyz\nz3z\nz4z\nz5z\n")) << sed.output.substr(0, 40);
+    EXPECT_LE(sed.output.size(), arapuca::limits::kMaxPipeBytes);
+    EXPECT_EQ(0, sed.status);
     EXPECT_LT(std::chrono::steady_clock::now() - started, 3 * one_line_limit());
 }
 
@@ -108,8 +125,19 @@ TEST(TextTools, HostilePatternsAreLinear) {
     auto sh = make();
     (void)sh.execute("x=$(printf '%20000s' a | tr ' ' a); echo $x > /tmp/a");
     const auto started = std::chrono::steady_clock::now();
-    (void)sh.execute(
-        "grep -E '(a*)*b' /tmp/a; sed -E 's/(a|aa)+b//' /tmp/a; awk '/(a+)+b/' /tmp/a");
+    // A line of 20000 a's has no b in it: the nested quantifiers match
+    // nothing, so grep reports no match, sed prints the line unchanged and
+    // awk prints nothing. The point of the test is that all three finish.
+    const auto grep = sh.execute("grep -E '(a*)*b' /tmp/a");
+    EXPECT_EQ("", grep.output);
+    EXPECT_EQ(1, grep.status);
+    const auto sed = sh.execute("sed -E 's/(a|aa)+b//' /tmp/a");
+    EXPECT_EQ(20001U, sed.output.size());
+    EXPECT_EQ(std::string(20000, 'a') + "\n", sed.output);
+    EXPECT_EQ(0, sed.status);
+    const auto awk = sh.execute("awk '/(a+)+b/' /tmp/a");
+    EXPECT_EQ("", awk.output);
+    EXPECT_EQ(0, awk.status);
     EXPECT_LT(std::chrono::steady_clock::now() - started, one_line_limit());
 }
 
@@ -121,6 +149,32 @@ TEST(TextTools, XargsRunsProgramsAndIsBounded) {
     EXPECT_NE(std::string::npos, cd.error.find("xargs: 'cd': No such file or directory"));
     const auto many = sh.execute("seq 1 5000 | xargs -n1 echo | wc -l");
     EXPECT_EQ(std::to_string(arapuca::limits::kMaxXargsCalls) + "\n", many.output);
+}
+
+// -L counts lines, -n counts arguments: on input with two words per line
+// they split differently. -L1 keeps each line whole in one call; -n2 cuts
+// the stream every two words whatever line they came from. GNU xargs takes
+// the two as mutually exclusive: the later one wins, with a warning.
+TEST(TextTools, XargsLCountsLinesWhereNCountsArguments) {
+    auto sh = make();
+    const char* input = "printf 'a b c\\nd e\\n' | xargs ";
+    EXPECT_EQ("a b c\nd e\n", sh.execute(std::string(input) + "-L1 echo").output);
+    EXPECT_EQ("a b\nc d\ne\n", sh.execute(std::string(input) + "-n2 echo").output);
+    EXPECT_EQ("a b c d e\n", sh.execute(std::string(input) + "-L2 echo").output);
+    // -n after -L wins, and says so on stderr.
+    const auto n_wins = sh.execute(std::string(input) + "-L1 -n2 echo");
+    EXPECT_EQ("a b\nc d\ne\n", n_wins.output);
+    EXPECT_NE(std::string::npos,
+              n_wins.error.find("options --max-lines and --max-args/-n are mutually exclusive"));
+    // -L after -n wins the same way.
+    const auto l_wins = sh.execute(std::string(input) + "-n2 -L1 echo");
+    EXPECT_EQ("a b c\nd e\n", l_wins.output);
+    EXPECT_NE(std::string::npos,
+              l_wins.error.find("options --max-args and -L are mutually exclusive"));
+    // Blank lines are not lines, and the attached form works too.
+    EXPECT_EQ("a b c\nd e\n",
+              sh.execute("printf 'a b c\\n\\n\\nd e\\n' | xargs -L1 echo").output);
+    EXPECT_EQ("a b c\nd e\n", sh.execute(std::string(input) + "-L 1 echo").output);
 }
 
 TEST(TextTools, MalformedInputFailsLikeTheRealTools) {
