@@ -570,6 +570,19 @@ std::vector<std::string> df_lines_not_mounted(Shell& shell, const std::vector<st
     return missing;
 }
 
+// L27: every frame re-reads the CPU line and the load, so frames differ;
+// -n 0 stays one frame, as a fake shell must not loop forever the way
+// real top's unlimited iterations would.
+TEST(TelnetDevice, TopFramesDifferAndZeroFramesMeansOne) {
+    Shell shell = make_session();
+    EXPECT_EQ("1\n", run(shell, "top -b -n 0 | grep -c 'Load average: '"));
+    EXPECT_EQ("2\n", run(shell, "top -b -n 2 | grep -c 'Load average: '"));
+    EXPECT_EQ("2\n", run(shell, "top -b -n 2 | grep 'CPU:' | sort -u | wc -l"));
+    const std::string loads = run(shell, "top -b -n 2 | grep 'Load average: '");
+    EXPECT_NE(std::string::npos, loads.find("Load average: 1.02 1.04 1.05")) << loads;
+    EXPECT_NE(std::string::npos, loads.find("Load average: 1.03 1.04 1.05")) << loads;
+}
+
 TEST(TelnetDevice, DfListsTheMountsThatHaveBlocks) {
     Shell shell = make_session();
     const auto lines = lines_of(run(shell, "df"));

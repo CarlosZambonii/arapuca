@@ -637,10 +637,13 @@ void add_network_files(ssh::Vfs& vfs) {
 // ---------------------------------------------------------------------------
 // The files that move with the clock, rewritten before each command.
 
-std::string load_average_text(const ShellContext& context) {
+std::string load_average_text(const ShellContext& context, int frame = 0) {
     // Every daemon the session started is a task too: one started with
     // telnetd shows in ps and /proc, so it must count here as well.
-    return std::format("1.02 1.04 1.05 1/{} {}\n",
+    // The 1 minute average moves a hundredth per refresh, as a live load
+    // does; the 5 and 15 minute averages move too slowly to show it.
+    return std::format("{:.2f} 1.04 1.05 1/{} {}\n",
+                       1.02 + 0.01 * frame,
                        task_count() + static_cast<int>(context.daemons.size()),
                        context.command_pid != 0 ? context.command_pid : context.next_pid);
 }
@@ -765,7 +768,9 @@ std::optional<CommandOutcome> top_word(const std::vector<std::string>& argv,
             return refusal("top: invalid number '" + value + "'\n");
         }
         if (letter == 'n') {
-            options.frames = std::clamp(parsed, 1, 10);  // more would only repeat
+            // Real top reads 0 as unlimited iterations; a fake shell must
+            // not loop forever, so 0 stays one frame.
+            options.frames = std::clamp(parsed, 1, 10);
         }
         return std::nullopt;
     }
@@ -817,6 +822,20 @@ std::string top_row(const ShellContext& context,
     return line;
 }
 
+/// top's CPU line for one frame: Sofia holds 4.6% usr, the kernel 6.1%
+/// sys and the running command 0.9% sirq, idle takes the rest. Each
+/// frame is a sample one refresh later, so the split drifts a tenth or
+/// two per frame: real top re-reads /proc/stat every refresh, and frames
+/// that repeat verbatim would say the counters never move.
+std::string cpu_line_for(int frame) {
+    const unsigned usr = 46 + static_cast<unsigned>(frame);
+    const unsigned sys = 61 + static_cast<unsigned>(frame / 2);
+    const unsigned idle = 1000 - usr - sys - 9;
+    return "CPU:" + percent_cell(usr) + "usr" + percent_cell(sys) + "sys" + percent_cell(0) +
+           "nic" + percent_cell(idle) + "idle" + percent_cell(0) + "io" + percent_cell(0) + "irq" +
+           percent_cell(9) + "sirq";
+}
+
 // top: the first frames BusyBox draws, then out as if q were pressed.
 // Sorted by CPU, then memory, as top starts.
 CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& argv) {
@@ -841,17 +860,16 @@ CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& ar
     const std::uint64_t total = meminfo(context, "MemTotal");
     const std::uint64_t free_kib = meminfo(context, "MemFree");
     const VszScale vsz = vsz_scale(total);
-    const std::string cpu_line = "CPU:" + percent_cell(46) + "usr" + percent_cell(61) + "sys" +
-                                 percent_cell(0) + "nic" + percent_cell(884) + "idle" +
-                                 percent_cell(0) + "io" + percent_cell(0) + "irq" +
-                                 percent_cell(9) + "sirq";
     // A 79 column terminal, or in batch mode the whole line buffer.
     const int width = options.batch ? 1024 : 81;
     const std::string_view header = "  PID  PPID USER     STAT   VSZ %VSZ %CPU COMMAND";
-    std::string load = load_average_text(context);
-    load.pop_back();
     std::string screen;
     for (int frame = 0; frame < options.frames; ++frame) {
+        // The CPU line and the load are re-read every frame, as top does:
+        // computing them once and repeating them gave identical frames.
+        const std::string cpu_line = cpu_line_for(frame);
+        std::string load = load_average_text(context, frame);
+        load.pop_back();
         screen += options.batch ? "" : "\033[H\033[J";
         screen += std::format("Mem: {}K used, {}K free, {}K shrd, {}K buff, {}K cached\n",
                               total - free_kib,
