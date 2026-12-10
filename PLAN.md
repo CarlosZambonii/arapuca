@@ -359,8 +359,7 @@ strips control characters and caps length, and is applied to every attacker stri
 ### 7.4 Enrichment
 * `GeoIp`: GeoLite2-City and GeoLite2-ASN, opened read only, thread safe lookups.
 * `MitreMapper`: rules in `mitre.yaml`, each rule is `{ id, technique, tactic, match: {
-  event_type, regex or prefix } }`, best match wins (earliest match in the subject, then
-  longest match, then file order), evaluated against the command or path.
+  event_type, regex or prefix } }`, first match wins, evaluated against the command or path.
   Seed set: T1110 Brute Force, T1105 Ingress Tool Transfer, T1082 System Information
   Discovery, T1087 Account Discovery, T1059.004 Unix Shell, T1070.003 Clear Command History,
   T1053.003 Cron, T1021.004 SSH, T1046 Network Service Discovery, T1552.001 Credentials in

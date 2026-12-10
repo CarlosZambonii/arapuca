@@ -28,14 +28,6 @@ enum class MatchKind : std::uint8_t { Contains, Prefix, Equals, Regex };
 
 [[nodiscard]] std::optional<MatchKind> parse_match_kind(std::string_view name);
 
-/// Where a rule matched inside the subject: the start of the match and how
-/// much of the subject it covers. Best match is decided on spans: earliest
-/// start wins, then longest span, then file order.
-struct MatchSpan {
-    std::size_t start;
-    std::size_t length;
-};
-
 struct MitreRule {
     std::string id;
     std::string technique_id;
@@ -49,11 +41,6 @@ struct MitreRule {
     std::optional<std::regex> compiled;
 
     [[nodiscard]] bool matches(core::EventType type, std::string_view subject) const;
-
-    /// The span this rule matched, or nothing when it does not match. The
-    /// subject is capped at MitreMapper::kMaxSubject before matching.
-    [[nodiscard]] std::optional<MatchSpan> match_span(core::EventType type,
-                                                      std::string_view subject) const;
 };
 
 class MitreError : public std::runtime_error {
@@ -68,11 +55,8 @@ public:
     [[nodiscard]] static MitreMapper from_file(const std::filesystem::path& path);
     [[nodiscard]] static MitreMapper from_yaml(const std::string& yaml_text);
 
-    /// Best matching rule wins. The rule whose match starts earliest in the
-    /// subject is the primary action (a reverse shell is the `nc` first, not
-    /// the `/bin/sh` it runs); ties go to the longest match, then to the
-    /// first rule in the file. Returns nothing when no rule applies, which
-    /// is normal and not an error.
+    /// First matching rule wins, so order in the file is priority. Returns
+    /// nothing when no rule applies, which is normal and not an error.
     [[nodiscard]] std::optional<core::Mitre> match(core::EventType type,
                                                    std::string_view subject) const;
 

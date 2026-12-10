@@ -93,18 +93,13 @@ std::optional<core::EventType> ssh_counterpart(core::EventType type) {
 }  // namespace
 
 bool MitreRule::matches(core::EventType type, std::string_view subject) const {
-    return match_span(type, subject).has_value();
-}
-
-std::optional<MatchSpan> MitreRule::match_span(core::EventType type,
-                                               std::string_view subject) const {
     if (!event_types.empty()) {
         const auto listed = [this](core::EventType wanted) {
             return std::find(event_types.begin(), event_types.end(), wanted) != event_types.end();
         };
         const auto counterpart = ssh_counterpart(type);
         if (!listed(type) && !(counterpart && listed(*counterpart))) {
-            return std::nullopt;
+            return false;
         }
     }
 
@@ -116,42 +111,25 @@ std::optional<MatchSpan> MitreRule::match_span(core::EventType type,
     const std::string needle = case_sensitive ? pattern : lower(pattern);
 
     switch (kind) {
-        case MatchKind::Contains: {
-            const auto at = haystack.find(needle);
-            if (at == std::string::npos) {
-                return std::nullopt;
-            }
-            return MatchSpan{at, needle.size()};
-        }
+        case MatchKind::Contains:
+            return haystack.find(needle) != std::string::npos;
         case MatchKind::Prefix:
-            if (!haystack.starts_with(needle)) {
-                return std::nullopt;
-            }
-            return MatchSpan{0, needle.size()};
+            return haystack.starts_with(needle);
         case MatchKind::Equals:
-            if (haystack != needle) {
-                return std::nullopt;
-            }
-            return MatchSpan{0, haystack.size()};
-        case MatchKind::Regex: {
+            return haystack == needle;
+        case MatchKind::Regex:
             if (!compiled.has_value()) {
-                return std::nullopt;
+                return false;
             }
             try {
-                std::match_results<std::string::const_iterator> found;
-                if (!std::regex_search(haystack, found, *compiled)) {
-                    return std::nullopt;
-                }
-                return MatchSpan{static_cast<std::size_t>(found.position()),
-                                 static_cast<std::size_t>(found.length())};
+                return std::regex_search(haystack, *compiled);
             } catch (const std::regex_error&) {
                 // A regex that blows its complexity budget must not take the
                 // session thread with it. No match is the safe answer.
-                return std::nullopt;
+                return false;
             }
-        }
     }
-    return std::nullopt;
+    return false;
 }
 
 namespace {
@@ -315,9 +293,8 @@ MitreMapper MitreMapper::from_yaml(const std::string& yaml_text) {
             throw MitreError("rule " + std::to_string(index) +
                              " has a value of the wrong type: " + error.what());
         }
-        // Rule ids are unique so a classification can name the rule that
-        // produced it. A second rule with the same id is either dead or a
-        // copy edited in one place only.
+        // Rules are first match, so a second rule with the same id is either
+        // dead or a copy edited in one place only.
         if (!seen.insert(rule.id).second) {
             throw MitreError("rule " + std::to_string(index) + " repeats the id '" + rule.id + "'");
         }
@@ -338,27 +315,12 @@ MitreMapper MitreMapper::from_file(const std::filesystem::path& path) {
 }
 
 const MitreRule* MitreMapper::match_rule(core::EventType type, std::string_view subject) const {
-    // Best match, not first match: every rule is tried, and the winner is
-    // the earliest match in the subject, then the longest span at that
-    // start. A general rule listed above a specific one no longer shadows
-    // it. Exact ties keep file order, so the file still has a last word.
-    // The cost is trying every rule instead of stopping at the first, which
-    // is bounded: a few dozen rules over a capped subject, on the session
-    // thread, same as one match already was.
-    const MitreRule* best = nullptr;
-    MatchSpan best_span{std::string_view::npos, 0};
     for (const auto& rule : rules_) {
-        const auto span = rule.match_span(type, subject);
-        if (!span.has_value()) {
-            continue;
-        }
-        if (best == nullptr || span->start < best_span.start ||
-            (span->start == best_span.start && span->length > best_span.length)) {
-            best = &rule;
-            best_span = *span;
+        if (rule.matches(type, subject)) {
+            return &rule;
         }
     }
-    return best;
+    return nullptr;
 }
 
 std::optional<core::Mitre> MitreMapper::match(core::EventType type,
