@@ -208,6 +208,21 @@ TEST(VfsMutate, CreateDirectory) {
     EXPECT_FALSE(vfs.create_directory("/tmp/.hidden")) << "creating twice must fail";
 }
 
+// The depth limit is the one the rest of the VFS already enforces
+// (kMaxDepth, 64): resolve and the loader refuse deeper paths, and a
+// directory created one level at a time must stop at the same line.
+TEST(VfsMutate, CreateDirectoryStopsAtTheDepthLimit) {
+    Vfs vfs;
+    EXPECT_TRUE(vfs.create_directory("/top"));
+    std::string path = "/top";
+    for (std::size_t depth = 2; depth <= Vfs::kMaxDepth; ++depth) {
+        path += "/d" + std::to_string(depth);
+        ASSERT_TRUE(vfs.create_directory(path)) << path;
+    }
+    EXPECT_FALSE(vfs.create_directory(path + "/one-more"));
+    EXPECT_TRUE(vfs.is_directory(path));
+}
+
 TEST(VfsMutate, Remove) {
     auto vfs = small();
     EXPECT_EQ(vfs.remove("/etc/passwd"), Vfs::RemoveResult::Ok);

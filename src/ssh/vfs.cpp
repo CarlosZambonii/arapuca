@@ -846,6 +846,16 @@ bool Vfs::create_directory(std::string_view absolute_path) {
     if (created_ >= kMaxCreatedNodes) {
         return false;
     }
+    // A directory of its own: the depth limit is kMaxDepth, the bound
+    // resolve, canonical and the loader already enforce. parent_of would
+    // refuse a too-deep path too, through canonical, but the check belongs
+    // here, on the function that creates the depth, so it holds even if
+    // the parent lookup changes. The depth counted is the canonical one:
+    // .. and links collapse first, as they do for every other lookup.
+    const auto canonical_path = canonical(absolute_path, false);
+    if (!canonical_path || split_path(*canonical_path).size() > kMaxDepth) {
+        return false;
+    }
     std::string leaf;
     VfsNode* parent = parent_of(absolute_path, leaf);
     if (parent == nullptr || leaf.empty()) {
