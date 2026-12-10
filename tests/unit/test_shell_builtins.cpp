@@ -373,7 +373,7 @@ TEST(ShellBuiltins, CdEmptyAndMultiArgAndHomeless) {
 }
 
 // M77, the rest of cd's empty cases: bash treats an empty OLDPWD as
-// unset for `cd -`, while dash and ash fall through to "." — and stay
+// unset for `cd -`, while dash and ash fall through to ".", and stay
 // put, printing where they landed, when HOME is unset too. An empty
 // HOME stays put in bash as well.
 TEST(ShellBuiltins, CdEmptyOldpwdAndHomelessDash) {

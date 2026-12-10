@@ -2279,7 +2279,7 @@ std::optional<int> Interpreter::cd_target(const std::vector<std::string>& operan
     if (!value.has_value() || (!home && value->empty())) {
         // No home to go to, or no previous directory for `cd -`: bash
         // errors, while dash and ash fall through to ".", as their cd
-        // does when the variable is unset — and to the same "." when
+        // does when the variable is unset, and to the same "." when
         // OLDPWD is empty. `cd -` prints where it landed, as a
         // successful `cd -` does; going home prints nothing.
         if (!dash()) {

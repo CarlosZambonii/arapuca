@@ -543,8 +543,8 @@ void TelnetService::Session::run() {
         // Counted, not published: the 30 second lifecycle heartbeat in
         // main carries telnet_refused_connections, and that is the
         // aggregated event for refusals. An event per refusal would let a
-        // connection flood make events without bound — handing the bus to
-        // the flood the limit is there to stop — so there is deliberately
+        // connection flood make events without bound, handing the bus to
+        // the flood the limit is there to stop, so there is deliberately
         // no per-refusal event.
         ++service_.refused_;
         core::log().debug("refusing Telnet connection from {}, limit reached", source_ip_);

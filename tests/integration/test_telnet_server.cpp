@@ -300,7 +300,7 @@ TEST(TelnetServer, TheTailOfACutLineIsNotRunAsACommand) {
 }
 
 // kMaxTelnetLine: a line past the limit is cut at exactly the limit, not
-// shorter and not at the next read — the limit's worth of bytes is the
+// shorter and not at the next read: the limit's worth of bytes is the
 // command that runs, and the rest is the tail the previous test drops.
 TEST(TelnetServer, ALinePastTheLimitIsCutAtExactlyTheLimit) {
     TelnetHoneypot honeypot;
@@ -395,7 +395,7 @@ TEST(TelnetServer, RefusedConnectionsAreCounted) {
     (void)extra.read_until("login: ");
     EXPECT_EQ(1U, honeypot.service().refused());
 
-    // M53: the refusal published nothing of its own — the eight admitted
+    // M53: the refusal published nothing of its own: the eight admitted
     // sessions each published their start, and that is every event. The
     // count reaches the log through the lifecycle heartbeat, not here.
     const auto events = honeypot.events();

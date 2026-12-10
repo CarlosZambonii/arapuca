@@ -1736,8 +1736,8 @@ struct TelnetdOptions {
 /// telnetd starts here is only a /proc entry and a listening line in
 /// /proc/net/tcp: it never serves a login, has no pty and no connection
 /// to close, so there is no login exit for -K to act on.
-/// -S logs connections to syslog. The camera's tree has no syslog sink —
-/// no /var/log/syslog, no logger, no syslog daemon — and the daemon
+/// -S logs connections to syslog. The camera's tree has no syslog sink
+/// (no /var/log/syslog, no logger, no syslog daemon), and the daemon
 /// serves no connections, while real telnetd logs per connection, not
 /// at startup; writing a line when the command runs would invent a
 /// connection that never happened.

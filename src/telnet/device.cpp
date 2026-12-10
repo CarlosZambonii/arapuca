@@ -1151,8 +1151,8 @@ void add_subtree(const ssh::VfsNode& node,
 /// Anything else not in the table still reports nothing, and df leaves it
 /// out, as BusyBox does for a filesystem with no blocks: zero blocks is
 /// their real size, not a gap. The mounts this catches are the
-/// pseudo-filesystems — proc on /proc, sysfs on /sys, devpts on /dev/pts,
-/// cgroup2 on /sys/fs/cgroup — whose statfs() on a real kernel reports
+/// pseudo-filesystems (proc on /proc, sysfs on /sys, devpts on /dev/pts,
+/// cgroup2 on /sys/fs/cgroup), whose statfs() on a real kernel reports
 /// f_blocks 0; a live Linux df shows the same zeros for them by path and
 /// hides them without -a, so giving them a size from the device model
 /// would be the lie, not the fix.

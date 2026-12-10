@@ -188,7 +188,7 @@ std::optional<std::tuple<int, int, int, int, int>> parse_ls_mtime(const std::str
     if (!(in >> month >> day >> rest)) {
         return std::nullopt;
     }
-    const auto found = std::ranges::find(kMonths, month);
+    const auto* const found = std::ranges::find(kMonths, month);
     if (found == kMonths.end() || day < 1 || day > 31) {
         return std::nullopt;
     }

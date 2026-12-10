@@ -307,8 +307,8 @@ TEST(Shell, ComparesVirtualModificationTimesAndInodes) {
                   "test b -nt a && test a -ot b && test b -ef c && echo yes"));
 }
 
-// H19: the fixture files carry their own mtimes — /dev/null is Nov 2,
-// /usr/bin/cat Mar 23 2022 — so -nt and -ot read them, and two files
+// H19: the fixture files carry their own mtimes (/dev/null is Nov 2,
+// /usr/bin/cat Mar 23 2022), so -nt and -ot read them, and two files
 // from the same Mar 23 batch are neither newer nor older than each
 // other. -ef follows links: awk is /etc/alternatives/awk is mawk.
 TEST(Shell, ComparesFixtureModificationTimesAndSymlinkIdentity) {
@@ -778,8 +778,8 @@ TEST(Shell, OutputDescriptorDuplicatedToStdout) {
     EXPECT_EQ("via-three\n", run(sh, "exec 3>&1; echo via-three 1>&3"));
 }
 
-// M75: a bare `exec` leaves the descriptor open for the lines after it —
-// the shell itself keeps it — so `>&3` on the next line still writes to
+// M75: a bare `exec` leaves the descriptor open for the lines after it
+// (the shell itself keeps it), so `>&3` on the next line still writes to
 // stdout, and `exec 3<file` keeps reading where the last line stopped.
 TEST(Shell, ExecDescriptorsSurviveToLaterLines) {
     Shell sh = shell();

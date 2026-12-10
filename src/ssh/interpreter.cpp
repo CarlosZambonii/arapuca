@@ -337,10 +337,10 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
     // A file a line read from leaves the offset where the next line
     // resumes it.
     for (std::size_t fd = 3; fd < ctx_->exec_fds.size(); ++fd) {
-        auto& record = ctx_->exec_fds[fd];
+        auto& record = ctx_->exec_fds.at(fd);
         if (record.has_value() && record->kind == ShellContext::ExecFd::Kind::InputFile &&
-            io.inputs[fd] != nullptr) {
-            record->offset = io.inputs[fd]->pos;
+            io.inputs.at(fd) != nullptr) {
+            record->offset = io.inputs.at(fd)->pos;
         }
     }
 
@@ -1241,7 +1241,7 @@ bool Interpreter::redirect_duplicate(const Redirect& redirect,
             }
             return redirect_failure(scope, target + ": Bad file descriptor");
         }
-        const std::size_t from = static_cast<std::size_t>(target[0] - '0');
+        const auto from = static_cast<std::size_t>(target[0] - '0');
         // Duping a descriptor that is closed is an error, as bash
         // reports it, instead of silently dropping the output. A null
         // entry is not always closed: /dev/null is a null sink, and a
@@ -1391,39 +1391,39 @@ bool Interpreter::apply_redirect(const Redirect& redirect, RedirectScope& scope)
 void Interpreter::record_exec_fds(const RedirectScope& scope) {
     // What each descriptor 3 to 9 is after this `exec`, read off the
     // scope itself: a file it writes is the buffer one of this scope's
-    // files opened — checked first, because stdout duped onto a file
-    // points at that buffer too — then a dup of stdout or stderr, then
+    // files opened (checked first, because stdout duped onto a file
+    // points at that buffer too), then a dup of stdout or stderr, then
     // a file it reads, with how much was already read. A descriptor
     // `exec` closed, or one this shell cannot reopen on the next line,
     // is forgotten.
     for (std::size_t fd = 3; fd < scope.io.fds.size(); ++fd) {
-        if (scope.io.inputs[fd] != nullptr) {
-            const std::string& path = scope.io.inputs[fd]->path;
+        if (scope.io.inputs.at(fd) != nullptr) {
+            const std::string& path = scope.io.inputs.at(fd)->path;
             if (path.empty()) {
-                ctx_->exec_fds[fd].reset();
+                ctx_->exec_fds.at(fd).reset();
             } else {
-                ctx_->exec_fds[fd] = ShellContext::ExecFd{
-                    ShellContext::ExecFd::Kind::InputFile, -1, path, scope.io.inputs[fd]->pos};
+                ctx_->exec_fds.at(fd) = ShellContext::ExecFd{
+                    ShellContext::ExecFd::Kind::InputFile, -1, path, scope.io.inputs.at(fd)->pos};
             }
-        } else if (scope.io.fds[fd] != nullptr) {
+        } else if (scope.io.fds.at(fd) != nullptr) {
             const auto file = std::ranges::find_if(scope.files, [&](const auto& entry) {
-                return entry.second.get() == scope.io.fds[fd];
+                return entry.second.get() == scope.io.fds.at(fd);
             });
             if (file != scope.files.end()) {
-                ctx_->exec_fds[fd] = ShellContext::ExecFd{
+                ctx_->exec_fds.at(fd) = ShellContext::ExecFd{
                     ShellContext::ExecFd::Kind::OutputFile, -1, file->first, 0};
-            } else if (scope.io.fds[fd] == scope.io.fds[1]) {
-                ctx_->exec_fds[fd] =
+            } else if (scope.io.fds.at(fd) == scope.io.fds.at(1)) {
+                ctx_->exec_fds.at(fd) =
                     ShellContext::ExecFd{ShellContext::ExecFd::Kind::Dup, 1, {}, 0};
-            } else if (scope.io.fds[fd] == scope.io.fds[2]) {
-                ctx_->exec_fds[fd] =
+            } else if (scope.io.fds.at(fd) == scope.io.fds.at(2)) {
+                ctx_->exec_fds.at(fd) =
                     ShellContext::ExecFd{ShellContext::ExecFd::Kind::Dup, 2, {}, 0};
             } else {
                 // A buffer this scope did not open: a coprocess, a pipe.
-                ctx_->exec_fds[fd].reset();
+                ctx_->exec_fds.at(fd).reset();
             }
         } else {
-            ctx_->exec_fds[fd].reset();
+            ctx_->exec_fds.at(fd).reset();
         }
     }
 }
@@ -1434,14 +1434,14 @@ void Interpreter::seed_exec_fds(Io& io) {
     // where the last read stopped, and a file it writes gets a buffer
     // the end of the line flushes.
     for (std::size_t fd = 3; fd < ctx_->exec_fds.size(); ++fd) {
-        const auto& record = ctx_->exec_fds[fd];
+        const auto& record = ctx_->exec_fds.at(fd);
         if (!record.has_value()) {
             continue;
         }
         switch (record->kind) {
             case ShellContext::ExecFd::Kind::Dup:
-                io.fds[fd] = io.fds[static_cast<std::size_t>(record->target)];
-                io.open_null[fd] = io.open_null[static_cast<std::size_t>(record->target)];
+                io.fds.at(fd) = io.fds.at(static_cast<std::size_t>(record->target));
+                io.open_null.at(fd) = io.open_null.at(static_cast<std::size_t>(record->target));
                 break;
             case ShellContext::ExecFd::Kind::InputFile: {
                 auto input = std::make_shared<Input>();
@@ -1453,13 +1453,13 @@ void Interpreter::seed_exec_fds(Io& io) {
                     }
                 }
                 input->pos = std::min(record->offset, input->data.size());
-                io.inputs[fd] = std::move(input);
+                io.inputs.at(fd) = std::move(input);
                 break;
             }
             case ShellContext::ExecFd::Kind::OutputFile: {
                 auto buffer = std::make_unique<std::string>();
-                io.fds[fd] = buffer.get();
-                persistent_.push_back({record->path, std::move(buffer)});
+                io.fds.at(fd) = buffer.get();
+                persistent_.emplace_back(record->path, std::move(buffer));
                 break;
             }
         }
