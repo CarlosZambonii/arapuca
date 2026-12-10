@@ -38,6 +38,11 @@ from nerdgraph import DEFAULT_SENSOR, ApiSettings, run_nrql, settings_from_envir
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
 
+# The classifier gives no verdict below this many commands; see
+# kMinimumCommandsForVerdict in include/arapuca/enrich/session_classifier.hpp.
+# The same floor as tools/weekly_report.py, so the two count the same thing.
+MIN_COMMANDS_FOR_VERDICT = 3
+
 # Distinct source addresses that must have tried a password before the page
 # shows it. One address is one visitor's guess; several is a spray.
 MIN_SOURCES_FOR_PASSWORD = 5
@@ -298,6 +303,15 @@ QUERIES = {
     "top_sessions": f"SELECT count(*) AS commands FROM Log WHERE {SCOPE} AND "
     f"event_type IN ('ssh.command', 'telnet.command') AND since_prev_ms IS NOT NULL "
     f"FACET session_id LIMIT 20 SINCE 30 days ago",
+    # How the classifier's verdicts fall out, for sessions long enough to
+    # carry one. The same query tools/weekly_report.py runs for the week, so
+    # the page and the report agree about whether the classifier is deciding
+    # at all: a week of nothing but `unknown` here is a classifier that never
+    # decides, not a quiet sensor.
+    "classification": f"SELECT count(*) AS sessions FROM Log WHERE {SCOPE} AND "
+    f"event_type IN ('ssh.session_end', 'telnet.session_end') "
+    f"AND command_count >= {MIN_COMMANDS_FOR_VERDICT} "
+    f"FACET service, classification SINCE 30 days ago",
 }
 
 
@@ -623,6 +637,24 @@ def build(
     daily = series("daily")
     hourly = series("hourly")
 
+    # The classifier's verdicts, for sessions long enough to carry one. A
+    # facet row is [service, classification]; a row that is not a pair is a
+    # query that came back short and is dropped rather than guessed at. Empty
+    # is a legitimate answer here, a sensor with no long sessions yet, so
+    # this is not one of the sections sanity_problems() requires.
+    classification: list[dict[str, Any]] = []
+    for row in results["classification"]:
+        names = facet(row)
+        if len(names) < 2:
+            continue
+        classification.append(
+            {
+                "service": names[0],
+                "classification": names[1],
+                "sessions": int(row.get("sessions") or 0),
+            }
+        )
+
     return {
         "generated_at": datetime.now(tz=UTC)
         .replace(microsecond=0)
@@ -659,6 +691,7 @@ def build(
         "recent": recent[:30],
         "daily": daily,
         "hourly": hourly,
+        "classification": classification,
         "sessions": sessions or [],
         # The busiest one on its own as well. The page and this file deploy
         # together, but the data does not: a freshly deployed page can be read
@@ -685,6 +718,7 @@ REQUIRED_RESULTS = (
     "recent",
     "daily",
     "hourly",
+    "classification",
     "top_sessions",
     "first_event",
 )

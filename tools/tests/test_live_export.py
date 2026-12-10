@@ -279,6 +279,11 @@ def _results_for_build():
         ],
         "located": [{"located": 756}],
         "first_event": [{"first": 1_699_000_000_000}],
+        "classification": [
+            {"facet": ["ssh", "bot"], "sessions": 120},
+            {"facet": ["ssh", "human"], "sessions": 3},
+            {"facet": ["telnet", "unknown"], "sessions": 41},
+        ],
         "top_sessions": [],
     }
 
@@ -314,6 +319,28 @@ def test_build_keeps_an_hourly_series_beside_the_daily_one():
     payload = live_export.build(_results_for_build(), None)
     assert [row["count"] for row in payload["hourly"]] == [2, 3]
     assert payload["hourly"][0]["at"] == "2023-11-14T22:13:20Z"
+
+
+def test_build_carries_the_classification_breakdown():
+    # The verdicts for sessions long enough to carry one, by protocol: the
+    # page can now show whether the classifier is deciding at all, instead
+    # of that being visible only in the weekly report.
+    payload = live_export.build(_results_for_build(), None)
+    assert payload["classification"] == [
+        {"service": "ssh", "classification": "bot", "sessions": 120},
+        {"service": "ssh", "classification": "human", "sessions": 3},
+        {"service": "telnet", "classification": "unknown", "sessions": 41},
+    ]
+
+
+def test_build_allows_an_empty_classification():
+    # A sensor with no session of three commands yet has no verdicts to
+    # show, and that is a legitimate answer rather than a partial export.
+    results = _results_for_build()
+    results["classification"] = []
+    payload = live_export.build(results, None)
+    assert payload["classification"] == []
+    assert live_export.sanity_problems(payload) == []
 
 
 def test_build_carries_the_technique_the_sensor_mapped_each_command_to():
