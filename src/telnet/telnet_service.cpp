@@ -7,6 +7,7 @@
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
 #include <arapuca/telnet/protocol.hpp>
+#include <arapuca/telnet/session_registry.hpp>
 #include <arapuca/telnet/telnet_service.hpp>
 #include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
@@ -19,6 +20,7 @@
 
 #include <array>
 #include <chrono>
+#include <format>
 #include <memory>
 #include <optional>
 #include <system_error>
@@ -180,7 +182,11 @@ Event TelnetService::Session::make_event(EventType type) {
     event.session_id = id_;
     event.src_ip = source_ip_;
     event.src_port = source_port_;
-    event.dst_port = service_.deps_.config->telnet.port;
+    // The port the listener bound, not the configured one: the tests bind
+    // zero and the kernel chooses, and an event naming port 0 names nothing.
+    // Before listen nothing is bound yet, so the configured port stands in.
+    const std::uint16_t bound = service_.bound_port();
+    event.dst_port = bound != 0 ? bound : service_.deps_.config->telnet.port;
     event.geo = geo_;
     return event;
 }
@@ -194,6 +200,9 @@ void TelnetService::Session::emit_auth(std::string_view user,
                                        bool accepted,
                                        std::string_view rule) {
     Event event = make_event(EventType::TelnetAuthAttempt);
+    // The password in clear text, as on the SSH side: it is the entire
+    // product of a honeypot, and the public page withholds it unless several
+    // addresses sent it (tools/live_export.py). Decided, not overlooked.
     event.detail = {{"username", safe(user, limits::kMaxUsername)},
                     {"password", safe(password, limits::kMaxPassword)},
                     {"auth_method", "password"},
@@ -211,7 +220,7 @@ void TelnetService::Session::emit_command(const std::string& line,
     const auto since =
         command_count_ == 0 ? std::int64_t{0} : enrich::gap_ms(last_received_, received);
     if (command_count_ > 0) {
-        signals_.inter_command_gaps_ms.push_back(since);
+        signals_.record_gap(since);
     }
     last_received_ = received;
     ++command_count_;
@@ -461,6 +470,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     ssh::ShellContext context;
     context.username = username_.empty() ? "root" : username_;
     context.hostname = service_.deps_.config->telnet.hostname;
+    context.device_ip = service_.deps_.config->telnet.device_ip;
     context.cwd = "/";
     context.persona = ssh::Persona::Busybox;
     context.vfs = *service_.deps_.filesystem;
@@ -473,6 +483,17 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     // reporting 2323 in netstat would be lying about its own telnetd.
     context.local_port = 23;
     start_device_session(context);
+    // One more login in the shared utmp, gone when the session ends: the
+    // host is address:port as telnetd wrote it, or nothing when the peer
+    // could not be read, as utmp leaves it.
+    const TelnetSessionRegistration registration(
+        telnet_sessions(),
+        telnet_sessions().add(
+            context.username,
+            context.client_address.empty()
+                ? std::string()
+                : std::format("{}:{}", context.client_address, context.client_port),
+            context.login_time));
     shell_ = std::make_unique<ssh::Shell>(*service_.deps_.registry, std::move(context));
     // The device's -sh is a login shell: /etc/profile sets its PATH and its
     // stack limit before the first prompt.
@@ -680,16 +701,27 @@ void TelnetService::stop() {
     for (const int descriptor : workers_) {
         (void)::shutdown(descriptor, SHUT_RDWR);
     }
-    // Sessions hold a reference to this service, so returning early would
-    // leave them using a destroyed object. The grace period only makes a
-    // stuck session visible in the log; the wait itself goes on.
+    // Sessions hold a reference to this service, so stop() waits for them
+    // rather than return while they are still running. The grace period
+    // only makes a stuck session visible in the log; the second wait has
+    // its own bound, past which stop() returns and the session is left to
+    // finish on its own, because a shutdown that waits for ever on one
+    // client never finishes at all.
     if (!workers_done_.wait_for(lock, std::chrono::seconds{limits::kStopGraceSeconds}, [this] {
             return workers_.empty();
         })) {
         core::log().error("{} Telnet sessions did not finish within {} s of stop, still waiting",
                           workers_.size(),
                           limits::kStopGraceSeconds);
-        workers_done_.wait(lock, [this] { return workers_.empty(); });
+        if (!workers_done_.wait_for(lock,
+                                    std::chrono::seconds{limits::kStopFinalWaitSeconds},
+                                    [this] { return workers_.empty(); })) {
+            core::log().error(
+                "{} Telnet sessions still did not finish {} s later, stop is returning "
+                "without them",
+                workers_.size(),
+                limits::kStopFinalWaitSeconds);
+        }
     }
 }
 

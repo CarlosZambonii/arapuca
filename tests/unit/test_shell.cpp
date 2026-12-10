@@ -5,7 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -52,6 +54,18 @@ TEST(ShellContext, ASessionShowsItsOwnPids) {
     EXPECT_EQ(run(sh, "cat /proc/loadavg"), "0.08 0.12 0.09 1/187 52378\n");
 }
 
+// An SSH session reserves its sshd's pid, as a Telnet session reserves
+// its device processes: allocation never hands it to a child, even
+// wrapped back onto it.
+TEST(ShellContext, SshSessionReservesItsSshdPid) {
+    ShellContext ctx = context();
+    arapuca::ssh::assign_session_pids(ctx, 52310);
+    ASSERT_EQ(1U, ctx.reserved_pids.size());
+    EXPECT_EQ(52310, ctx.reserved_pids.front());
+    ctx.next_pid = 52310;
+    EXPECT_EQ(52311, ctx.allocate_pid().value_or(-1));
+}
+
 // A device's static daemons keep their pids, and allocation wraps at
 // the highest pid the way the kernel does instead of counting past it.
 TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {
@@ -60,12 +74,12 @@ TEST(ShellContext, PidAllocationSkipsReservedPidsAndWrapsAtPidMax) {
     context.persona = arapuca::ssh::Persona::Busybox;
     context.next_pid = 32766;
     context.reserved_pids = {300, 301};
-    EXPECT_EQ(32766, context.allocate_pid());
-    EXPECT_EQ(32767, context.allocate_pid());
-    EXPECT_EQ(302, context.allocate_pid());
+    EXPECT_EQ(32766, context.allocate_pid().value_or(-1));
+    EXPECT_EQ(32767, context.allocate_pid().value_or(-1));
+    EXPECT_EQ(302, context.allocate_pid().value_or(-1));
     context.next_pid = 409;
     context.reserved_pids = {409, 418};
-    EXPECT_EQ(410, context.allocate_pid());
+    EXPECT_EQ(410, context.allocate_pid().value_or(-1));
 }
 
 // kill must still know a child of this shell once allocation has wrapped.
@@ -88,6 +102,63 @@ TEST(ShellContext, ChildPidsAreKnownAcrossAWrap) {
 TEST(Shell, PipefailReportsTheFailedStage) {
     auto sh = shell();
     EXPECT_EQ("1 1 0\n", run(sh, "set -o pipefail; false | true; echo $? ${PIPESTATUS[*]}"));
+}
+
+// A nounset failure used to return 127 in a script. Real bash exits 1 for
+// it, in a script file and on stdin alike, verified on this machine.
+TEST(Shell, NounsetFailureIsOneInAScript) {
+    ShellContext ctx = context();
+    ctx.interactive = false;
+    Shell sh(registry(), std::move(ctx));
+    const auto result = sh.execute("set -u; echo $UNSET_VAR_XYZ; echo after");
+    EXPECT_EQ(1, result.status);
+    EXPECT_EQ("bash: line 1: UNSET_VAR_XYZ: unbound variable\n", result.error);
+    EXPECT_TRUE(result.output.empty());
+    // Interactive keeps 1 too, and the session goes on.
+    auto live = shell();
+    EXPECT_EQ(1, live.execute("set -u; echo $UNSET_VAR_XYZ").status);
+    EXPECT_EQ("after\n", run(live, "echo after"));
+}
+
+// Real bash shares the filesystem with its subshells: a file a subshell,
+// a pipeline stage, a background job or a command substitution creates
+// stays, while its variables and working directory do not leak back.
+// Verified against bash on this machine before pinning it here.
+TEST(Shell, SubshellSharesTheFilesystemButNotShellState) {
+    auto sh = shell();
+    EXPECT_EQ("hi\n",
+              run(sh,
+                  "(echo hi > /tmp/subshell.txt; cd /tmp; X=from_subshell); "
+                  "cat /tmp/subshell.txt"));
+    EXPECT_EQ("unset\n", run(sh, "echo ${X-unset}"));
+    EXPECT_EQ("/root\n", run(sh, "pwd"));
+}
+
+// Redirections written on a function definition apply on every call,
+// as in bash, and nothing is created at definition time. Verified
+// against real bash before pinning it here.
+TEST(Shell, FunctionDefinitionRedirectsApplyOnEveryCall) {
+    auto sh = shell();
+    EXPECT_EQ("hi\n", run(sh, "f() { echo hi; } > /tmp/fn_out; f; cat /tmp/fn_out"));
+    EXPECT_EQ("hi\n", run(sh, "f; cat /tmp/fn_out"));
+    EXPECT_EQ("yo\nyo\n", run(sh, "g() { echo yo; } >> /tmp/fn_out2; g; g; cat /tmp/fn_out2"));
+    EXPECT_EQ("1\n", run(sh, "h() { echo hey; } > /tmp/fn_out3; test -f /tmp/fn_out3; echo $?"));
+    EXPECT_EQ("hey\n", run(sh, "h; cat /tmp/fn_out3"));
+    // The definition's redirect wins over the call's, applied innermost.
+    EXPECT_EQ("", run(sh, "h > /tmp/fn_out4; cat /tmp/fn_out4"));
+    EXPECT_EQ("hey\n", run(sh, "cat /tmp/fn_out3"));
+    EXPECT_EQ("got:abc\n",
+              run(sh,
+                  "printf 'abc\\n' > /tmp/fn_in; "
+                  "r() { read x; echo got:$x; } < /tmp/fn_in; r"));
+}
+
+TEST(Shell, PipelineStageAndBackgroundJobKeepTheirFiles) {
+    auto sh = shell();
+    EXPECT_EQ("hi\n", run(sh, "echo hi > /tmp/pipe.txt | cat; cat /tmp/pipe.txt"));
+    run(sh, "echo yo > /tmp/bg.txt &");
+    EXPECT_EQ("yo\n", run(sh, "cat /tmp/bg.txt"));
+    EXPECT_EQ("hi\n", run(sh, "x=$(echo hi > /tmp/cmdsubst.txt); cat /tmp/cmdsubst.txt"));
 }
 
 TEST(Shell, StoresShellOptionsAndLimits) {
@@ -352,6 +423,20 @@ TEST(Shell, UnknownCommandsAreReportedForAlerting) {
     EXPECT_EQ(2U, result.unknown_commands.size());
 }
 
+// One unknown command typed twice is one unknown command: the count is of
+// distinct names, so the classifier's typo signal is not inflated by
+// repetition. Case is preserved (`FOO` is not `foo`, lookup is case
+// sensitive), and a slashed spelling (`/bin/foo`, `./foo`) never reaches
+// the unknown list at all: run_path answers "No such file" first.
+TEST(Shell, UnknownCommandsAreCountedOncePerDistinctName) {
+    auto sh = shell();
+    const auto result = sh.execute("foo; foo; /bin/foo; ./foo; FOO; bar");
+    ASSERT_EQ(3U, result.unknown_commands.size());
+    EXPECT_EQ("foo", result.unknown_commands[0]);
+    EXPECT_EQ("FOO", result.unknown_commands[1]);
+    EXPECT_EQ("bar", result.unknown_commands[2]);
+}
+
 // --- separators -----------------------------------------------------------
 
 TEST(Shell, AndStopsOnFailure) {
@@ -589,6 +674,32 @@ TEST(Shell, PipestatusIsNotChangedByABackgroundJob) {
     EXPECT_EQ("0 1\n", run(sh, "true | false; false | true & echo ${PIPESTATUS[@]}"));
 }
 
+// With the whole pid space taken, allocation gives nothing back rather
+// than a pid it never checked: the fallback used to return next_pid
+// unchecked. The space is filled the way it fills in production, by other
+// sessions holding every pid through their leases, so the tries always
+// outnumber the taken pids by two and every candidate is taken. The
+// leases die with the test and release their holds.
+TEST(ShellContext, PidAllocationFailsWhenThePidSpaceIsExhausted) {
+    ShellContext context;
+    context.persona = arapuca::ssh::Persona::Busybox;
+    context.pid = 100;
+    context.next_pid = ShellContext::kFirstUserPid;
+    context.pid_lease = std::make_shared<arapuca::ssh::PidLease>();
+    std::vector<std::shared_ptr<arapuca::ssh::PidLease>> others;
+    int pid = ShellContext::kFirstUserPid;
+    while (pid <= context.max_pid()) {
+        auto lease = std::make_shared<arapuca::ssh::PidLease>();
+        for (std::size_t held = 0;
+             held < arapuca::limits::kMaxLeasedPids && pid <= context.max_pid();
+             ++held) {
+            ASSERT_TRUE(lease->claim(pid++));
+        }
+        others.push_back(std::move(lease));
+    }
+    EXPECT_EQ(std::nullopt, context.allocate_pid());
+}
+
 // With every pid in a long run taken, allocation still finds a free one.
 TEST(ShellContext, PidAllocationNeverReturnsATakenPid) {
     ShellContext context;
@@ -598,7 +709,7 @@ TEST(ShellContext, PidAllocationNeverReturnsATakenPid) {
     for (int pid = 1000; pid < 3000; ++pid) {
         context.reserved_pids.push_back(pid);
     }
-    EXPECT_EQ(3000, context.allocate_pid());
+    EXPECT_EQ(3000, context.allocate_pid().value_or(-1));
 }
 
 TEST(Shell, ReadsThroughAnInputDescriptorOpenedOnAFile) {
@@ -676,6 +787,30 @@ TEST(Shell, EveryWayToLookACommandUpAgrees) {
               std::vector<std::string>{});
     EXPECT_EQ(arapuca::test::lookup_disagreements(make, registry().names(), true),
               std::vector<std::string>{});
+}
+
+// M25: `command` runs only what $PATH finds; -p searches the default
+// PATH, and a missing PATH is the shell's default one.
+// M26: hash works for a slash name, as type and command -v already do.
+TEST(Shell, HashWorksForASlashName) {
+    auto sh = shell();
+    EXPECT_EQ(run(sh, "hash /usr/bin/ls; echo $?"), "0\n");
+    EXPECT_EQ(run(sh, "hash /usr/bin/nope; echo $?"), "bash: hash: /usr/bin/nope: not found\n1\n");
+    EXPECT_EQ(run(sh, "type -p /usr/bin/ls"), "/usr/bin/ls\n");
+    EXPECT_EQ(run(sh, "hash /bin/busybox; echo $?"), "bash: hash: /bin/busybox: not found\n1\n");
+}
+
+TEST(Shell, CommandRunsOnlyWhatThePathFinds) {
+    auto sh = shell();
+    EXPECT_EQ(run(sh, "command ls /etc/hostname"), "/etc/hostname\n");
+    run(sh, "export PATH=/nonexistent");
+    EXPECT_EQ(run(sh, "command ls /etc/hostname; echo $?"), "bash: ls: command not found\n127\n");
+    EXPECT_EQ(run(sh, "command -p ls /etc/hostname"), "/etc/hostname\n");
+    EXPECT_EQ(run(sh, "command echo hi"), "hi\n");
+    run(sh, "unset PATH");
+    EXPECT_EQ(run(sh, "command ls /etc/hostname"), "/etc/hostname\n");
+    EXPECT_EQ(run(sh, "command nosuchthing; echo $?"),
+              "bash: nosuchthing: command not found\n127\n");
 }
 
 TEST(Shell, LookupsFindWhatRunsAndNothingElse) {

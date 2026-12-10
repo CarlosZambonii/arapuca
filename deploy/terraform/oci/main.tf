@@ -11,8 +11,8 @@
 #   * one availability domain: the free tier gives one instance of this size.
 #
 # Port ordering is the security property this file encodes. The security list
-# opens the operator SSH port at creation and nothing else. Ports 22 and 80
-# stay closed until `expose_honeypot_ports` is set to true, which happens only
+# opens the operator SSH port at creation and nothing else. Ports 22, 23, 80
+# and 8080 stay closed until `expose_honeypot_ports` is set to true, which happens only
 # after Ansible has the honeypot container running. Opening 22 before then
 # would expose the real sshd, which is safety invariant S6.
 

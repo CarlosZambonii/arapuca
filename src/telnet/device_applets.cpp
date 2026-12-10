@@ -324,6 +324,8 @@ struct DuWalk {
     std::string err;
     int status = 0;
     std::size_t visited = 0;
+    /// Why the walk stopped at the cap, empty when it ran to the end.
+    std::string truncated;
 };
 
 /// make_human_readable_str(blocks, 512, unit).
@@ -371,6 +373,12 @@ std::uint64_t du_walk(DuWalk& walk, const std::string& shown, std::size_t depth)
         return 0;
     }
     if (++walk.visited > kMostVisits || walk.out.size() > limits::kMaxPipeBytes) {
+        // The cap is a limit of the fake pipe, not of du: stopping here
+        // without saying so would silently undercount, so the walk
+        // remembers why it stopped and cmd_du reports it.
+        if (walk.truncated.empty()) {
+            walk.truncated = walk.visited > kMostVisits ? "too many entries" : "too much output";
+        }
         return 0;
     }
     const std::string path = walk.context->resolve(shown);
@@ -467,6 +475,10 @@ CommandOutcome cmd_du(ShellContext& context, const std::vector<std::string>& arg
     }
     if (options.total) {
         walk.out += std::format("{}\ttotal\n", du_size(total, options.unit));
+    }
+    if (!walk.truncated.empty()) {
+        walk.err += std::format("du: output truncated: {}\n", walk.truncated);
+        walk.status = 1;
     }
     return outcome_of(std::move(walk.out), std::move(walk.err), walk.status);
 }
@@ -909,6 +921,8 @@ struct FindWalk {
     std::size_t visited = 0;
     std::size_t work = 0;
     bool pruned = false;
+    /// Why the walk stopped at the cap, empty when it ran to the end.
+    std::string truncated;
     std::vector<std::string> mounts;
     /// What -delete removes, deepest first: the path find shows, and the real one.
     std::vector<std::pair<std::string, std::string>> doomed;
@@ -999,7 +1013,7 @@ std::uint64_t age_of(const VfsNode& node, const FindExpr& leaf) {
                         : static_cast<std::uint64_t>(duration_cast<days>(elapsed).count());
 }
 
-bool test(FindWalk& walk, const FindExpr& leaf, const Found& found);
+bool test(FindWalk& walk, const FindExpr& leaf, const Found& found, bool actions);
 
 /// Where `shown` is with its directories resolved but not its last part,
 /// which may itself be a link.
@@ -1015,18 +1029,24 @@ std::string own_path(ShellContext& context, const std::string& shown) {
 
 // NOLINTBEGIN(misc-no-recursion): as deep as the expression, which the
 // parser limits to kMostNesting.
-bool evaluate(FindWalk& walk, const FindExpr& expr, const Found& found) {
+//
+// With `actions` false the expression is only asked whether it prunes:
+// -print and -delete answer true without printing or dooming anything, so
+// the walk can ask before it descends. -prune still sets walk.pruned.
+bool evaluate(FindWalk& walk, const FindExpr& expr, const Found& found, bool actions) {
     switch (expr.kind) {
         case FindExpr::Kind::Or:
-            return evaluate(walk, expr.parts[0], found) || evaluate(walk, expr.parts[1], found);
+            return evaluate(walk, expr.parts[0], found, actions) ||
+                   evaluate(walk, expr.parts[1], found, actions);
         case FindExpr::Kind::And:
-            return evaluate(walk, expr.parts[0], found) && evaluate(walk, expr.parts[1], found);
+            return evaluate(walk, expr.parts[0], found, actions) &&
+                   evaluate(walk, expr.parts[1], found, actions);
         case FindExpr::Kind::Not:
-            return !evaluate(walk, expr.parts[0], found);
+            return !evaluate(walk, expr.parts[0], found, actions);
         case FindExpr::Kind::Leaf:
             break;
     }
-    return test(walk, expr, found);
+    return test(walk, expr, found, actions);
 }
 
 // NOLINTEND(misc-no-recursion)
@@ -1065,7 +1085,7 @@ bool act(FindWalk& walk, const FindExpr& leaf, const Found& found) {
     }
 }
 
-bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
+bool test(FindWalk& walk, const FindExpr& leaf, const Found& found, bool actions) {
     const VfsNode& node = *found.node;
     switch (leaf.primary) {
         case Primary::True:
@@ -1108,6 +1128,15 @@ bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
             return compare(leaf.sign, links, leaf.number);
         }
         default:
+            if (!actions) {
+                // -prune is the question being asked; the other actions
+                // are true as tests but do nothing until visit() runs.
+                if (leaf.primary == Primary::Prune) {
+                    walk.pruned = true;
+                }
+                return leaf.primary == Primary::Print || leaf.primary == Primary::Print0 ||
+                       leaf.primary == Primary::Prune || leaf.primary == Primary::Delete;
+            }
             return act(walk, leaf, found);
     }
 }
@@ -1116,7 +1145,7 @@ void visit(FindWalk& walk, const Found& found, std::size_t depth) {
     if (depth < walk.options->min_depth) {
         return;
     }
-    if (evaluate(walk, *walk.expr, found) && walk.options->print) {
+    if (evaluate(walk, *walk.expr, found, true) && walk.options->print) {
         walk.out += found.shown + "\n";
     }
 }
@@ -1147,6 +1176,11 @@ void find_children(FindWalk& walk, const Found& found, std::size_t depth) {
 
 void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth) {
     if (++walk.visited; stop_walking(walk)) {
+        // As in du_walk: the cap is a limit of the fake pipe, so the walk
+        // remembers why it stopped and cmd_find reports it.
+        if (walk.truncated.empty()) {
+            walk.truncated = walk.visited > kMostVisits ? "too many entries" : "too much output";
+        }
         return;
     }
     const std::string path = walk.context->resolve(shown);
@@ -1161,6 +1195,12 @@ void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth) {
     walk.pruned = false;
     if (!walk.options->depth_first) {
         visit(walk, found, depth);
+    } else {
+        // visit() runs after the children in depth-first mode, so -prune
+        // would never stop the descent: ask the expression now, without
+        // its side effects, whether it prunes this directory. The real
+        // visit below still prints and deletes.
+        (void)evaluate(walk, *walk.expr, found, false);
     }
     const bool descend = node->is_directory && (follow || !node->is_link()) && !walk.pruned;
     if (descend) {
@@ -1284,6 +1324,10 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
     }
     for (const auto& path : paths) {
         find_walk(walk, path, 0);
+    }
+    if (!walk.truncated.empty()) {
+        walk.err += std::format("find: output truncated: {}\n", walk.truncated);
+        walk.status = 1;
     }
     for (const auto& [shown, real] : walk.doomed) {
         // action_delete(): rmdir or unlink, and a failure is only reported.
@@ -1434,19 +1478,128 @@ std::string kernel_options(std::string_view given) {
     return std::string(read_only ? "ro" : "rw") + ",relatime" + extra;
 }
 
+/// The mount on `dir`, the last one: a later mount covers an earlier one
+/// on the same point, as /dev/root covers rootfs on /.
+std::optional<MountEntry> mounted_on(const ShellContext& context, const std::string& dir) {
+    std::optional<MountEntry> found;
+    for (const auto& entry : mount_table(context)) {
+        if (entry.dir == dir) {
+            found = entry;
+        }
+    }
+    return found;
+}
+
+/// The words of a comma separated option string, as -o gives them.
+std::vector<std::string> split_options(std::string_view options) {
+    std::vector<std::string> words;
+    std::size_t start = 0;
+    while (start <= options.size()) {
+        const auto comma = std::min(options.find(',', start), options.size());
+        words.emplace_back(options.substr(start, comma - start));
+        start = comma + 1;
+    }
+    return words;
+}
+
+/// Everything after the leading ro/rw word of a mount's options, the
+/// comma included, or empty when there is nothing after it.
+std::string options_tail(std::string_view options) {
+    const auto comma = options.find(',');
+    return comma == std::string_view::npos ? std::string() : std::string(options.substr(comma));
+}
+
+/// Remount the filesystem already on `dir`: the device and type, when
+/// named, must be the ones mounted there, and a filesystem that is
+/// read-only by design (cramfs) cannot be remounted read-write: the
+/// kernel refuses that with EROFS instead of reporting success and
+/// staying read-only. Otherwise the ro/rw in `options` is applied to
+/// the /proc/mounts line and the remount succeeds; with neither, the
+/// remount is a no-op success, as on real Linux.
+CommandOutcome remount(ShellContext& context,
+                       const MountOptions& options,
+                       const std::string& device,
+                       const std::string& dir) {
+    const std::string real = canonical(context, context.resolve(dir));
+    const std::optional<MountEntry> entry = mounted_on(context, real);
+    if (!entry) {
+        return outcome_of(
+            {},
+            std::format("mount: mounting {} on {} failed: Invalid argument\n", device, dir),
+            255);
+    }
+    // The device as the error names it: the one given, or the mounted
+    // one when the remount named only the point.
+    const std::string shown = device.empty() ? entry->device : device;
+    const auto fail = [&](std::string_view reason) {
+        return outcome_of(
+            {}, std::format("mount: mounting {} on {} failed: {}\n", shown, dir, reason), 255);
+    };
+    if (!device.empty()) {
+        const std::string given =
+            context.vfs.canonical(context.resolve(device), true).value_or(device);
+        if (given != entry->device) {
+            return fail("Invalid argument");
+        }
+    }
+    if (!options.type.empty() && options.type != entry->type) {
+        return fail("Invalid argument");
+    }
+    // The ro/rw word, if any: the last one wins, as mount reads them.
+    std::optional<bool> read_only;
+    for (const auto& word : split_options(options.options)) {
+        if (word == "ro") {
+            read_only = true;
+        } else if (word == "rw") {
+            read_only = false;
+        }
+    }
+    if (read_only.has_value() && !*read_only && entry->type == "cramfs") {
+        return fail("Read-only file system");
+    }
+    if (!read_only) {
+        return outcome_of({}, {}, 0);
+    }
+    // Apply it: the last /proc/mounts line for this point gets the new
+    // ro/rw word, keeping the rest of its options (a tmpfs keeps size=).
+    const std::string wanted = *read_only ? "ro" : "rw";
+    std::vector<std::string> lines;
+    // The text outlives the views lines_of returns: a temporary here
+    // would leave them dangling.
+    const std::string text = file_text(context, "/proc/mounts");
+    for (const auto& line : lines_of(text)) {
+        lines.emplace_back(line);
+    }
+    for (std::size_t i = lines.size(); i-- > 0;) {
+        const auto words = words_of(lines[i]);
+        if (words.size() < 4 || unescape_mount_name(words[1]) != real) {
+            continue;
+        }
+        std::string changed;
+        for (std::size_t at = 0; at < words.size(); ++at) {
+            if (at != 0) {
+                changed += ' ';
+            }
+            changed += at == 3 ? wanted + options_tail(entry->options) : std::string(words[at]);
+        }
+        lines[i] = std::move(changed);
+        break;
+    }
+    std::string mounts;
+    for (const auto& line : lines) {
+        mounts += line;
+        mounts += '\n';
+    }
+    context.vfs.set_generated("/proc/mounts", std::move(mounts));
+    return outcome_of({}, {}, 0);
+}
+
 CommandOutcome mount_two(ShellContext& context,
                          const MountOptions& options,
                          const std::string& device,
                          const std::string& dir) {
     if (options.options.find("remount") != std::string::npos) {
-        const std::string real = canonical(context, context.resolve(dir));
-        if (is_mount_point(context, real)) {
-            return outcome_of({}, {}, 0);  // cramfs stays read only, and says nothing
-        }
-        return outcome_of(
-            {},
-            std::format("mount: mounting {} on {} failed: Invalid argument\n", device, dir),
-            255);
+        return remount(context, options, device, dir);
     }
     if (const std::string reason = mount_failure(context, options, device, dir); !reason.empty()) {
         return outcome_of(
@@ -1474,9 +1627,26 @@ CommandOutcome mount_two(ShellContext& context,
 /// remount.
 CommandOutcome mount_one(ShellContext& context, const MountOptions& options) {
     const std::string& operand = options.operands[0];
-    const bool remount = options.options.find("remount") != std::string::npos;
-    const std::string table_name = remount ? "/proc/mounts" : "/etc/fstab";
+    const bool is_remount = options.options.find("remount") != std::string::npos;
+    const std::string table_name = is_remount ? "/proc/mounts" : "/etc/fstab";
     const std::string real = canonical(context, context.resolve(operand));
+    if (is_remount) {
+        // The mount the operand names, by device or by point, the last
+        // one winning: only it is validated and changed.
+        std::optional<MountEntry> entry;
+        for (const auto& candidate : mount_table(context)) {
+            if (candidate.dir == real || candidate.dir == operand || candidate.device == operand ||
+                candidate.device == real) {
+                entry = candidate;
+            }
+        }
+        if (!entry) {
+            return outcome_of(
+                {}, std::format("mount: can't find {} in {}\n", operand, table_name), 1);
+        }
+        const bool named_device = operand == entry->device || real == entry->device;
+        return remount(context, options, named_device ? operand : std::string(), entry->dir);
+    }
     const std::string text = file_text(context, table_name);
     for (const auto line : lines_of(text)) {
         const auto words = words_of(line);
@@ -1484,7 +1654,7 @@ CommandOutcome mount_one(ShellContext& context, const MountOptions& options) {
             continue;
         }
         if (words[0] == operand || words[1] == operand || words[1] == real) {
-            if (remount || words[2] == "proc" || words[2] == "sysfs") {
+            if (words[2] == "proc" || words[2] == "sysfs") {
                 return outcome_of({}, {}, 0);
             }
             return outcome_of({},
@@ -1556,10 +1726,15 @@ struct TelnetdOptions {
     std::string port = "23";
 };
 
-void telnetd_letter(TelnetdOptions& options,
-                    const std::vector<std::string>& argv,
-                    std::size_t& i,
-                    std::size_t& at) {
+/// One letter of telnetd's options. Returns an outcome for a letter the
+/// usage does not name, as top and who do for theirs: an unknown option is
+/// an error with the usage, not a silent success. -K and -S are in the
+/// usage and change only how the daemon lingers and logs, which the fake
+/// does not model, so they are accepted and nothing more.
+std::optional<CommandOutcome> telnetd_letter(TelnetdOptions& options,
+                                             const std::vector<std::string>& argv,
+                                             std::size_t& i,
+                                             std::size_t& at) {
     const char letter = argv[i][at];
     if (letter == 'F' || letter == 'w') {
         options.foreground = true;
@@ -1567,8 +1742,17 @@ void telnetd_letter(TelnetdOptions& options,
     if (letter == 'i') {
         options.inetd = true;
     }
+    if (letter == 'F' || letter == 'i') {
+        return std::nullopt;
+    }
+    if (letter == 'K' || letter == 'S') {
+        return std::nullopt;
+    }
     if (std::string_view("flpbw").find(letter) == std::string_view::npos) {
-        return;
+        return outcome_of({},
+                          std::format("telnetd: invalid option -- '{}'\n", letter) +
+                              busybox_usage("telnetd").value_or(""),
+                          1);
     }
     const std::string value = option_value(argv, i, at).value_or("");
     if (letter == 'p') {
@@ -1576,6 +1760,7 @@ void telnetd_letter(TelnetdOptions& options,
     } else if (letter == 'b' && value.find(':') != std::string::npos) {
         options.port = value.substr(value.find(':') + 1);
     }
+    return std::nullopt;
 }
 
 CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>& argv) {
@@ -1584,8 +1769,13 @@ CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>
         if (argv[i].size() < 2 || argv[i][0] != '-') {
             continue;
         }
-        for (std::size_t at = 1; at < argv[i].size(); ++at) {
-            telnetd_letter(options, argv, i, at);
+        // option_value moves i onto the word a value came from; the letters
+        // of that word are the value, not more options.
+        const std::size_t word = i;
+        for (std::size_t at = 1; i == word && at < argv[i].size(); ++at) {
+            if (auto refused = telnetd_letter(options, argv, i, at)) {
+                return std::move(*refused);
+            }
         }
     }
     if (options.inetd) {

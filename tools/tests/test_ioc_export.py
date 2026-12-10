@@ -13,9 +13,18 @@ def test_facet_of_takes_the_first_value():
 
 def test_as_timestamp():
     assert ioc_export.as_timestamp(1_700_000_000_000) == "2023-11-14T22:13:20Z"
+    # Whole seconds: the millis carry microseconds, the feed does not.
+    assert ioc_export.as_timestamp(1_700_000_000_123) == "2023-11-14T22:13:20Z"
     assert ioc_export.as_timestamp(0) == ""
     assert ioc_export.as_timestamp(None) == ""
     assert ioc_export.as_timestamp("bad") == ""
+
+
+def test_count_ips_counts_the_addresses_behind_the_feed(monkeypatch):
+    monkeypatch.setattr(ioc_export, "run_nrql", lambda *a, **k: [{"total": 7}])
+    assert ioc_export.count_ips("1 day ago", {"account_id": 1, "api_key": "k"}) == 7
+    monkeypatch.setattr(ioc_export, "run_nrql", lambda *a, **k: [])
+    assert ioc_export.count_ips("1 day ago", {"account_id": 1, "api_key": "k"}) == 0
 
 
 def test_collect_ips_shapes_and_sorts(monkeypatch):
@@ -139,6 +148,29 @@ def test_main_refuses_a_day_without_any_address(monkeypatch, tmp_path, capsys):
     assert ioc_export.main() == 2
     assert list(tmp_path.iterdir()) == []
     assert "no source address" in capsys.readouterr().err
+
+
+def test_main_publishes_the_address_total(monkeypatch, tmp_path):
+    import json
+    import sys
+    from datetime import UTC, datetime
+
+    def run(query, **settings):
+        if "FACET src_ip" in query:
+            return [{"facet": "203.0.113.7", "events": 3}]
+        if "uniqueCount(src_ip)" in query:
+            return [{"total": 5}]
+        return []
+
+    monkeypatch.setattr(ioc_export, "settings_from_environment", dict)
+    monkeypatch.setattr(ioc_export, "run_nrql", run)
+    monkeypatch.setattr(sys, "argv", ["ioc_export.py", "--output", str(tmp_path)])
+
+    assert ioc_export.main() == 0
+    today = datetime.now(UTC).date().isoformat()
+    payload = json.loads((tmp_path / f"ips-{today}.json").read_text())
+    assert payload["count"] == 1
+    assert payload["total_addresses"] == 5
 
 
 def test_the_json_feeds_name_their_sensor(monkeypatch, tmp_path):

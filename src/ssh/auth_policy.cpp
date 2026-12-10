@@ -1,8 +1,11 @@
+#include <arapuca/core/logging.hpp>
 #include <arapuca/ssh/auth_policy.hpp>
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <utility>
 
@@ -10,6 +13,24 @@ namespace arapuca::ssh {
 namespace {
 
 constexpr std::string_view kAny = "*";
+
+/// Report keys a mapping does not know, same wording as
+/// Config::check_keys. A misspelled `password` is otherwise silently
+/// ignored and the credential never matches, which reads as a wrong
+/// password rather than a broken file.
+void warn_unknown_keys(const YAML::Node& node,
+                       const std::string& section,
+                       std::initializer_list<std::string_view> known) {
+    if (!node.IsMap()) {
+        return;
+    }
+    for (const auto& item : node) {
+        const auto key = item.first.as<std::string>();
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            core::log().warn("unknown key '{}.{}' ignored", section, key);
+        }
+    }
+}
 
 }  // namespace
 
@@ -30,35 +51,46 @@ AuthPolicy AuthPolicy::from_yaml(const std::string& yaml_text) {
         throw AuthError("credentials file must be a mapping");
     }
 
-    if (const YAML::Node after = root["accept_after_failures"]) {
-        const auto value = after.as<int>();
-        if (value < 0) {
-            throw AuthError("accept_after_failures must not be negative");
-        }
-        policy.accept_after_failures_ = static_cast<std::size_t>(value);
-    }
+    // The .as<>() calls below throw YAML::BadConversion on a mistyped
+    // value, which is the same malformed file as a syntax error: it comes
+    // back as the loader's own error, never as a raw YAML exception.
+    try {
+        warn_unknown_keys(root, "credentials", {"accept_after_failures", "credentials"});
 
-    const YAML::Node list = root["credentials"];
-    if (!list) {
-        return policy;
-    }
-    if (!list.IsSequence()) {
-        throw AuthError("credentials must be a sequence");
-    }
-
-    policy.credentials_.reserve(list.size());
-    for (std::size_t index = 0; index < list.size(); ++index) {
-        const YAML::Node entry = list[index];
-        if (!entry.IsMap() || !entry["username"] || !entry["password"]) {
-            throw AuthError("credential " + std::to_string(index) +
-                            " needs a username and a password");
+        if (const YAML::Node after = root["accept_after_failures"]) {
+            const auto value = after.as<int>();
+            if (value < 0) {
+                throw AuthError("accept_after_failures must not be negative");
+            }
+            policy.accept_after_failures_ = static_cast<std::size_t>(value);
         }
-        Credential credential;
-        credential.username = entry["username"].as<std::string>();
-        // Quoting matters here: 123456 is a number in YAML, and this field has
-        // to survive as the string an attacker actually typed.
-        credential.password = entry["password"].as<std::string>();
-        policy.credentials_.push_back(std::move(credential));
+
+        const YAML::Node list = root["credentials"];
+        if (!list) {
+            return policy;
+        }
+        if (!list.IsSequence()) {
+            throw AuthError("credentials must be a sequence");
+        }
+
+        policy.credentials_.reserve(list.size());
+        for (std::size_t index = 0; index < list.size(); ++index) {
+            const YAML::Node entry = list[index];
+            if (!entry.IsMap() || !entry["username"] || !entry["password"]) {
+                throw AuthError("credential " + std::to_string(index) +
+                                " needs a username and a password");
+            }
+            warn_unknown_keys(
+                entry, "credential " + std::to_string(index), {"username", "password"});
+            Credential credential;
+            credential.username = entry["username"].as<std::string>();
+            // Quoting matters here: 123456 is a number in YAML, and this field has
+            // to survive as the string an attacker actually typed.
+            credential.password = entry["password"].as<std::string>();
+            policy.credentials_.push_back(std::move(credential));
+        }
+    } catch (const YAML::Exception& error) {
+        throw AuthError(std::string("cannot parse credentials: ") + error.what());
     }
 
     return policy;

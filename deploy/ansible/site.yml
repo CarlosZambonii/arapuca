@@ -15,7 +15,6 @@
 # they would sit in the shell history and in every `ps` listing:
 #   export NEW_RELIC_LICENSE_KEY=... MAXMIND_ACCOUNT_ID=... MAXMIND_LICENSE_KEY=...
 #   ansible-playbook -i inventory/hosts.yml site.yml
-# An -e on the command line still overrides, for a one off.
 
 - name: Provision the Arapuca sensor
   hosts: all
@@ -39,6 +38,7 @@
     arapuca_cosign_sha256: "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa"
     # The container listens here; the host maps the privileged ports onto them.
     arapuca_ssh_container_port: 2222
+    arapuca_telnet_container_port: 2323
     arapuca_http_container_port: 8080
     # Secrets come from the operator's environment, never from a file in this
     # repository. Empty when the variable is not set.
@@ -266,6 +266,21 @@
                   fi
               done
           done
+          # The same policy for IPv6, so a captured fetch cannot reach the
+          # LAN or the metadata service over v6 once the VCN or the instance
+          # has an address: unique local, link-local (which is where the
+          # IPv6 metadata address lives) and loopback. Skipped outright on
+          # a host with no ip6tables, so the IPv4 guard above still installs.
+          if command -v ip6tables >/dev/null 2>&1; then
+              RANGES6="fc00::/7 fe80::/10 ::1/128"
+              for range in $RANGES6; do
+                  for bridge in docker0 'br-+'; do
+                      if ! ip6tables -w -C DOCKER-USER -i "$bridge" -d "$range" -j DROP 2>/dev/null; then
+                          ip6tables -w -I DOCKER-USER -i "$bridge" -d "$range" -j DROP
+                      fi
+                  done
+              done
+          fi
       notify: Reload the egress guard unit
 
     - name: Install the container egress guard unit
@@ -887,11 +902,13 @@
       notify: Persist the firewall rules
 
   handlers:
-    # Only when a rule changed: run unconditionally it reported a change on
-    # every run and hid the runs that really changed the firewall.
+    # Only when a rule changed, and the change is already reported by the
+    # task that notified this handler. Saving the rules is idempotent
+    # persistence, so reporting changed here as well hid the runs that
+    # really changed the firewall.
     - name: Persist the firewall rules
       ansible.builtin.command: netfilter-persistent save
-      changed_when: true
+      changed_when: false
 
     - name: Reload the quarantine mount unit
       ansible.builtin.systemd:

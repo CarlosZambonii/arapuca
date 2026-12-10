@@ -24,7 +24,7 @@ int ShellContext::max_pid() const {
     return persona == Persona::Busybox ? 32767 : 4194303;
 }
 
-int ShellContext::allocate_pid() {
+std::optional<int> ShellContext::allocate_pid() {
     // One more try than there are taken pids always meets a free one, while
     // the range is larger than that; the range is tens of thousands, and
     // the taken pids a few dozen.
@@ -44,7 +44,10 @@ int ShellContext::allocate_pid() {
             return candidate;
         }
     }
-    return next_pid;
+    // Every try met a taken pid: the space is full, and the next pid in
+    // line is unchecked. Handing it out would put two processes on one
+    // pid, so there is no pid to give.
+    return std::nullopt;
 }
 
 bool ShellContext::allocated_child_pid(std::int64_t candidate) const {
@@ -295,15 +298,21 @@ bool CommandRegistry::is_applet(std::string_view name) const {
     return applets_.contains(name);
 }
 
-std::string search_path(const ShellContext& context, std::string_view name, bool executable) {
+std::string_view default_path(Persona persona) {
+    // The same values the shell starts with when the environment is empty.
+    return persona == Persona::Busybox ? std::string_view("/usr/sbin:/usr/bin:/sbin:/bin")
+                                       : std::string_view(
+                                             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:"
+                                             "/sbin:/bin");
+}
+
+std::string search_path_in(const ShellContext& context,
+                           std::string_view name,
+                           bool executable,
+                           std::string_view dirs) {
     if (name.empty() || name.find('/') != std::string_view::npos) {
         return {};
     }
-    const auto path = context.env.find("PATH");
-    if (path == context.env.end()) {
-        return {};
-    }
-    std::string_view dirs = path->second;
     while (true) {
         const auto colon = dirs.find(':');
         const std::string dir(dirs.substr(0, colon));
@@ -323,6 +332,14 @@ std::string search_path(const ShellContext& context, std::string_view name, bool
         }
         dirs.remove_prefix(colon + 1);
     }
+}
+
+std::string search_path(const ShellContext& context, std::string_view name, bool executable) {
+    // No PATH set is the shell's own default, as a fresh login has it.
+    const auto path = context.env.find("PATH");
+    const std::string_view dirs =
+        path == context.env.end() ? default_path(context.persona) : std::string_view(path->second);
+    return search_path_in(context, name, executable, dirs);
 }
 
 std::vector<std::string> CommandRegistry::names() const {
@@ -426,7 +443,10 @@ void show_connection(ShellContext& context) {
                      inode + " 1 c2e1c000 100 0 0 10 -1");
         }
         if (remote) {
-            table += line("   " + std::to_string(slot) + ": 0A01A8C0:0017 " + *remote + ":" +
+            // The camera's own address, as /proc prints it, from the
+            // configured device address rather than the shipped one.
+            const std::string local = proc_net_address(context.device_ip).value_or("0A01A8C0");
+            table += line("   " + std::to_string(slot) + ": " + local + ":0017 " + *remote + ":" +
                           hex(context.client_port, 4) +
                           " 01 00000000:00000000 02:000AFC8E 00000000     0        0 21877 4 "
                           "c2e1d200 20 4 31 10 -1");
@@ -478,17 +498,16 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
             context_.env = {{"HOME", context_.cwd},
                             {"USER", context_.username},
                             {"SHELL", "/bin/sh"},
-                            {"PATH", "/usr/sbin:/usr/bin:/sbin:/bin"},
+                            {"PATH", std::string(default_path(context_.persona))},
                             {"PWD", context_.cwd}};
         } else {
-            context_.env = {
-                {"HOME", context_.home()},
-                {"USER", context_.username},
-                {"SHELL", "/bin/bash"},
-                {"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
-                {"TERM", "xterm-256color"},
-                {"LANG", "en_US.UTF-8"},
-                {"PWD", context_.cwd}};
+            context_.env = {{"HOME", context_.home()},
+                            {"USER", context_.username},
+                            {"SHELL", "/bin/bash"},
+                            {"PATH", std::string(default_path(context_.persona))},
+                            {"TERM", "xterm-256color"},
+                            {"LANG", "en_US.UTF-8"},
+                            {"PWD", context_.cwd}};
         }
     }
     // bash's own arrays, as a fresh bash 5.1.16 has them; BASH_VERSINFO is
@@ -826,7 +845,15 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
         result.error_truncated = true;
     }
     result.urls = std::move(streams.urls);
-    result.unknown_commands = std::move(streams.unknown);
+    // Distinct normalized names, in first-seen order: the classifier counts
+    // unknown commands as a typo signal, and one typo typed three ways
+    // (`foo`, `/bin/foo`, `./foo`) is one typo, not three.
+    for (auto& name : streams.unknown) {
+        if (std::find(result.unknown_commands.begin(), result.unknown_commands.end(), name) ==
+            result.unknown_commands.end()) {
+            result.unknown_commands.push_back(std::move(name));
+        }
+    }
     result.status = context_.last_status;
     result.exit_requested = context_.exit_requested;
     context_.env["PWD"] = context_.cwd;
@@ -838,6 +865,11 @@ void assign_session_pids(ShellContext& context, int sshd_pid) {
     context.pid = sshd_pid + 2;
     context.first_child_pid = sshd_pid + 68;
     context.next_pid = context.first_child_pid;
+    // The processes the persona always runs, as Telnet's
+    // start_device_session reserves its device processes: the sshd. The
+    // shell's own pid is skipped by allocate_pid itself. Without this, a
+    // wrap of the allocation could hand the sshd's pid to a child.
+    context.reserved_pids = {sshd_pid};
     context.vfs.set_generated("/proc/loadavg",
                               std::format("0.08 0.12 0.09 1/187 {}\n", context.first_child_pid));
 }

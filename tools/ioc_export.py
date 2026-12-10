@@ -23,6 +23,7 @@ import json
 import os
 import pathlib
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -54,6 +55,13 @@ WHERE logtype = 'arapuca' AND event_type = 'capture.download'
       AND quarantined IS TRUE AND sha256 IS NOT NULL
 FACET sha256
 LIMIT MAX
+SINCE {window}
+"""
+
+IPS_TOTAL_QUERY = """
+SELECT uniqueCount(src_ip) AS total
+FROM Log
+WHERE logtype = 'arapuca' AND src_ip IS NOT NULL AND src_ip != ''
 SINCE {window}
 """
 
@@ -114,12 +122,20 @@ def facet_of(row: dict[str, Any]) -> str:
 
 
 def as_timestamp(value: Any) -> str:
-    """Milliseconds since the epoch to an ISO 8601 string."""
+    """Milliseconds since the epoch to an ISO 8601 string, whole seconds.
+
+    The millis carry microseconds from the event clock; the rest of the
+    feed is second precision, and a reader comparing strings should not
+    have to parse fractions to see two times are the same second.
+    """
     if not value:
         return ""
     try:
         return (
-            datetime.fromtimestamp(float(value) / 1000.0, tz=UTC).isoformat().replace("+00:00", "Z")
+            datetime.fromtimestamp(float(value) / 1000.0, tz=UTC)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
         )
     except (TypeError, ValueError, OSError):
         return ""
@@ -189,9 +205,26 @@ def collect_ips(window: str, api: ApiSettings) -> list[dict[str, Any]]:
     return out
 
 
+def count_ips(window: str, api: ApiSettings) -> int:
+    """Distinct source addresses in the window.
+
+    The facet query is LIMIT MAX and says nothing when it cuts, and the
+    feed groups addresses by masked prefix, so the row count alone does not
+    say how many addresses the feed stands for. The total does: a reader
+    comparing it with the rows knows whether the list is whole.
+    """
+    rows = run_nrql(IPS_TOTAL_QUERY.format(window=window), **api)
+    return int((rows or [{}])[0].get("total") or 0)
+
+
 def collect_hashes(window: str, api: ApiSettings) -> list[dict[str, Any]]:
-    samples = run_nrql(HASHES_QUERY.format(window=window), **api)
-    verdicts = {facet_of(row): row for row in run_nrql(VT_QUERY.format(window=window), **api)}
+    # The two queries are independent, so they run together; the samples
+    # without their verdicts are still samples, but the join is the point.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        samples_future = pool.submit(run_nrql, HASHES_QUERY.format(window=window), **api)
+        verdicts_future = pool.submit(run_nrql, VT_QUERY.format(window=window), **api)
+        samples = samples_future.result()
+        verdicts = {facet_of(row): row for row in verdicts_future.result()}
 
     out: list[dict[str, Any]] = []
     for row in samples:
@@ -241,15 +274,23 @@ def main() -> int:
     api = settings_from_environment()
     api["sensor"] = arguments.sensor
 
-    try:
-        ips = collect_ips(arguments.window, api)
-    except FeedTruncated as error:
-        print(
-            f"refusing to publish a cut feed: {error}; {arguments.output}/ was left as it was",
-            file=sys.stderr,
-        )
-        return 2
-    hashes = collect_hashes(arguments.window, api)
+    # The three queries are independent, so they run together. A cut address
+    # query still refuses the feed before anything is written, exactly as
+    # it did when the queries ran one after another.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        ips_future = pool.submit(collect_ips, arguments.window, api)
+        hashes_future = pool.submit(collect_hashes, arguments.window, api)
+        total_future = pool.submit(count_ips, arguments.window, api)
+        try:
+            ips = ips_future.result()
+        except FeedTruncated as error:
+            print(
+                f"refusing to publish a cut feed: {error}; {arguments.output}/ was left as it was",
+                file=sys.stderr,
+            )
+            return 2
+        hashes = hashes_future.result()
+        total_addresses = total_future.result()
     if len(hashes) >= MAX_FACETS:
         print("refusing to publish: the hash query reached the NRQL row cap", file=sys.stderr)
         return 2
@@ -273,7 +314,10 @@ def main() -> int:
     directory = pathlib.Path(arguments.output)
 
     generated = {
-        "generated_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
+        "generated_at": datetime.now(tz=UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
         "window": arguments.window,
         "source": "arapuca honeypot, self observed",
         "sensor": arguments.sensor,
@@ -293,7 +337,10 @@ def main() -> int:
 
     write_csv(directory / f"ips-{today}.csv", ips, ip_columns)
     write_csv(directory / "latest-ips.csv", ips, ip_columns)
-    write_json(directory / f"ips-{today}.json", {**generated, "count": len(ips), "ips": ips})
+    write_json(
+        directory / f"ips-{today}.json",
+        {**generated, "count": len(ips), "total_addresses": total_addresses, "ips": ips},
+    )
 
     write_csv(directory / f"hashes-{today}.csv", hashes, hash_columns)
     write_csv(directory / "latest-hashes.csv", hashes, hash_columns)

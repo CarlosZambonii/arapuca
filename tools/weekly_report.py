@@ -121,9 +121,16 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
     events = int(totals.get("events") or 0)
     attackers = int(totals.get("attackers") or 0)
     sessions = int(totals.get("sessions") or 0)
+    before_events = int(before.get("events") or 0)
+    before_attackers = int(before.get("attackers") or 0)
+    before_sessions = int(before.get("sessions") or 0)
 
     samples = results["samples"]
     blocked = results["blocked"]
+    blocked_total = sum(first_number(row) for row in blocked)
+    before_blocked = sum(first_number(row) for row in previous.get("blocked") or [])
+    auth_total = sum(first_number(row) for row in results["authentication"])
+    before_auth = sum(first_number(row) for row in previous.get("authentication") or [])
 
     session_depth = [
         f"| {facet_of(row)} | {int(row.get('sessions') or 0):,} | "
@@ -140,16 +147,17 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         "",
         "## Summary",
         "",
-        f"- **{events:,} events** from **{attackers:,} distinct addresses** "
-        f"across **{sessions:,} sessions** ({change(events, int(before.get('events') or 0))}).",
+        f"- **{events:,} events** ({change(events, before_events)}) from "
+        f"**{attackers:,} distinct addresses** ({change(attackers, before_attackers)}) "
+        f"across **{sessions:,} sessions** ({change(sessions, before_sessions)}).",
         f"- **{plural(len(samples), 'new sample')}** captured and quarantined"
         + (
             f" (the {SAMPLE_LIMIT} most recent are listed below)."
             if len(samples) >= SAMPLE_LIMIT
             else "."
         ),
-        f"- **{sum(first_number(row) for row in blocked)} download attempts refused** "
-        "by the address policy.",
+        f"- **{blocked_total:,} download attempts refused** "
+        f"by the address policy ({change(blocked_total, before_blocked)}).",
         "",
     ]
 
@@ -163,6 +171,8 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
 
     parts += [
         "## Authentication attempts",
+        "",
+        f"{auth_total:,} authentication attempts in total ({change(auth_total, before_auth)}).",
         "",
         table(results["authentication"], "service", "attempts"),
         "",
@@ -289,10 +299,16 @@ def main() -> int:
     labels = {facet_of(row): row.get("label") for row in results["verdicts"]}
     for sample in results["samples"]:
         sample["label"] = labels.get(facet_of(sample))
-    # Only the totals of the week before, on purpose: they are the only
-    # numbers the report compares. A change against last week's top 15
-    # countries or commands mostly measures which bots happened to run.
-    previous = {"totals": run_nrql(QUERIES["totals"].format(window=previous_window), **api)}
+    # The week before, for the numbers the report compares: the headline
+    # totals and the two totals that are sums, not ranks (authentication
+    # attempts and refused downloads). A change against last week's top 15
+    # countries, techniques or decoys mostly measures which bots happened
+    # to run, so those tables carry no comparison. Sample counts are not
+    # compared either: the list is capped at SAMPLE_LIMIT.
+    previous = {
+        name: run_nrql(QUERIES[name].format(window=previous_window), **api)
+        for name in ("totals", "authentication", "blocked")
+    }
 
     # Every figure in the report hangs off this total. Zero events in a whole
     # week from a public sensor is a failed query or a stopped shipper, and a

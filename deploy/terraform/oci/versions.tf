@@ -1,6 +1,8 @@
 # Provider versions are pinned to a minor range. A honeypot that stops being
 # reachable because a provider changed a default is a honeypot that collected
-# nothing for a week before anyone noticed.
+# nothing for a week before anyone noticed. The exact version is pinned by
+# .terraform.lock.hcl, which is committed; the range only bounds what
+# `terraform init -upgrade` may move to.
 
 terraform {
   backend "s3" {}

@@ -2,8 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -119,6 +122,65 @@ TEST(CaptureBudget, ARefusalByTheTotalChargesNothing) {
     EXPECT_FALSE(budget.admit("s2", "198.51.100.2", start));
     // An hour later s2 and its address still have their whole budget.
     EXPECT_TRUE(budget.admit("s2", "198.51.100.2", start + std::chrono::hours(1)));
+}
+
+// Expired entries used to linger until a table filled: a quiet sensor kept
+// them for ever. admit() now sweeps at most once a minute, so a session
+// idle for an hour is dropped on the next admit past the interval, even
+// when nothing is full.
+TEST(CaptureBudget, StaleEntriesAreSweptOnSchedule) {
+    auto budget = make(100, 100, 1);
+    const auto start = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.1", start));
+    // Thirty minutes on, the entry is stale but not expired: the sweep runs
+    // and finds nothing to drop, so the table stays full.
+    EXPECT_FALSE(budget.admit("s2", "198.51.100.2", start + std::chrono::minutes(30)));
+    // Past the hour the session is expired, and the scheduled sweep drops
+    // it, so the new session is admitted without the table ever filling.
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.2", start + std::chrono::minutes(61)));
+}
+
+TEST(CaptureBudget, ConcurrentAdmitsNeverExceedTheCaps) {
+    auto budget = make(3, 4);
+    const auto now = Clock::now();
+    std::atomic<int> admitted{0};
+    std::atomic<int> source_admitted{0};
+
+    // Eight threads racing on one session: the per-session cap is 3, so
+    // exactly three get in, however the calls interleave.
+    {
+        std::vector<std::thread> threads;
+        threads.reserve(8);
+        for (int i = 0; i < 8; ++i) {
+            threads.emplace_back([&] {
+                if (budget.admit("s1", "198.51.100.7", now)) {
+                    ++admitted;
+                }
+            });
+        }
+        for (auto& thread : threads) {
+            thread.join();
+        }
+    }
+    EXPECT_EQ(3, admitted.load());
+
+    // Eight threads racing on new sessions from one source: the per-source
+    // cap is 4, so exactly four get in.
+    {
+        std::vector<std::thread> threads;
+        threads.reserve(8);
+        for (int i = 0; i < 8; ++i) {
+            threads.emplace_back([&, i] {
+                if (budget.admit("s" + std::to_string(i + 10), "198.51.100.8", now)) {
+                    ++source_admitted;
+                }
+            });
+        }
+        for (auto& thread : threads) {
+            thread.join();
+        }
+    }
+    EXPECT_EQ(4, source_admitted.load());
 }
 
 }  // namespace

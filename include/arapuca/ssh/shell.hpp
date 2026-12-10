@@ -48,6 +48,10 @@ enum class Persona : std::uint8_t {
 struct ShellContext {
     std::string username = "root";
     std::string hostname = "srv-web-03";
+    /// The device's address on its LAN, for the Telnet persona's network
+    /// commands and /proc files. The SSH persona leaves the default: its
+    /// own address is the one in its fake /etc/hosts.
+    std::string device_ip = "192.168.1.10";
     std::string cwd = "/root";
     Vfs vfs;
     /// A deque, because the cap drops from the front on every new line.
@@ -96,6 +100,10 @@ struct ShellContext {
     struct Function {
         std::shared_ptr<const script::Node> body;
         std::size_t nodes = 0;
+        /// Redirections written on the definition, such as the > file in
+        /// f() { ...; } > file: they apply on every call, inside any
+        /// redirections the call itself carries.
+        std::vector<script::Redirect> redirects;
     };
 
     std::map<std::string, Function> functions;
@@ -190,8 +198,10 @@ struct ShellContext {
     /// persona, whose pids are part of its fixed ps text.
     std::shared_ptr<PidLease> pid_lease;
 
-    /// The next free pid for a child of this shell.
-    int allocate_pid();
+    /// The next free pid for a child of this shell, or nothing when the
+    /// pid space is exhausted: the caller reports that instead of running
+    /// a child under a pid that is already taken.
+    std::optional<int> allocate_pid();
     /// True when pid was handed to a child of this shell, across a wrap.
     [[nodiscard]] bool allocated_child_pid(std::int64_t candidate) const;
 
@@ -414,6 +424,9 @@ private:
 class Shell {
 public:
     Shell(const CommandRegistry& registry, ShellContext context);
+    /// The shell keeps a pointer to the registry, so a temporary one would
+    /// dangle after the constructor returns. Refused at compile time.
+    Shell(CommandRegistry&& registry, ShellContext context) = delete;
 
     struct Result {
         /// Standard output, and in an interactive session standard error
@@ -505,12 +518,24 @@ private:
 /// like a mistake rather than a trap.
 [[nodiscard]] std::string command_not_found(std::string_view name);
 
+/// The PATH a fresh login of this persona has: the one the shell starts
+/// with when the environment is empty. Used when $PATH is unset, and by
+/// `command -p`.
+[[nodiscard]] std::string_view default_path(Persona persona);
+
 /// The first file for `name` in the session's $PATH that is executable (or,
 /// with `executable` false, any file), written as the $PATH entry and the
 /// name, as `which` and `command -v` print it. Empty when there is none, or
-/// when `name` has a slash.
+/// when `name` has a slash. When $PATH is unset, the persona's default PATH
+/// is searched instead of finding nothing.
 [[nodiscard]] std::string search_path(const ShellContext& context,
                                       std::string_view name,
                                       bool executable = true);
+
+/// search_path over the directories given, instead of the session's $PATH.
+[[nodiscard]] std::string search_path_in(const ShellContext& context,
+                                         std::string_view name,
+                                         bool executable,
+                                         std::string_view dirs);
 
 }  // namespace arapuca::ssh

@@ -283,7 +283,11 @@ Event SshService::Session::make_event(EventType type) {
     event.session_id = id_;
     event.src_ip = source_ip_;
     event.src_port = source_port_;
-    event.dst_port = service_.deps_.config->ssh.port;
+    // The port the listener bound, not the configured one: the tests bind
+    // zero and the kernel chooses, and an event naming port 0 names nothing.
+    // Before listen nothing is bound yet, so the configured port stands in.
+    const std::uint16_t bound = service_.port();
+    event.dst_port = bound != 0 ? bound : service_.deps_.config->ssh.port;
     event.geo = geo_;
     return event;
 }
@@ -334,7 +338,7 @@ void SshService::Session::emit_command(const std::string& line,
     const auto since =
         command_count_ == 0 ? std::int64_t{0} : enrich::gap_ms(last_received_, received);
     if (command_count_ > 0) {
-        signals_.inter_command_gaps_ms.push_back(since);
+        signals_.record_gap(since);
     }
     last_received_ = received;
     ++command_count_;
@@ -463,8 +467,13 @@ void SshService::Session::run() {
 bool SshService::Session::authenticate() {
     ssh_set_auth_methods(session_, SSH_AUTH_METHOD_PASSWORD);
 
-    // The same limit as the pre-login watchdog, so the two cannot drift.
-    const auto deadline = core::Clock::now() + kPreAuthTimeout;
+    // The same limit as the pre-login watchdog, so the two cannot drift:
+    // at most thirty seconds, less when the operator configured a shorter
+    // session timeout. A configured 300 s used to be ignored here, so a
+    // client was cut off at 30 s while the watchdog allowed it to stay.
+    const auto deadline =
+        core::Clock::now() +
+        std::min<std::chrono::seconds>(kPreAuthTimeout, service_.deps_.config->ssh.session_timeout);
     std::size_t attempts = 0;
 
     while (core::Clock::now() < deadline) {
@@ -709,6 +718,9 @@ std::string SshService::Session::read_exec_stdin() {
 ShellContext SshService::Session::new_context() const {
     ShellContext context;
     context.username = username_;
+    // The host this sensor impersonates, from the configuration rather than
+    // the struct default: the prompt, `hostname` and `uname -a` all read it.
+    context.hostname = service_.deps_.config->ssh.hostname;
     context.cwd = context.home();
     context.vfs = *service_.deps_.filesystem;
     context.terminal_columns = columns_;
@@ -840,6 +852,13 @@ bool SshService::Session::handle_line(const std::string& line,
 void SshService::Session::interactive() {
     ShellContext context = new_context();
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
+    // The up arrow recalls what this session already ran. The history
+    // lives in the shell, so the editor reads it live; the shell outlives
+    // the session, and with it the pointer.
+    editor_.set_history(&shell_->context().history);
+    // The login shell reads /etc/profile, as the device's -sh does on
+    // Telnet login. A non-interactive session (bash -c) never sees it.
+    shell_->source_login_profile("/etc/profile");
 
     // The last login is fixed on purpose: it is the "Accepted publickey for
     // deploy from 10.0.3.9" line in the fake /var/log/auth.log, and the
@@ -1061,16 +1080,27 @@ void SshService::stop() {
         for (const auto& entry : pre_auth_) {
             (void)::shutdown(entry.first, SHUT_RDWR);
         }
-        // Sessions hold a reference to this service, so the wait goes on
-        // past the grace period; the grace period only makes a stuck session
-        // visible in the log.
+        // Sessions hold a reference to this service, so stop() waits for
+        // them rather than return while they are still running. The grace
+        // period only makes a stuck session visible in the log. The second
+        // wait has its own bound: past it stop() returns and the session is
+        // left to finish on its own, because a shutdown that waits for ever
+        // on one client never finishes at all.
         if (!workers_done_.wait_for(lock, std::chrono::seconds{limits::kStopGraceSeconds}, [this] {
                 return pre_auth_.empty();
             })) {
             core::log().error("{} SSH sessions did not finish within {} s of stop, still waiting",
                               pre_auth_.size(),
                               limits::kStopGraceSeconds);
-            workers_done_.wait(lock, [this] { return pre_auth_.empty(); });
+            if (!workers_done_.wait_for(lock,
+                                        std::chrono::seconds{limits::kStopFinalWaitSeconds},
+                                        [this] { return pre_auth_.empty(); })) {
+                core::log().error(
+                    "{} SSH sessions still did not finish {} s later, stop is returning "
+                    "without them",
+                    pre_auth_.size(),
+                    limits::kStopFinalWaitSeconds);
+            }
         }
     }
     if (bind_ != nullptr) {

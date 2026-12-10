@@ -9,14 +9,21 @@
 #include <curl/curl.h>
 
 #include <gtest/gtest.h>
+#include <mz.h>
+#include <mz_strm.h>
+#include <mz_zip.h>
+#include <mz_zip_rw.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -170,6 +177,26 @@ TEST_F(QuarantineTest, CaptureStopDrainsAcceptedJobs) {
     EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
 }
 
+// The "capture disabled" path in main() never reaches the engine, and the
+// engine itself must agree: with capture off, start() is a no-op and every
+// job is refused, so nothing is fetched and nothing is counted.
+TEST_F(QuarantineTest, DisabledCaptureRefusesEveryJob) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = false;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
+    engine.start();
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
+    engine.stop();
+    EXPECT_EQ(0U, engine.processed());
+    EXPECT_EQ(0U, engine.queued());
+    EXPECT_EQ(0U, engine.dropped());
+}
+
 TEST_F(QuarantineTest, CaptureStopDropsWhatTheDrainBudgetCannotCover) {
     arapuca::core::Config settings;
     settings.capture.enabled = true;
@@ -240,8 +267,6 @@ std::vector<arapuca::core::Event> lookups_in(arapuca::core::EventBus& bus) {
     }
     return all;
 }
-
-}  // namespace
 
 // A VirusTotal call can take its whole timeout. It ran on the download
 // worker, so every capture queued behind it waited too.
@@ -379,6 +404,172 @@ TEST_F(QuarantineTest, ArchiveIsAZipAndIsEncrypted) {
     // bare sample on sight.
     EXPECT_EQ(std::string::npos, content.find("secret payload bytes"));
     EXPECT_EQ(std::string::npos, content.find("password: infected"));
+}
+
+namespace {
+
+// Read the first entry of `archive` with `password` through minizip-ng's
+// reader, the same library the daemon now writes with. Empty on any failure,
+// including a wrong password: closing the entry verifies the CRC, and for
+// AES the authentication code, so garbage never comes back as a sample.
+std::optional<std::string> read_first_zip_entry(const std::filesystem::path& archive,
+                                                const std::string& password) {
+    void* reader = mz_zip_reader_create();
+    if (reader == nullptr) {
+        return std::nullopt;
+    }
+    mz_zip_reader_set_password(reader, password.c_str());
+    std::optional<std::string> out;
+    if (mz_zip_reader_open_file(reader, archive.string().c_str()) == MZ_OK &&
+        mz_zip_reader_goto_first_entry(reader) == MZ_OK &&
+        mz_zip_reader_entry_open(reader) == MZ_OK) {
+        std::string data;
+        std::array<char, 4096> buffer{};
+        std::int32_t read = 0;
+        while ((read = mz_zip_reader_entry_read(
+                    reader, buffer.data(), static_cast<std::int32_t>(buffer.size()))) > 0) {
+            data.append(buffer.data(), static_cast<std::size_t>(read));
+        }
+        if (read == 0 && mz_zip_reader_entry_close(reader) == MZ_OK) {
+            out = std::move(data);
+        }
+    }
+    mz_zip_reader_close(reader);
+    mz_zip_reader_delete(&reader);
+    return out;
+}
+
+// What the first central directory entry of `archive` says about its
+// cipher: the stored method, and, for a WinZip AES entry, the version and
+// strength the AES extra field (0x9901) carries plus the real method it
+// wraps. The strength is 1 for 128 bit, 2 for 192, 3 for 256. Empty when the
+// archive is not parseable or the entry is not AES.
+struct AesEntry {
+    int method = 0;
+    int version = 0;
+    int strength = 0;
+    int actual_method = 0;
+};
+
+std::optional<AesEntry> aes_entry_of(const std::string& archive) {
+    // End of central directory record: signature, then the central directory
+    // offset at +16. The record is the last 22 bytes when there is no
+    // comment, and the writer never writes one.
+    constexpr std::string_view kEocd = "PK\x05\x06";
+    constexpr std::string_view kCentral = "PK\x01\x02";
+    constexpr std::size_t kEocdBytes = 22;
+    if (archive.size() < kEocdBytes ||
+        std::string_view(archive).substr(archive.size() - kEocdBytes, 4) != kEocd) {
+        return std::nullopt;
+    }
+    // One byte of the archive as an unsigned value. The callers check the
+    // bounds first.
+    const auto byte = [&archive](std::size_t at) {
+        return static_cast<std::uint32_t>(static_cast<unsigned char>(archive[at]));
+    };
+    const auto u16 = [&archive, &byte](std::size_t at) -> std::optional<std::uint16_t> {
+        if (at + 2 > archive.size()) {
+            return std::nullopt;
+        }
+        return static_cast<std::uint16_t>(byte(at) | (byte(at + 1) << 8));
+    };
+    const auto u32 = [&archive, &byte](std::size_t at) -> std::optional<std::uint32_t> {
+        if (at + 4 > archive.size()) {
+            return std::nullopt;
+        }
+        return byte(at) | (byte(at + 1) << 8) | (byte(at + 2) << 16) | (byte(at + 3) << 24);
+    };
+    const auto cd_offset = u32(archive.size() - kEocdBytes + 16);
+    if (!cd_offset.has_value()) {
+        return std::nullopt;
+    }
+    const std::size_t cd = *cd_offset;
+    if (cd + 46 > archive.size() || std::string_view(archive).substr(cd, 4) != kCentral) {
+        return std::nullopt;
+    }
+    const auto method = u16(cd + 10);
+    const auto name_size = u16(cd + 28);
+    const auto extra_size = u16(cd + 30);
+    if (!method.has_value() || !name_size.has_value() || !extra_size.has_value()) {
+        return std::nullopt;
+    }
+    // Extra field blocks: header id and size, then the data. Scan them all:
+    // the writer puts the AES block beside others (zip64, the SHA-256 it
+    // records), not necessarily first.
+    std::size_t at = cd + 46 + *name_size;
+    const std::size_t end = at + *extra_size;
+    if (end > archive.size()) {
+        return std::nullopt;
+    }
+    while (at + 4 <= end) {
+        const auto id = u16(at);
+        const auto size = u16(at + 2);
+        if (!id.has_value() || !size.has_value() ||
+            at + 4 + static_cast<std::size_t>(*size) > end) {
+            return std::nullopt;
+        }
+        if (*id == 0x9901 && *size == 7) {
+            // AES extra field: version, vendor "AE", strength, real method.
+            const auto version = u16(at + 4);
+            const auto actual = u16(at + 9);
+            if (!version.has_value() || !actual.has_value()) {
+                return std::nullopt;
+            }
+            AesEntry entry;
+            entry.method = *method;
+            entry.version = *version;
+            entry.strength = static_cast<unsigned char>(archive[at + 8]);
+            entry.actual_method = *actual;
+            return entry;
+        }
+        at += 4 + static_cast<std::size_t>(*size);
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_F(QuarantineTest, StoredSampleRoundTrips) {
+    Quarantine quarantine(config());
+    const auto result = quarantine.store("secret payload bytes", "x.bin");
+    ASSERT_TRUE(result.stored);
+
+    const auto read = read_first_zip_entry(result.path, config().password);
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ("secret payload bytes", read.value_or(""));
+}
+
+// New samples are WinZip AES-256, not the legacy ZipCrypto the writer used
+// before: the central directory records method 99, and the AES extra field
+// carries version 1 with strength 3 and the real method, deflate, inside it.
+TEST_F(QuarantineTest, NewArchivesUseAes256) {
+    Quarantine quarantine(config());
+    const auto result = quarantine.store("secret payload bytes", "x.bin");
+    ASSERT_TRUE(result.stored);
+
+    const auto aes = aes_entry_of(arapuca::testing::read_whole_file(result.path));
+    ASSERT_TRUE(aes.has_value());
+    const AesEntry entry = aes.value_or(AesEntry{});
+    EXPECT_EQ(99, entry.method);
+    EXPECT_EQ(1, entry.version);
+    EXPECT_EQ(3, entry.strength);
+    EXPECT_EQ(8, entry.actual_method);
+}
+
+// Samples stored before the AES switch use legacy ZipCrypto. They are still
+// readable: the fixture is a ZipCrypto archive written by Info-ZIP, the
+// canonical traditional-encryption writer, standing in for what the old
+// minizip writer produced.
+TEST_F(QuarantineTest, LegacyZipCryptoArchiveStillReads) {
+    const std::filesystem::path fixture =
+        std::filesystem::path(ARAPUCA_TEST_FIXTURES_DIR) / "legacy-zipcrypto.zip";
+    const auto read = read_first_zip_entry(fixture, config().password);
+    ASSERT_TRUE(read.has_value());
+    std::string expected;
+    for (int i = 0; i < 64; ++i) {
+        expected += "legacy sample payload\n";
+    }
+    EXPECT_EQ(expected, read.value_or(""));
 }
 
 TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
@@ -759,5 +950,164 @@ TEST_F(QuarantineTest, CaptureEventsCarryPortsGeoAndAVirusTotalOutcome) {
     ASSERT_TRUE(events.front().geo.has_value());
     EXPECT_EQ("FR", events.front().geo.value_or(arapuca::core::Geo{}).country_iso);
 }
+
+// A failed download still has a size: the partial body received before the
+// failure, or zero when nothing arrived. Without it a failed download reads
+// as one that never started. (ftp here: a refused scheme fails fast, past
+// the blocked-address return, which has no body to measure.)
+TEST_F(QuarantineTest, FailedDownloadsStillRecordTheirSize) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("ftp://example.com/sample")));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ("bad_scheme", events.front().detail.at("outcome").get<std::string>());
+    EXPECT_TRUE(events.front().detail.contains("size_bytes"))
+        << "size_bytes must be recorded on the failure path too";
+    EXPECT_EQ(0, events.front().detail.at("size_bytes").get<int>());
+}
+
+// A blocked address is the most interesting failure there is: an attacker
+// aiming at the cloud metadata service. The engine event names the range
+// and carries no size, because there was no body to measure.
+TEST_F(QuarantineTest, ABlockedAddressNamesItsRangeAndHasNoSize) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("http://169.254.169.254/latest/meta-data/")));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ("blocked_address", events.front().detail.at("outcome").get<std::string>());
+    EXPECT_EQ("link_local", events.front().detail.at("blocked_range").get<std::string>());
+    EXPECT_FALSE(events.front().detail.contains("size_bytes"))
+        << "a blocked address has no body to measure";
+    EXPECT_TRUE(events.front().detail.contains("error"));
+}
+
+// A blocked or refused download transferred nothing, so it is not an
+// ingress tool transfer even though the capture-download rule matches any
+// URL: the mapper here is the shipped one, so the rule would match if the
+// engine asked. A bad scheme fails the same way.
+TEST_F(QuarantineTest, FailedDownloadsCarryNoMitre) {
+    const auto mitre =
+        arapuca::enrich::MitreMapper::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/mitre.yaml");
+    ASSERT_TRUE(
+        mitre.match(arapuca::core::EventType::CaptureDownload, "http://example.com/x").has_value())
+        << "the shipped capture-download rule must match, or this test proves nothing";
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("http://169.254.169.254/latest/meta-data/")));
+    ASSERT_TRUE(engine.submit(job_for("ftp://example.com/sample")));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(2U, events.size());
+    for (const auto& event : events) {
+        EXPECT_FALSE(event.mitre.has_value())
+            << "a failed download is not an ingress tool transfer: "
+            << event.detail.at("outcome").get<std::string>();
+    }
+}
+
+// The lookup names what was downloaded, not just its hash: the technique
+// of the download event rides along with the job to the vt_lookup event.
+TEST_F(QuarantineTest, AVtLookupCarriesTheDownloadsTechnique) {
+    const auto mitre =
+        arapuca::enrich::MitreMapper::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/mitre.yaml");
+    const auto technique =
+        mitre.match(arapuca::core::EventType::CaptureDownload, "http://example.com/x");
+    ASSERT_TRUE(technique.has_value());
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    arapuca::capture::VtJob lookup{
+        std::string(64, 'a'), job_for("http://example.com/x"), technique};
+    engine.request_lookup(std::move(lookup));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ(arapuca::core::EventType::CaptureVtLookup, events.front().type);
+    ASSERT_TRUE(events.front().mitre.has_value());
+    const auto tagged = events.front().mitre.value_or(arapuca::core::Mitre{});
+    EXPECT_EQ("T1105", tagged.technique_id);
+    EXPECT_EQ("Ingress Tool Transfer", tagged.technique);
+    EXPECT_EQ("Command and Control", tagged.tactic);
+}
+
+// A lookup asked for after stop() still gets its event, at once, with the
+// reason: a stored sample never loses its vt_lookup pairing to shutdown.
+TEST_F(QuarantineTest, AlookupAfterStopIsAnsweredWithTheReason) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    engine.stop();
+    const arapuca::capture::CaptureJob job = job_for("http://203.0.113.9/malware");
+    arapuca::capture::VtJob lookup{"abc123", job};
+    engine.request_lookup(std::move(lookup));
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ(arapuca::core::EventType::CaptureVtLookup, events.front().type);
+    EXPECT_EQ("error", events.front().detail.at("vt_status").get<std::string>());
+    EXPECT_EQ("not looked up: the honeypot was stopping",
+              events.front().detail.at("error").get<std::string>());
+}
+
+// start() and stop() are idempotent: a second start is a no-op, a second
+// stop does nothing, and a stopped engine still refuses jobs.
+TEST_F(QuarantineTest, StartAndStopAreIdempotent) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("file:///dev/null")));
+    engine.stop();
+    engine.stop();
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
+    EXPECT_EQ(1U, engine.processed());
+    EXPECT_EQ(0U, engine.queued());
+}
+
+}  // namespace
 
 }  // namespace

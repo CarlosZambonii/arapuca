@@ -115,11 +115,6 @@ bool RateLimiter::try_acquire(core::TimePoint now) {
     return true;
 }
 
-void RateLimiter::persist() const {
-    const std::lock_guard<std::mutex> lock(mutex_);
-    persist_locked();
-}
-
 void RateLimiter::persist_locked() const {
     if (state_file_.empty()) {
         return;

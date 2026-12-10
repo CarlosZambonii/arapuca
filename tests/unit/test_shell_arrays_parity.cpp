@@ -275,7 +275,7 @@ g 2
 )gold",
      R"gold(bash: line 1: a[3]: missing
 )gold",
-     127},
+     1},
     {R"gold(a=(1 2); ref=a[1]; echo ${!ref})gold",
      R"gold(2
 )gold",

@@ -32,6 +32,10 @@ namespace arapuca::http {
 struct HttpRejections {
     std::uint64_t rate_limited = 0;
     std::uint64_t refused_connections = 0;
+    /// Connections refused by the global session cap, as opposed to the
+    /// per address one above. Reported separately so a flood from many
+    /// addresses does not read as one address misbehaving.
+    std::uint64_t refused_sessions = 0;
 };
 
 struct HttpDependencies {
@@ -96,7 +100,11 @@ private:
     /// carried: form fields, a JSON body or an Authorization header.
     void record_login(const httplib::Request& request) const;
     void register_login_routes(const std::string& server_header);
-    void register_catch_all(const std::string& server_header);
+    void register_catch_all(const std::string& server_header, const std::string& hostname);
+
+    /// The port the listener bound, or the configured port before listen.
+    /// Error pages and events report the bound port, never a literal.
+    [[nodiscard]] std::uint16_t effective_port() const;
 
     HttpDependencies deps_;
     DecoyStore decoys_;

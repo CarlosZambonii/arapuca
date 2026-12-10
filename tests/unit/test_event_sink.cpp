@@ -7,6 +7,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -185,6 +187,101 @@ TEST_F(SinkTest, FailedFlushStaysPendingAndIsRetried) {
 
     sink.flush_if_due();
     EXPECT_GT(sink.write_failures(), after_write);
+}
+
+/// A sink that keeps what it was given, in order, so the fan-out can be
+/// checked without a file.
+class RecordingSink final : public arapuca::core::EventSink {
+public:
+    void write(const Event& event) override {
+        events.push_back(event);
+    }
+
+    void flush() override {
+        ++flushes;
+    }
+
+    std::vector<Event> events;
+    int flushes = 0;
+};
+
+/// A sink that refuses everything, so the fan-out can prove the failure
+/// stays with it.
+class FailingSink final : public arapuca::core::EventSink {
+public:
+    void write(const Event& /*event*/) override {
+        throw std::runtime_error("sink is down");
+    }
+
+    void flush() override {
+        throw std::runtime_error("sink is down");
+    }
+};
+
+std::vector<std::string> commands_of(const RecordingSink& sink) {
+    std::vector<std::string> commands;
+    commands.reserve(sink.events.size());
+    for (const Event& event : sink.events) {
+        commands.push_back(event.detail.at("command").get<std::string>());
+    }
+    return commands;
+}
+
+TEST_F(SinkTest, FanOutDeliversEveryEventToEverySinkInOrder) {
+    arapuca::core::FanOutSink fan;
+    auto first = std::make_unique<RecordingSink>();
+    auto second = std::make_unique<RecordingSink>();
+    RecordingSink* first_ptr = first.get();
+    RecordingSink* second_ptr = second.get();
+    fan.add(std::move(first));
+    fan.add(std::move(second));
+    ASSERT_EQ(2U, fan.size());
+
+    fan.write(make_event("whoami"));
+    fan.write(make_event("uname -a"));
+    fan.flush();
+    fan.flush_if_due();
+
+    EXPECT_EQ((std::vector<std::string>{"whoami", "uname -a"}), commands_of(*first_ptr));
+    EXPECT_EQ((std::vector<std::string>{"whoami", "uname -a"}), commands_of(*second_ptr));
+    EXPECT_EQ(2, first_ptr->flushes);
+    EXPECT_EQ(2, second_ptr->flushes);
+    EXPECT_EQ((std::vector<std::uint64_t>{0, 0}), fan.write_failures());
+}
+
+TEST_F(SinkTest, FanOutIsolatesAFailingSink) {
+    arapuca::core::FanOutSink fan;
+    auto first = std::make_unique<RecordingSink>();
+    auto second = std::make_unique<RecordingSink>();
+    RecordingSink* first_ptr = first.get();
+    RecordingSink* second_ptr = second.get();
+    fan.add(std::move(first));
+    fan.add(std::make_unique<FailingSink>());
+    fan.add(std::move(second));
+
+    // A throw in the middle sink must not stop the event reaching the last
+    // one, and the failures are counted against the middle sink only: two
+    // writes and the flush that followed them.
+    fan.write(make_event("whoami"));
+    fan.write(make_event("id"));
+    fan.flush();
+
+    EXPECT_EQ((std::vector<std::string>{"whoami", "id"}), commands_of(*first_ptr));
+    EXPECT_EQ((std::vector<std::string>{"whoami", "id"}), commands_of(*second_ptr));
+    EXPECT_EQ(1, first_ptr->flushes);
+    EXPECT_EQ(1, second_ptr->flushes);
+    EXPECT_EQ((std::vector<std::uint64_t>{0, 3, 0}), fan.write_failures());
+}
+
+TEST_F(SinkTest, FanOutWithNoSinkTakesEventsQuietly) {
+    arapuca::core::FanOutSink fan;
+    ASSERT_EQ(0U, fan.size());
+    EXPECT_NO_THROW({
+        fan.write(make_event("whoami"));
+        fan.flush();
+        fan.flush_if_due();
+    });
+    EXPECT_TRUE(fan.write_failures().empty());
 }
 
 }  // namespace

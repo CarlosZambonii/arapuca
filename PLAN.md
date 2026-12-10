@@ -65,6 +65,7 @@ flowchart TB
     subgraph VPS["Oracle Ampere A1 VM"]
         subgraph DOCKER["Docker container (non root, read only FS)"]
             SSH["SSH honeypot<br/>libssh server<br/>port 2222"]
+            TEL["Telnet honeypot<br/>BusyBox camera<br/>port 2323"]
             HTTP["HTTP honeypot<br/>cpp-httplib<br/>port 8080"]
             SHELL["Fake shell<br/>virtual filesystem<br/>command emulator"]
             CAP["Capture engine<br/>isolated downloader<br/>quarantine"]
@@ -87,11 +88,14 @@ flowchart TB
     end
 
     A -->|port 22| SSH
+    A -->|port 23| TEL
     A -->|port 80| HTTP
     SSH --> SHELL
+    TEL --> SHELL
     SHELL -->|wget or curl seen| CAP
     CAP -->|sha256| VT
     SSH --> BUS
+    TEL --> BUS
     HTTP --> BUS
     CAP --> BUS
     BUS --> ENR --> SINK
@@ -186,7 +190,7 @@ because the ARM64 image is built under QEMU emulation on GitHub runners.
 | libmaxminddb | GeoLite2 lookups | apt `libmaxminddb-dev` |
 | libcurl | isolated sample download, VirusTotal API | apt `libcurl4-openssl-dev` |
 | OpenSSL 3 | SHA256, SSH host key generation | apt `libssl-dev` |
-| minizip (zlib contrib) | zip with ZipCrypto password encryption | apt `libminizip-dev` |
+| minizip-ng | zip with AES-256 password encryption | FetchContent, pinned tag 4.2.2 |
 | cpp-httplib | HTTP server, header only | FetchContent, pinned tag |
 | nlohmann/json | event serialization, header only | FetchContent, pinned tag |
 | spdlog + fmt | internal operator logging, header only mode | FetchContent, pinned tag |
@@ -224,11 +228,15 @@ that checks for new upstream releases and opens an issue, since Dependabot does 
 Notes on two choices worth flagging:
 
 * **Zip encryption**: the convention for sharing samples is a zip with the password
-  `infected` using legacy PKWARE ZipCrypto, because every tool reads it. The writer is
-  minizip from the zlib contrib tree (`libminizip-dev` on noble), whose
-  `zipOpenNewFileInZip3` takes a password directly. libzip was considered and rejected: it
-  writes AES but only reads ZipCrypto, and AES zips are not openable by a large part of the
-  analysis tooling. The zip is an anti accident measure (it stops antivirus deletion and
+  `infected` using WinZip AES-256, written by minizip-ng (fetched by CMake,
+  pinned to tag 4.2.2 and its commit hash). Samples stored before December
+  2026 use legacy PKWARE ZipCrypto and remain readable: minizip-ng decrypts
+  both ciphers. The earlier writer was minizip from the zlib contrib tree
+  (`libminizip-dev` on noble), whose `zipOpenNewFileInZip3` takes a password
+  directly; libzip was considered and rejected because it writes AES but only
+  reads ZipCrypto, and AES zips were not openable by a large part of the
+  analysis tooling. minizip-ng has no such limitation, so the swap retired the
+  weak cipher. The zip is an anti accident measure (it stops antivirus deletion and
   accidental double clicks), not a security boundary.
 * **GeoLite2 database**: the `.mmdb` file is not committed. Ansible downloads it with a
   MaxMind account key, and a monthly cron refreshes it. The code degrades gracefully to
@@ -267,7 +275,7 @@ Per type additional fields:
 |------------|--------------|
 | `ssh.auth_attempt` | `username`, `password`, `auth_method`, `accepted`, `client_version` |
 | `ssh.session_start` | `client_version`, `kex_algo` |
-| `ssh.channel_denied` | `request_type` (`direct-tcpip`, `tcpip-forward`, `x11-req`, `subsystem`, ...), `subsystem_name`, `target_host`, `target_port` |
+| `ssh.channel_denied` | `request_type` (`direct-tcpip`, `tcpip-forward`, `x11-req`, `subsystem`, ...), `target_host`, `target_port` |
 | `ssh.command` | `command`, `command_argv0`, `seq`, `since_prev_ms`, `response_bytes` |
 | `ssh.session_end` | `duration_ms`, `command_count`, `classification` (`bot` or `likely_human`), `classification_score` |
 | `http.request` | `method`, `path`, `query`, `status`, `user_agent`, `headers` (truncated map), `body` (truncated, redacted), `body_truncated`, `decoy` |
@@ -532,7 +540,10 @@ libFuzzer targets.
 
 `minizip-ng` became plain `minizip` from the zlib contrib tree: libzip writes
 AES but only reads ZipCrypto, and an AES zip is not openable by a large part
-of the analysis tooling.
+of the analysis tooling. That changed in December 2026: minizip-ng is now
+fetched by CMake (tag 4.2.2, pinned by commit hash) and new samples are
+AES-256, because minizip-ng reads both ciphers and the old ZipCrypto archives
+stay openable.
 
 ### Things the plan did not anticipate
 

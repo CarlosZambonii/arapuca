@@ -35,6 +35,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -81,7 +82,7 @@ void print_usage(std::ostream& out) {
 
 /// Drain the bus into the sink until stopped. Runs on its own thread so no
 /// session thread ever waits on a disk write.
-void writer_loop(arapuca::core::EventBus& bus, arapuca::core::JsonlFileSink& sink) {
+void writer_loop(arapuca::core::EventBus& bus, arapuca::core::EventSink& sink) {
     std::vector<arapuca::core::Event> batch;
     while (!bus.closed() || bus.size() > 0) {
         batch.clear();
@@ -96,14 +97,18 @@ void writer_loop(arapuca::core::EventBus& bus, arapuca::core::JsonlFileSink& sin
     sink.flush();
 }
 
-void publish_lifecycle(arapuca::core::EventBus& bus,
-                       const arapuca::core::Config& config,
-                       std::string_view phase,
-                       const arapuca::core::JsonlFileSink* sink,
-                       std::uint64_t capture_drops,
-                       const arapuca::http::HttpService* http,
-                       const arapuca::ssh::SshService* ssh = nullptr,
-                       const arapuca::telnet::TelnetService* telnet = nullptr) {
+/// Build a lifecycle event from the counters as they are now. Split from
+/// the publish so the stop event can be built after the writer has drained:
+/// built before the drain, its written/dropped counts are a snapshot from
+/// before the last events reached the disk.
+arapuca::core::Event make_lifecycle_event(arapuca::core::EventBus& bus,
+                                          const arapuca::core::Config& config,
+                                          std::string_view phase,
+                                          const arapuca::core::JsonlFileSink* sink,
+                                          std::uint64_t capture_drops,
+                                          const arapuca::http::HttpService* http,
+                                          const arapuca::ssh::SshService* ssh = nullptr,
+                                          const arapuca::telnet::TelnetService* telnet = nullptr) {
     auto event =
         arapuca::core::Event::make(arapuca::core::EventType::HoneypotLifecycle, config.sensor_name);
     event.detail = {{"phase", std::string(phase)}, {"version", std::string(arapuca::kVersion)}};
@@ -112,6 +117,7 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
         const auto rejected = http->rejections();
         event.detail["http_rate_limited"] = rejected.rate_limited;
         event.detail["http_refused_connections"] = rejected.refused_connections;
+        event.detail["http_refused_sessions"] = rejected.refused_sessions;
         // Present only when the listener died on its own, so a heartbeat says
         // the HTTP trap is gone instead of the process looking healthy.
         if (http->listen_failed()) {
@@ -128,7 +134,22 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
         event.detail["written_events"] = sink->written();
         event.detail["write_failures"] = sink->write_failures();
     }
-    (void)bus.publish(std::move(event));
+    return event;
+}
+
+/// Publish a lifecycle event through the bus. Returns false when the bus
+/// refused it, which the caller logs: a dropped lifecycle event used to be
+/// silent, so a dead writer looked like a healthy honeypot.
+bool publish_lifecycle(arapuca::core::EventBus& bus,
+                       const arapuca::core::Config& config,
+                       std::string_view phase,
+                       const arapuca::core::JsonlFileSink* sink,
+                       std::uint64_t capture_drops,
+                       const arapuca::http::HttpService* http,
+                       const arapuca::ssh::SshService* ssh = nullptr,
+                       const arapuca::telnet::TelnetService* telnet = nullptr) {
+    return bus.publish(
+        make_lifecycle_event(bus, config, phase, sink, capture_drops, http, ssh, telnet));
 }
 
 void wait_for_shutdown(arapuca::core::EventBus& bus,
@@ -138,7 +159,9 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
                        const arapuca::http::HttpService& http,
                        const arapuca::ssh::SshService& ssh,
                        const arapuca::telnet::TelnetService& telnet) {
-    publish_lifecycle(bus, config, "start", &sink, capture.dropped(), &http, &ssh, &telnet);
+    if (!publish_lifecycle(bus, config, "start", &sink, capture.dropped(), &http, &ssh, &telnet)) {
+        arapuca::core::log().warn("lifecycle start event was dropped by the event bus");
+    }
     arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
 
     constexpr auto kHeartbeatInterval = std::chrono::seconds{30};
@@ -147,8 +170,10 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
         std::this_thread::sleep_for(std::chrono::milliseconds{250});
         const auto now = std::chrono::steady_clock::now();
         if (now >= next_heartbeat) {
-            publish_lifecycle(
-                bus, config, "heartbeat", &sink, capture.dropped(), &http, &ssh, &telnet);
+            if (!publish_lifecycle(
+                    bus, config, "heartbeat", &sink, capture.dropped(), &http, &ssh, &telnet)) {
+                arapuca::core::log().warn("lifecycle heartbeat event was dropped by the event bus");
+            }
             next_heartbeat = now + kHeartbeatInterval;
         }
         if (g_reopen.exchange(false)) {
@@ -186,6 +211,38 @@ int check_health(const std::string& config_path) {
         std::cerr << "unhealthy: " << error.what() << "\n";
         return 1;
     }
+}
+
+/// The failed-login tracker for Telnet: the one SSH uses when both
+/// credential files ask for the same threshold, else none, so the Telnet
+/// service keeps its own. Kept out of main so that function stays under
+/// the cognitive complexity threshold.
+arapuca::ssh::AttemptTracker* telnet_attempts(const arapuca::ssh::AuthPolicy& ssh_credentials,
+                                              const arapuca::ssh::AuthPolicy& telnet_credentials,
+                                              arapuca::ssh::AttemptTracker& shared) {
+    if (telnet_credentials.accept_after_failures() == ssh_credentials.accept_after_failures()) {
+        return &shared;
+    }
+    arapuca::core::log().info(
+        "SSH and Telnet use different accept_after_failures; failed logins are "
+        "counted per service");
+    return nullptr;
+}
+
+/// One step of the shutdown sequence: runs `stop` unless the shared
+/// deadline is already spent, and logs the skip when it is. Kept out of
+/// main so that function stays under the cognitive complexity threshold.
+template<typename Stop>
+void stop_before_deadline(std::chrono::steady_clock::time_point deadline,
+                          std::string_view what,
+                          Stop&& stop) {
+    if (std::chrono::steady_clock::now() < deadline) {
+        std::forward<Stop>(stop)();
+        return;
+    }
+    arapuca::core::log().error("shutdown deadline of {} s spent before the {} stop, skipping it",
+                               arapuca::limits::kShutdownDeadlineSeconds,
+                               what);
 }
 
 }  // namespace
@@ -246,8 +303,15 @@ int main(int argc, char** argv) {
 
         // --- the event pipeline ------------------------------------------
         arapuca::core::EventBus bus(config.events.bus_capacity);
-        arapuca::core::JsonlFileSink sink(
+        // The file sink is the only sink attached. The fan-out is the
+        // integration point for a second destination; nothing else is wired
+        // in, and the lifecycle counters below still read the file sink
+        // directly, because it is the record of truth.
+        auto file_sink = std::make_unique<arapuca::core::JsonlFileSink>(
             config.events.path, config.events.flush_every, config.events.flush_interval);
+        arapuca::core::JsonlFileSink* file_sink_ptr = file_sink.get();
+        arapuca::core::FanOutSink sink;
+        sink.add(std::move(file_sink));
         std::thread writer([&bus, &sink] { writer_loop(bus, sink); });
 
         // Closes the bus and joins the writer on every path out of this
@@ -277,7 +341,7 @@ int main(int argc, char** argv) {
             arapuca::limits::kMaxCapturesPerSession,
             arapuca::limits::kMaxCapturesPerSourcePerHour,
             arapuca::limits::kMaxCaptureBudgetEntries,
-            arapuca::limits::kMaxCapturesPerHour,
+            config.capture.max_captures_per_hour,
         });
         const auto admit_capture =
             [&capture, &config, &capture_budget](arapuca::ssh::CaptureRequest request) {
@@ -289,12 +353,20 @@ int main(int argc, char** argv) {
                                               request.source_ip);
                     return;
                 }
-                (void)capture.submit({std::move(request.url),
-                                      std::move(request.session_id),
-                                      std::move(request.source_ip),
-                                      request.source_port,
-                                      request.local_port,
-                                      std::move(request.geo)});
+                // A refusal here is not a lost URL: the gate above admits at
+                // most total_per_hour captures an hour, so a failure cannot
+                // spam the log, and each one is a download the operator
+                // expected to happen. Queue full means the engine is behind;
+                // not running means it never started.
+                const std::string source_ip = request.source_ip;
+                if (!capture.submit({std::move(request.url),
+                                     std::move(request.session_id),
+                                     std::move(request.source_ip),
+                                     request.source_port,
+                                     request.local_port,
+                                     std::move(request.geo)})) {
+                    arapuca::core::log().warn("capture of a URL from {} was refused", source_ip);
+                }
             };
         if (config.capture.enabled) {
             capture.start();
@@ -305,7 +377,12 @@ int main(int argc, char** argv) {
         // --- SSH ----------------------------------------------------------
         const auto registry = arapuca::ssh::CommandRegistry::standard();
         const auto credentials = arapuca::ssh::AuthPolicy::from_file(config.ssh.credentials_file);
-        const auto filesystem = arapuca::ssh::Vfs::from_file(config.ssh.filesystem_file);
+        auto filesystem = arapuca::ssh::Vfs::from_file(config.ssh.filesystem_file);
+        // The shipped filesystem names its host srv-web-03, the default in
+        // SshConfig. A sensor configured as another host renames it in
+        // /etc/hostname, /etc/hosts and the fabricated logs, so `hostname`
+        // and `cat /etc/hostname` agree; the Telnet tree names no host.
+        filesystem.rename_host("srv-web-03", config.ssh.hostname);
         arapuca::core::log().info("loaded {} credentials and {} filesystem nodes",
                                   credentials.size(),
                                   filesystem.node_count());
@@ -354,13 +431,7 @@ int main(int argc, char** argv) {
         // Shared only when both files ask for the same threshold. With two
         // different thresholds there is no single count that honours both,
         // so each service keeps its own, as before.
-        if (telnet_credentials.accept_after_failures() == credentials.accept_after_failures()) {
-            telnet_deps.attempts = &shared_attempts;
-        } else {
-            arapuca::core::log().info(
-                "SSH and Telnet use different accept_after_failures; failed logins are "
-                "counted per service");
-        }
+        telnet_deps.attempts = telnet_attempts(credentials, telnet_credentials, shared_attempts);
         telnet_deps.filesystem = &telnet_filesystem;
         telnet_deps.mitre = &mitre;
         telnet_deps.geo = &geo;
@@ -384,25 +455,41 @@ int main(int argc, char** argv) {
         }
 
         // Waits for the shutdown signal; the handlers were installed first.
-        wait_for_shutdown(bus, config, sink, capture, http, ssh, telnet);
+        wait_for_shutdown(bus, config, *file_sink_ptr, capture, http, ssh, telnet);
 
         arapuca::core::log().info("shutting down");
 
+        // One deadline for the whole shutdown, so a stop that overruns its
+        // own bound cannot stretch the teardown without limit. Each stop is
+        // bounded on its own; the deadline only bites when one of them
+        // spends more than its budget, and the stops it skips run again,
+        // bounded, from the destructors at scope exit.
+        const auto shutdown_deadline =
+            std::chrono::steady_clock::now() +
+            std::chrono::seconds{arapuca::limits::kShutdownDeadlineSeconds};
         http.stop();
-        telnet.stop();
-        ssh.stop();
-        capture.stop();
-        publish_lifecycle(bus, config, "stop", &sink, capture.dropped(), &http, &ssh, &telnet);
-
+        stop_before_deadline(shutdown_deadline, "Telnet", [&telnet] { telnet.stop(); });
+        stop_before_deadline(shutdown_deadline, "SSH", [&ssh] { ssh.stop(); });
+        stop_before_deadline(shutdown_deadline, "capture", [&capture] { capture.stop(); });
         // Run the guard now rather than at scope exit, so everything queued
-        // is on disk before the counters below are read. Resetting leaves it
-        // empty, so it does not run a second time.
+        // is on disk before the stop event is built: the stop event's
+        // counters used to be read before this drain, so they were a
+        // snapshot from before the last events reached the disk. Resetting
+        // leaves the guard empty, so it does not run a second time.
         writer_guard.reset();
 
+        // Written straight to the sink, not through the bus: the bus is
+        // closed by the drain above, so a publish here would be refused.
+        // The writer thread is joined, and JsonlFileSink::write takes its
+        // own lock, so this is still the only writer.
+        sink.write(make_lifecycle_event(
+            bus, config, "stop", file_sink_ptr, capture.dropped(), &http, &ssh, &telnet));
+        sink.flush();
+
         arapuca::core::log().info("wrote {} events, dropped {}, write failures {}",
-                                  sink.written(),
+                                  file_sink_ptr->written(),
                                   bus.dropped(),
-                                  sink.write_failures());
+                                  file_sink_ptr->write_failures());
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "arapuca failed to start: " << error.what() << "\n";

@@ -110,10 +110,12 @@ resource "newrelic_one_dashboard" "overview" {
         advertises nothing and serves nobody. There are no false positives in
         the usual sense: a connection is an attack by definition.
 
-        **Geo fields are absent** when the GeoLite2 databases are not
-        installed. Enrichment degrades, collection does not.
+        **Geo fields are absent** when no GeoIP database is installed.
+        Enrichment degrades, collection does not.
 
-        **Passwords are recorded in full.** They are the product.
+        **Passwords are recorded unredacted.** They are the product.
+        "In full" means unredacted, not unbounded: capped at 512 bytes
+        like every attacker string.
       EOT
     }
 

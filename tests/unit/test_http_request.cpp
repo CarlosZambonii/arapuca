@@ -158,6 +158,19 @@ TEST(Decoys, UnknownPathHasNoDecoy) {
     EXPECT_EQ(nullptr, default_decoys().find("/nothing-here"));
 }
 
+// The server-status decoy names the host the sensor impersonates: a sensor
+// configured as another host reports that name, not the shipped one.
+TEST(Decoys, ServerStatusNamesTheConfiguredHost) {
+    const auto renamed = default_decoys("srv-au-01");
+    const auto* status = renamed.find("/server-status");
+    ASSERT_NE(nullptr, status);
+    EXPECT_EQ("Apache Server Status for srv-au-01\n", status->body);
+    const auto shipped = default_decoys();
+    const auto* original = shipped.find("/server-status");
+    ASSERT_NE(nullptr, original);
+    EXPECT_EQ("Apache Server Status for srv-web-03\n", original->body);
+}
+
 TEST(Decoys, SeveralPathsShareOneDecoy) {
     const auto store = default_decoys();
     const auto* a = store.find("/.env");

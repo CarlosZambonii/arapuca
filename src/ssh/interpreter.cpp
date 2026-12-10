@@ -473,7 +473,7 @@ int Interpreter::execute_node(const Node& node, Io& io) {
             if (!is_new) {
                 replaced = previous->second;
             }
-            ctx_->functions[node.name] = ShellContext::Function{node.body, nodes};
+            ctx_->functions[node.name] = ShellContext::Function{node.body, nodes, node.redirects};
             if (!account()) {
                 if (replaced) {
                     ctx_->functions[node.name] = *replaced;
@@ -536,15 +536,20 @@ std::string job_text(const script::Node& node) {
 
 }  // namespace
 
-void Interpreter::run_background(const Node& job, Io& io) {
+int Interpreter::run_background(const Node& job, Io& io) {
     // A background job runs to completion here; a real one would run
     // alongside. Its status is always 0 to the shell that started it.
     Snapshot saved = snapshot();
     // The shell forks first: the job's pid is taken before anything in it
     // runs, and a simple command that is the whole job runs as that very
-    // process.
-    const int job_pid = ctx_->allocate_pid();
-    const util::ScopedValue job_scope(job_pid_, job.kind == Node::Kind::Simple ? job_pid : 0);
+    // process. With no pid left the fork fails, as in a real shell, and
+    // the job does not run at all.
+    const std::optional<int> job_pid = ctx_->allocate_pid();
+    if (!job_pid) {
+        err(io, prefix() + "fork: Resource temporarily unavailable\n");
+        return 1;
+    }
+    const util::ScopedValue job_scope(job_pid_, job.kind == Node::Kind::Simple ? *job_pid : 0);
     int job_status = 0;
     try {
         job_status = execute(job, io);
@@ -559,9 +564,9 @@ void Interpreter::run_background(const Node& job, Io& io) {
         throw;
     }
     restore(std::move(saved));
-    ctx_->last_background_pid = job_pid;
+    ctx_->last_background_pid = *job_pid;
     if (ctx_->pid_lease != nullptr) {
-        (void)ctx_->pid_lease->claim(job_pid);
+        (void)ctx_->pid_lease->claim(*job_pid);
     }
     if (ctx_->background_jobs.size() >= limits::kMaxBackgroundJobs) {
         ctx_->background_jobs.erase(ctx_->background_jobs.begin());
@@ -571,13 +576,14 @@ void Interpreter::run_background(const Node& job, Io& io) {
     const int id = ctx_->background_jobs.empty() ? 1 : ctx_->background_jobs.rbegin()->first + 1;
     ctx_->next_job_id = id + 1;
     ctx_->background_jobs.emplace(id,
-                                  ShellContext::BackgroundJob{job_pid, job_status, job_text(job)});
+                                  ShellContext::BackgroundJob{*job_pid, job_status, job_text(job)});
     // bash and BusyBox ash on a terminal both announce the job; a telnetd
     // login has one. dash only runs scripts here.
     if (ctx_->interactive && depth_ == 0 &&
         (ctx_->persona == Persona::Bash || ctx_->persona == Persona::Busybox)) {
-        err(io, "[" + std::to_string(id) + "] " + std::to_string(job_pid) + "\n");
+        err(io, "[" + std::to_string(id) + "] " + std::to_string(*job_pid) + "\n");
     }
+    return 0;
 }
 
 int Interpreter::run_list(const Node& node, Io& io) {
@@ -586,8 +592,7 @@ int Interpreter::run_list(const Node& node, Io& io) {
         errexit_exempt_ = false;
         const bool background = i < node.flags.size() && node.flags[i];
         if (background) {
-            run_background(*node.children[i], io);
-            status = 0;
+            status = run_background(*node.children[i], io);
         } else {
             status = execute(*node.children[i], io);
         }
@@ -906,8 +911,9 @@ int Interpreter::run_case(const Node& node, Io& io) {
 }
 
 int Interpreter::run_subshell(const Node& body, Io& io) {
-    // A subshell's changes never reach its parent, however it ends: exit,
-    // break, return and an abort all restore the parent's state first.
+    // A subshell's shell state never reaches its parent, however it ends:
+    // exit, break, return and an abort all restore the parent's state
+    // first. Its files do: the filesystem is shared, as in a real shell.
     Snapshot saved = snapshot();
     const util::ScopedCounter inside(subshells_);
     ctx_->traps.clear();  // a subshell starts with no trap of its own
@@ -1378,8 +1384,8 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     const std::string name = argv.front();
 
     if (const auto function = ctx_->functions.find(name); function != ctx_->functions.end()) {
-        const auto body = function->second.body;  // keep it alive if it redefines itself
-        return call_function(*body, std::move(argv), io);
+        const auto body = function->second;  // keep it alive if it redefines itself
+        return call_function(body, std::move(argv), io, line);
     }
     // dash has none of bash's own builtins, and no program of those names
     // is installed either.
@@ -1387,6 +1393,29 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     if (const auto builtin = builtins().find(name); builtin != builtins().end() && !missing) {
         // A builtin names itself in its own messages.
         const util::ScopedValue<std::string> command(dash_command_, std::string());
+        // A foreground builtin is a process like any other command: it
+        // takes the next pid, the way run_handler allocates one, so ps and
+        // /proc/self name it while it runs. A background job's builtin
+        // takes the job's pid the same way.
+        int command_pid = 0;
+        if (ctx_->persona == Persona::Busybox) {
+            // No pid left means no /proc entry for this command; the
+            // builtin still runs, as the shell has nothing else to say.
+            command_pid =
+                job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
+        }
+        const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
+        if (command_pid != 0) {
+            telnet::add_device_command(*ctx_, argv);
+        }
+        const auto remove_process = [this, command_pid](const ShellContext*) {
+            if (command_pid != 0) {
+                ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
+                telnet::point_proc_self(*ctx_, ctx_->pid);
+            }
+        };
+        const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,
+                                                                                    remove_process);
         return (this->*builtin->second)(argv, io);
     }
     if (name.find('/') != std::string::npos) {
@@ -1409,8 +1438,16 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
         return run_handler(*handler, argv, io, line);
     }
 
+    // Recorded by basename, the way the shell records a program everywhere
+    // else (/proc/self/comm, the pid table), so a name that reaches here
+    // with a path is one unknown command under its own name, not one per
+    // spelling. No lowercasing: lookup is case sensitive, so `LS` is not
+    // `ls`, and folding it would claim the attacker typed a command that
+    // exists. (Today a slashed name is answered by run_path before it
+    // reaches here; the basename is the standing invariant, not a live
+    // path.)
     if (streams_->unknown.size() < limits::kMaxUrlsPerLine) {
-        streams_->unknown.push_back(name);
+        streams_->unknown.emplace_back(basename_of(name));
     }
     if (ctx_->persona == Persona::Busybox || dash()) {
         err(io, prefix(line) + name + ": not found\n");
@@ -1546,7 +1583,9 @@ int Interpreter::run_handler(const CommandHandler& handler,
     ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
     int command_pid = 0;
     if (ctx_->persona == Persona::Busybox) {
-        command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid();
+        // No pid left means no /proc entry for this command; the handler
+        // still runs, as the shell has nothing else to say.
+        command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
     }
     const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
     if (command_pid != 0) {
@@ -1648,8 +1687,17 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
 }
 
 std::string Interpreter::command_path(std::string_view name) const {
-    if (name.empty() || name.find('/') != std::string_view::npos) {
+    if (name.empty()) {
         return {};
+    }
+    if (name.find('/') != std::string_view::npos) {
+        // What type and command -v already do for a slash name: the file it
+        // names, so hash works for it too. The BusyBox binary itself is not
+        // a program this shell hashes, as before.
+        if (name == "/bin/busybox") {
+            return {};
+        }
+        return slash_path(std::string(name));
     }
     static const std::set<std::string, std::less<>> kShellOnly = {
         "cd",      "export",    "set",      "unset",   "shift",    "source",  ".",        "eval",
@@ -1838,7 +1886,10 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
     return run_text(content, io, Args(argv.begin() + 1, argv.end()), true, path, path);
 }
 
-int Interpreter::call_function(const Node& body, Args argv, Io& io) {
+int Interpreter::call_function(const ShellContext::Function& function,
+                               Args argv,
+                               Io& io,
+                               std::size_t line) {
     if (depth_ >= limits::kMaxCallDepth) {
         err(io,
             prefix() + argv.front() + ": maximum function nesting level exceeded (" +
@@ -1883,7 +1934,18 @@ int Interpreter::call_function(const Node& body, Args argv, Io& io) {
 
     int status = 0;
     try {
-        status = execute(body, io);
+        // Redirections written on the definition apply on every call,
+        // inside any the call itself carries: the definition's file wins
+        // over the call's, as in bash.
+        if (function.redirects.empty()) {
+            status = execute(*function.body, io);
+        } else {
+            status = with_redirects(
+                function.redirects,
+                io,
+                [&](Io& inner) { return execute(*function.body, inner); },
+                line);
+        }
     } catch (const ReturnSignal& returned) {
         status = returned.status;
     } catch (...) {
@@ -2188,9 +2250,10 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
     }
     if (name == "PPID") {
         // The camera's login shell is telnetd's child, and a shell it starts
-        // is the login shell's.
+        // is the login shell's. The login shell's parent is the session's
+        // parent_pid, as the SSH shell's is its sshd: no literal pid.
         if (ctx_->persona == Persona::Busybox) {
-            return arg0_.empty() ? "61" : std::to_string(ctx_->pid);
+            return arg0_.empty() ? std::to_string(ctx_->parent_pid) : std::to_string(ctx_->pid);
         }
         return std::to_string(ctx_->parent_pid);
     }

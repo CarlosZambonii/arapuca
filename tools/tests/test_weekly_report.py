@@ -37,8 +37,8 @@ def test_report_uses_completed_week_and_joins_labels_for_selected_sensor(monkeyp
     assert "fixture-label" in report
     assert "sensor `arapuca-au-sydney-1`" in report
     assert (tmp_path / "latest.md").read_text(encoding="utf-8") == report
-    assert all("SINCE '2026-12-28' UNTIL '2027-01-04'" in query for query in queries[:-1])
-    assert "SINCE '2026-12-21' UNTIL '2026-12-28'" in queries[-1]
+    assert all("SINCE '2026-12-28' UNTIL '2027-01-04'" in query for query in queries[:-3])
+    assert all("SINCE '2026-12-21' UNTIL '2026-12-28'" in query for query in queries[-3:])
 
 
 def test_report_refuses_a_week_with_zero_events(monkeypatch, tmp_path, capsys):
@@ -66,3 +66,38 @@ def test_plural_says_one_sample_and_many_samples():
     assert weekly_report.plural(1, "new sample") == "1 new sample"
     assert weekly_report.plural(0, "new sample") == "0 new samples"
     assert weekly_report.plural(1200, "new sample") == "1,200 new samples"
+
+
+def test_build_compares_each_headline_number_with_the_week_before():
+    results = {
+        "totals": [{"events": 110, "attackers": 11, "sessions": 55}],
+        "authentication": [{"facet": "ssh", "attempts": 60}],
+        "countries": [],
+        "techniques": [],
+        "decoys": [],
+        "samples": [],
+        "blocked": [{"facet": "link_local", "attempts": 10}],
+        "denied": [],
+        "session_depth": [],
+        "classification": [],
+        "undecided": [],
+        "verdicts": [],
+    }
+    previous = {
+        "totals": [{"events": 100, "attackers": 10, "sessions": 50}],
+        "authentication": [{"facet": "ssh", "attempts": 50}],
+        "blocked": [{"facet": "link_local", "attempts": 20}],
+    }
+
+    report = weekly_report.build(results, previous, "2026-W53", sensor="arapuca-test")
+
+    # Each change sits next to the number it was computed from: the events
+    # percentage used to sit after "sessions".
+    assert "**110 events** (up 10% on the week before)" in report
+    assert "**11 distinct addresses** (up 10% on the week before)" in report
+    assert "**55 sessions** (up 10% on the week before)" in report
+    assert "60 authentication attempts in total (up 20% on the week before)" in report
+    assert (
+        "**10 download attempts refused** by the address policy "
+        "(down 50% on the week before)" in report
+    )

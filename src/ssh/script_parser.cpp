@@ -983,6 +983,7 @@ private:
             fail(token);
         }
         node->body = parse_command();
+        parse_redirects(*node);
         return node;
     }
 

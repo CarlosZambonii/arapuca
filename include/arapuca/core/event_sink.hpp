@@ -12,19 +12,21 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace arapuca::core {
 
 /// The integration point for any other destination. A new one implements
 /// this interface and is fed by the writer thread in main.cpp, which is the
-/// only caller of write() and flush(), so an implementation needs no locking
-/// of its own against the daemon. It must not block that thread for long:
-/// a slow destination queues and drops, as the bus does, and reports what it
-/// dropped. The JSONL file stays the record of truth that the New Relic agent
-/// tails; nothing else is wired in today.
+/// only caller of write(), flush() and flush_if_due(), so an implementation
+/// needs no locking of its own against the daemon. It must not block that
+/// thread for long: a slow destination queues and drops, as the bus does,
+/// and reports what it dropped. The JSONL file stays the record of truth
+/// that the New Relic agent tails; nothing else is wired in today.
 class EventSink {
 public:
     EventSink() = default;
@@ -36,6 +38,12 @@ public:
 
     virtual void write(const Event& event) = 0;
     virtual void flush() = 0;
+
+    /// Flush when due, including while idle. The default flushes outright;
+    /// a sink with a cadence of its own (JsonlFileSink) overrides it.
+    virtual void flush_if_due() {
+        flush();
+    }
 };
 
 namespace detail {
@@ -68,7 +76,7 @@ public:
     void flush() override;
 
     /// Flush when the configured interval has elapsed, including while idle.
-    void flush_if_due();
+    void flush_if_due() override;
 
     /// Close and reopen the target path. Called after logrotate has moved the
     /// old file aside.
@@ -98,6 +106,52 @@ private:
     TimePoint last_flush_;
     std::uint64_t written_ = 0;
     std::uint64_t write_failures_ = 0;
+};
+
+/// Sends every event to every attached sink, in attach order, so a second
+/// destination can be added without touching the writer thread. A sink that
+/// throws is isolated: the failure is logged and counted, and the other
+/// sinks still get the event, in the same style as JsonlFileSink's own
+/// failure log (first time, then rarely, so a broken sink does not flood
+/// the operator log). Nothing but the JSONL file is attached today; this is
+/// the integration point, not an integration.
+class FanOutSink final : public EventSink {
+public:
+    FanOutSink() = default;
+    FanOutSink(const FanOutSink&) = delete;
+    FanOutSink& operator=(const FanOutSink&) = delete;
+    FanOutSink(FanOutSink&&) = delete;
+    FanOutSink& operator=(FanOutSink&&) = delete;
+    ~FanOutSink() override = default;
+
+    /// Attach a sink. Sinks are called in the order they were attached.
+    void add(std::unique_ptr<EventSink> sink);
+
+    [[nodiscard]] std::size_t size() const {
+        return sinks_.size();
+    }
+
+    void write(const Event& event) override;
+    void flush() override;
+    void flush_if_due() override;
+
+    /// Events a sink failed to take because it threw, by sink, in attach
+    /// order. A sink that counts its own failures (JsonlFileSink does)
+    /// reports them itself; this counts the calls that threw instead, write
+    /// and flush alike, as JsonlFileSink::write_failures does.
+    [[nodiscard]] std::vector<std::uint64_t> write_failures() const;
+
+private:
+    struct Attached {
+        std::unique_ptr<EventSink> sink;
+        std::uint64_t failures = 0;
+    };
+
+    /// Call every attached sink. A sink that throws is isolated: logged and
+    /// counted, and the rest still run.
+    void for_each(const std::function<void(EventSink&)>& call, const char* action);
+
+    std::vector<Attached> sinks_;
 };
 
 }  // namespace arapuca::core

@@ -8,6 +8,11 @@ dashboards already show: which credentials are being sprayed this week, what
 attackers did once they were inside, which ATT&CK techniques appeared, what
 was captured, and what the honeypot refused to do.
 
+The workflow runs on Mondays at 06:41 UTC (`.github/workflows/report.yml`),
+so a report dated `YYYY-Www` covers the week that ended the morning it was
+generated; the "Generated ..." line is the time the job ran, not the week it
+covers.
+
 ## Known faults in the committed reports
 
 * `2026-W49.md` was overwritten on 8 December by commit `bf23cd5`, whose

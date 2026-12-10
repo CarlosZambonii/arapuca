@@ -69,7 +69,7 @@ target_link_libraries(arapuca_core
         yaml-cpp::yaml-cpp
         PkgConfig::MAXMINDDB
         CURL::libcurl
-        PkgConfig::MINIZIP
+        MINIZIP::minizip
         OpenSSL::Crypto
         ssh
         Threads::Threads

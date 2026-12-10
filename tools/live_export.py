@@ -29,6 +29,7 @@ import pathlib
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -36,6 +37,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from nerdgraph import DEFAULT_SENSOR, ApiSettings, run_nrql, settings_from_environment
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
+
+# The classifier gives no verdict below this many commands; see
+# kMinimumCommandsForVerdict in include/arapuca/enrich/session_classifier.hpp.
+# The same floor as tools/weekly_report.py, so the two count the same thing.
+MIN_COMMANDS_FOR_VERDICT = 3
 
 # Distinct source addresses that must have tried a password before the page
 # shows it. One address is one visitor's guess; several is a spray.
@@ -58,34 +64,112 @@ PUBLIC_PASSWORDS = frozenset(
     }
 )
 
+# The names the honeypot's own fake shells answer. A command is only ever
+# shown by name, with its arguments withheld, so the list is the vocabulary
+# of src/ssh/command_registry.cpp, src/telnet/busybox_applets.cpp and
+# src/telnet/device_applets.cpp, plus the bare words a Telnet bot types
+# while finding a shell (enable, system, shell). Anything outside it is
+# still "[command withheld]": a name the shells do not know is either an
+# attacker's own binary or a typo, and neither belongs on a public page.
 PUBLIC_COMMANDS = frozenset(
     {
+        "apt",
+        "apt-get",
+        "awk",
+        "basename",
         "busybox",
         "cat",
         "cd",
+        "chattr",
         "chmod",
+        "chown",
+        "cp",
+        "crontab",
         "curl",
+        "cxt",
+        "date",
+        "df",
+        "dir",
+        "dirname",
+        "du",
         "echo",
+        "egrep",
+        "enable",
+        "env",
+        "exit",
+        "export",
+        "expr",
+        "fgrep",
+        "find",
+        "free",
         "ftpget",
+        "grep",
+        "head",
+        "history",
         "hostname",
+        "htop",
         "id",
+        "ifconfig",
+        "init",
+        "ip",
+        "ln",
+        "logout",
         "ls",
+        "lsattr",
+        "lscpu",
+        "md5sum",
         "mkdir",
         "mount",
+        "mv",
+        "netstat",
+        "nproc",
+        "printenv",
         "ps",
         "pwd",
         "rm",
+        "rmdir",
+        "sed",
+        "seq",
+        "service",
         "sh",
+        "sha256sum",
+        "shell",
+        "ss",
+        "su",
+        "sudo",
+        "system",
+        "systemctl",
+        "tail",
+        "tar",
+        "tee",
+        "telnetd",
         "tftp",
+        "top",
+        "touch",
+        "tr",
         "uname",
         "uname -a",
         "uname -m",
+        "uniq",
         "uptime",
+        "v",
+        "w",
         "wget",
+        "whereis",
+        "which",
+        "who",
         "whoami",
     }
 )
 PUBLIC_USERNAMES = frozenset({"admin", "guest", "root", "support", "user"})
+
+
+def _command_name(value: str) -> str:
+    # "/bin/busybox", "//bin/busybox" and "./busybox" are the same applet
+    # reached by a path; the name is what the replay shows, the path is not
+    # part of it.
+    first = value.split(maxsplit=1)[0]
+    return first.rsplit("/", 1)[-1] or first
 
 
 def public_command(value: str) -> str:
@@ -93,8 +177,11 @@ def public_command(value: str) -> str:
         return ""
     if value == "(empty)" or value in PUBLIC_COMMANDS:
         return value
-    name = value.split(maxsplit=1)[0]
+    name = _command_name(value)
     if name in PUBLIC_COMMANDS:
+        parts = value.split(maxsplit=1)
+        if len(parts) == 1 and parts[0] == name:
+            return name
         return f"{name} [arguments withheld]"
     return "[command withheld]"
 
@@ -149,6 +236,11 @@ QUERIES = {
     "countries": f"SELECT count(*) AS attacks, uniqueCount(src_ip) AS attackers "
     f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL "
     f"FACET geo.country_iso, geo.country LIMIT MAX SINCE 30 days ago",
+    # The total beside the list above. A FACET query is LIMIT MAX and says
+    # nothing when it cuts, so without this the page cannot tell a whole
+    # list from a cut one.
+    "countries_total": f"SELECT uniqueCount(geo.country_iso) AS total "
+    f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL SINCE 30 days ago",
     # Not the HTTP form: the sensor records its password as [redacted], which
     # would otherwise rank as a password everyone tries.
     "passwords": f"SELECT count(*) AS tries, uniqueCount(src_ip) AS sources FROM Log "
@@ -211,6 +303,15 @@ QUERIES = {
     "top_sessions": f"SELECT count(*) AS commands FROM Log WHERE {SCOPE} AND "
     f"event_type IN ('ssh.command', 'telnet.command') AND since_prev_ms IS NOT NULL "
     f"FACET session_id LIMIT 20 SINCE 30 days ago",
+    # How the classifier's verdicts fall out, for sessions long enough to
+    # carry one. The same query tools/weekly_report.py runs for the week, so
+    # the page and the report agree about whether the classifier is deciding
+    # at all: a week of nothing but `unknown` here is a classifier that never
+    # decides, not a quiet sensor.
+    "classification": f"SELECT count(*) AS sessions FROM Log WHERE {SCOPE} AND "
+    f"event_type IN ('ssh.session_end', 'telnet.session_end') "
+    f"AND command_count >= {MIN_COMMANDS_FOR_VERDICT} "
+    f"FACET service, classification SINCE 30 days ago",
 }
 
 
@@ -227,6 +328,7 @@ def collect_sessions(
     api: ApiSettings, results: dict[str, list[dict[str, Any]]]
 ) -> list[dict[str, Any]]:
     sessions: list[dict[str, Any]] = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
     for picked in results.get("top_sessions") or []:
         if len(sessions) >= REPLAY_SESSIONS:
             break
@@ -243,6 +345,17 @@ def collect_sessions(
 
         session = collect_session(api, names[0])
         if session:
+            # One bot running the same dropper script five times is one
+            # replay, not five: the picker is for different attacks, so a
+            # session whose commands read exactly like one already picked
+            # is skipped and the next busiest session takes its place.
+            signature = (
+                session.get("ip", ""),
+                tuple(item.get("command", "") for item in session.get("commands", [])),
+            )
+            if signature in seen:
+                continue
+            seen.add(signature)
             sessions.append(session)
     return sessions
 
@@ -333,9 +446,18 @@ def mask(address: str) -> str:
 
 
 def iso_timestamp(value: Any) -> str:
+    """Milliseconds since the epoch to an ISO 8601 string, whole seconds.
+
+    The millis carry microseconds from the event clock; the rest of the
+    export is second precision, and a reader comparing strings should not
+    have to parse fractions to see two times are the same second.
+    """
     try:
         return (
-            datetime.fromtimestamp(float(value) / 1000.0, tz=UTC).isoformat().replace("+00:00", "Z")
+            datetime.fromtimestamp(float(value) / 1000.0, tz=UTC)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
         )
     except (TypeError, ValueError, OSError):
         return ""
@@ -366,6 +488,11 @@ def build(
             }
         )
     countries.sort(key=lambda item: item["attacks"], reverse=True)
+
+    # How many countries there are in the window, beside how many rows the
+    # LIMIT MAX query returned. The two agree while the list is whole; when
+    # fewer rows came back than there are countries, the list was cut.
+    countries_total = int(((results.get("countries_total") or [{}])[0].get("total")) or 0)
 
     def simple(key: str, value_field: str) -> list[dict[str, Any]]:
         out = []
@@ -510,8 +637,29 @@ def build(
     daily = series("daily")
     hourly = series("hourly")
 
+    # The classifier's verdicts, for sessions long enough to carry one. A
+    # facet row is [service, classification]; a row that is not a pair is a
+    # query that came back short and is dropped rather than guessed at. Empty
+    # is a legitimate answer here, a sensor with no long sessions yet, so
+    # this is not one of the sections sanity_problems() requires.
+    classification: list[dict[str, Any]] = []
+    for row in results["classification"]:
+        names = facet(row)
+        if len(names) < 2:
+            continue
+        classification.append(
+            {
+                "service": names[0],
+                "classification": names[1],
+                "sessions": int(row.get("sessions") or 0),
+            }
+        )
+
     return {
-        "generated_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
+        "generated_at": datetime.now(tz=UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
         "window": "30 days",
         # Which sensor these figures are from, so a second sensor's file can
         # never be mistaken for this one's.
@@ -526,6 +674,8 @@ def build(
             "sessions": int(totals.get("sessions") or 0),
             "samples": int(captures.get("samples") or 0),
             "countries": len(countries),
+            "countries_total": countries_total,
+            "countries_truncated": len(countries) < countries_total,
         },
         "countries": countries,
         "origins": origins,
@@ -541,6 +691,7 @@ def build(
         "recent": recent[:30],
         "daily": daily,
         "hourly": hourly,
+        "classification": classification,
         "sessions": sessions or [],
         # The busiest one on its own as well. The page and this file deploy
         # together, but the data does not: a freshly deployed page can be read
@@ -556,6 +707,7 @@ REQUIRED_RESULTS = (
     "totals",
     "captures",
     "countries",
+    "countries_total",
     "origins",
     "located",
     "passwords",
@@ -566,6 +718,7 @@ REQUIRED_RESULTS = (
     "recent",
     "daily",
     "hourly",
+    "classification",
     "top_sessions",
     "first_event",
 )
@@ -667,7 +820,18 @@ def main() -> int:
     api["sensor"] = arguments.sensor
 
     now_ms = int(time.time() * 1000)
-    results = {name: run_nrql(pin_window(query, now_ms), **api) for name, query in QUERIES.items()}
+    # The queries are independent reads over the same pinned window, so they
+    # run together instead of one after another: fifteen round trips on a
+    # schedule, each with its own retry, was the slow part of the export.
+    # run_nrql is one POST per call with no shared state, so threads are
+    # enough; the results are collected in QUERIES order either way.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = dict(
+            pool.map(
+                lambda item: (item[0], run_nrql(pin_window(item[1], now_ms), **api)),
+                QUERIES.items(),
+            )
+        )
 
     # A key that build() reads but QUERIES never asked for is a KeyError after
     # every query has already been paid for. It has happened once; the check

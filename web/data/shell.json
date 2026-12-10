@@ -78,6 +78,7 @@
     "machine-id",
     "os-release",
     "passwd",
+    "profile",
     "resolv.conf",
     "shadow",
     "shells",
@@ -243,6 +244,15 @@
    "owner": "root",
    "size": 469
   },
+  "/etc/profile": {
+   "content": "# /etc/profile: system-wide .profile file for the Bourne shell (sh(1))\n# and Bourne compatible shells (bash(1), ksh(1), ash(1), ...).\n\nif [ -d /etc/profile.d ]; then\n  for i in /etc/profile.d/*.sh; do\n    if [ -r $i ]; then\n      . $i\n    fi\n  done\n  unset i\nfi\n\nexport PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\numask 022\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 346
+  },
   "/etc/resolv.conf": {
    "content": "nameserver 127.0.0.53\noptions edns0 trust-ad\n",
    "dir": false,
@@ -262,13 +272,13 @@
    "size": 360
   },
   "/etc/shells": {
-   "content": "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n/usr/bin/tmux\n/usr/bin/screen\n",
+   "content": "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n",
    "dir": false,
    "group": "root",
    "mode": "-rw-r--r--",
    "mtime": "Nov  2 14:30",
    "owner": "root",
-   "size": 158
+   "size": 128
   },
   "/etc/skel": {
    "children": [

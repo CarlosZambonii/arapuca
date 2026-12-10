@@ -119,8 +119,8 @@ void GeoIp::close() {
 
 GeoIp GeoIp::open(const std::filesystem::path& city_db, const std::filesystem::path& asn_db) {
     GeoIp instance;
-    instance.city_ = open_database(city_db, instance.status_, "GeoLite2 City");
-    instance.asn_ = open_database(asn_db, instance.status_, "GeoLite2 ASN");
+    instance.city_ = open_database(city_db, instance.status_, "City");
+    instance.asn_ = open_database(asn_db, instance.status_, "ASN");
 
     if (!instance.enabled()) {
         core::log().warn("GeoIP enrichment disabled: {}",

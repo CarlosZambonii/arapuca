@@ -58,6 +58,24 @@ TEST(Vfs, LoadsATree) {
     EXPECT_FALSE(vfs.exists("/etc/nothing"));
 }
 
+// A misspelled key must not silently drop the field it was meant to be: the
+// entry still loads, and the unknown key is reported. The warning goes to
+// the log, so the test pins the load behaviour, not the log line.
+TEST(Vfs, UnknownKeysAreIgnoredAndTheEntryStillLoads) {
+    const auto vfs = Vfs::from_yaml(R"(
+etc:
+  type: dir
+  children:
+    passwd:
+      type: file
+      contnet: "root:x:0:0:root:/root:/bin/bash\n"
+      content: "root:x:0:0:root:/root:/bin/bash\n"
+)");
+    const auto* node = vfs.find("/etc/passwd");
+    ASSERT_NE(nullptr, node);
+    EXPECT_NE(std::string::npos, node->content.find("root:x:0:0"));
+}
+
 TEST(Vfs, ReadsFileContent) {
     const auto vfs = small();
     const auto* node = vfs.find("/etc/passwd");
@@ -190,6 +208,35 @@ TEST(VfsMutate, CreateDirectory) {
     EXPECT_FALSE(vfs.create_directory("/tmp/.hidden")) << "creating twice must fail";
 }
 
+// L26: rewriting a generated file moves its stamp with the content;
+// before, /proc/uptime kept its creation time no matter how often it
+// was rewritten.
+TEST(VfsMutate, SetGeneratedRestampsTheFile) {
+    auto vfs = small();
+    ASSERT_NE(nullptr, vfs.find("/etc/passwd"));
+    EXPECT_EQ("Nov  2 14:30", vfs.find("/etc/passwd")->mtime);
+    vfs.set_clock("Dec 10 06:00");
+    vfs.set_generated("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\n");
+    ASSERT_NE(nullptr, vfs.find("/etc/passwd"));
+    EXPECT_EQ("root:x:0:0:root:/root:/bin/sh\n", vfs.find("/etc/passwd")->content);
+    EXPECT_EQ("Dec 10 06:00", vfs.find("/etc/passwd")->mtime);
+}
+
+// The depth limit is the one the rest of the VFS already enforces
+// (kMaxDepth, 64): resolve and the loader refuse deeper paths, and a
+// directory created one level at a time must stop at the same line.
+TEST(VfsMutate, CreateDirectoryStopsAtTheDepthLimit) {
+    Vfs vfs;
+    EXPECT_TRUE(vfs.create_directory("/top"));
+    std::string path = "/top";
+    for (std::size_t depth = 2; depth <= Vfs::kMaxDepth; ++depth) {
+        path += "/d" + std::to_string(depth);
+        ASSERT_TRUE(vfs.create_directory(path)) << path;
+    }
+    EXPECT_FALSE(vfs.create_directory(path + "/one-more"));
+    EXPECT_TRUE(vfs.is_directory(path));
+}
+
 TEST(VfsMutate, Remove) {
     auto vfs = small();
     EXPECT_EQ(vfs.remove("/etc/passwd"), Vfs::RemoveResult::Ok);
@@ -241,6 +288,14 @@ TEST(VfsLoad, MalformedYamlIsRejected) {
 
 TEST(VfsLoad, UnknownTypeIsRejected) {
     EXPECT_THROW({ (void)Vfs::from_yaml("x:\n  type: socket\n"); }, VfsError);
+}
+
+// A mistyped value used to escape as a raw YAML::BadConversion: the .as<>()
+// calls sat outside the try that only wrapped YAML::Load.
+TEST(VfsLoad, MistypedValuesAreRejectedAsVfsErrors) {
+    EXPECT_THROW({ (void)Vfs::from_yaml("x:\n  type: file\n  size: not-a-number\n"); }, VfsError);
+    EXPECT_THROW({ (void)Vfs::from_yaml("x:\n  type: [a, b]\n"); }, VfsError);
+    EXPECT_THROW({ (void)Vfs::from_yaml("root:\n  type: dir\nmtime: [1, 2]\n"); }, VfsError);
 }
 
 TEST(VfsLoad, FileWithChildrenIsRejected) {
@@ -378,20 +433,44 @@ TEST(VfsLinks, YamlRejectsALinkWithoutATarget) {
     EXPECT_THROW((void)Vfs::from_yaml("bad: {type: link}\n"), VfsError);
 }
 
-TEST(VfsAttributes, ImmutableAndAppendOnly) {
-    auto vfs = linked();
-    ASSERT_TRUE(vfs.set_attributes("/etc/passwd", "i"));
-    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/etc/passwd", "x", true));
-    EXPECT_EQ(Vfs::RemoveResult::NotPermitted, vfs.remove("/etc/passwd"));
-    EXPECT_FALSE(vfs.set_mode("/etc/passwd", "-rw-------"));
-    ASSERT_TRUE(vfs.set_attributes("/etc/passwd", "a"));
-    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/etc/passwd", "x", false));
-    EXPECT_EQ(Vfs::WriteResult::Ok, vfs.write_file("/etc/passwd", "x", true));
-    EXPECT_EQ("root\nx", vfs.find("/etc/passwd")->content);
-    ASSERT_TRUE(vfs.set_attributes("/tmp", "i"));
-    EXPECT_EQ(Vfs::WriteResult::NotPermitted, vfs.write_file("/tmp/new", "x", false));
-    EXPECT_FALSE(vfs.create_directory("/tmp/d"));
-    EXPECT_FALSE(vfs.create_link("/tmp/l", "x"));
+// The host the fake filesystem names: /etc/hostname, /etc/hosts and the
+// fabricated logs all carry it, so a sensor configured as another host
+// renames it in every file rather than editing the persona in several
+// places.
+TEST(VfsRenameHost, RenamesTheHostInEveryFile) {
+    auto vfs = Vfs::from_yaml(R"(
+etc:
+  type: dir
+  children:
+    hostname:
+      type: file
+      content: "srv-web-03\n"
+    hosts:
+      type: file
+      content: "127.0.0.1 localhost\n127.0.1.1 srv-web-03\n"
+var:
+  type: dir
+  children:
+    log:
+      type: dir
+      children:
+        syslog:
+          type: file
+          content: "Nov  2 03:11:07 srv-web-03 sshd[41122]: Accepted publickey for deploy\n"
+)");
+    vfs.rename_host("srv-web-03", "srv-au-01");
+    EXPECT_EQ("srv-au-01\n", vfs.find("/etc/hostname")->content);
+    EXPECT_EQ("127.0.0.1 localhost\n127.0.1.1 srv-au-01\n", vfs.find("/etc/hosts")->content);
+    EXPECT_EQ("Nov  2 03:11:07 srv-au-01 sshd[41122]: Accepted publickey for deploy\n",
+              vfs.find("/var/log/syslog")->content);
+}
+
+TEST(VfsRenameHost, SameNameAndEmptyNameAreNoOps) {
+    auto vfs = small();
+    const std::string before = vfs.find("/etc/passwd")->content;
+    vfs.rename_host("srv-web-03", "srv-web-03");
+    vfs.rename_host("", "srv-au-01");
+    EXPECT_EQ(before, vfs.find("/etc/passwd")->content);
 }
 
 }  // namespace

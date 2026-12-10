@@ -950,7 +950,13 @@ int Interpreter::run_coproc(const Node& node, Io& io) {
     }
     const std::string reader = std::to_string(63 - serial);
     const std::string writer = std::to_string(60 - serial);
-    const int pid = ctx_->allocate_pid();
+    // With no pid left the fork fails, as in a real shell, and the
+    // coprocess does not start.
+    const std::optional<int> pid = ctx_->allocate_pid();
+    if (!pid) {
+        err(io, prefix() + "fork: Resource temporarily unavailable\n");
+        return 1;
+    }
     auto output = std::make_shared<Input>();
     {
         Io inner = io;
@@ -958,7 +964,7 @@ int Interpreter::run_coproc(const Node& node, Io& io) {
         inner.fds[1] = &output->data;
         Snapshot saved = snapshot();
         const util::ScopedValue job_scope(job_pid_,
-                                          node.body->kind == Node::Kind::Simple ? pid : 0);
+                                          node.body->kind == Node::Kind::Simple ? *pid : 0);
         try {
             (void)execute(*node.body, inner);
         } catch (const ExitSignal&) {      // NOLINT(bugprone-empty-catch)
@@ -972,9 +978,9 @@ int Interpreter::run_coproc(const Node& node, Io& io) {
         restore(std::move(saved));
     }
     if (ctx_->pid_lease != nullptr) {
-        (void)ctx_->pid_lease->claim(pid);
+        (void)ctx_->pid_lease->claim(*pid);
     }
-    ctx_->last_background_pid = pid;
+    ctx_->last_background_pid = *pid;
     coprocs_[reader] = std::move(output);
     coproc_writers_.insert(writer);
     if (ctx_->readonly.contains(name)) {
@@ -987,7 +993,7 @@ int Interpreter::run_coproc(const Node& node, Io& io) {
         !store_element(name, *fds, "1", writer, io)) {
         return 1;
     }
-    (void)set_var(name + "_PID", std::to_string(pid), io);
+    (void)set_var(name + "_PID", std::to_string(*pid), io);
     return 0;
 }
 

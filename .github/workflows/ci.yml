@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    # Data only: iocs/ and reports/ are written by their own workflows, so a
+    # change confined to them needs no build. A text-rule violation in a
+    # report then waits for the next code change to be caught; that is the
+    # accepted cost of not running the matrix for data.
+    paths-ignore:
+      - "iocs/**"
+      - "reports/**"
   pull_request:
+    paths-ignore:
+      - "iocs/**"
+      - "reports/**"
   workflow_dispatch:
 
 permissions:
@@ -14,6 +24,11 @@ concurrency:
   cancel-in-progress: true
 
 # The build packages are listed once, in scripts/build-deps.txt.
+#
+# No apt cache: /var/cache/apt/archives is root owned, and the cache action
+# runs unprivileged, so restoring into it needs a chown in every job that
+# installs packages. The download is seconds on runner network; ccache in
+# the build job is what makes the build fast.
 
 jobs:
   static-checks:
@@ -24,7 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install clang-format
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format-18
 
       - name: Safety invariant S1, no process execution primitives
         run: ./scripts/check_no_exec.sh
@@ -43,9 +58,12 @@ jobs:
 
       - name: Formatting
         run: |
+          # Pinned by package name: noble ships only 18.x as clang-format-18,
+          # and a newer formatter lays the same code out differently.
+          clang-format-18 --version | grep -q 'version 18\.' || { clang-format-18 --version; echo "expected clang-format 18"; exit 1; }
           mapfile -t files < <(find src include tests -type f \( -name '*.cpp' -o -name '*.hpp' \))
           if [ ${#files[@]} -gt 0 ]; then
-            clang-format --dry-run --Werror "${files[@]}"
+            clang-format-18 --dry-run --Werror "${files[@]}"
           fi
 
   deployment-checks:
@@ -177,9 +195,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) ccache
           if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y --no-install-recommends clang
-            # The fuzz jobs pin libclang-rt-18-dev; this keeps the compiler
-            # on the same major version and says so when the runner moves.
+            sudo apt-get install -y --no-install-recommends clang-18
+            # The preset calls the compiler `clang`, so the versioned
+            # binaries get the unversioned names in /usr/local/bin, which is
+            # on PATH before /usr/bin. The package name is the pin: noble
+            # ships only 18.x as clang-18, and the check below still says so
+            # if that changes.
+            sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+            sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
             clang --version | grep -q 'version 18\.' || { clang --version; echo "expected clang 18"; exit 1; }
           fi
 
@@ -312,7 +335,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) \
-            clang libclang-rt-18-dev
+            clang-18 libclang-rt-18-dev
+          # The fuzz preset inherits the clang preset, so it needs the
+          # unversioned compiler names; see the build job.
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
 
       - name: Configure
         run: cmake --preset fuzz
@@ -362,9 +389,14 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) clang clang-tidy
-          # Pinned by assertion: a newer clang-tidy brings new checks, and the
-          # gate should change by a commit, not by a runner image update.
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) clang-18 clang-tidy-18
+          # Pinned by package name: noble ships only 18.x as clang-18 and
+          # clang-tidy-18. The preset calls the compiler `clang`, so the
+          # versioned binaries get the unversioned names; the assertion below
+          # still says so if that changes.
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
+          sudo ln -sf /usr/bin/clang-tidy-18 /usr/local/bin/clang-tidy
           clang-tidy --version | grep -q 'version 18\.' || { clang-tidy --version; echo "expected clang-tidy 18"; exit 1; }
 
       - name: Configure

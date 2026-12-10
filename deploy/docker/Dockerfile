@@ -58,14 +58,19 @@ ENV DEBIAN_FRONTEND=noninteractive
 # The upgrade takes the security fixes Ubuntu published after the pinned
 # base was built: the digest fixes the release, not its patch level, and
 # the image scan fails on a fixable high finding (glibc, 9 December 2026).
+# The versions are pinned to the noble archive as of December 2026, so a
+# rebuild installs the same libraries the image was tested with. A security
+# update supersedes a pinned version and fails the build until the pin
+# moves; .github/workflows/deps-check.yml fails first, with the package
+# named. libcurl4 is the old name: noble ships it as libcurl4t64, which is
+# what the pin names.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        libcurl4 \
-        libmaxminddb0 \
-        libminizip1t64 \
-        libssh-4 \
-        libyaml-cpp0.8 \
+        ca-certificates=20261130ubuntu0.24.04.1 \
+        libcurl4t64=8.5.0-2ubuntu10.16 \
+        libmaxminddb0=1.9.1-1build1 \
+        libssh-4=0.10.6-2ubuntu0.6 \
+        libyaml-cpp0.8=0.8.0+dfsg-6build1 \
     && rm -rf /var/lib/apt/lists/*
 
 # A fixed, unprivileged uid. The honeypot listens on high ports inside the

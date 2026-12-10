@@ -17,24 +17,62 @@
 //   libFuzzer is not available.
 
 #include <arapuca/capture/address_policy.hpp>
+#include <arapuca/capture/capture_engine.hpp>
+#include <arapuca/capture/quarantine.hpp>
+#include <arapuca/capture/virustotal.hpp>
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/limits.hpp>
+#include <arapuca/http/http_service.hpp>
 #include <arapuca/http/request_record.hpp>
+#include <arapuca/ssh/auth_policy.hpp>
 #include <arapuca/ssh/command_line.hpp>
 #include <arapuca/ssh/line_editor.hpp>
 #include <arapuca/ssh/regex.hpp>
 #include <arapuca/ssh/script.hpp>
 #include <arapuca/ssh/shell.hpp>
+#include <arapuca/ssh/ssh_service.hpp>
 #include <arapuca/ssh/vfs.hpp>
+#include <arapuca/telnet/busybox.hpp>
+#include <arapuca/telnet/device.hpp>
 #include <arapuca/telnet/protocol.hpp>
 #include <arapuca/util/redaction.hpp>
 
+#include <nlohmann/json.hpp>
+
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <vector>
 
 namespace {
+
+/// The smallest filesystem a BusyBox login is plausible on: the multi-call
+/// binary, a few applet links, and /etc/passwd. The device targets share
+/// it, so the shell the fuzzer drives is the one a Telnet login builds.
+[[maybe_unused]] arapuca::ssh::Vfs device_filesystem() {
+    return arapuca::ssh::Vfs::from_yaml(
+        "bin:\n  type: dir\n  children:\n"
+        "    busybox: {type: file, elf: arm, size: 854332}\n"
+        "    ls: {type: link, target: \"busybox\"}\n"
+        "    cat: {type: link, target: \"busybox\"}\n"
+        "    ps: {type: link, target: \"busybox\"}\n"
+        "    sh: {type: link, target: \"busybox\"}\n"
+        "    wget: {type: link, target: \"busybox\"}\n"
+        "    tftp: {type: link, target: \"busybox\"}\n"
+        "etc:\n  type: dir\n  children:\n"
+        "    passwd:\n      type: file\n      content: \"root:x:0:0:root:/root:/bin/sh\\n\"\n"
+        "tmp:\n  type: dir\n");
+}
 
 [[maybe_unused]] void fuzz_redaction(std::string_view input) {
     // The invariant that matters: whatever comes out must be serializable.
@@ -109,10 +147,8 @@ namespace {
 
 [[maybe_unused]] void fuzz_shell(std::string_view input) {
     static const auto kRegistry = arapuca::ssh::CommandRegistry::standard();
-    static const auto kFilesystem = arapuca::ssh::Vfs::from_yaml(
-        "etc:\n  type: dir\n  children:\n"
-        "    passwd:\n      type: file\n      content: \"x\"\n"
-        "tmp:\n  type: dir\n");
+    static const auto kBusyboxRegistry = arapuca::telnet::busybox_registry();
+    static const auto kFilesystem = device_filesystem();
 
     // The first byte picks the persona and whether the shell is interactive,
     // so one corpus covers the exec path, the terminal and BusyBox ash. The
@@ -129,14 +165,23 @@ namespace {
     context.interactive = (mode & 1U) != 0;
     context.persona =
         (mode & 2U) != 0 ? arapuca::ssh::Persona::Busybox : arapuca::ssh::Persona::Bash;
-    arapuca::ssh::Shell shell(kRegistry, context);
-    const auto first = shell.execute(input, (mode & 4U) != 0 ? input : std::string_view());
+    std::unique_ptr<arapuca::ssh::Shell> shell;
+    if (context.persona == arapuca::ssh::Persona::Busybox) {
+        // A BusyBox shell is only ever reached through a login, so the
+        // device session (its pids, its /proc entries, its clock) is
+        // part of the entry point, and the fuzzer builds it that way.
+        arapuca::telnet::start_device_session(context);
+        shell = std::make_unique<arapuca::ssh::Shell>(kBusyboxRegistry, std::move(context));
+    } else {
+        shell = std::make_unique<arapuca::ssh::Shell>(kRegistry, std::move(context));
+    }
+    const auto first = shell->execute(input, (mode & 4U) != 0 ? input : std::string_view());
     if (first.output.size() > arapuca::ssh::Shell::kMaxOutputBytes ||
         first.error.size() > arapuca::ssh::Shell::kMaxOutputBytes ||
         first.urls.size() > arapuca::limits::kMaxUrlsPerLine) {
         __builtin_trap();
     }
-    (void)shell.execute(input).output.size();
+    (void)shell->execute(input).output.size();
 }
 
 [[maybe_unused]] void fuzz_script(std::string_view input) {
@@ -207,6 +252,288 @@ namespace {
     }
 }
 
+[[maybe_unused]] void fuzz_device(std::string_view input) {
+    // The camera as a Telnet login makes it: the BusyBox registry, the
+    // device session (its pids, /proc entries and clock), and the input as
+    // one command line. The applets that walk the camera (find, du, mount,
+    // ps, the /proc files) are what this target reaches, through the same
+    // entry point the service uses.
+    static const auto kRegistry = arapuca::telnet::busybox_registry();
+    static const auto kFilesystem = device_filesystem();
+
+    arapuca::ssh::ShellContext context;
+    context.persona = arapuca::ssh::Persona::Busybox;
+    context.cwd = "/";
+    context.hostname = "LocalHost";
+    context.local_port = 23;
+    context.client_address = "203.0.113.7";
+    context.client_port = 40000;
+    context.vfs = kFilesystem;
+    arapuca::telnet::start_device_session(context);
+    arapuca::ssh::Shell shell(kRegistry, std::move(context));
+    const auto result = shell.execute(input);
+    if (result.output.size() > arapuca::ssh::Shell::kMaxOutputBytes ||
+        result.error.size() > arapuca::ssh::Shell::kMaxOutputBytes ||
+        result.urls.size() > arapuca::limits::kMaxUrlsPerLine) {
+        __builtin_trap();
+    }
+}
+
+[[maybe_unused]] void fuzz_busybox_applets(std::string_view input) {
+    // The applet wrapper alone: the BusyBox registry without the device
+    // session, one command per line, so a single input exercises many
+    // option parsings (an unknown letter, an option with no value, too
+    // few or too many operands) and the code that turns GNU messages into
+    // BusyBox's words.
+    static const auto kRegistry = arapuca::telnet::busybox_registry();
+    static const auto kFilesystem = device_filesystem();
+
+    arapuca::ssh::ShellContext context;
+    context.persona = arapuca::ssh::Persona::Busybox;
+    context.cwd = "/";
+    context.vfs = kFilesystem;
+    arapuca::ssh::Shell shell(kRegistry, std::move(context));
+    std::size_t start = 0;
+    while (start <= input.size()) {
+        const auto newline = input.find('\n', start);
+        const auto line = input.substr(
+            start, newline == std::string_view::npos ? std::string_view::npos : newline - start);
+        const auto result = shell.execute(line);
+        if (result.output.size() > arapuca::ssh::Shell::kMaxOutputBytes ||
+            result.error.size() > arapuca::ssh::Shell::kMaxOutputBytes) {
+            __builtin_trap();
+        }
+        if (newline == std::string_view::npos) {
+            break;
+        }
+        start = newline + 1;
+    }
+}
+
+[[maybe_unused]] void fuzz_quarantine(std::string_view input) {
+    // The zip writer and the dedup, with random bytes under a random name:
+    // stored twice, so the second pass is the duplicate path, then asked
+    // what the store holds and brought back under its caps. The store is
+    // capped small and in a scratch directory, so a runaway input cannot
+    // fill the disk.
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("arapuca-fuzz-quarantine-" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    arapuca::capture::QuarantineConfig config;
+    config.directory = dir;
+    config.max_total_bytes = 1024 * 1024;
+    config.max_files = 8;
+    arapuca::capture::Quarantine quarantine(config);
+    std::string name = input.empty() ? "sample" : std::string(input.substr(0, input.find('\n')));
+    if (name.empty()) {
+        name = "sample";
+    }
+    const auto first = quarantine.store(input, name);
+    const auto second = quarantine.store(input, name);
+    (void)first.sha256.size();
+    (void)second.duplicate;
+    (void)quarantine.holds(first.sha256);
+    (void)quarantine.total_bytes();
+    (void)quarantine.count();
+    (void)quarantine.entries();
+    (void)quarantine.enforce_limits();
+    std::filesystem::remove_all(dir, ec);
+}
+
+[[maybe_unused]] void fuzz_virustotal(std::string_view input) {
+    // A VirusTotal response body, as the client hands it to the parser: a
+    // JSON document of any shape, including one that parses but has the
+    // wrong types where numbers belong. A malformed body is a clean error
+    // in production, never a crash, so the target mirrors the call site
+    // and treats a JSON exception as a pass.
+    try {
+        const auto body = nlohmann::json::parse(input);
+        const auto report = arapuca::capture::parse_file_report(body);
+        (void)report.detections;
+    } catch (const nlohmann::json::exception&) {  // NOLINT(bugprone-empty-catch)
+    }
+}
+
+[[maybe_unused]] void fuzz_capture_engine(std::string_view input) {
+    // The engine without the network: every URL is rebuilt on a blocked
+    // host, so the downloader refuses before connecting and the target
+    // exercises the queue, the worker, the event and the lookup handoff,
+    // never an egress. A lookup asked for directly covers the same handoff
+    // without a download behind it.
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("arapuca-fuzz-capture-" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir;
+    arapuca::core::EventBus bus(64);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+    engine.set_drain_budget(std::chrono::milliseconds{100});
+
+    arapuca::capture::CaptureJob refused;
+    refused.url = "http://127.0.0.1/x";
+    refused.session_id = "s1";
+    refused.source_ip = "203.0.113.9";
+    (void)engine.submit(std::move(refused));
+    engine.start();
+    std::size_t start = 0;
+    int submitted = 0;
+    while (start < input.size() && submitted < 4) {
+        const auto newline = input.find('\n', start);
+        const auto line = input.substr(
+            start, newline == std::string_view::npos ? std::string_view::npos : newline - start);
+        arapuca::capture::CaptureJob job;
+        job.url = "http://169.254.169.254/" + std::string(line);
+        job.session_id = "s1";
+        job.source_ip = "203.0.113.9";
+        (void)engine.submit(std::move(job));
+        ++submitted;
+        if (newline == std::string_view::npos) {
+            break;
+        }
+        start = newline + 1;
+    }
+    arapuca::capture::CaptureJob origin;
+    origin.url = "http://127.0.0.1/x";
+    origin.session_id = "s1";
+    origin.source_ip = "203.0.113.9";
+    arapuca::capture::VtJob lookup{std::string(input.substr(0, 8)), std::move(origin)};
+    engine.request_lookup(std::move(lookup));
+    engine.stop();
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 64, std::chrono::milliseconds{10});
+    std::filesystem::remove_all(dir, ec);
+}
+
+/// One TCP connection to a honeypot service on loopback: the bytes go out,
+/// the write side is half-closed so the service sees the end of the input,
+/// and whatever comes back is drained with a short timeout. The services
+/// below are started once per process, so an input is one connection, not
+/// one server.
+[[maybe_unused]] void send_raw_bytes(std::uint16_t port, std::string_view bytes) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return;
+    }
+    const timeval timeout{.tv_sec = 0, .tv_usec = 200000};
+    (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+        (void)::close(fd);
+        return;
+    }
+    std::size_t sent = 0;
+    while (sent < bytes.size()) {
+        const ssize_t written = ::send(fd, bytes.data() + sent, bytes.size() - sent, 0);
+        if (written <= 0) {
+            break;
+        }
+        sent += static_cast<std::size_t>(written);
+    }
+    (void)::shutdown(fd, SHUT_WR);
+    std::array<char, 4096> buffer{};
+    while (::recv(fd, buffer.data(), buffer.size(), 0) > 0) {
+    }
+    (void)::close(fd);
+}
+
+[[maybe_unused]] void fuzz_http_service(std::string_view input) {
+    // The HTTP honeypot over the wire: request parsing, routing, decoy
+    // lookup and the catch all, with whatever bytes an attacker sends,
+    // including a request that never ends, which the half-close answers.
+    struct Honeypot {
+        Honeypot() {
+            config_.sensor_name = "arapuca-fuzz";
+            config_.http.port = 0;
+            config_.http.max_body_recorded = 2048;
+            arapuca::http::HttpDependencies deps;
+            deps.config = &config_;
+            deps.bus = &bus_;
+            deps.mitre = &mitre_;
+            deps.geo = &geo_;
+            service_ = std::make_unique<arapuca::http::HttpService>(deps);
+            service_->start();
+        }
+
+        [[nodiscard]] std::uint16_t port() const {
+            return service_->port();
+        }
+
+        arapuca::core::Config config_;
+        arapuca::core::EventBus bus_{4096};
+        arapuca::enrich::MitreMapper mitre_;
+        arapuca::enrich::GeoIp geo_;
+        std::unique_ptr<arapuca::http::HttpService> service_;
+    };
+
+    static Honeypot honeypot;
+    send_raw_bytes(honeypot.port(), input);
+}
+
+[[maybe_unused]] void fuzz_ssh_service(std::string_view input) {
+    // The SSH honeypot over the wire: the handshake against arbitrary
+    // bytes, and (when the bytes happen to speak SSH) the login and the
+    // shell. The session timeout is short, so a connection that sends
+    // nothing cannot hold a session thread past the next input.
+    struct Honeypot {
+        Honeypot() {
+            key_dir_ = std::filesystem::temp_directory_path() /
+                       ("arapuca-fuzz-ssh-" + std::to_string(::getpid()));
+            std::filesystem::create_directories(key_dir_);
+            config_.sensor_name = "arapuca-fuzz";
+            config_.ssh.port = 0;
+            config_.ssh.host_key = key_dir_ / "host_ed25519";
+            config_.ssh.session_timeout = std::chrono::seconds{2};
+            config_.ssh.max_sessions = 16;
+            config_.ssh.max_sessions_per_ip = 8;
+            auth_ = arapuca::ssh::AuthPolicy::from_yaml(
+                "credentials:\n  - { username: \"root\", password: \"123456\" }\n");
+            filesystem_ = device_filesystem();
+            arapuca::ssh::SshDependencies deps;
+            deps.config = &config_;
+            deps.bus = &bus_;
+            deps.registry = &registry_;
+            deps.auth = &auth_;
+            deps.filesystem = &filesystem_;
+            deps.mitre = &mitre_;
+            deps.geo = &geo_;
+            deps.on_capture = [](arapuca::ssh::CaptureRequest) {};
+            service_ = std::make_unique<arapuca::ssh::SshService>(std::move(deps));
+            service_->start();
+        }
+
+        ~Honeypot() {
+            service_->stop();
+            std::error_code ec;
+            std::filesystem::remove_all(key_dir_, ec);
+        }
+
+        [[nodiscard]] std::uint16_t port() const {
+            return service_->port();
+        }
+
+        std::filesystem::path key_dir_;
+        arapuca::core::Config config_;
+        arapuca::core::EventBus bus_{4096};
+        arapuca::ssh::CommandRegistry registry_ = arapuca::ssh::CommandRegistry::standard();
+        arapuca::ssh::AuthPolicy auth_;
+        arapuca::ssh::Vfs filesystem_;
+        arapuca::enrich::MitreMapper mitre_;
+        arapuca::enrich::GeoIp geo_;
+        std::unique_ptr<arapuca::ssh::SshService> service_;
+    };
+
+    static Honeypot honeypot;
+    send_raw_bytes(honeypot.port(), input);
+}
+
 void dispatch(const std::uint8_t* data, std::size_t size) {
     const std::string_view input(reinterpret_cast<const char*>(data), size);  // NOLINT
 #if ARAPUCA_FUZZ_TARGET == 1
@@ -231,6 +558,20 @@ void dispatch(const std::uint8_t* data, std::size_t size) {
     fuzz_script(input);
 #elif ARAPUCA_FUZZ_TARGET == 11
     fuzz_regex(input);
+#elif ARAPUCA_FUZZ_TARGET == 12
+    fuzz_device(input);
+#elif ARAPUCA_FUZZ_TARGET == 13
+    fuzz_busybox_applets(input);
+#elif ARAPUCA_FUZZ_TARGET == 14
+    fuzz_quarantine(input);
+#elif ARAPUCA_FUZZ_TARGET == 15
+    fuzz_virustotal(input);
+#elif ARAPUCA_FUZZ_TARGET == 16
+    fuzz_capture_engine(input);
+#elif ARAPUCA_FUZZ_TARGET == 17
+    fuzz_http_service(input);
+#elif ARAPUCA_FUZZ_TARGET == 18
+    fuzz_ssh_service(input);
 #else
 #error "ARAPUCA_FUZZ_TARGET must be set to a target number"
 #endif

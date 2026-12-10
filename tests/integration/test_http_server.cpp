@@ -26,11 +26,21 @@ using namespace std::chrono_literals;
 
 class Honeypot {
 public:
-    Honeypot() {
+    /// A max_sessions of zero keeps the configured default; a test that
+    /// wants a low global cap passes one. `ssh_hostname` names the host the
+    /// sensor impersonates, for the error pages and the decoys; empty keeps
+    /// the shipped one.
+    explicit Honeypot(std::size_t max_sessions = 0, const std::string& ssh_hostname = "") {
         config_.sensor_name = "arapuca-itest";
         config_.http.port = 0;
         config_.http.max_body_recorded = 2048;
         config_.http.server_header = "Apache/2.4.52 (Ubuntu)";
+        if (!ssh_hostname.empty()) {
+            config_.ssh.hostname = ssh_hostname;
+        }
+        if (max_sessions != 0) {
+            config_.http.max_sessions = max_sessions;
+        }
 
         mitre_ = arapuca::enrich::MitreMapper::from_file(std::string(ARAPUCA_CONFIG_DIR) +
                                                          "/mitre.yaml");
@@ -198,7 +208,63 @@ TEST(HttpServer, The404PageKeepsOnlyHostNameCharacters) {
     ASSERT_TRUE(response);
     EXPECT_EQ(404, response->status);
     EXPECT_EQ(std::string::npos, response->body.find("a'b"));
-    EXPECT_NE(std::string::npos, response->body.find("abcd.example:80"));
+    // The port rides in the Host header is stripped: the page prints the
+    // host and the bound port separately, never "example:80 Port <bound>".
+    EXPECT_NE(std::string::npos, response->body.find("abcd.example"));
+    EXPECT_EQ(std::string::npos, response->body.find("abcd.example:80"));
+    EXPECT_NE(std::string::npos, response->body.find("Port " + std::to_string(honeypot.port())));
+}
+
+// The error pages used to answer "Port 80" on a service listening on 8080
+// (and, in the tests, on an ephemeral port). They now print the bound port
+// and the configured server header, on both the routed and the error
+// handler paths.
+TEST(HttpServer, ErrorPagesShowTheBoundPort) {
+    const Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    const std::string port = "Port " + std::to_string(honeypot.port());
+
+    const auto not_found = client.Get("/nothing/here");
+    ASSERT_TRUE(not_found);
+    EXPECT_EQ(404, not_found->status);
+    EXPECT_NE(std::string::npos, not_found->body.find("Apache/2.4.52 (Ubuntu) Server at"));
+    EXPECT_NE(std::string::npos, not_found->body.find(port));
+    EXPECT_EQ(std::string::npos, not_found->body.find("Port 80"));
+
+    const auto put = client.Put("/login", "x", "text/plain");
+    ASSERT_TRUE(put);
+    EXPECT_EQ(405, put->status);
+    EXPECT_NE(std::string::npos, put->body.find(port));
+    EXPECT_EQ(std::string::npos, put->body.find("Port 80"));
+
+    httplib::Request request;
+    request.method = "PROPFIND";
+    request.path = "/webdav/";
+    const auto unrouted = client.send(request);
+    ASSERT_TRUE(unrouted);
+    EXPECT_EQ(405, unrouted->status);
+    EXPECT_NE(std::string::npos, unrouted->body.find(port));
+    EXPECT_EQ(std::string::npos, unrouted->body.find("Port 80"));
+}
+
+// The error pages and the server-status decoy name the host the sensor
+// impersonates, from ssh.hostname, not the shipped literal.
+TEST(HttpServer, ErrorPagesAndDecoysNameTheConfiguredHost) {
+    const Honeypot honeypot(0, "srv-au-01");
+    auto client = client_for(honeypot.port());
+
+    const auto status = client.Get("/server-status");
+    ASSERT_TRUE(status);
+    EXPECT_EQ(200, status->status);
+    EXPECT_NE(std::string::npos, status->body.find("Apache Server Status for srv-au-01"));
+
+    // A Host header that strips to nothing: the 404 falls back to the
+    // configured host rather than the shipped one.
+    const auto not_found = client.Get("/nothing/here", httplib::Headers{{"Host", "!!!"}});
+    ASSERT_TRUE(not_found);
+    EXPECT_EQ(404, not_found->status);
+    EXPECT_NE(std::string::npos, not_found->body.find("srv-au-01"));
+    EXPECT_EQ(std::string::npos, not_found->body.find("srv-web-03"));
 }
 
 TEST(HttpServer, UnknownPathGetsAPlausible404) {
@@ -215,6 +281,8 @@ TEST(HttpServer, UnknownPathGetsAPlausible404) {
     ASSERT_EQ(1U, requests.size());
     EXPECT_EQ(404, requests.front().detail.at("status").get<int>());
     EXPECT_FALSE(requests.front().detail.contains("decoy"));
+    // The configured port is 0 in the tests; the event names the bound one.
+    EXPECT_EQ(honeypot.port(), requests.front().dst_port);
 }
 
 TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
@@ -231,6 +299,26 @@ TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
     auto refused = client_for(honeypot.port());
     EXPECT_FALSE(refused.Get("/"));
     EXPECT_EQ(1U, honeypot.rejections().refused_connections);
+}
+
+// The per address cap is eight, so two held connections from one address
+// are fine; the global cap is what refuses the third. It is counted
+// separately, so the lifecycle event can tell a botnet from one address.
+TEST(HttpServer, LimitsConcurrentSessionsGlobally) {
+    const Honeypot honeypot(2);
+    std::array<std::unique_ptr<httplib::Client>, 2> active;
+    for (auto& client : active) {
+        client = std::make_unique<httplib::Client>("127.0.0.1", honeypot.port());
+        client->set_keep_alive(true);
+        client->set_read_timeout(2, 0);
+        ASSERT_TRUE(client->Get("/"));
+        ASSERT_NE(0U, client->is_socket_open());
+    }
+
+    auto refused = client_for(honeypot.port());
+    EXPECT_FALSE(refused.Get("/"));
+    EXPECT_EQ(1U, honeypot.rejections().refused_sessions);
+    EXPECT_EQ(0U, honeypot.rejections().refused_connections);
 }
 
 TEST(HttpServer, LimitsRequestsFromOneAddress) {

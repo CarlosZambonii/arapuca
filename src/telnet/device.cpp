@@ -5,6 +5,7 @@
 // same /proc file another command reads.
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
+#include <arapuca/telnet/session_registry.hpp>
 
 #include <algorithm>
 #include <array>
@@ -407,18 +408,20 @@ std::string stat_line(const Process& process) {
         "0",
         std::to_string(process.start),
         std::to_string(static_cast<std::uint64_t>(process.vsz) * 1024),
-        std::to_string(process.rss / 4),       // pages
-        kernel ? "0" : "4294967295",           // rsslim
-        kernel ? "0" : "32768",                // startcode
-        kernel ? "0" : "884484",               // endcode
-        kernel ? "0" : "3200253744",           // startstack
-        "0",                                   // kstkesp
-        "0",                                   // kstkeip
-        "0",                                   // signal
-        "0",                                   // blocked
-        kernel ? "2147483647" : "0",           // sigignore
-        kernel ? "0" : "16386",                // sigcatch
-        kernel ? "3221357320" : "3221357124",  // wchan
+        std::to_string(process.rss / 4),  // pages
+        kernel ? "0" : "4294967295",      // rsslim
+        kernel ? "0" : "32768",           // startcode
+        kernel ? "0" : "884484",          // endcode
+        kernel ? "0" : "3200253744",      // startstack
+        "0",                              // kstkesp
+        "0",                              // kstkeip
+        "0",                              // signal
+        "0",                              // blocked
+        // The same mask status prints in hex: a kernel thread ignores
+        // every signal, so stat's decimal is 2^64 - 1, not 2^31 - 1.
+        kernel ? "18446744073709551615" : "0",  // sigignore
+        kernel ? "0" : "16386",                 // sigcatch
+        kernel ? "3221357320" : "3221357124",   // wchan
         "0",
         "0",
         "17",                     // exit_signal
@@ -586,6 +589,67 @@ std::string proc_net_dev() {
     return text;
 }
 
+int number(std::string_view text, int fallback) {
+    int value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end != text.data() ? value : fallback;
+}
+
+/// Dotted quad to a number and back, for masks and broadcasts.
+std::optional<std::uint32_t> quad_value(std::string_view text) {
+    std::uint32_t value = 0;
+    std::size_t start = 0;
+    for (int k = 0; k < 4; ++k) {
+        const std::size_t end = k < 3 ? text.find('.', start) : text.size();
+        if (end == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const std::string_view piece = text.substr(start, end - start);
+        const int part = number(piece, -1);
+        if (part < 0 || part > 255 || piece.empty() || piece.size() > 3) {
+            return std::nullopt;
+        }
+        value = (value << 8U) | static_cast<std::uint32_t>(part);
+        start = end + 1;
+    }
+    return value;
+}
+
+std::string quad_text(std::uint32_t value) {
+    return std::format(
+        "{}.{}.{}.{}", value >> 24U, (value >> 16U) & 0xFFU, (value >> 8U) & 0xFFU, value & 0xFFU);
+}
+
+/// The device's LAN, derived from its configured address: the gateway is the
+/// .1 of its /24, the network its .0, the broadcast its .255. A malformed
+/// address falls back to the shipped one: the configuration loader rejects
+/// it, so this only fires for a hand built context.
+struct DeviceNetwork {
+    std::string address;
+    std::string gateway;
+    std::string network;
+    std::string broadcast;
+    std::string prefix;
+};
+
+DeviceNetwork device_network(std::string_view device_ip) {
+    const std::uint32_t address = quad_value(device_ip).value_or(0xC0A8010AU);  // 192.168.1.10
+    const std::string network = quad_text(address & 0xFFFFFF00U);
+    const std::string prefix = network.substr(0, network.rfind('.') + 1);
+    return {quad_text(address), prefix + "1", network, prefix + "255", prefix};
+}
+
+/// An IPv4 address as /proc/net/tcp prints it: the four bytes in network
+/// order read as one little-endian word, so 192.168.1.1 is 0101A8C0.
+std::string proc_hex(std::string_view dotted) {
+    const std::uint32_t value = quad_value(dotted).value_or(0);
+    return std::format("{:02X}{:02X}{:02X}{:02X}",
+                       value & 0xFFU,
+                       (value >> 8U) & 0xFFU,
+                       (value >> 16U) & 0xFFU,
+                       value >> 24U);
+}
+
 /// A line of /proc/net/route, udp or raw, padded to 127 columns as the
 /// kernel pads it.
 std::string route_line(std::string text) {
@@ -597,26 +661,32 @@ std::string unix_line(std::string_view text) {
     return std::string(text) + "\n";
 }
 
-void add_network_files(ssh::Vfs& vfs) {
+void add_network_files(ssh::Vfs& vfs, std::string_view device_ip) {
     vfs.add_generated("/proc/net/dev", proc_net_dev());
+    const DeviceNetwork net = device_network(device_ip);
     vfs.add_generated(
         "/proc/net/route",
         route_line("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\t"
                    "Window\tIRTT") +
-            route_line("eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0") +
-            route_line("eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0"));
+            route_line("eth0\t00000000\t" + proc_hex(net.gateway) +
+                       "\t0003\t0\t0\t0\t00000000\t0\t0\t0") +
+            route_line("eth0\t" + proc_hex(net.network) +
+                       "\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0"));
     // Sofia answers the XiongMai search tool on 34569 and ONVIF discovery
-    // on 3702. The slot is the port's bucket in a 256 entry hash, and the
-    // kernel pads every line to 127 columns.
+    // on 3702. Both socket tables list their listeners in the kernel's
+    // 32 bucket listen-hash order (port & 31: 9, then 22) and number the
+    // rows from 0, as set_tcp_listeners does for /proc/net/tcp; the slots
+    // here used to be the ports' buckets in a 256 entry hash, which no
+    // table in the kernel uses. The kernel pads every line to 127 columns.
     const std::string socket_header =
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
         "timeout inode ref pointer drops";
     vfs.add_generated(
         "/proc/net/udp",
         route_line(socket_header) +
-            route_line("    9: 00000000:8709 00000000:0000 07 00000000:00000000 00:00000000 "
+            route_line("    0: 00000000:8709 00000000:0000 07 00000000:00000000 00:00000000 "
                        "00000000     0        0 1194 2 c2e19800 0") +
-            route_line("  118: 00000000:0E76 00000000:0000 07 00000000:00000000 00:00000000 "
+            route_line("    1: 00000000:0E76 00000000:0000 07 00000000:00000000 00:00000000 "
                        "00000000     0        0 1197 2 c2e19a00 0"));
     vfs.add_generated("/proc/net/raw", route_line(socket_header));
     // A socket with no address has no path column at all. Sofia's control
@@ -632,10 +702,13 @@ void add_network_files(ssh::Vfs& vfs) {
 // ---------------------------------------------------------------------------
 // The files that move with the clock, rewritten before each command.
 
-std::string load_average_text(const ShellContext& context) {
+std::string load_average_text(const ShellContext& context, int frame = 0) {
     // Every daemon the session started is a task too: one started with
     // telnetd shows in ps and /proc, so it must count here as well.
-    return std::format("1.02 1.04 1.05 1/{} {}\n",
+    // The 1 minute average moves a hundredth per refresh, as a live load
+    // does; the 5 and 15 minute averages move too slowly to show it.
+    return std::format("{:.2f} 1.04 1.05 1/{} {}\n",
+                       1.02 + 0.01 * frame,
                        task_count() + static_cast<int>(context.daemons.size()),
                        context.command_pid != 0 ? context.command_pid : context.next_pid);
 }
@@ -643,22 +716,18 @@ std::string load_average_text(const ShellContext& context) {
 void refresh_clock_files(ShellContext& context) {
     const double uptime = device_uptime();
     const double idle = kIdleAtStart + seconds_running() * 0.88;
+    // First, so the rewrites below are stamped with this time, not the
+    // previous command's: set_generated stamps what it rewrites.
+    context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
     context.vfs.set_generated("/proc/uptime", std::format("{:.2f} {:.2f}\n", uptime, idle));
     context.vfs.set_generated("/proc/loadavg", load_average_text(context));
     context.vfs.set_generated("/proc/net/dev", proc_net_dev());
-    // A file made now carries the camera's time, as ls -l shows it.
-    context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
 }
 
 // ---------------------------------------------------------------------------
 // The commands.
 
 /// A decimal number at the start of `text`, or `fallback`.
-int number(std::string_view text, int fallback) {
-    int value = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    return error == std::errc{} && end != text.data() ? value : fallback;
-}
 
 CommandOutcome ok(std::string text) {
     CommandOutcome outcome;
@@ -759,7 +828,9 @@ std::optional<CommandOutcome> top_word(const std::vector<std::string>& argv,
             return refusal("top: invalid number '" + value + "'\n");
         }
         if (letter == 'n') {
-            options.frames = std::clamp(parsed, 1, 10);  // more would only repeat
+            // Real top reads 0 as unlimited iterations; a fake shell must
+            // not loop forever, so 0 stays one frame.
+            options.frames = std::clamp(parsed, 1, 10);
         }
         return std::nullopt;
     }
@@ -811,6 +882,20 @@ std::string top_row(const ShellContext& context,
     return line;
 }
 
+/// top's CPU line for one frame: Sofia holds 4.6% usr, the kernel 6.1%
+/// sys and the running command 0.9% sirq, idle takes the rest. Each
+/// frame is a sample one refresh later, so the split drifts a tenth or
+/// two per frame: real top re-reads /proc/stat every refresh, and frames
+/// that repeat verbatim would say the counters never move.
+std::string cpu_line_for(int frame) {
+    const unsigned usr = 46 + static_cast<unsigned>(frame);
+    const unsigned sys = 61 + static_cast<unsigned>(frame / 2);
+    const unsigned idle = 1000 - usr - sys - 9;
+    return "CPU:" + percent_cell(usr) + "usr" + percent_cell(sys) + "sys" + percent_cell(0) +
+           "nic" + percent_cell(idle) + "idle" + percent_cell(0) + "io" + percent_cell(0) + "irq" +
+           percent_cell(9) + "sirq";
+}
+
 // top: the first frames BusyBox draws, then out as if q were pressed.
 // Sorted by CPU, then memory, as top starts.
 CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& argv) {
@@ -835,17 +920,16 @@ CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& ar
     const std::uint64_t total = meminfo(context, "MemTotal");
     const std::uint64_t free_kib = meminfo(context, "MemFree");
     const VszScale vsz = vsz_scale(total);
-    const std::string cpu_line = "CPU:" + percent_cell(46) + "usr" + percent_cell(61) + "sys" +
-                                 percent_cell(0) + "nic" + percent_cell(884) + "idle" +
-                                 percent_cell(0) + "io" + percent_cell(0) + "irq" +
-                                 percent_cell(9) + "sirq";
     // A 79 column terminal, or in batch mode the whole line buffer.
     const int width = options.batch ? 1024 : 81;
     const std::string_view header = "  PID  PPID USER     STAT   VSZ %VSZ %CPU COMMAND";
-    std::string load = load_average_text(context);
-    load.pop_back();
     std::string screen;
     for (int frame = 0; frame < options.frames; ++frame) {
+        // The CPU line and the load are re-read every frame, as top does:
+        // computing them once and repeating them gave identical frames.
+        const std::string cpu_line = cpu_line_for(frame);
+        std::string load = load_average_text(context, frame);
+        load.pop_back();
         screen += options.batch ? "" : "\033[H\033[J";
         screen += std::format("Mem: {}K used, {}K free, {}K shrd, {}K buff, {}K cached\n",
                               total - free_kib,
@@ -998,52 +1082,132 @@ std::vector<Mount> mounts(const ShellContext& context) {
 }
 
 /// A tmpfs the session mounted has the size the kernel gives it: size= from
-/// its options, or by default half the camera's 36588 KiB, which is also
-/// what /dev has. Its inode count is the kernel's default either way.
-/// Anything else not in the table reports nothing, and df leaves it out,
-/// as BusyBox does for a filesystem with no blocks (ramfs, for one).
-FsUsage usage_of(const Mount& mount) {
-    FsUsage usage = usage_of(mount.dir);
-    if (usage.blocks != 0 || mount.type != "tmpfs") {
-        return usage;
+/// The size of a flash partition in KiB, from /proc/mtd, or nothing when
+/// the device is not one of the camera's partitions: /dev/root is the
+/// romfs partition, mtdblock1.
+std::optional<std::uint64_t> mtd_size_kib(const ShellContext& context, std::string_view device) {
+    std::string_view number;
+    if (device == "/dev/root") {
+        number = "1";
+    } else if (device.starts_with("/dev/mtdblock")) {
+        number = device.substr(std::string_view("/dev/mtdblock").size());
+    } else {
+        return std::nullopt;
     }
-    constexpr std::uint64_t kRamKib = 36588;
-    // Half the RAM in whole 4 KiB pages, as the kernel rounds it.
-    std::uint64_t kib = kRamKib / 4 / 2 * 4;
-    const auto at = mount.options.find("size=");
-    if (at != std::string::npos) {
-        const std::string_view value = std::string_view(mount.options).substr(at + 5);
-        std::uint64_t number = 0;
-        const auto [end, error] =
-            std::from_chars(value.data(), value.data() + value.size(), number);
-        if (error == std::errc{} && number > 0) {
-            const char suffix = end < value.data() + value.size() ? *end : '\0';
-            switch (suffix) {
-                case 'k':
-                case 'K':
-                    kib = number;
-                    break;
-                case 'm':
-                case 'M':
-                    kib = number * 1024;
-                    break;
-                case 'g':
-                case 'G':
-                    kib = number * 1024 * 1024;
-                    break;
-                case '%':
-                    kib = kRamKib * std::min<std::uint64_t>(number, 100) / 100;
-                    break;
-                default:
-                    kib = (number + 1023) / 1024;
-                    break;
+    const std::string prefix = "mtd" + std::string(number) + ":";
+    for (const auto& line : lines_of(file_text(context, "/proc/mtd"))) {
+        if (!line.starts_with(prefix)) {
+            continue;
+        }
+        std::istringstream in(line.substr(prefix.size()));
+        std::uint64_t size = 0;
+        in >> std::hex >> size;
+        return size / 1024;
+    }
+    return std::nullopt;
+}
+
+/// What the fake tree holds under `dir`: the KiB of its files and how
+/// many there are.
+struct SubtreeUsage {
+    std::uint64_t kib = 0;
+    std::uint64_t files = 0;
+};
+
+// NOLINTBEGIN(misc-no-recursion): one call per directory level, and the
+// walk stops at Vfs::kMaxDepth levels.
+void add_subtree(const ssh::VfsNode& node,
+                 const std::string& path,
+                 const std::vector<Mount>& mounts,
+                 std::size_t depth,
+                 SubtreeUsage& out) {
+    if (depth > ssh::Vfs::kMaxDepth) {
+        return;
+    }
+    for (const auto& [name, child] : node.children) {
+        std::string at = path == "/" ? std::string() : path;
+        at += '/';
+        at += name;
+        if (child.is_directory && !child.is_link()) {
+            // Another filesystem's files, not this one's.
+            if (std::ranges::any_of(mounts, [&](const Mount& mount) { return mount.dir == at; })) {
+                continue;
             }
+            add_subtree(child, at, mounts, depth + 1, out);
+        } else if (!child.is_link()) {
+            ++out.files;
+            out.kib += (child.size() + 1023) / 1024;
         }
     }
-    usage.blocks = kib;
-    usage.available = kib;
-    usage.inodes = 4573;
-    usage.inodes_free = 4572;
+}
+
+// NOLINTEND(misc-no-recursion)
+
+/// A tmpfs the session mounted has the size the kernel gives it: size= from
+/// its options, or by default half the camera's 36588 KiB, which is also
+/// what /dev has. Its inode count is the kernel's default either way.
+/// A filesystem on a flash partition takes the partition's size from
+/// /proc/mtd, with what the fake tree holds under the point as used.
+/// Anything else not in the table still reports nothing, and df leaves it
+/// out, as BusyBox does for a filesystem with no blocks (proc, sysfs and
+/// ramfs, for instance): zero blocks is their real size, not a gap.
+FsUsage usage_of(const ShellContext& context, const Mount& mount) {
+    FsUsage usage = usage_of(mount.dir);
+    if (usage.blocks != 0) {
+        return usage;
+    }
+    if (mount.type == "tmpfs") {
+        constexpr std::uint64_t kRamKib = 36588;
+        // Half the RAM in whole 4 KiB pages, as the kernel rounds it.
+        std::uint64_t kib = kRamKib / 4 / 2 * 4;
+        const auto at = mount.options.find("size=");
+        if (at != std::string::npos) {
+            const std::string_view value = std::string_view(mount.options).substr(at + 5);
+            std::uint64_t number = 0;
+            const auto [end, error] =
+                std::from_chars(value.data(), value.data() + value.size(), number);
+            if (error == std::errc{} && number > 0) {
+                const char suffix = end < value.data() + value.size() ? *end : '\0';
+                switch (suffix) {
+                    case 'k':
+                    case 'K':
+                        kib = number;
+                        break;
+                    case 'm':
+                    case 'M':
+                        kib = number * 1024;
+                        break;
+                    case 'g':
+                    case 'G':
+                        kib = number * 1024 * 1024;
+                        break;
+                    case '%':
+                        kib = kRamKib * std::min<std::uint64_t>(number, 100) / 100;
+                        break;
+                    default:
+                        kib = (number + 1023) / 1024;
+                        break;
+                }
+            }
+        }
+        usage.blocks = kib;
+        usage.available = kib;
+        usage.inodes = 4573;
+        usage.inodes_free = 4572;
+        return usage;
+    }
+    if (const auto size = mtd_size_kib(context, mount.device)) {
+        SubtreeUsage under;
+        if (const ssh::VfsNode* root = context.vfs.find(mount.dir)) {
+            add_subtree(*root, mount.dir, mounts(context), 0, under);
+        }
+        usage.blocks = *size;
+        usage.used = std::min(*size, under.kib);
+        usage.available = *size - usage.used;
+        // cramfs counts its files and has none free; jffs2 reports none.
+        usage.inodes = mount.type == "cramfs" ? under.files : 0;
+        usage.inodes_free = 0;
+    }
     return usage;
 }
 
@@ -1160,11 +1324,11 @@ std::string df_header(DfOptions& options) {
                        options.posix ? "Capacity" : "Use%");
 }
 
-std::string df_line(const Mount& mount, const DfOptions& options) {
+std::string df_line(const ShellContext& context, const Mount& mount, const DfOptions& options) {
     if (mount.device == "rootfs") {
         return {};  // BusyBox skips it, as GNU df does
     }
-    FsUsage usage = usage_of(mount);
+    FsUsage usage = usage_of(context, mount);
     const std::uint64_t scale = options.inodes ? 1 : 1024;
     if (options.inodes) {
         usage.blocks = usage.inodes;
@@ -1213,8 +1377,8 @@ CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& arg
     const auto table = mounts(context);
     if (options.operands.empty()) {
         for (const auto& mount : table) {
-            if (usage_of(mount).blocks > 0 || options.all) {
-                outcome.output += df_line(mount, options);
+            if (usage_of(context, mount).blocks > 0 || options.all) {
+                outcome.output += df_line(context, mount, options);
             }
         }
     }
@@ -1230,15 +1394,43 @@ CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& arg
             continue;
         }
         if (const Mount* mount = mount_of(table, *path)) {
-            outcome.output += df_line(*mount, options);
+            outcome.output += df_line(context, *mount, options);
         }
     }
     return outcome;
 }
 
+/// The host as telnetd writes it into utmp: address:port, or nothing
+/// when the peer could not be read.
+std::string utmp_host(const ShellContext& context) {
+    return context.client_address.empty()
+               ? std::string()
+               : std::format("{}:{}", context.client_address, context.client_port);
+}
+
+/// Whether this session is one of the registered logins: same user,
+/// same peer. A unit test's shell never registers, so it never matches.
+bool is_registered(const ShellContext& context) {
+    const std::string host = utmp_host(context);
+    return std::ranges::any_of(telnet_sessions().list(), [&](const TelnetSessionEntry& entry) {
+        return entry.username == context.username && entry.host == host;
+    });
+}
+
+/// One utmp line, as BusyBox who prints it: user, tty, idle, login
+/// time, host.
+std::string who_line(std::string_view username,
+                     std::string_view tty,
+                     std::chrono::system_clock::time_point login_time,
+                     std::string_view host) {
+    const std::string when = format_time("%b %e %H:%M:%S ", login_time, false);
+    return std::format(
+        "{:<15} {:<15} {:<7} {:<16.16} {}\n", username.substr(0, 32), tty, "00:00", when, host);
+}
+
 /// " 22:31:02 up 5 days,  3:41,  1 users,  load average: ...", with the
 /// plural BusyBox 1.19 always uses for the users.
-CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_uptime(ShellContext& context, const std::vector<std::string>& /*argv*/) {
     const auto up = static_cast<unsigned>(device_uptime());
     const std::tm now = broken_down(std::chrono::system_clock::now(), false);
     std::string out = std::format(" {:02}:{:02}:{:02} up ", now.tm_hour, now.tm_min, now.tm_sec);
@@ -1250,7 +1442,10 @@ CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::stri
     const unsigned hours = (minutes / 60) % 24;
     out += hours != 0 ? std::format("{:2}:{:02}", hours, minutes % 60)
                       : std::format("{} min", minutes % 60);
-    out += ",  1 users,  load average: 1.02, 1.04, 1.05\n";
+    // The logins in the shared utmp, plus this session when it is not
+    // one of them.
+    const std::size_t users = telnet_sessions().list().size() + (is_registered(context) ? 0 : 1);
+    out += std::format(",  {} users,  load average: 1.02, 1.04, 1.05\n", users);
     return ok(std::move(out));
 }
 
@@ -1465,7 +1660,9 @@ CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& a
     return ok(format_time(format, when, utc) + "\n");
 }
 
-// who: the one utmp entry, this session's, on the pty telnetd gave it.
+// who: the logins in the shared utmp, and this session's own entry
+// when it is not one of them; a unit test's shell never registers, so
+// it still sees its own pts/0 line.
 CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& argv) {
     bool header = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
@@ -1490,44 +1687,13 @@ CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& ar
     if (header) {
         out += "USER\t\tTTY\t\tIDLE\tTIME\t\t HOST\n";
     }
-    // telnetd writes the peer as address:port into utmp, and login keeps it.
-    const std::string when = format_time("%b %e %H:%M:%S ", context.login_time, false);
-    const std::string host =
-        context.client_address.empty()
-            ? std::string()
-            : std::format("{}:{}", context.client_address, context.client_port);
-    out += std::format("{:<15} {:<15} {:<7} {:<16.16} {}\n",
-                       context.username.substr(0, 32),
-                       "pts/0",
-                       "00:00",
-                       when,
-                       host);
-    return ok(std::move(out));
-}
-
-/// Dotted quad to a number and back, for masks and broadcasts.
-std::optional<std::uint32_t> quad_value(std::string_view text) {
-    std::uint32_t value = 0;
-    std::size_t start = 0;
-    for (int k = 0; k < 4; ++k) {
-        const std::size_t end = k < 3 ? text.find('.', start) : text.size();
-        if (end == std::string_view::npos) {
-            return std::nullopt;
-        }
-        const std::string_view piece = text.substr(start, end - start);
-        const int part = number(piece, -1);
-        if (part < 0 || part > 255 || piece.empty() || piece.size() > 3) {
-            return std::nullopt;
-        }
-        value = (value << 8U) | static_cast<std::uint32_t>(part);
-        start = end + 1;
+    for (const auto& entry : telnet_sessions().list()) {
+        out += who_line(entry.username, entry.tty, entry.login_time, entry.host);
     }
-    return value;
-}
-
-std::string quad_text(std::uint32_t value) {
-    return std::format(
-        "{}.{}.{}.{}", value >> 24U, (value >> 16U) & 0xFFU, (value >> 8U) & 0xFFU, value & 0xFFU);
+    if (!is_registered(context)) {
+        out += who_line(context.username, "pts/0", context.login_time, utmp_host(context));
+    }
+    return ok(std::move(out));
 }
 
 /// The state of `name` as the session sees it: what it changed, or the
@@ -1541,7 +1707,7 @@ ssh::ShellContext::InterfaceState interface_state(const ShellContext& context,
     if (name == "lo") {
         return {"127.0.0.1", "255.0.0.0", true, {}};
     }
-    return {"192.168.1.10", "255.255.255.0", true, {}};
+    return {device_network(context.device_ip).address, "255.255.255.0", true, {}};
 }
 
 ssh::ShellContext::InterfaceState& changed_interface(ShellContext& context, std::string_view name) {
@@ -1786,23 +1952,24 @@ std::optional<std::string> dotted_quad(const std::string& text) {
     return std::format("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
 }
 
-CommandOutcome ip_route(const std::vector<std::string>& rest) {
+CommandOutcome ip_route(const ShellContext& context, const std::vector<std::string>& rest) {
     const std::string action = rest.empty() ? std::string("show") : rest.front();
     if (action == "get" && rest.size() >= 2) {
         const auto target = dotted_quad(rest[1]);
         if (!target) {
             return refusal("ip: an inet prefix is expected rather than \"" + rest[1] + "\"\n");
         }
-        const bool local = target->starts_with("192.168.1.");
-        return ok(*target + (local ? std::string() : std::string(" via 192.168.1.1")) +
-                  " dev eth0  src 192.168.1.10 \n    cache \n");
+        const DeviceNetwork net = device_network(context.device_ip);
+        const bool local = target->starts_with(net.prefix);
+        return ok(*target + (local ? std::string() : std::string(" via ") + net.gateway) +
+                  " dev eth0  src " + net.address + " \n    cache \n");
     }
     if (!is_show(action)) {
         return ok({});  // add, del: root may, and nothing prints
     }
-    return ok(
-        "default via 192.168.1.1 dev eth0 \n"
-        "192.168.1.0/24 dev eth0  src 192.168.1.10 \n");
+    const DeviceNetwork net = device_network(context.device_ip);
+    return ok("default via " + net.gateway + " dev eth0 \n" + net.network + "/24 dev eth0  src " +
+              net.address + " \n");
 }
 
 /// `ip addr add|del A/N`: the extra address list of one interface. A
@@ -1896,7 +2063,7 @@ CommandOutcome cmd_ip(ShellContext& context, const std::vector<std::string>& arg
         return ip_show_links(context, rest, address, inet_only);
     }
     if (std::string_view("route").starts_with(object)) {
-        return ip_route(rest);
+        return ip_route(context, rest);
     }
     return refusal(busybox_usage("ip").value_or(""));
 }
@@ -2117,20 +2284,23 @@ std::string unix_row(const std::string& line, const NetstatOptions& options) {
                        path);
 }
 
-std::string netstat_routes(bool numeric) {
+std::string netstat_routes(const ShellContext& context, bool numeric) {
+    const DeviceNetwork net = device_network(context.device_ip);
     return std::format(
         "Kernel IP routing table\n"
         "Destination     Gateway         Genmask         Flags   MSS Window  irtt Iface\n"
-        "{:<15.15} 192.168.1.1     0.0.0.0         UG        0 0          0 eth0\n"
-        "192.168.1.0     {:<15.15} 255.255.255.0   U         0 0          0 eth0\n",
+        "{:<15.15} {}     0.0.0.0         UG        0 0          0 eth0\n"
+        "{}     {:<15.15} 255.255.255.0   U         0 0          0 eth0\n",
         numeric ? "0.0.0.0" : "default",
+        net.gateway,
+        net.network,
         numeric ? "0.0.0.0" : "*");
 }
 
 CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& argv) {
     const NetstatOptions options = netstat_options(argv);
     if (options.route) {
-        return ok(netstat_routes(options.numeric));
+        return ok(netstat_routes(context, options.numeric));
     }
     const std::string& protocols = options.protocols;
     std::string out;
@@ -2200,6 +2370,9 @@ void start_device_session(ShellContext& context) {
     context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
     context.pid_lease = std::make_shared<ssh::PidLease>();
     context.pid = shell_pid(*context.pid_lease);
+    // The login shell is telnetd's child: $PPID names it, the same way the
+    // SSH shell's parent_pid names its sshd.
+    context.parent_pid = kTelnetdPid;
     context.first_child_pid = context.pid + 1;
     context.next_pid = context.pid + 1;
     context.reserved_pids.clear();
@@ -2221,7 +2394,7 @@ void start_device_session(ShellContext& context) {
     shell.on_terminal = true;
     add_process_files(context.vfs, shell, user_id);
     point_proc_self(context, context.pid);
-    add_network_files(context.vfs);
+    add_network_files(context.vfs, context.device_ip);
     context.before_command = refresh_clock_files;
     refresh_clock_files(context);
 }
@@ -2265,11 +2438,20 @@ bool start_device_daemon(ShellContext& context,
         return false;
     }
     // The daemon is the command's child: it forks, and the parent exits.
+    // With no pid left there is no daemon to start.
     ShellContext::Daemon daemon;
-    daemon.pid = context.allocate_pid();
+    const std::optional<int> pid = context.allocate_pid();
+    if (!pid) {
+        return false;
+    }
+    daemon.pid = *pid;
     // Another session may claim the same free pid first: take the next.
     while (context.pid_lease != nullptr && !context.pid_lease->claim(daemon.pid)) {
-        daemon.pid = context.allocate_pid();
+        const std::optional<int> next = context.allocate_pid();
+        if (!next) {
+            return false;
+        }
+        daemon.pid = *next;
     }
     daemon.port = port;
     daemon.comm = comm_of(argv.front());

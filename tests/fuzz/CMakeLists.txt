@@ -22,7 +22,14 @@ set(ARAPUCA_FUZZ_TARGETS
     shell            # 8
     telnet_protocol  # 9
     script           # 10
-    regex)           # 11
+    regex            # 11
+    device           # 12
+    busybox_applets  # 13
+    quarantine       # 14
+    virustotal       # 15
+    capture_engine   # 16
+    http_service     # 17
+    ssh_service)     # 18
 
 set(_index 0)
 foreach(target ${ARAPUCA_FUZZ_TARGETS})

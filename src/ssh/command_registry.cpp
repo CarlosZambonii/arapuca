@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <ctime>
 #include <format>
@@ -530,7 +532,48 @@ CommandOutcome cmd_cd(ShellContext& context, const std::vector<std::string>& arg
     return ok();
 }
 
-CommandOutcome cmd_pwd(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_pwd(ShellContext& context, const std::vector<std::string>& argv) {
+    // BusyBox 1.19.4's pwd takes no options at all (its usage is just
+    // "pwd"), so on the camera every argument is ignored and the directory
+    // is printed, even -x. The -L/-P handling below is the GNU shell's.
+    if (context.persona == Persona::Busybox) {
+        return ok(context.cwd + "\n");
+    }
+    // -L prints the logical directory, the path as typed: cd stores the
+    // resolved but unfollowed path in context.cwd, so that is already it.
+    // -P prints the physical one, every link replaced by its target. The
+    // last of -L/-P wins, as in bash; anything else is an invalid option.
+    bool physical = false;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--") {
+            break;
+        }
+        if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
+            for (const char flag : word.substr(1)) {
+                if (flag == 'L') {
+                    physical = false;
+                } else if (flag == 'P') {
+                    physical = true;
+                } else {
+                    return fail("pwd: invalid option -- '" + std::string(1, flag) +
+                                    "'\nTry 'pwd --help' for more information.\n",
+                                1);
+                }
+            }
+            continue;
+        }
+        // bash warns on stderr and prints anyway; the operand changes nothing.
+        CommandOutcome outcome;
+        outcome.error = "pwd: ignoring non-option arguments\n";
+        outcome.output = (physical ? context.vfs.canonical(context.cwd, true).value_or(context.cwd)
+                                   : context.cwd) +
+                         "\n";
+        return outcome;
+    }
+    if (physical) {
+        return ok(context.vfs.canonical(context.cwd, true).value_or(context.cwd) + "\n");
+    }
     return ok(context.cwd + "\n");
 }
 
@@ -690,9 +733,10 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
 }
 
 // The echo builtin always runs first, so this handler is not what prints.
-// The registration is what matters: it is the /bin/echo that which, type -a
-// and busybox --list report. Removing it as dead code would take echo out
-// of all three.
+// The registration is what matters: the registry is the catalogue of the
+// commands attackers type, and the coverage test pins echo in it, as it
+// does cd, exit and history, which are builtins with registry entries
+// too. Removing it as dead code would take echo out of the catalogue.
 CommandOutcome cmd_echo(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     std::string out;
     const bool no_newline = argv.size() > 1 && argv[1] == "-n";
@@ -708,26 +752,299 @@ CommandOutcome cmd_echo(ShellContext& /*context*/, const std::vector<std::string
     return ok(std::move(out));
 }
 
+/// --- Live process, memory and disk state (H24) ---------------------------
+/// ps, top, free, df, uptime and w used to print frozen strings. The
+/// process list, the session's start, the memory in /proc/meminfo, the
+/// sizes in the fake filesystem and the load averages in /proc/loadavg are
+/// the fake state, so these commands read them. The sizes a process shows
+/// (VSZ/RSS) stay the persona's fixed numbers: the fake state has no
+/// per-process memory accounting.
+
+std::string join_words(const std::vector<std::string>& words) {
+    std::string joined;
+    for (const std::string& word : words) {
+        joined += (joined.empty() ? "" : " ") + word;
+    }
+    return joined;
+}
+
+/// The session's clock, as date prints it: the real UTC time.
+std::string clock_hms() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+    if (::gmtime_r(&now, &utc) == nullptr) {
+        return "00:00:00";
+    }
+    std::ostringstream out;
+    out << std::put_time(&utc, "%T");
+    return out.str();
+}
+
+/// HH:MM of a time point, as ps START and w LOGIN@ show it.
+std::string clock_hm(std::chrono::system_clock::time_point when) {
+    const std::time_t time = std::chrono::system_clock::to_time_t(when);
+    std::tm utc{};
+    if (::gmtime_r(&time, &utc) == nullptr) {
+        return "00:00";
+    }
+    std::ostringstream out;
+    out << std::put_time(&utc, "%H:%M");
+    return out.str();
+}
+
+/// How long the session has been up, in procps' words.
+std::string uptime_words(const ShellContext& context) {
+    const long long seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now() - context.login_time)
+                                  .count();
+    const long long days = seconds / 86400;
+    const long long hours = (seconds % 86400) / 3600;
+    const long long minutes = (seconds % 3600) / 60;
+    if (days > 0) {
+        return std::format("{} day{},  {}:{:02d}", days, days == 1 ? "" : "s", hours, minutes);
+    }
+    if (hours > 0) {
+        return std::format("{}:{:02d}", hours, minutes);
+    }
+    return std::format("{} min", minutes);
+}
+
+/// The three load averages /proc/loadavg reports for this session.
+std::array<std::string, 3> load_average(const ShellContext& context) {
+    std::array<std::string, 3> loads{"0.08", "0.12", "0.09"};
+    const VfsNode* node = context.find("/proc/loadavg");
+    if (node == nullptr) {
+        return loads;
+    }
+    std::istringstream in(node->content);
+    for (std::string& load : loads) {
+        if (!(in >> load)) {
+            break;
+        }
+    }
+    return loads;
+}
+
+/// The first line of uptime, and of top and w, which share it.
+std::string uptime_line(const ShellContext& context) {
+    const auto loads = load_average(context);
+    return std::format(" {} up {},  1 user,  load average: {}, {}, {}\n",
+                       clock_hms(),
+                       uptime_words(context),
+                       loads[0],
+                       loads[1],
+                       loads[2]);
+}
+
+/// A meminfo value, in KiB; 0 when the file or the key is missing.
+std::uint64_t meminfo_kib(const ShellContext& context, std::string_view key) {
+    const VfsNode* node = context.find("/proc/meminfo");
+    if (node == nullptr) {
+        return 0;
+    }
+    for (const std::string& line : lines_of(node->content)) {
+        if (line.starts_with(key) && line.size() > key.size() && line[key.size()] == ':') {
+            std::istringstream in(line.substr(key.size() + 1));
+            std::uint64_t value = 0;
+            in >> value;
+            return value;
+        }
+    }
+    return 0;
+}
+
+struct Memory {
+    std::uint64_t total = 0;
+    std::uint64_t used = 0;
+    std::uint64_t free = 0;
+    std::uint64_t shared = 0;
+    std::uint64_t buff_cache = 0;
+    std::uint64_t available = 0;
+    std::uint64_t swap_total = 0;
+    std::uint64_t swap_free = 0;
+};
+
+/// Memory from /proc/meminfo, with procps' arithmetic: used is total minus
+/// free, buffers, cached and reclaimable slab; buff/cache is those three.
+Memory read_memory(const ShellContext& context) {
+    const std::uint64_t total = meminfo_kib(context, "MemTotal");
+    if (total == 0) {
+        // /proc/meminfo is part of the frozen filesystem; this only covers
+        // a session built without it.
+        return Memory{4030400, 1148848, 792504, 12544, 2089048, 2574592, 0, 0};
+    }
+    Memory memory;
+    memory.total = total;
+    memory.free = meminfo_kib(context, "MemFree");
+    memory.shared = meminfo_kib(context, "Shmem");
+    memory.buff_cache = meminfo_kib(context, "Buffers") + meminfo_kib(context, "Cached") +
+                        meminfo_kib(context, "SReclaimable");
+    memory.available = meminfo_kib(context, "MemAvailable");
+    memory.used = total - std::min(total, memory.free + memory.buff_cache);
+    memory.swap_total = meminfo_kib(context, "SwapTotal");
+    memory.swap_free = meminfo_kib(context, "SwapFree");
+    return memory;
+}
+
+/// KiB as free -h prints it: one decimal in GiB, whole MiB, 0B for nothing.
+std::string free_human(std::uint64_t kib) {
+    if (kib == 0) {
+        return "0B";
+    }
+    if (kib >= std::uint64_t{1024} * 1024) {
+        return std::format("{:.1f}Gi", static_cast<double>(kib) / 1048576.0);
+    }
+    if (kib >= 1024) {
+        return std::format("{}Mi", (kib + 512) / 1024);
+    }
+    return std::format("{}Ki", kib);
+}
+
+/// KiB as df -h prints it: the largest unit, one decimal below 10, whole
+/// above (rounded up, as the old table did: 78.6 GiB showed as 79G).
+std::string df_human(std::uint64_t kib) {
+    if (kib == 0) {
+        return "0";
+    }
+    if (kib >= std::uint64_t{1024} * 1024) {
+        const double gib = static_cast<double>(kib) / 1048576.0;
+        if (gib < 10.0) {
+            return std::format("{:.1f}G", gib);
+        }
+        return std::format("{}G", static_cast<std::uint64_t>(std::ceil(gib)));
+    }
+    if (kib >= 1024) {
+        const double mib = static_cast<double>(kib) / 1024.0;
+        if (mib < 10.0) {
+            return std::format("{:.1f}M", mib);
+        }
+        return std::format("{}M", static_cast<std::uint64_t>(std::ceil(mib)));
+    }
+    return std::format("{}K", kib);
+}
+
+/// The fake disk's used space: every file and directory in the virtual
+/// filesystem, at the size ls shows, in 1K blocks. Links count for
+/// themselves, never followed.
+std::uint64_t vfs_used_kib(const ShellContext& context) {
+    std::uint64_t bytes = 0;
+    std::vector<std::string> stack{"/"};
+    while (!stack.empty()) {
+        const std::string path = std::move(stack.back());
+        stack.pop_back();
+        for (const std::string& name : context.vfs.list(path)) {
+            std::string child = path == "/" ? std::string() : path;
+            child += '/';
+            child += name;
+            const VfsNode* node = context.vfs.find_link(child);
+            if (node == nullptr) {
+                continue;
+            }
+            bytes += node->size();
+            if (node->is_directory) {
+                stack.push_back(child);
+            }
+        }
+    }
+    return (bytes + 1023) / 1024;
+}
+
+struct LiveProcess {
+    std::string user;
+    int pid = 0;
+    std::string command;
+    std::uint64_t vsz = 0;  ///< KiB, the persona's fixed size for the kind
+    std::uint64_t rss = 0;
+    std::uint64_t shr = 0;
+    std::string tty = "?";
+    std::string state = "S";
+    std::string start;
+    double mem_percent = 0.0;
+};
+
+/// The processes that actually exist in this session: the sshd that owns
+/// it, the shell, the session's daemons, and the command itself. Finished
+/// background jobs are not here: they are done, and ps would not list them.
+std::vector<LiveProcess> live_processes(const ShellContext& context,
+                                        const std::string& self,
+                                        const std::string& self_state) {
+    const std::uint64_t total = read_memory(context).total;
+    const auto percent = [total](std::uint64_t rss) {
+        return total == 0 ? 0.0 : static_cast<double>(rss) * 100.0 / static_cast<double>(total);
+    };
+    const std::string start = clock_hm(context.login_time);
+    std::vector<LiveProcess> processes;
+    processes.push_back({"root",
+                         context.parent_pid,
+                         "sshd: " + context.username + " [priv]",
+                         17204,
+                         6980,
+                         4096,
+                         "?",
+                         "Ss",
+                         start,
+                         percent(6980)});
+    processes.push_back({context.username,
+                         context.pid,
+                         "-bash",
+                         9284,
+                         3120,
+                         2048,
+                         "pts/0",
+                         "Ss",
+                         start,
+                         percent(3120)});
+    for (const ShellContext::Daemon& daemon : context.daemons) {
+        std::string command = daemon.cmdline;
+        std::ranges::replace(command, '\0', ' ');
+        while (!command.empty() && command.back() == ' ') {
+            command.pop_back();
+        }
+        if (command.empty()) {
+            command = daemon.comm;
+        }
+        processes.push_back({context.username,
+                             daemon.pid,
+                             command,
+                             8192,
+                             2048,
+                             1024,
+                             "?",
+                             "S",
+                             start,
+                             percent(2048)});
+    }
+    const int self_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
+    processes.push_back({context.username,
+                         self_pid,
+                         self,
+                         9284,
+                         3120,
+                         1024,
+                         "pts/0",
+                         self_state,
+                         start,
+                         percent(3120)});
+    return processes;
+}
+
 CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& argv) {
     if (has_flag(argv, 'a') || has_option(argv, "aux") || has_flag(argv, 'e')) {
-        return ok(
-            "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n"
-            "root           1  0.0  0.6 168404 11820 ?        Ss   Oct28   0:24 /sbin/init\n"
-            "root         412  0.0  0.4  61048  8104 ?        Ss   Oct28   0:03 "
-            "/lib/systemd/systemd-journald\n"
-            "root         655  0.0  0.2  15420  5332 ?        Ss   Oct28   0:01 sshd: "
-            "/usr/sbin/sshd -D\n"
-            "www-data    1104  0.0  1.1 214880 22440 ?        S    Oct28   0:12 nginx: worker "
-            "process\n"
-            "postgres    1210  0.0  2.3 398124 46512 ?        Ss   Oct28   1:47 "
-            "/usr/lib/postgresql/14/bin/postgres\n"
-            "deploy      2031  0.1  3.4 918244 68120 ?        Ssl  Oct28   4:02 "
-            "/opt/app/bin/app --config /opt/app/.env\n" +
-            std::format("root       {:>5}  0.0  0.3  17204  6980 ?        Ss   03:11  0:00 sshd: ",
-                        context.parent_pid) +
-            context.username + " [priv]\n" +
-            "deploy     41880  0.0  0.1   9284  3120 ?        S    06:25  0:00 "
-            "/bin/sh /opt/app/scripts/sync.sh\n");
+        std::ostringstream out;
+        out << "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n";
+        for (const LiveProcess& process : live_processes(context, join_words(argv), "R+")) {
+            out << std::format("{:<11}{:>5}  0.0 {:>4.1f} {:>6} {:>6} {:<9}{:<5}{:>5}  0:00 {}\n",
+                               process.user,
+                               process.pid,
+                               process.mem_percent,
+                               process.vsz,
+                               process.rss,
+                               process.tty,
+                               process.state,
+                               process.start,
+                               process.command);
+        }
+        return ok(out.str());
     }
     return ok(
         std::format("    PID TTY          TIME CMD\n"
@@ -737,31 +1054,84 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                     context.next_pid));
 }
 
-CommandOutcome cmd_top(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
-    return ok(
-        "top - 06:31:02 up 5 days,  3:14,  1 user,  load average: 0.08, 0.12, 0.09\n"
-        "Tasks: 112 total,   1 running, 111 sleeping,   0 stopped,   0 zombie\n"
-        "%Cpu(s):  1.3 us,  0.7 sy,  0.0 ni, 97.8 id,  0.2 wa,  0.0 hi,  0.0 si,  0.0 st\n"
-        "MiB Mem :   3936.0 total,    773.9 free,   1121.9 used,   2040.1 buff/cache\n"
-        "MiB Swap:      0.0 total,      0.0 free,      0.0 used.   2514.3 avail Mem\n"
-        "\n"
-        "    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n"
-        "   2031 deploy    20   0  918244  68120  12044 S   0.7   1.7   4:02.11 app\n"
-        "   1210 postgres  20   0  398124  46512  44120 S   0.3   1.2   1:47.80 postgres\n"
-        "      1 root      20   0  168404  11820   8204 S   0.0   0.3   0:24.07 systemd\n");
+CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& argv) {
+    const Memory memory = read_memory(context);
+    const std::vector<LiveProcess> processes = live_processes(context, join_words(argv), "R");
+    const std::size_t total = processes.size();
+    const auto loads = load_average(context);
+    std::ostringstream out;
+    out << std::format("top - {} up {},  1 user,  load average: {}, {}, {}\n",
+                       clock_hms(),
+                       uptime_words(context),
+                       loads[0],
+                       loads[1],
+                       loads[2]);
+    out << std::format(
+        "Tasks: {} total, {:>3} running, {:>3} sleeping, {:>3} stopped, {:>3} "
+        "zombie\n",
+        total,
+        1,
+        total - 1,
+        0,
+        0);
+    // No CPU accounting exists in the fake state, so the split stays the
+    // persona's idle-system numbers; the memory lines are live.
+    out << "%Cpu(s):  1.3 us,  0.7 sy,  0.0 ni, 97.8 id,  0.2 wa,  0.0 hi,  0.0 si,  0.0 st\n";
+    out << std::format(
+        "MiB Mem : {:>8.1f} total, {:>8.1f} free, {:>8.1f} used, {:>8.1f} "
+        "buff/cache\n",
+        static_cast<double>(memory.total) / 1024.0,
+        static_cast<double>(memory.free) / 1024.0,
+        static_cast<double>(memory.used) / 1024.0,
+        static_cast<double>(memory.buff_cache) / 1024.0);
+    out << std::format(
+        "MiB Swap: {:>8.1f} total, {:>8.1f} free, {:>8.1f} used. {:>8.1f} avail "
+        "Mem\n",
+        static_cast<double>(memory.swap_total) / 1024.0,
+        static_cast<double>(memory.swap_free) / 1024.0,
+        static_cast<double>(memory.swap_total - memory.swap_free) / 1024.0,
+        static_cast<double>(memory.available) / 1024.0);
+    out << "\n    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n";
+    for (const LiveProcess& process : processes) {
+        out << std::format(
+            "{:>7} {:<9}20   0 {:>7} {:>6} {:>6} {} {:>4.1f} {:>4.1f}   0:00.00 "
+            "{}\n",
+            process.pid,
+            process.user,
+            process.vsz,
+            process.rss,
+            process.shr,
+            process.state,
+            0.0,
+            process.mem_percent,
+            process.command);
+    }
+    return ok(out.str());
 }
 
-CommandOutcome cmd_free(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+CommandOutcome cmd_free(ShellContext& context, const std::vector<std::string>& argv) {
+    const Memory memory = read_memory(context);
     if (has_flag(argv, 'h')) {
-        return ok(
-            "               total        used        free      shared  buff/cache   available\n"
-            "Mem:           3.8Gi       1.1Gi       774Mi        12Mi       2.0Gi       2.5Gi\n"
-            "Swap:             0B          0B          0B\n");
+        std::ostringstream out;
+        out << "               total        used        free      shared  buff/cache   available\n"
+            << "Mem:    ";
+        for (const std::string& value : {free_human(memory.total),
+                                         free_human(memory.used),
+                                         free_human(memory.free),
+                                         free_human(memory.shared),
+                                         free_human(memory.buff_cache),
+                                         free_human(memory.available)}) {
+            out << std::setw(12) << value;
+        }
+        out << "\nSwap:   " << std::setw(12) << free_human(memory.swap_total) << std::setw(12)
+            << free_human(memory.swap_total - memory.swap_free) << std::setw(12)
+            << free_human(memory.swap_free) << "\n";
+        return ok(out.str());
     }
     // The same memory as /proc/meminfo, in KiB, scaled the way procps does:
     // a plain shift, so 4030400 KiB is 3935 MiB and 3 GiB.
-    static constexpr std::array<std::uint64_t, 6> kMemory = {
-        4030400, 1148848, 792504, 12544, 2089048, 2574592};
+    const std::array<std::uint64_t, 6> memory_kib = {
+        memory.total, memory.used, memory.free, memory.shared, memory.buff_cache, memory.available};
     unsigned shift = 0;
     if (has_flag(argv, 'm') || has_option(argv, "--mega") || has_option(argv, "--mebi")) {
         shift = 10;
@@ -771,29 +1141,64 @@ CommandOutcome cmd_free(ShellContext& /*context*/, const std::vector<std::string
     std::ostringstream out;
     out << "               total        used        free      shared  buff/cache   available\n"
         << "Mem:    ";
-    for (const auto kib : kMemory) {
+    for (const auto kib : memory_kib) {
         out << std::setw(12) << (kib >> shift);
     }
-    out << "\nSwap:   " << std::setw(12) << 0 << std::setw(12) << 0 << std::setw(12) << 0 << "\n";
+    out << "\nSwap:   " << std::setw(12) << (memory.swap_total >> shift) << std::setw(12)
+        << ((memory.swap_total - memory.swap_free) >> shift) << std::setw(12)
+        << (memory.swap_free >> shift) << "\n";
     return ok(out.str());
 }
 
-CommandOutcome cmd_df(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& argv) {
+    // The persona's 79 GiB disk; the used space is the fake filesystem.
+    const std::uint64_t total = 82437332;
+    const std::uint64_t used = vfs_used_kib(context);
+    const std::uint64_t available = total - std::min(total, used);
+    const std::uint64_t percent = total == 0 ? 0 : used * 100 / total;
+    const Memory memory = read_memory(context);
+    const std::uint64_t shm = memory.total / 2;   // tmpfs defaults to half the RAM
+    const std::uint64_t run = memory.total / 10;  // /run defaults to a tenth
     if (has_flag(argv, 'h')) {
         return ok(
-            "Filesystem      Size  Used Avail Use% Mounted on\n"
-            "/dev/vda1        79G   24G   52G  32% /\n"
-            "tmpfs           1.9G     0  1.9G   0% /dev/shm\n"
-            "tmpfs           394M  1.1M  393M   1% /run\n");
+            std::format("Filesystem      Size  Used Avail Use% Mounted on\n"
+                        "{:<16}{:>4}  {:>4}  {:>4}  {}% /\n"
+                        "{:<16}{:>4}  {:>4}  {:>4}  {}% /dev/shm\n"
+                        "{:<16}{:>4}  {:>4}  {:>4}  {}% /run\n",
+                        "/dev/vda1",
+                        df_human(total),
+                        df_human(used),
+                        df_human(available),
+                        percent,
+                        "tmpfs",
+                        df_human(shm),
+                        "0",
+                        df_human(shm),
+                        0,
+                        "tmpfs",
+                        df_human(run),
+                        "0",
+                        df_human(run),
+                        0));
     }
     return ok(
-        "Filesystem     1K-blocks     Used Available Use% Mounted on\n"
-        "/dev/vda1       82437332 24518392  53728556  32% /\n"
-        "tmpfs            2015200        0   2015200   0% /dev/shm\n");
+        std::format("Filesystem     1K-blocks     Used Available Use% Mounted on\n"
+                    "{:<15}{:>9} {:>8}  {:>8}  {}% /\n"
+                    "{:<15}{:>9} {:>8}  {:>8}  {}% /dev/shm\n",
+                    "/dev/vda1",
+                    total,
+                    used,
+                    available,
+                    percent,
+                    "tmpfs",
+                    shm,
+                    0,
+                    shm,
+                    0));
 }
 
-CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
-    return ok(" 06:31:02 up 5 days,  3:14,  1 user,  load average: 0.08, 0.12, 0.09\n");
+CommandOutcome cmd_uptime(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+    return ok(uptime_line(context));
 }
 
 /// bash's history: the lines of ~/.bash_history it read at login, then
@@ -2088,17 +2493,25 @@ CommandOutcome cmd_nproc(ShellContext& /*context*/, const std::vector<std::strin
 CommandOutcome cmd_w(ShellContext& context, const std::vector<std::string>& argv) {
     // procps cuts FROM at 16 characters.
     const std::string from = context.client_address.substr(0, 16);
+    const std::time_t login = std::chrono::system_clock::to_time_t(context.login_time);
+    std::tm utc{};
+    std::ostringstream login_at;
+    if (::gmtime_r(&login, &utc) != nullptr) {
+        login_at << std::put_time(&utc, "%Y-%m-%d %H:%M");
+    }
     if (argv.front() == "who") {
         // who leaves the host out, brackets and all, when utmp has none.
-        return ok(padded(context.username, 8) + " pts/0        2026-11-02 06:30" +
+        return ok(padded(context.username, 8) + " pts/0        " + login_at.str() +
                   (context.client_address.empty() ? std::string("\n")
                                                   : " (" + context.client_address + ")\n"));
     }
-    return ok(
-        " 06:31:02 up 5 days,  3:14,  1 user,  load average: 0.08, 0.12, 0.09\n"
-        "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n" +
-        padded(context.username.substr(0, 8), 8) + " pts/0    " + padded(from, 16) +
-        " 06:30    0.00s  0.03s  0.00s -bash\n");
+    // JCPU is the time the shell has spent interpreting this session.
+    const double jcpu = std::chrono::duration<double>(context.shell_time).count();
+    return ok(uptime_line(context) +
+              "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n" +
+              padded(context.username.substr(0, 8), 8) + " pts/0    " + padded(from, 16) + " " +
+              clock_hm(context.login_time) + "    0.00s  " + std::format("{:.2f}s", jcpu) +
+              "  0.00s -bash\n");
 }
 
 struct HeadTailOptions {
@@ -2108,6 +2521,7 @@ struct HeadTailOptions {
     bool all_but = false;    ///< head -n -N, head -c -N: all but the last N
     bool quiet = false;      ///< -q: never a file name header
     bool verbose = false;    ///< -v: a header even for one file
+    bool follow = false;     ///< -f/-F: a fake shell cannot follow a file
     std::vector<std::string> files;
 };
 
@@ -2132,6 +2546,50 @@ bool parse_count(std::string value, bool head, HeadTailOptions& options) {
 }
 
 /// Parse head and tail's options. Returns an error message when one is bad.
+/// The head and tail flags that take no value: -q, -v, -f and -F, their
+/// long forms, and a cluster of them such as -qv. True when `word` was one.
+/// Kept apart from parse_head_tail so that function stays under the
+/// cognitive complexity threshold.
+bool apply_head_tail_flag(const std::string& word, HeadTailOptions& options) {
+    const auto set_quiet = [&options] {
+        options.quiet = true;
+        options.verbose = false;
+    };
+    const auto set_verbose = [&options] {
+        options.verbose = true;
+        options.quiet = false;
+    };
+    if (word == "-q" || word == "--quiet" || word == "--silent") {
+        set_quiet();
+        return true;
+    }
+    if (word == "-v" || word == "--verbose") {
+        set_verbose();
+        return true;
+    }
+    if (word == "-f" || word == "-F" || word == "--follow" || word.starts_with("--follow=")) {
+        // -f/-F are not discarded: nothing can append while a command
+        // runs, so following would hang the session. cmd_head_tail
+        // prints the current contents and says so instead.
+        options.follow = true;
+        return true;
+    }
+    if (word.size() > 1 && word[0] == '-' && word[1] != '-' &&
+        word.find_first_not_of("qfFv", 1) == std::string::npos) {
+        if (word.find('q') != std::string::npos) {
+            set_quiet();
+        }
+        if (word.find('v') != std::string::npos) {
+            set_verbose();
+        }
+        if (word.find_first_of("fF") != std::string::npos) {
+            options.follow = true;
+        }
+        return true;
+    }
+    return false;
+}
+
 std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
                                            bool head,
                                            HeadTailOptions& options) {
@@ -2154,13 +2612,7 @@ std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
             }
         } else if (numeric_flag) {
             (void)parse_count(word.substr(1), head, options);
-        } else if (word == "-q" || word == "--quiet" || word == "--silent") {
-            options.quiet = true;
-            options.verbose = false;
-        } else if (word == "-v" || word == "--verbose") {
-            options.verbose = true;
-            options.quiet = false;
-        } else if (word != "-f" && word != "-F") {
+        } else if (!apply_head_tail_flag(word, options)) {
             options.files.push_back(word);
         }
     }
@@ -2210,6 +2662,8 @@ std::string select_head_tail(const std::string& text, bool head, const HeadTailO
     return out;
 }
 
+void follow_note(const std::string& name, const HeadTailOptions& options, CommandOutcome& outcome);
+
 CommandOutcome cmd_head_tail(ShellContext& context,
                              const std::vector<std::string>& argv,
                              bool from_start) {
@@ -2220,11 +2674,15 @@ CommandOutcome cmd_head_tail(ShellContext& context,
     }
 
     if (options.files.empty()) {
+        CommandOutcome outcome;
         if (options.verbose) {
-            return ok("==> standard input <==\n" +
-                      select_head_tail(context.input, from_start, options));
+            outcome.output =
+                "==> standard input <==\n" + select_head_tail(context.input, from_start, options);
+        } else {
+            outcome.output = select_head_tail(context.input, from_start, options);
         }
-        return ok(select_head_tail(context.input, from_start, options));
+        follow_note(name, options, outcome);
+        return outcome;
     }
 
     CommandOutcome outcome;
@@ -2261,12 +2719,29 @@ CommandOutcome cmd_head_tail(ShellContext& context,
             shown_header = true;
         }
         outcome.output += select_head_tail(*text, from_start, options);
+        // The pipe cap truncates silently, as it does for cat, grep and
+        // the rest: the cap is a resource bound, not a failure of the
+        // command, so there is no warning and no non-zero status. A real
+        // head of the same input would print it all and exit 0; this one
+        // prints what the pipe holds and exits 0 the same way.
         if (outcome.output.size() >= limits::kMaxPipeBytes) {
             outcome.output.resize(limits::kMaxPipeBytes);
             break;
         }
     }
+    follow_note(name, options, outcome);
     return outcome;
+}
+
+/// -f/-F cannot follow a file here: nothing appends while a command runs,
+/// and waiting would hang the session. The current contents are shown and
+/// the note says so, on stderr so a pipe still gets clean output.
+void follow_note(const std::string& name, const HeadTailOptions& options, CommandOutcome& outcome) {
+    if (options.follow && outcome.status == 0) {
+        outcome.error += name +
+                         ": following is not supported in this shell; showing the current "
+                         "contents only\n";
+    }
 }
 
 struct GrepOptions {
@@ -2284,6 +2759,11 @@ struct GrepOptions {
     bool whole_line = false;
     bool recursive = false;
     bool pattern_specified = false;
+    /// -a/--text: read a binary file as text. -I: skip binary files.
+    /// -b/--byte-offset: print the byte offset of each match.
+    bool text = false;
+    bool skip_binary = false;
+    bool byte_offset = false;
     std::size_t before = 0;
     std::size_t after = 0;
     std::string argument_error;
@@ -2358,6 +2838,15 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
             case 'w':
                 options.word = true;
                 break;
+            case 'a':
+                options.text = true;
+                break;
+            case 'I':
+                options.skip_binary = true;
+                break;
+            case 'b':
+                options.byte_offset = true;
+                break;
             case 'r':
             case 'R':
                 options.recursive = true;
@@ -2378,7 +2867,7 @@ void grep_flags(std::string_view flags, GrepOptions& options) {
 void grep_long_option(std::string_view word, GrepOptions& options) {
     const auto eq = word.find('=');
     const std::string_view name = word.substr(0, eq);
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 18> kFlags = {{
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 19> kFlags = {{
         {"--ignore-case", "i"},
         {"--invert-match", "v"},
         {"--count", "c"},
@@ -2396,7 +2885,8 @@ void grep_long_option(std::string_view word, GrepOptions& options) {
         {"--line-regexp", "x"},
         {"--recursive", "r"},
         {"--dereference-recursive", "R"},
-        {"--text", ""},
+        {"--text", "a"},
+        {"--byte-offset", "b"},
     }};
     for (const auto& [long_name, flags] : kFlags) {
         if (name == long_name && eq == std::string_view::npos) {
@@ -2418,8 +2908,23 @@ void grep_long_option(std::string_view word, GrepOptions& options) {
             options.exclude_dir.push_back(value);
             return;
         }
+        if (name == "--binary-files") {
+            if (value == "text") {
+                options.text = true;
+            } else if (value == "binary") {
+                options.text = false;
+                options.skip_binary = false;
+            } else if (value == "without-match") {
+                options.skip_binary = true;
+            } else {
+                options.argument_error = "grep: invalid argument '" + value +
+                                         "' for '--binary-files'\nTry 'grep --help' for more "
+                                         "information.\n";
+            }
+            return;
+        }
     }
-    if (name == "--color" || name == "--colour" || name == "--binary-files" || name == "--label") {
+    if (name == "--color" || name == "--colour" || name == "--label") {
         return;
     }
     options.argument_error = "grep: unrecognized option '" + std::string(word) +
@@ -2706,11 +3211,29 @@ public:
         return grep_needles(options_, needles_);
     }
 
-    /// Search one source. Returns true when any line was selected.
-    bool search(const std::string& name, std::string_view content, bool many, std::string& out) {
+    /// Search one source. Returns true when any line was selected. A binary
+    /// file is not printed line by line: with -I it is skipped outright,
+    /// with -a it is read as text, and otherwise a match is one line on
+    /// standard error, as GNU grep reports it, with -c and -l keeping their
+    /// counts and names.
+    bool search(const std::string& name,
+                std::string_view content,
+                bool many,
+                std::string& out,
+                std::string& err) {
+        const bool binary = !options_.text && content.find('\0') != std::string_view::npos;
+        if (binary && options_.skip_binary) {
+            return false;
+        }
         const bool silent = options_.quiet || options_.count_only || options_.names_only;
         std::size_t count = 0;
         const auto lines = lines_of(content);
+        // The byte offset of each line's first byte, for -b.
+        std::vector<std::size_t> offsets(lines.size());
+        for (std::size_t i = 0, at = 0; i < lines.size(); ++i) {
+            offsets[i] = at;
+            at += lines[i].size() + 1;
+        }
         const bool with_context =
             !silent && !options_.only_matching && (options_.before != 0 || options_.after != 0);
         std::vector<bool> selected(with_context ? lines.size() : 0);
@@ -2725,23 +3248,27 @@ public:
                 continue;
             }
             ++count;
-            if (silent) {
+            if (silent || binary) {
                 continue;
             }
             if (with_context) {
                 selected[i] = true;
             } else {
-                write_selection(name, i + 1, many, line, hits, out);
+                write_selection(name, i + 1, many, line, hits, offsets[i], out);
             }
         }
-        if (with_context) {
-            write_context(name, many, lines, selected, out);
+        if (with_context && !binary) {
+            write_context(name, many, lines, selected, offsets, out);
         }
         if (options_.count_only) {
             out += (many ? name + ":" : "") + std::to_string(count) + "\n";
         }
         if (options_.names_only && count > 0) {
             out += name + "\n";
+        }
+        if (binary && count > 0 && !options_.count_only && !options_.names_only &&
+            !options_.quiet) {
+            err += "grep: " + name + ": binary file matches\n";
         }
         return count > 0;
     }
@@ -2752,13 +3279,20 @@ private:
                          bool many,
                          const std::string& line,
                          const std::vector<std::pair<std::size_t, std::size_t>>& hits,
+                         std::size_t line_offset,
                          std::string& out) const {
         if (!options_.only_matching || options_.invert) {
-            write_line(name, number, many, line, out);
+            write_line(name, number, many, line, out, ':', offset_of(line_offset));
             return;
         }
         for (const auto& [begin, end] : hits) {
-            write_line(name, number, many, line.substr(begin, end - begin), out);
+            write_line(name,
+                       number,
+                       many,
+                       line.substr(begin, end - begin),
+                       out,
+                       ':',
+                       offset_of(line_offset + begin));
         }
     }
 
@@ -2766,6 +3300,7 @@ private:
                        bool many,
                        const std::vector<std::string>& lines,
                        const std::vector<bool>& selected,
+                       const std::vector<std::size_t>& offsets,
                        std::string& out) const {
         std::size_t next = 0;
         bool started = false;
@@ -2781,7 +3316,13 @@ private:
             started = true;
             next = std::max(begin, next);
             for (; next < end && out.size() < limits::kMaxPipeBytes; ++next) {
-                write_line(name, next + 1, many, lines[next], out, selected[next] ? ':' : '-');
+                write_line(name,
+                           next + 1,
+                           many,
+                           lines[next],
+                           out,
+                           selected[next] ? ':' : '-',
+                           offset_of(offsets[next]));
             }
         }
     }
@@ -2843,18 +3384,28 @@ private:
         return any;
     }
 
+    /// The -b offset to print, or nothing when -b was not given.
+    [[nodiscard]] std::optional<std::size_t> offset_of(std::size_t offset) const {
+        return options_.byte_offset ? std::optional<std::size_t>(offset) : std::nullopt;
+    }
+
     void write_line(const std::string& name,
                     std::size_t number,
                     bool many,
                     const std::string& text,
                     std::string& out,
-                    char separator = ':') const {
+                    char separator = ':',
+                    std::optional<std::size_t> offset = std::nullopt) const {
         if (many) {
             out += name;
             out += separator;
         }
         if (options_.numbers) {
             out += std::to_string(number);
+            out += separator;
+        }
+        if (offset) {
+            out += std::to_string(*offset);
             out += separator;
         }
         out += text;
@@ -2894,7 +3445,7 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
     const bool many = (recursive_directory || options.files.size() > 1) && !options.no_names;
     bool matched_any = false;
     for (const auto& [name, content] : sources) {
-        matched_any = run.search(name, content, many, outcome.output) || matched_any;
+        matched_any = run.search(name, content, many, outcome.output, outcome.error) || matched_any;
     }
     if (options.quiet) {
         outcome.output.clear();

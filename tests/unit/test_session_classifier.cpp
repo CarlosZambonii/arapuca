@@ -49,6 +49,18 @@ TEST(Classifier, TooFewCommandsIsUnknown) {
     EXPECT_NE(std::string::npos, result.reason.find("too few"));
 }
 
+// The gap vector used to grow with every command and stop only because the
+// command cap ended the session. It now has its own cap: past it, gaps are
+// dropped and the vector stops growing.
+TEST(SessionSignals, GapVectorStopsGrowingAtTheCap) {
+    SessionSignals signals;
+    for (std::size_t i = 0; i < arapuca::limits::kMaxInterCommandGaps + 5; ++i) {
+        signals.record_gap(100);
+    }
+    EXPECT_EQ(arapuca::limits::kMaxInterCommandGaps, signals.inter_command_gaps_ms.size());
+    EXPECT_EQ(arapuca::limits::kMaxCommandsPerSession, signals.inter_command_gaps_ms.size());
+}
+
 TEST(Classifier, MiraiStyleScriptIsABot) {
     // The classic pattern: a fixed command list pasted at once.
     SessionSignals signals;

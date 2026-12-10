@@ -10,6 +10,7 @@
 #include <arapuca/ssh/vfs.hpp>
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
+#include <arapuca/telnet/session_registry.hpp>
 
 #include "command_lookup_probe.hpp"
 
@@ -59,12 +60,14 @@ Shell make() {
 }
 
 /// A Telnet login as the service makes one: the camera's pids, its /proc
-/// entries and its clock.
-Shell make_session() {
+/// entries and its clock. `device_ip` is the camera's address on its LAN;
+/// the default is the one the firmware ships with.
+Shell make_session(std::string_view device_ip = "192.168.1.10") {
     ShellContext context;
     context.persona = Persona::Busybox;
     context.cwd = "/";
     context.hostname = "LocalHost";
+    context.device_ip = std::string(device_ip);
     context.local_port = 23;
     context.client_address = "203.0.113.7";
     context.client_port = 40000;
@@ -328,6 +331,19 @@ TEST(TelnetDevice, ProcNetTcpIsTheCameraWithTheAttackerConnected) {
     EXPECT_EQ(table.find(":0016 "), std::string::npos);  // no sshd on the camera
 }
 
+// L17: /proc/net/udp uses the same order and slot numbering as
+// /proc/net/tcp: listeners in port & 31 bucket order, rows numbered
+// from 0, not buckets of a 256 entry hash.
+TEST(TelnetDevice, ProcNetUdpSharesTcpHashOrderAndRowNumbers) {
+    auto shell = make_session();
+    const std::string table = run(shell, "cat /proc/net/udp");
+    const std::string first = "    0: 00000000:8709 ";
+    const std::string second = "    1: 00000000:0E76 ";
+    EXPECT_NE(std::string::npos, table.find(first)) << table;
+    EXPECT_NE(std::string::npos, table.find(second)) << table;
+    EXPECT_LT(table.find(first), table.find(second));
+}
+
 TEST(TelnetDevice, ProcNetTcpIsInKernelOrderWithEvenLines) {
     auto shell = make();
     const std::string table = run(shell, "cat /proc/net/tcp");
@@ -406,7 +422,9 @@ TEST(TelnetDevice, PsIsBusybox119WithoutOptionsAndShowsTheSession) {
     const std::string shell_pid = pid.substr(0, pid.size() - 1);
     EXPECT_EQ(std::format("{:5} root      1240 S    -sh", std::stoi(shell_pid)),
               lines[lines.size() - 2]);
-    EXPECT_EQ(std::format("{:5} root      1236 R    ps", std::stoi(shell_pid) + 1), lines.back());
+    // The echo above is a foreground builtin, and it takes a pid like any
+    // other command (H11), so ps is two past the shell, not one.
+    EXPECT_EQ(std::format("{:5} root      1236 R    ps", std::stoi(shell_pid) + 2), lines.back());
 }
 
 TEST(TelnetDevice, PsReadsNoOptionsAndCutsAt79Columns) {
@@ -420,6 +438,22 @@ TEST(TelnetDevice, PsReadsNoOptionsAndCutsAt79Columns) {
     EXPECT_NE(std::string::npos, run(shell, "ps").find("/usr/bin/Sofia"));
     EXPECT_NE(std::string::npos,
               run(shell, "ps --help").find("This version of ps accepts no options"));
+}
+
+// H11: a foreground builtin takes a pid like any other command. ps names
+// its own pid on its last line, so a builtin between two ps runs moves the
+// second ps by two pids, not one.
+TEST(TelnetDevice, ForegroundBuiltinsTakeAPidLikeOtherCommands) {
+    Shell shell = make_session();
+    const auto first = lines_of(run(shell, "ps"));
+    ASSERT_GE(first.size(), 2U);
+    ASSERT_TRUE(first.back().ends_with(" ps"));
+    const int first_pid = std::stoi(first.back().substr(0, 5));
+    (void)run(shell, "echo hi");
+    const auto second = lines_of(run(shell, "ps"));
+    ASSERT_GE(second.size(), 2U);
+    ASSERT_TRUE(second.back().ends_with(" ps"));
+    EXPECT_EQ(first_pid + 2, std::stoi(second.back().substr(0, 5)));
 }
 
 TEST(TelnetDevice, EveryProcessPsShowsHasItsProcDirectory) {
@@ -450,12 +484,39 @@ TEST(TelnetDevice, EveryProcessPsShowsHasItsProcDirectory) {
 TEST(TelnetDevice, LoadavgCountsEveryThreadAndNamesTheLastPid) {
     Shell shell = make_session();
     const std::string pid = run(shell, "echo $$");
-    const std::string next = std::to_string(std::stoi(pid) + 1);
+    // The echo is a foreground builtin and takes a pid (H11), so the next
+    // pid after it is two past the shell, not one.
+    const std::string next = std::to_string(std::stoi(pid) + 2);
     EXPECT_EQ("1.02 1.04 1.05 1/53 " + next + "\n", run(shell, "cat /proc/loadavg"));
     EXPECT_NE(std::string::npos,
               run(shell, "cat /proc/self/status")
                   .find("Pid:\t" + std::to_string(std::stoi(next) + 1) + "\n"));
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/418/status").find("Threads:\t23\n"));
+}
+
+// L12: stat prints the ignored-signal mask in decimal, status in hex,
+// so the two files agree on the same mask. A kernel thread ignores
+// every signal, as kthreadd does on real Linux.
+TEST(TelnetDevice, KernelThreadSigIgnAgreesBetweenStatAndStatus) {
+    Shell shell = make_session();
+    EXPECT_EQ("18446744073709551615\n", run(shell, "cut -d' ' -f33 /proc/2/stat"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/2/status").find("SigIgn:\tffffffffffffffff\n"));
+    // A user process ignores nothing in either file.
+    EXPECT_EQ("0\n", run(shell, "cut -d' ' -f33 /proc/418/stat"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/418/status").find("SigIgn:\t0000000000000000\n"));
+}
+
+// L26: /proc/uptime and /proc/loadavg are rewritten before every
+// command, so their stamps must be the camera's time, not the firmware
+// build date they load with. A file nothing rewrites keeps its stamp.
+TEST(TelnetDevice, RewrittenProcFilesCarryTheCurrentTime) {
+    Shell shell = make_session();
+    EXPECT_EQ(std::string::npos, run(shell, "ls -l /proc/uptime").find("2018"))
+        << run(shell, "ls -l /proc/uptime");
+    EXPECT_EQ(std::string::npos, run(shell, "ls -l /proc/loadavg").find("2018"));
+    EXPECT_NE(std::string::npos, run(shell, "ls -l /etc/passwd").find("2018"));
 }
 
 TEST(TelnetDevice, LoadavgCountsTheDaemonsTheSessionStarted) {
@@ -510,6 +571,19 @@ std::vector<std::string> df_lines_not_mounted(Shell& shell, const std::vector<st
         }
     }
     return missing;
+}
+
+// L27: every frame re-reads the CPU line and the load, so frames differ;
+// -n 0 stays one frame, as a fake shell must not loop forever the way
+// real top's unlimited iterations would.
+TEST(TelnetDevice, TopFramesDifferAndZeroFramesMeansOne) {
+    Shell shell = make_session();
+    EXPECT_EQ("1\n", run(shell, "top -b -n 0 | grep -c 'Load average: '"));
+    EXPECT_EQ("2\n", run(shell, "top -b -n 2 | grep -c 'Load average: '"));
+    EXPECT_EQ("2\n", run(shell, "top -b -n 2 | grep 'CPU:' | sort -u | wc -l"));
+    const std::string loads = run(shell, "top -b -n 2 | grep 'Load average: '");
+    EXPECT_NE(std::string::npos, loads.find("Load average: 1.02 1.04 1.05")) << loads;
+    EXPECT_NE(std::string::npos, loads.find("Load average: 1.03 1.04 1.05")) << loads;
 }
 
 TEST(TelnetDevice, DfListsTheMountsThatHaveBlocks) {
@@ -609,6 +683,36 @@ TEST(TelnetDevice, TheNetworkCommandsTellOneStory) {
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/net/dev").find("  eth0:"));
 }
 
+// The same story, told about another device: every network answer derives
+// from the configured address, the gateway is the .1 of its /24 and the
+// network its .0.
+TEST(TelnetDevice, TheNetworkCommandsFollowTheConfiguredDeviceAddress) {
+    Shell shell = make_session("10.20.30.40");
+    EXPECT_NE(std::string::npos,
+              run(shell, "ifconfig")
+                  .find("inet addr:10.20.30.40  Bcast:10.20.30.255  Mask:255.255.255.0\n"));
+    EXPECT_NE(
+        std::string::npos,
+        run(shell, "ip addr").find("    inet 10.20.30.40/24 brd 10.20.30.255 scope global eth0\n"));
+    EXPECT_EQ("default via 10.20.30.1 dev eth0 \n10.20.30.0/24 dev eth0  src 10.20.30.40 \n",
+              run(shell, "ip route"));
+    EXPECT_EQ("8.8.8.8 via 10.20.30.1 dev eth0  src 10.20.30.40 \n    cache \n",
+              run(shell, "ip route get 8.8.8.8"));
+    // An address on the device's own /24 needs no gateway.
+    EXPECT_EQ("10.20.30.99 dev eth0  src 10.20.30.40 \n    cache \n",
+              run(shell, "ip route get 10.20.30.99"));
+    const std::string netstat = run(shell, "netstat");
+    EXPECT_NE(std::string::npos, netstat.find("10.20.30.40:23"));
+    EXPECT_NE(std::string::npos, netstat.find("203.0.113.7:40000"));
+    EXPECT_NE(std::string::npos, netstat.find("ESTABLISHED"));
+    EXPECT_NE(std::string::npos, run(shell, "netstat -rn").find("0.0.0.0         10.20.30.1"));
+    // /proc/net/route carries the gateway and the network in /proc hex.
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/net/route").find("eth0\t00000000\t011E140A"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/net/route").find("eth0\t001E140A\t00000000"));
+}
+
 TEST(TelnetDevice, NothingOfTheUbuntuHostLeaksFromTheStatusCommands) {
     Shell shell = make_session();
     for (const char* line : {"ps",
@@ -672,6 +776,24 @@ TEST(TelnetDevice, FindRefusesWhatItDoesNotKnow) {
               "log  run  tmp\n");
 }
 
+// find -size counts in blocks of the unit given (512 by default), -type
+// tells links from files, and -name takes a glob: the three primaries
+// bots use to size up a binary before fetching it.
+TEST(TelnetDevice, FindSizesTypesAndNames) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "find /usr/bin -size +5000k"), "/usr/bin/Sofia\n");
+    EXPECT_EQ(run(shell, "find /bin -size 835k"), "/bin/busybox\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type f"),
+              "/usr/bin/Sofia\n/usr/bin/curl\n/usr/bin/dvrHelper\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type l -name 'a*'"), "/usr/bin/awk\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type l -name 's*'"),
+              "/usr/bin/seq\n/usr/bin/sha256sum\n/usr/bin/sort\n");
+    EXPECT_EQ(run(shell, "find / -name 'rcS'"), "/etc/init.d/rcS\n");
+    EXPECT_EQ(run(shell, "find /etc -maxdepth 0"), "/etc\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type f -size +1c -size -200000c"),
+              "/usr/bin/curl\n/usr/bin/dvrHelper\n");
+}
+
 TEST(TelnetDevice, DuAndRmdirAnswerInBusyboxWords) {
     auto shell = make_session();
     EXPECT_EQ(run(shell, "du -sh /usr/bin/Sofia"), "5.4M\t/usr/bin/Sofia\n");
@@ -687,6 +809,37 @@ TEST(TelnetDevice, DuAndRmdirAnswerInBusyboxWords) {
               "rmdir: '/var/x': Directory not empty\n");
 }
 
+// du -s/-c/-d and the invalid-number error: the summary is one line, the
+// total is a line of its own, and a depth limit prints only down to it.
+TEST(TelnetDevice, DuSummarisesCountsAndRefuses) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "du -s /usr/bin/Sofia"), "5481\t/usr/bin/Sofia\n");
+    EXPECT_EQ(run(shell, "du -c /etc/init.d"), "1\t/etc/init.d\n1\ttotal\n");
+    EXPECT_EQ(run(shell, "du -m /usr/bin/Sofia"), "5\t/usr/bin/Sofia\n");
+    EXPECT_EQ(run(shell, "du /etc/hosts"), "1\t/etc/hosts\n");
+    const auto depth = lines_of(run(shell, "du -d 0 /etc"));
+    ASSERT_EQ(depth.size(), 1U);
+    EXPECT_TRUE(depth.front().ends_with("\t/etc")) << depth.front();
+    EXPECT_EQ(run(shell, "du -d x /etc; echo $?"), "du: invalid number 'x'\n1\n");
+}
+
+// Mount failures name the reason the kernel would give: a missing
+// device, a type the camera has no driver for, a file where a directory
+// belongs, a block device where a directory does not.
+TEST(TelnetDevice, MountRefusesWhatItCannotMount) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "mount -t jffs2 /nope /mnt; echo $?"),
+              "mount: mounting /nope on /mnt failed: No such file or directory\n255\n");
+    EXPECT_EQ(run(shell, "mount -t ext4 /dev/mtdblock0 /mnt; echo $?"),
+              "mount: mounting /dev/mtdblock0 on /mnt failed: No such device\n255\n");
+    EXPECT_EQ(run(shell, "mount -t jffs2 /dev/mtdblock0 /mnt; echo $?"),
+              "mount: mounting /dev/mtdblock0 on /mnt failed: Invalid argument\n255\n");
+    EXPECT_EQ(run(shell, "mount -t tmpfs tmpfs /etc/hosts; echo $?"),
+              "mount: mounting tmpfs on /etc/hosts failed: Not a directory\n255\n");
+    EXPECT_EQ(run(shell, "mount -t tmpfs tmpfs /nope; echo $?"),
+              "mount: mounting tmpfs on /nope failed: No such file or directory\n255\n");
+}
+
 TEST(TelnetDevice, MountReadsAndWritesProcMounts) {
     auto shell = make_session();
     const auto listing = lines_of(run(shell, "mount"));
@@ -695,13 +848,65 @@ TEST(TelnetDevice, MountReadsAndWritesProcMounts) {
     EXPECT_EQ(run(shell, "mount -t tmpfs"),
               "tmpfs on /dev type tmpfs (rw,relatime)\n"
               "tmpfs on /var type tmpfs (rw,relatime,size=8192k)\n");
-    // cramfs stays read only and says nothing.
-    EXPECT_EQ(run(shell, "mount -o remount,rw /; echo $?"), "0\n");
+    // cramfs cannot be remounted read-write: the kernel refuses it.
+    EXPECT_EQ(run(shell, "mount -o remount,rw /; echo $?"),
+              "mount: mounting /dev/root on / failed: Read-only file system\n255\n");
     EXPECT_EQ(run(shell, "mount -t tmpfs tmpfs /mnt; grep ' /mnt ' /proc/mounts"),
               "tmpfs /mnt tmpfs rw,relatime 0 0\n");
     EXPECT_EQ(run(shell, "mount /dev/mtdblock5 /mnt; echo $?"),
               "mount: mounting /dev/mtdblock5 on /mnt failed: Device or resource busy\n255\n");
     EXPECT_EQ(run(shell, "mount foo; echo $?"), "mount: can't find foo in /etc/fstab\n1\n");
+}
+
+// M20: a remount validates the device and type it names, and applies
+// the ro/rw it asks for instead of reporting success and changing nothing.
+TEST(TelnetDevice, RemountValidatesAndAppliesReadOnly) {
+    Shell shell = make_session();
+    // A device that is not the one mounted there is refused.
+    EXPECT_EQ(run(shell, "mount -o remount,rw /dev/mtdblock2 /mnt/mtd; echo $?"),
+              "mount: mounting /dev/mtdblock2 on /mnt/mtd failed: Invalid argument\n255\n");
+    // So is a type that is not the one mounted there.
+    EXPECT_EQ(run(shell, "mount -o remount,rw -t cramfs /dev/mtdblock5 /mnt/mtd; echo $?"),
+              "mount: mounting /dev/mtdblock5 on /mnt/mtd failed: Invalid argument\n255\n");
+    // Off a mount point it still fails.
+    EXPECT_EQ(run(shell, "mount -o remount,rw /dev/mtdblock5 /mnt; echo $?"),
+              "mount: mounting /dev/mtdblock5 on /mnt failed: Invalid argument\n255\n");
+    // ro applies to the jffs2 there, and a write then fails; rw puts it back.
+    EXPECT_EQ(run(shell, "mount -o remount,ro /mnt/mtd; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "grep ' /mnt/mtd ' /proc/mounts"),
+              "/dev/mtdblock5 /mnt/mtd jffs2 ro,relatime 0 0\n");
+    EXPECT_EQ(run(shell, "echo x > /mnt/mtd/x; echo $?"),
+              "-sh: can't create /mnt/mtd/x: Read-only file system\n1\n");
+    EXPECT_EQ(run(shell, "mount -o remount,rw /mnt/mtd; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "grep ' /mnt/mtd ' /proc/mounts"),
+              "/dev/mtdblock5 /mnt/mtd jffs2 rw,relatime 0 0\n");
+    // A tmpfs keeps its other options when only ro/rw changes.
+    EXPECT_EQ(run(shell, "mount -o remount,ro /var; grep ' /var ' /proc/mounts"),
+              "tmpfs /var tmpfs ro,relatime,size=8192k 0 0\n");
+}
+
+// telnetd in the foreground reports what the bind would report: a port
+// number outside the range, a port already taken, and nothing at all for
+// the inetd mode, which has no socket of its own.
+TEST(TelnetDevice, TelnetdForegroundRefusals) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "telnetd -F -p 99999; echo $?"),
+              "telnetd: number 99999 is not in 0..65535 range\n1\n");
+    EXPECT_EQ(run(shell, "telnetd -F -p 23; echo $?"),
+              "telnetd: bind: Address already in use\n1\n");
+    EXPECT_EQ(run(shell, "telnetd -i; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "telnetd -F -p 1023; echo $?"), "0\n");
+}
+
+// L16: an unknown option is an error with the usage, as top and who do
+// for theirs, and the usage's own -K and -S are accepted.
+TEST(TelnetDevice, TelnetdRefusesUnknownOptions) {
+    Shell shell = make_session();
+    const std::string bad = run(shell, "telnetd -z; echo $?");
+    EXPECT_TRUE(bad.starts_with("telnetd: invalid option -- 'z'\nBusyBox v1.19.4")) << bad;
+    EXPECT_NE(std::string::npos, bad.find("Usage: telnetd [OPTIONS]\n"));
+    EXPECT_NE(std::string::npos, bad.find("\n1\n"));
+    EXPECT_EQ(run(shell, "telnetd -K -S; echo $?"), "0\n");
 }
 
 TEST(TelnetDevice, InitAndTelnetdAreTheDaemonsTheyAre) {
@@ -826,6 +1031,27 @@ TEST(TelnetDevice, DfShowsATmpfsTheSessionMounted) {
                   .find(" 1024         0      1024   0% /var/a b\n"));
 }
 
+TEST(TelnetDevice, DfShowsAnUnknownFlashMountAndKeepsZeroBlockMountsHidden) {
+    auto shell = make_session();
+    // A proc mount the session made has no blocks on a real camera
+    // either: df leaves it out, and df <path> shows its zeros.
+    EXPECT_EQ(run(shell, "mount -t proc proc /mnt; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "df | grep -c proc"), "0\n");
+    const auto proc_line = run(shell, "df /mnt");
+    EXPECT_NE(proc_line.find("proc"), std::string::npos) << proc_line;
+    EXPECT_NE(proc_line.find("   0% /mnt"), std::string::npos) << proc_line;
+    // A flash partition mounted where the table does not know it takes
+    // its size from /proc/mtd: mtd0 is 256 KiB, and /var/mnt is empty.
+    auto other = make_session();
+    EXPECT_EQ(run(other, "mkdir /var/mnt; echo $?"), "0\n");
+    const auto mounts = run(other, "cat /proc/mounts");
+    other.context().vfs.set_generated("/proc/mounts",
+                                      mounts + "/dev/mtdblock0 /var/mnt jffs2 rw,relatime 0 0\n");
+    EXPECT_EQ(run(other, "df | grep -c ' /var/mnt$'"), "1\n");
+    EXPECT_EQ("/dev/mtdblock0             256         0       256   0% /var/mnt\n",
+              run(other, "df /var/mnt | tail -n1"));
+}
+
 TEST(TelnetDevice, FindRejectsExec) {
     auto shell = make_session();
     EXPECT_EQ("find: unrecognized: -exec\n", run(shell, "find /tmp -exec echo {} \\;"));
@@ -841,6 +1067,59 @@ TEST(TelnetDevice, FindDeleteReportsWhatItCannotRemove) {
                   "ln -s /bin/busybox /var/l; find /var/l -delete; ls /var; "
                   "ls /bin/busybox"),
               "log  run  tmp\n/bin/busybox\n");
+}
+
+// M14: in depth-first mode -prune used to be decided after the descent,
+// so it never stopped one. -type d -prune prunes every directory it
+// meets, so only the start is listed; the pruned directory is still
+// listed itself, but nothing under it is.
+TEST(TelnetDevice, FindDepthPruneSkipsThePrunedDirectory) {
+    Shell shell = make_session();
+    (void)run(shell, "mkdir -p /var/prune/sub; touch /var/prune/sub/f");
+    EXPECT_EQ("/var/prune\n", run(shell, "find /var/prune -depth -type d -prune"));
+    EXPECT_EQ("/var/prune\n", run(shell, "find /var/prune -type d -prune"));
+}
+
+// M14: -delete implies -depth, so the same prune must hold the deletion
+// back: the directory is doomed but not empty, so it and its children stay.
+TEST(TelnetDevice, FindDeletePruneDeletesNothingUnderThePrunedDirectory) {
+    Shell shell = make_session();
+    (void)run(shell, "mkdir -p /var/prune/sub; touch /var/prune/sub/f");
+    const std::string out = run(shell, "find /var/prune -delete -prune; echo $?");
+    EXPECT_NE(out.find("find: /var/prune: Directory not empty\n"), std::string::npos) << out;
+    EXPECT_EQ("/var/prune/sub/f\n", run(shell, "find /var/prune -name f"));
+}
+
+// L19: find and du used to stop at the pipe cap in silence, status 0.
+// A hundred files with long names push both past kMaxPipeBytes. The
+// session is not interactive, as an exec request is not, so stderr stays
+// its own stream: in an interactive session the shell merges it after
+// stdout, and stdout already fills the same 64 KiB cap.
+TEST(TelnetDevice, FindAndDuReportWhenThePipeCapCutsThemShort) {
+    ShellContext context;
+    context.persona = Persona::Busybox;
+    context.cwd = "/";
+    context.hostname = "LocalHost";
+    context.local_port = 23;
+    context.client_address = "203.0.113.7";
+    context.client_port = 40000;
+    context.vfs = device_files();
+    context.interactive = false;
+    arapuca::telnet::start_device_session(context);
+    Shell shell(registry(), std::move(context));
+    for (int i = 0; i < 100; ++i) {
+        const std::string name = "/var/" + std::string(700, 'a') + std::to_string(i);
+        ASSERT_EQ(arapuca::ssh::Vfs::WriteResult::Ok,
+                  shell.context().vfs.write_file(name, "", false));
+    }
+    const auto found = shell.execute("find /var");
+    EXPECT_EQ(1, found.status);
+    EXPECT_NE(std::string::npos, found.error.find("find: output truncated: too much output\n"))
+        << found.error;
+    const auto sized = shell.execute("du -a /var");
+    EXPECT_EQ(1, sized.status);
+    EXPECT_NE(std::string::npos, sized.error.find("du: output truncated: too much output\n"))
+        << sized.error;
 }
 
 TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
@@ -871,7 +1150,10 @@ TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
               "-f: file size (blocks)             unlimited\n"
               "-t: cpu time (seconds)             unlimited\n");
     // The login shell is telnetd's child; a shell it starts is its own.
+    // $PPID is the session's parent_pid, not a literal: 61 is telnetd's
+    // pid on this camera, and the session says so through parent_pid.
     EXPECT_EQ(run(shell, "echo $PPID; sh -c 'echo $PPID' | grep -c \"^$$\\$\""), "61\n1\n");
+    EXPECT_EQ(std::to_string(shell.context().parent_pid) + "\n", run(shell, "echo $PPID"));
     const std::string set = run(shell, "set");
     EXPECT_NE(set.find("IFS=' \t\n'\n"), std::string::npos) << set;
     EXPECT_NE(set.find("PS1='\\w \\$ '\n"), std::string::npos) << set;
@@ -907,6 +1189,7 @@ TEST(TelnetDevice, TheReadOnlyRootRefusesWritesEvenToRoot) {
     EXPECT_EQ(run(shell, "echo x > /etc/x; echo $?"),
               "-sh: can't create /etc/x: Read-only file system\n1\n");
     EXPECT_EQ(run(shell, "mount -o remount,rw /; echo x > /etc/x; echo $?"),
+              "mount: mounting /dev/root on / failed: Read-only file system\n"
               "-sh: can't create /etc/x: Read-only file system\n1\n");
     EXPECT_EQ(run(shell, "mkdir /new; echo $?"),
               "mkdir: can't create directory '/new': Read-only file system\n1\n");
@@ -944,6 +1227,16 @@ TEST(TelnetDevice, ARunningCommandHasItsOwnProcEntry) {
               "cat: can't open '/proc/" + pid + "/comm': No such file or directory\n");
 }
 
+// L15: a path the GNU tools quoted for its spaces is named without those
+// quotes in the BusyBox error, which supplies its own.
+TEST(TelnetDevice, QuotedPathsLoseTheirQuotesInBusyBoxErrors) {
+    Shell shell = make_session();
+    EXPECT_EQ(run(shell, "cat '/tmp/my file'"),
+              "cat: can't open '/tmp/my file': No such file or directory\n");
+    EXPECT_EQ(run(shell, "md5sum '/tmp/my file'"),
+              "md5sum: can't open '/tmp/my file': No such file or directory\n");
+}
+
 TEST(TelnetDevice, WhoNamesNoHostWhenThePeerIsUnknown) {
     ShellContext context;
     context.persona = Persona::Busybox;
@@ -955,6 +1248,39 @@ TEST(TelnetDevice, WhoNamesNoHostWhenThePeerIsUnknown) {
     const std::string out = run(shell, "who");
     EXPECT_EQ(out.find("198.51.100"), std::string::npos) << out;
     EXPECT_EQ(out.find(':', out.rfind("  ")), std::string::npos) << out;  // no host:port
+}
+
+TEST(TelnetDevice, UptimeAndWhoCountEveryRegisteredLogin) {
+    using arapuca::telnet::telnet_sessions;
+    // Two other logins, on other peers: this shell is a third user, and
+    // who lists all three: the two registered entries and its own pts/0.
+    const auto first =
+        telnet_sessions().add("root", "198.51.100.1:40001", std::chrono::system_clock::now());
+    const auto second =
+        telnet_sessions().add("admin", "198.51.100.2:40002", std::chrono::system_clock::now());
+    Shell shell = make_session();
+    EXPECT_TRUE(std::regex_match(
+        run(shell, "uptime"),
+        std::regex(
+            R"(^ \d\d:\d\d:\d\d up 5 days,  3:\d\d,  3 users,  load average: 1\.02, 1\.04, 1\.05\n$)")))
+        << run(shell, "uptime");
+    const std::string who = run(shell, "who");
+    EXPECT_EQ(3U, lines_of(who).size()) << who;
+    EXPECT_NE(who.find("198.51.100.1:40001"), std::string::npos) << who;
+    EXPECT_NE(who.find("198.51.100.2:40002"), std::string::npos) << who;
+    EXPECT_NE(who.find("203.0.113.7:40000"), std::string::npos) << who;
+    // One logout: two users left, and the entry is gone from who.
+    telnet_sessions().remove(first);
+    EXPECT_NE(run(shell, "uptime").find("  2 users,  load average"), std::string::npos);
+    EXPECT_EQ(run(shell, "who").find("198.51.100.1:40001"), std::string::npos);
+    telnet_sessions().remove(second);
+    // A login that is this session's own peer is not counted twice.
+    const auto own =
+        telnet_sessions().add("root", "203.0.113.7:40000", std::chrono::system_clock::now());
+    EXPECT_NE(run(shell, "uptime").find("  1 users,  load average"), std::string::npos);
+    EXPECT_EQ(1U, lines_of(run(shell, "who")).size());
+    telnet_sessions().remove(own);
+    EXPECT_TRUE(telnet_sessions().list().empty());
 }
 
 TEST(TelnetDevice, InterfaceChangesStayForTheSession) {

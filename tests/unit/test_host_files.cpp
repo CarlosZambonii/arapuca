@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
 
 namespace {
@@ -49,6 +50,46 @@ TEST(HostFiles, NoContainerInTheCgroups) {
     EXPECT_EQ("0\n1\n", run("grep -ci -e docker -e lxc -e kubepods /proc/self/cgroup; echo $?"));
 }
 
+// H24: ps, top, uptime and df read the session, not frozen strings: ps
+// lists the sshd, the shell and itself and no system process that is not
+// there, top counts those three, uptime starts at the session, and df
+// grows when a file is written to the fake filesystem.
+TEST(HostFiles, LiveCommandsReadTheSession) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    arapuca::ssh::assign_session_pids(context, 52310);
+    Shell sh(kRegistry, std::move(context));
+
+    const std::string aux = sh.execute("ps aux").output;
+    EXPECT_NE(aux.find("sshd: root [priv]"), std::string::npos);
+    EXPECT_NE(aux.find("-bash"), std::string::npos);
+    EXPECT_NE(aux.find("ps aux"), std::string::npos);
+    EXPECT_EQ(aux.find("/sbin/init"), std::string::npos);
+    EXPECT_EQ(aux.find("nginx"), std::string::npos);
+    EXPECT_EQ(aux.find("postgres"), std::string::npos);
+    EXPECT_EQ(aux.find("sync.sh"), std::string::npos);
+
+    const std::string top = sh.execute("top").output;
+    EXPECT_NE(top.find("Tasks: 3 total"), std::string::npos);
+    EXPECT_NE(top.find("MiB Mem :   3935.9 total"), std::string::npos);
+    EXPECT_EQ(top.find("systemd"), std::string::npos);
+    EXPECT_EQ(top.find("postgres"), std::string::npos);
+
+    // A session that just started has been up 0 minutes.
+    const std::string uptime = sh.execute("uptime").output;
+    EXPECT_NE(uptime.find(" up 0 min,  1 user,  load average: 0.08, 0.12, 0.09"),
+              std::string::npos);
+
+    // df counts the fake filesystem: writing a file grows the used space.
+    const std::string before = sh.execute("df | awk '/vda1/ {print $3}'").output;
+    sh.execute("seq 20000 > /tmp/big");
+    const std::string after = sh.execute("df | awk '/vda1/ {print $3}'").output;
+    EXPECT_LT(std::stoi(before), std::stoi(after));
+    EXPECT_NE(sh.execute("df -h").output.find("79G"), std::string::npos);
+}
+
 TEST(HostFiles, UptimeAndMemoryAgreeWithProc) {
     EXPECT_EQ("5\n", run("awk '{print int($1/86400)}' /proc/uptime"));
     EXPECT_EQ("4030400\n", run("awk '/^MemTotal/ {print $2}' /proc/meminfo"));
@@ -87,6 +128,27 @@ TEST(HostFiles, ReleaseFilesNameTheSameUbuntu) {
     EXPECT_EQ("bookworm/sid\n", run("cat /etc/debian_version"));
     EXPECT_EQ("5.15.0-91-generic\n5.15.0-91-generic\n",
               run("uname -r; awk '{print $3}' /proc/version"));
+}
+
+// /etc/shells names login shells only: tmux and screen are not login
+// shells on Ubuntu, and no such binaries exist in this filesystem.
+// L25: a login shell reads /etc/profile. The profile sets the Ubuntu
+// login PATH and umask, and leaves no history behind.
+TEST(HostFiles, TheLoginReadsEtcProfile) {
+    auto shell = make();
+    shell.source_login_profile("/etc/profile");
+    const auto result = shell.execute("echo $PATH; umask");
+    EXPECT_EQ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n0022\n",
+              result.output + result.error);
+    EXPECT_TRUE(shell.context().history.empty() ||
+                shell.context().history.back().find("profile") == std::string::npos);
+}
+
+TEST(HostFiles, ShellsListsOnlyLoginShells) {
+    EXPECT_EQ(
+        "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n"
+        "/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n",
+        run("cat /etc/shells"));
 }
 
 TEST(HostFiles, LscpuAgreesWithCpuinfoAndFlattensInAPipe) {
@@ -268,13 +330,20 @@ TEST(HostFiles, TheAttackerSeesTheirOwnConnection) {
     context.interactive = false;
     context.client_address = "::ffff:203.0.113.9";
     context.client_port = 40000;
+    // H24: w and who read the session, not a frozen clock. Pin the login at
+    // 2026-11-02 06:30 UTC and 30 ms of shell time, as the expectations say.
+    context.login_time = std::chrono::system_clock::from_time_t(1793601000);
+    context.shell_time = std::chrono::milliseconds(30);
     Shell sh(kRegistry, std::move(context));
+    // JCPU is the real time the shell has spent, so w runs first: every
+    // command before it adds its own run time to the pinned 30 ms, and a
+    // slow build (ASan, TSan) turned 0.03s into 0.04s.
+    EXPECT_EQ("root     pts/0    203.0.113.9      06:30    0.00s  0.03s  0.00s -bash\n",
+              sh.execute("w | tail -1").output);
     EXPECT_EQ("tcp        0    312 10.0.3.14:22            203.0.113.9:40000       ESTABLISHED\n",
               sh.execute("netstat -tnp | grep ESTAB").output);
     EXPECT_EQ("   4: 0E03000A:0016 097100CB:9C40 01\n",
               sh.execute("grep ' 01 ' /proc/net/tcp | cut -c1-36").output);
-    EXPECT_EQ("root     pts/0    203.0.113.9      06:30    0.00s  0.03s  0.00s -bash\n",
-              sh.execute("w | tail -1").output);
     EXPECT_EQ("root     pts/0        2026-11-02 06:30 (203.0.113.9)\n", sh.execute("who").output);
 }
 
@@ -426,6 +495,8 @@ TEST(HostFilesReview, AnIpv6OrUnknownPeerIsNotReplaced) {
         context.interactive = false;
         context.client_address = std::move(address);
         context.client_port = 51234;
+        // H24: who reads the session's login time; pin it as above.
+        context.login_time = std::chrono::system_clock::from_time_t(1793601000);
         return Shell(kRegistry, std::move(context));
     };
     // An IPv6 peer is named as it is, not swapped for a made up IPv4 one;

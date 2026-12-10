@@ -12,6 +12,8 @@
 // on a dashboard, than guessing.
 #pragma once
 
+#include <arapuca/core/limits.hpp>
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -30,10 +32,20 @@ struct SessionSignals {
     /// Milliseconds between the arrival of consecutive commands, on the
     /// monotonic clock (see gap_ms). One entry per command after the first,
     /// so a session of N commands has N-1 gaps.
-    /// One entry per recorded command after the first. Bounded by
-    /// limits::kMaxCommandsPerSession, since both services end a session at
-    /// that cap and record nothing past it.
+    /// One entry per recorded command after the first. Capped by
+    /// limits::kMaxInterCommandGaps; record_gap() enforces it, so the
+    /// vector cannot grow past the cap however long a session runs.
     std::vector<std::int64_t> inter_command_gaps_ms;
+
+    /// Record one gap, unless the cap is already reached. The services end
+    /// a session at the command cap, but the bound belongs here, on the
+    /// vector itself, not as a consequence of a check somewhere else.
+    void record_gap(std::int64_t gap_ms) {
+        if (inter_command_gaps_ms.size() < limits::kMaxInterCommandGaps) {
+            inter_command_gaps_ms.push_back(gap_ms);
+        }
+    }
+
     std::size_t command_count = 0;
     std::int64_t duration_ms = 0;
     /// Commands the fake shell did not recognize. A person mistypes, a script

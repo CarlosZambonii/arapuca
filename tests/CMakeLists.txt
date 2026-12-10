@@ -54,7 +54,8 @@ target_link_libraries(arapuca_unit_tests
         GTest::gmock)
 
 target_compile_definitions(arapuca_unit_tests
-    PRIVATE ARAPUCA_CONFIG_DIR="${PROJECT_SOURCE_DIR}/config")
+    PRIVATE ARAPUCA_CONFIG_DIR="${PROJECT_SOURCE_DIR}/config"
+            ARAPUCA_TEST_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/unit/fixtures")
 
 arapuca_apply_tidy(arapuca_unit_tests)
 

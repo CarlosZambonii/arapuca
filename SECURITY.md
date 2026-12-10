@@ -62,14 +62,30 @@ an accidental double click. An operator who wants a private password sets
 `ARAPUCA_QUARANTINE_PASSWORD`, which overrides the file and keeps the value
 out of the image.
 
-The minizip dependency writes legacy PKWARE ZipCrypto, which is weak by
-modern standards and is chosen because every unzip tool reads it. It is not a
-confidentiality control. Treat the quarantine as sensitive storage and
-restrict access to the host and to the quarantine mount. Moving to AES-256
-waits on a minizip-ng build that writes it and on the analysis tools that
-read the samples.
+New samples are written with WinZip AES-256 (minizip-ng, fetched and pinned
+in `cmake/Dependencies.cmake`). The password is still the shared convention,
+not a per-sample secret: AES-256 raises the cost of recovering a sample from
+the archive alone, but anyone who knows the published password opens it, so
+it is still not a confidentiality control. Treat the quarantine as sensitive
+storage and restrict access to the host and to the quarantine mount. Samples
+stored before the switch use legacy PKWARE ZipCrypto and remain readable:
+minizip-ng decrypts both ciphers, and a ZipCrypto fixture is covered by a
+regression test.
 
 On startup, Arapuca removes legacy passwords from canonical quarantine
 sidecars and the historical password comment from canonical ZIP archives.
 It replaces each artifact atomically and preserves the encrypted ZIP entries
 and their archive's modification time.
+
+## GeoIP database downloads
+
+The DB-IP Lite databases are downloaded over HTTPS only and checked for a
+valid gzip CRC, a plausible size (>= 1 MB), and the MaxMind DB metadata
+marker; a file that fails any check is not installed and the previous
+database stays (`deploy/ansible/site.yml`, the `arapuca-geoip-update`
+script). DB-IP publishes no checksum or signature for the Lite files, so the
+download cannot be verified against the publisher. The residual risk (a
+compromised db-ip.com serving a well-formed but wrong database) is
+accepted: the honeypot only reads the database to label events. A
+deployment with MaxMind credentials uses the `geoipupdate` path in the same
+playbook instead.

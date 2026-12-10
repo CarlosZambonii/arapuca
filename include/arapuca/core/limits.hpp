@@ -30,6 +30,13 @@ inline constexpr std::size_t kMaxClientVersion = 256;
 /// stops growing the transcript, so a bot in a loop cannot exhaust memory.
 inline constexpr std::size_t kMaxCommandsPerSession = 2000;
 
+/// Gaps recorded per session, one per command after the first. The same
+/// 2000 as the command cap: a session of N commands has N-1 gaps, so the
+/// vector can never hold more than commands-1 entries, and this cap is the
+/// explicit guard on the vector itself rather than a consequence of the
+/// command cap. SessionSignals::record_gap enforces it.
+inline constexpr std::size_t kMaxInterCommandGaps = kMaxCommandsPerSession;
+
 /// Concurrent SSH sessions, process wide and per source address.
 inline constexpr std::size_t kMaxSshSessions = 256;
 inline constexpr std::size_t kMaxSshSessionsPerIp = 8;
@@ -54,6 +61,23 @@ inline constexpr long kMaxSshSessionSeconds = 3600;
 // How long stop() waits for sessions to finish after their sockets were shut
 // down. Past it the process logs and goes on shutting down rather than hang.
 inline constexpr long kStopGraceSeconds = 10;
+
+// How long the second wait in stop() lasts once the grace period is spent.
+// A session woken by the socket shutdown normally finishes in well under a
+// second; thirty seconds is for the one wedged in a write to a peer that
+// never reads. Past it stop() returns and the session is left to finish on
+// its own, because a shutdown that waits for ever on one client never
+// finishes at all. The process exits right after, so the window where a
+// straggler outlives its service is the teardown itself.
+inline constexpr long kStopFinalWaitSeconds = 30;
+
+// Wall clock budget for the whole shutdown sequence in main(): capture drain,
+// HTTP, Telnet and SSH stops. Past it main logs and skips the stops that are
+// left, rather than wait on a stop that already spent its own budget. Sized
+// above the sum of the individual budgets (20 s capture drain, and 10 s
+// grace + 30 s final wait for each of SSH and Telnet), so it only bites when
+// a stop overruns its own bound.
+inline constexpr long kShutdownDeadlineSeconds = 120;
 
 // Ceilings for the idle and session timeouts and the flush interval a
 // configuration file may set. A day of idling is already absurd for a
@@ -242,6 +266,13 @@ inline constexpr std::size_t kHttpQueuedConnections = 64;
 /// Open connections one source address may hold. With the worker count above,
 /// a slow client needs eight addresses to fill the pool.
 inline constexpr std::size_t kMaxHttpConnectionsPerIp = 8;
+
+/// Concurrent HTTP connections, process wide. The per address cap alone does
+/// not stop a botnet spreading a slow connection hold across many addresses;
+/// past this a new connection is closed at once and counted, like the SSH
+/// and Telnet session caps. The worker pool below is smaller, so in practice
+/// the pool answers first and this is the backstop behind it.
+inline constexpr std::size_t kMaxHttpSessions = 256;
 
 /// Requests one source address may make per minute, refilled continuously.
 /// The rest get a 429, are not recorded, and are counted.

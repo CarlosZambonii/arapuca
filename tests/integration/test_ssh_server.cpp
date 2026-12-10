@@ -42,7 +42,9 @@ using namespace std::chrono_literals;
 /// Owns a running honeypot and everything it borrows.
 class Honeypot {
 public:
-    Honeypot() {
+    /// `ssh_hostname` names the host the shell answers as; empty keeps the
+    /// shipped one.
+    explicit Honeypot(const std::string& ssh_hostname = "") {
         key_dir_ =
             std::filesystem::temp_directory_path() /
             ("arapuca-itest-" + std::to_string(::getpid()) + "-" + std::to_string(next_instance()));
@@ -50,6 +52,9 @@ public:
 
         config_.sensor_name = "arapuca-itest";
         config_.ssh.port = 0;  // ephemeral, so parallel runs do not collide
+        if (!ssh_hostname.empty()) {
+            config_.ssh.hostname = ssh_hostname;
+        }
         config_.ssh.host_key = key_dir_ / "host_ed25519";
         config_.ssh.session_timeout = 5s;
         config_.ssh.max_sessions = 16;
@@ -325,6 +330,10 @@ TEST(SshServer, OneConnectionGetsALimitedNumberOfPasswords) {
     const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
     EXPECT_LE(attempts.size(), arapuca::limits::kMaxAuthAttemptsPerConnection);
     EXPECT_GE(attempts.size(), 3U);
+    // The configured port is 0 in the tests; the events name the bound one.
+    for (const auto& attempt : attempts) {
+        EXPECT_EQ(honeypot.port(), attempt.dst_port);
+    }
 }
 
 // A refused public key is still recorded with its type and fingerprint:
@@ -386,6 +395,24 @@ TEST(SshServer, AcceptedLoginReachesAShell) {
     EXPECT_TRUE(Honeypot::has(events, EventType::SshSessionEnd));
 }
 
+// The prompt names the host the sensor is configured as, not the shipped
+// one: the shell reads ssh.hostname from the configuration.
+TEST(SshServer, PromptNamesTheConfiguredHost) {
+    const Honeypot honeypot("srv-au-01");
+    std::string banner;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
+        ASSERT_TRUE(client.open_session_channel());
+        ASSERT_TRUE(client.request_shell());
+        banner = client.read_for(500ms);
+    }
+
+    EXPECT_NE(std::string::npos, banner.find("root@srv-au-01"));
+    EXPECT_EQ(std::string::npos, banner.find("srv-web-03"));
+}
+
 TEST(SshServer, CommandsAreAnsweredAndRecorded) {
     Honeypot honeypot;
     std::string output;
@@ -415,6 +442,89 @@ TEST(SshServer, CommandsAreAnsweredAndRecorded) {
     EXPECT_EQ("cat /etc/passwd", commands[1].detail.at("command").get<std::string>());
     ASSERT_TRUE(commands[1].mitre.has_value());
     EXPECT_EQ("T1003.008", commands[1].mitre.value_or(arapuca::core::Mitre{}).technique_id);
+}
+
+TEST(SshServer, CommandEventsCarrySegmentsAndStderrBytes) {
+    Honeypot honeypot;
+    std::string output;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
+        ASSERT_TRUE(client.open_session_channel());
+        ASSERT_TRUE(client.request_shell());
+        (void)client.read_for(300ms);
+
+        client.write("whoami | cat\r");
+        output += client.read_for(400ms);
+        client.write("ls /nope\r");
+        output += client.read_for(400ms);
+        client.write("exit\r");
+        (void)client.read_for(300ms);
+    }
+
+    const auto commands = Honeypot::of_type(honeypot.events(), EventType::SshCommand);
+    ASSERT_GE(commands.size(), 2U);
+    EXPECT_EQ("whoami | cat", commands[0].detail.at("command").get<std::string>());
+    EXPECT_EQ(2, commands[0].detail.at("segments").get<int>());
+    // The interactive shell merges stderr into the output, so its event
+    // carries no separate stderr bytes; the exec request below does.
+    EXPECT_EQ(0, commands[0].detail.at("stderr_bytes").get<int>());
+    EXPECT_EQ("ls /nope", commands[1].detail.at("command").get<std::string>());
+    EXPECT_EQ(1, commands[1].detail.at("segments").get<int>());
+    EXPECT_EQ(0, commands[1].detail.at("stderr_bytes").get<int>());
+}
+
+TEST(SshServer, ExecRequestCarriesStderrBytes) {
+    Honeypot honeypot;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
+        ASSERT_TRUE(client.open_session_channel());
+        ASSERT_TRUE(client.request_exec("ls /nope"));
+        (void)client.read_for(500ms);
+    }
+
+    const auto commands = Honeypot::of_type(honeypot.events(), EventType::SshCommand);
+    ASSERT_FALSE(commands.empty());
+    EXPECT_EQ("ls /nope", commands.front().detail.at("command").get<std::string>());
+    EXPECT_EQ(1, commands.front().detail.at("segments").get<int>());
+    // Non-interactive: the error stays on its own stream, so the event
+    // counts its bytes. (The client's stdout read sees nothing of it: the
+    // service writes it to the channel's stderr.)
+    EXPECT_GT(commands.front().detail.at("stderr_bytes").get<int>(), 0);
+}
+
+TEST(SshServer, TwoLoginsRunAtOnce) {
+    Honeypot honeypot;
+    std::string first_output;
+    std::string second_output;
+    {
+        Client first(honeypot.port());
+        Client second(honeypot.port());
+        ASSERT_TRUE(first.connect());
+        ASSERT_TRUE(second.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, first.authenticate("root", "123456"));
+        ASSERT_EQ(SSH_AUTH_SUCCESS, second.authenticate("root", "123456"));
+        ASSERT_TRUE(first.open_session_channel());
+        ASSERT_TRUE(second.open_session_channel());
+        ASSERT_TRUE(first.request_shell());
+        ASSERT_TRUE(second.request_shell());
+        (void)first.read_for(300ms);
+        (void)second.read_for(300ms);
+
+        first.write("echo from-first\r");
+        second.write("echo from-second\r");
+        first_output = first.read_for(400ms);
+        second_output = second.read_for(400ms);
+    }
+
+    EXPECT_NE(first_output.find("from-first"), std::string::npos);
+    EXPECT_NE(second_output.find("from-second"), std::string::npos);
+
+    const auto starts = Honeypot::of_type(honeypot.events(), EventType::SshSessionStart);
+    EXPECT_EQ(starts.size(), 2U);
 }
 
 // Safety invariant S10, on the wire rather than in a unit test.

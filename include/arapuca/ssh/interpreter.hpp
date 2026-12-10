@@ -41,6 +41,7 @@ struct ReadOptions {
     bool raw = false;
     char delimiter = '\n';
     std::optional<std::size_t> count;
+    bool exact = false;  ///< -N: read exactly count chars, delimiter included
     std::vector<std::string> names;
     std::optional<std::string> timeout;  ///< -t
     std::optional<std::string> fd;       ///< -u
@@ -130,7 +131,13 @@ private:
         int status = 1;
     };
 
-    /// What a subshell restores when it ends.
+    /// What a subshell restores when it ends. Shell state only: the
+    /// filesystem is deliberately not here. A real shell forks, so a
+    /// subshell, a pipeline stage, a background job and a command
+    /// substitution all share the parent's filesystem (a file one of them
+    /// creates stays), while variables, the working directory, options and
+    /// traps do not leak back. Snapshotting the VFS would make the fake
+    /// shell roll back files a real one keeps.
     struct Snapshot {
         std::map<std::string, std::string> env;
         std::map<std::string, std::string> vars;
@@ -187,8 +194,9 @@ private:
     int execute(const Node& node, Io& io);
     int execute_node(const Node& node, Io& io);
     int run_list(const Node& node, Io& io);
-    /// Runs one job of a list that ends in &, and records it.
-    void run_background(const Node& job, Io& io);
+    /// Runs one job of a list that ends in &, and records it. 1 when no
+    /// pid was left to run it under.
+    int run_background(const Node& job, Io& io);
     int run_and_or(const Node& node, Io& io);
     int run_pipeline(const Node& node, Io& io);
     int run_simple(const Node& node, Io& io);
@@ -250,7 +258,7 @@ private:
                        bool permanent = false);
 
     int dispatch(Args argv, Io& io, std::size_t line);
-    int call_function(const Node& body, Args argv, Io& io);
+    int call_function(const ShellContext::Function& function, Args argv, Io& io, std::size_t line);
     int run_handler(const CommandHandler& handler, const Args& argv, Io& io, std::size_t line);
     void refresh_proc_self(std::string_view program);
     int apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io);
@@ -551,7 +559,8 @@ private:
     std::pair<std::string, bool> read_record(Input& input,
                                              bool raw,
                                              char delimiter,
-                                             std::optional<std::size_t> count);
+                                             std::optional<std::size_t> count,
+                                             bool exact = false);
     /// What `type` says about a name: its kind and the sentence, or nothing.
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> describe(
         const std::string& name) const;
@@ -753,10 +762,16 @@ private:
     /// "sh: name: line 0: message" and dash as "sh: 1: name: message".
     [[noreturn]] void builtin_fatal(Io& io, std::string_view name, const std::string& message);
 
-    /// The status an expansion error ends a line with: 1 at a terminal, 127
-    /// in a script, as bash does.
+    /// The status an expansion error ends a line with: 1 at a terminal and
+    /// in a bash script (a script file and stdin both exit 1 in real bash,
+    /// verified on this machine) and 2 in dash, whose fatal errors exit 2
+    /// (its unbound variable already leaves through dash_fatal with 2; this
+    /// is the same answer for the paths that reach here).
     [[nodiscard]] int expansion_failure() const {
-        return ctx_->interactive ? 1 : 127;
+        if (ctx_->interactive) {
+            return 1;
+        }
+        return dash() ? 2 : 1;
     }
 
     /// Brace expansion of one raw word: a{b,c} and {1..5}.

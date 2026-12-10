@@ -129,6 +129,61 @@ bool valid_duration(std::string_view text) {
     return end != nullptr && *end == '\0' && errno == 0 && parsed >= 0 && std::isfinite(parsed);
 }
 
+/// The value of a `set -o` option name, as `set -o` lists it and `test -o`
+/// reports it: the ones this shell models, from the session; the rest,
+/// bash's defaults for an interactive login or a -c text. Nothing for a
+/// name bash does not know, which `test -o` reports as false.
+std::optional<bool> shell_option(const ShellContext& context, std::string_view name) {
+    if (name == "errexit") {
+        return context.errexit;
+    }
+    if (name == "nounset") {
+        return context.nounset;
+    }
+    if (name == "noglob") {
+        return context.noglob;
+    }
+    if (name == "xtrace") {
+        return context.xtrace;
+    }
+    if (name == "pipefail") {
+        return context.pipefail;
+    }
+    if (name == "noclobber") {
+        return context.noclobber;
+    }
+    if (name == "braceexpand") {
+        return context.braceexpand.value_or(context.persona == Persona::Bash);
+    }
+    // The rest are listed with bash's defaults: a terminal makes emacs,
+    // histexpand, history and monitor on.
+    const bool tty = context.interactive;
+    if (name == "emacs" || name == "histexpand" || name == "history" || name == "monitor") {
+        return tty;
+    }
+    if (name == "hashall" || name == "interactive-comments") {
+        return true;
+    }
+    static const std::set<std::string_view, std::less<>> kOff = {"allexport",
+                                                                 "errtrace",
+                                                                 "functrace",
+                                                                 "ignoreeof",
+                                                                 "keyword",
+                                                                 "noexec",
+                                                                 "nolog",
+                                                                 "notify",
+                                                                 "onecmd",
+                                                                 "physical",
+                                                                 "posix",
+                                                                 "privileged",
+                                                                 "verbose",
+                                                                 "vi"};
+    if (kOff.contains(name)) {
+        return false;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::builtins() {
@@ -333,14 +388,24 @@ std::optional<bool> Interpreter::test_string(std::string_view op, std::string_vi
         return operand.empty();
     }
     if (op == "-t") {
+        // Real test is true when the descriptor is open on a terminal.
+        // This shell's descriptors 0, 1 and 2 are the terminal exactly
+        // when the session has one; 3 to 9 are files a redirection opened,
+        // and anything else is not open at all. All of those are false.
         return ctx_->has_terminal() && (operand == "0" || operand == "1" || operand == "2");
     }
     if (op == "-v") {
         return get_var(operand).has_value();
     }
     if (op == "-o") {
-        return (operand == "errexit" && ctx_->errexit) || (operand == "nounset" && ctx_->nounset) ||
-               (operand == "noglob" && ctx_->noglob) || (operand == "xtrace" && ctx_->xtrace);
+        if (ctx_->persona != Persona::Bash) {
+            // dash and ash list only the four options they model; anything
+            // else is false, as an unknown name is in bash.
+            return (operand == "errexit" && ctx_->errexit) ||
+                   (operand == "nounset" && ctx_->nounset) ||
+                   (operand == "noglob" && ctx_->noglob) || (operand == "xtrace" && ctx_->xtrace);
+        }
+        return shell_option(*ctx_, operand).value_or(false);
     }
     return std::nullopt;
 }
@@ -381,7 +446,10 @@ bool Interpreter::test_file(std::string_view op,
         return node.is_directory;
     }
     if (op == "-s") {
-        return node.size() > 0;
+        // The bytes actually in the file, not the size its directory entry
+        // declares: a stub with a declared size and no content is empty.
+        // A directory or a link keeps its listed size.
+        return node.is_directory || node.is_link() ? node.size() > 0 : !node.content.empty();
     }
     if (op == "-r") {
         return !denied;
@@ -960,38 +1028,37 @@ std::string option_table(const ShellContext& context) {
     }
     // bash 5.1 lists every option, in name order; the ones this shell does
     // not model show bash's defaults for an interactive login or a -c text.
-    const bool tty = context.interactive;
-    const bool brace = context.braceexpand.value_or(true);
+    // The values come from shell_option, the same source test -o reports,
+    // so the two cannot drift apart.
     std::string out;
-    for (const auto& [name, on] :
-         std::initializer_list<std::pair<std::string_view, bool>>{{"allexport", false},
-                                                                  {"braceexpand", brace},
-                                                                  {"emacs", tty},
-                                                                  {"errexit", context.errexit},
-                                                                  {"errtrace", false},
-                                                                  {"functrace", false},
-                                                                  {"hashall", true},
-                                                                  {"histexpand", tty},
-                                                                  {"history", tty},
-                                                                  {"ignoreeof", false},
-                                                                  {"interactive-comments", true},
-                                                                  {"keyword", false},
-                                                                  {"monitor", tty},
-                                                                  {"noclobber", context.noclobber},
-                                                                  {"noexec", false},
-                                                                  {"noglob", context.noglob},
-                                                                  {"nolog", false},
-                                                                  {"notify", false},
-                                                                  {"nounset", context.nounset},
-                                                                  {"onecmd", false},
-                                                                  {"physical", false},
-                                                                  {"pipefail", context.pipefail},
-                                                                  {"posix", false},
-                                                                  {"privileged", false},
-                                                                  {"verbose", false},
-                                                                  {"vi", false},
-                                                                  {"xtrace", context.xtrace}}) {
-        out += row(name, on);
+    for (const std::string_view name : {"allexport",
+                                        "braceexpand",
+                                        "emacs",
+                                        "errexit",
+                                        "errtrace",
+                                        "functrace",
+                                        "hashall",
+                                        "histexpand",
+                                        "history",
+                                        "ignoreeof",
+                                        "interactive-comments",
+                                        "keyword",
+                                        "monitor",
+                                        "noclobber",
+                                        "noexec",
+                                        "noglob",
+                                        "nolog",
+                                        "notify",
+                                        "nounset",
+                                        "onecmd",
+                                        "physical",
+                                        "pipefail",
+                                        "posix",
+                                        "privileged",
+                                        "verbose",
+                                        "vi",
+                                        "xtrace"}) {
+        out += row(name, shell_option(context, name).value_or(false));
     }
     return out;
 }
@@ -1187,6 +1254,9 @@ bool read_value_option(const std::string& word, const std::string& value, ReadOp
         options.count = is_integer(value)
                             ? static_cast<std::size_t>(std::max<std::int64_t>(0, to_integer(value)))
                             : 0;
+        // -n reads up to N chars and still stops at the delimiter; -N
+        // reads exactly N, and the delimiter is just a character.
+        options.exact = word == "-N";
     } else if (word == "-d") {
         options.delimiter = value.empty() ? '\0' : value.front();
     } else {
@@ -1835,10 +1905,8 @@ void Interpreter::set_attribute(const std::string& word, char attribute) {
     }
 }
 
-std::pair<std::string, bool> Interpreter::read_record(Input& input,
-                                                      bool raw,
-                                                      char delimiter,
-                                                      std::optional<std::size_t> count) {
+std::pair<std::string, bool> Interpreter::read_record(
+    Input& input, bool raw, char delimiter, std::optional<std::size_t> count, bool exact) {
     std::string line;
     while (input.pos < input.data.size()) {
         charge(1);
@@ -1853,7 +1921,9 @@ std::pair<std::string, bool> Interpreter::read_record(Input& input,
             }
             continue;
         }
-        if (c == delimiter) {
+        // -N reads exactly count characters: the delimiter is one of them.
+        // -n still stops at it, and succeeds on it as well as on the count.
+        if (!exact && c == delimiter) {
             return {line, true};
         }
         line.push_back(c);
@@ -1964,9 +2034,18 @@ int Interpreter::read_names(const ReadOptions& options, Input* source, Io& io) {
         }
         return 1;
     }
-    auto [line, found] = read_record(*source, options.raw, options.delimiter, options.count);
+    auto [line, found] =
+        read_record(*source, options.raw, options.delimiter, options.count, options.exact);
     if (options.names.empty()) {
         (void)set_var("REPLY", std::move(line), io);
+        return found ? 0 : 1;
+    }
+    if (options.exact) {
+        // -N reads exact characters: no IFS splitting, no trimming, the
+        // whole read goes to the first name and the rest stay empty.
+        for (std::size_t n = 0; n < options.names.size(); ++n) {
+            (void)set_var(options.names[n], n == 0 ? line : std::string(), io);
+        }
         return found ? 0 : 1;
     }
     const std::string ifs = get_var("IFS").value_or(" \t\n");
@@ -2001,7 +2080,15 @@ int Interpreter::b_read(Args& argv, Io& io) {
         (void)read_array(*options.array, {}, io);
         return 1;
     }
-    auto [line, found] = read_record(*source, options.raw, options.delimiter, options.count);
+    auto [line, found] =
+        read_record(*source, options.raw, options.delimiter, options.count, options.exact);
+    if (options.exact) {
+        // -N with -a: one element holding the exact characters, unsplit.
+        if (!read_array(*options.array, {line}, io)) {
+            return 1;
+        }
+        return found ? 0 : 1;
+    }
     const std::string ifs = get_var("IFS").value_or(" \t\n");
     if (!read_array(*options.array, all_fields(line, ifs), io)) {
         return 1;
@@ -2485,6 +2572,7 @@ int Interpreter::b_command(Args& argv, Io& io) {
     std::size_t i = 1;
     bool describe = false;
     bool verbose = false;
+    bool use_default = false;  ///< -p: search the default PATH, not $PATH
     while (i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-') {
         if (argv[i] == "--") {
             ++i;
@@ -2492,6 +2580,7 @@ int Interpreter::b_command(Args& argv, Io& io) {
         }
         describe = describe || argv[i].find('v') != std::string::npos;
         verbose = verbose || argv[i].find('V') != std::string::npos;
+        use_default = use_default || argv[i].find('p') != std::string::npos;
         ++i;
     }
     if (i >= argv.size()) {
@@ -2521,8 +2610,15 @@ int Interpreter::b_command(Args& argv, Io& io) {
     if (name.find('/') != std::string::npos) {
         return run_path(name, std::move(rest), io, line_);
     }
-    if (const CommandHandler* handler = registry_->find(name); handler != nullptr && !missing) {
-        return run_handler(*handler, rest, io, line_);
+    // A handler runs only when $PATH (or the default PATH with -p) finds
+    // the file: `command` does not run what the shell would not find.
+    const std::string found = use_default
+                                  ? search_path_in(*ctx_, name, true, default_path(ctx_->persona))
+                                  : search_path(*ctx_, name);
+    if (!found.empty()) {
+        if (const CommandHandler* handler = registry_->find(name); handler != nullptr && !missing) {
+            return run_handler(*handler, rest, io, line_);
+        }
     }
     err(io,
         prefix() + name +
@@ -2626,6 +2722,81 @@ int Interpreter::b_unalias(Args& argv, Io& io) {
     return status;
 }
 
+namespace {
+
+/// A ulimit -a row's value: the limit the session set, else the default.
+std::string ulimit_value(const std::map<char, std::string>& limits,
+                         char letter,
+                         std::string_view fallback) {
+    if (const auto setting = limits.find(letter); setting != limits.end()) {
+        return setting->second;
+    }
+    return std::string(fallback);
+}
+
+/// BusyBox 1.19's shell_common.c table, "-%c: %-30s " and the value, with
+/// the camera's limits: 36 MiB of memory and 291 tasks. A limit the session
+/// set replaces its row's value.
+std::string ulimit_table_ash(const std::map<char, std::string>& limits) {
+    const auto show = [&limits](char letter, std::string_view fallback) {
+        return ulimit_value(limits, letter, fallback);
+    };
+    return "-f: file size (blocks)             " + show('f', "unlimited") + "\n" +
+           "-t: cpu time (seconds)             " + show('t', "unlimited") + "\n" +
+           "-d: data seg size (kb)             " + show('d', "unlimited") + "\n" +
+           "-s: stack size (kb)                " + show('s', "8192") + "\n" +
+           "-c: core file size (blocks)        " + show('c', "0") + "\n" +
+           "-m: resident set size (kb)         " + show('m', "unlimited") + "\n" +
+           "-l: locked memory (kb)             " + show('l', "64") + "\n" +
+           "-p: processes                      " + show('p', "291") + "\n" +
+           "-n: file descriptors               " + show('n', "1024") + "\n" +
+           "-v: address space (kb)             " + show('v', "unlimited") + "\n" +
+           "-w: locks                          " + show('w', "unlimited") + "\n";
+}
+
+/// dash's -a table.
+std::string ulimit_table_dash(const std::map<char, std::string>& limits) {
+    const auto show = [&limits](char letter, std::string_view fallback) {
+        return ulimit_value(limits, letter, fallback);
+    };
+    return "time(seconds)        " + show('t', "unlimited") + "\n" + "file(blocks)         " +
+           show('f', "unlimited") + "\n" + "data(kbytes)         " + show('d', "unlimited") + "\n" +
+           "stack(kbytes)        " + show('s', "8192") + "\n" + "coredump(blocks)     " +
+           show('c', "0") + "\n" + "memory(kbytes)       " + show('m', "unlimited") + "\n" +
+           "locked memory(kbytes) " + show('l', "498572") + "\n" + "process              " +
+           show('p', "15405") + "\n" + "nofiles              " + show('n', "1024") + "\n" +
+           "vmemory(kbytes)      " + show('v', "unlimited") + "\n" + "locks                " +
+           show('x', "unlimited") + "\n" + "rtprio               " + show('R', "0") + "\n";
+}
+
+/// bash's -a table, soft or hard: a limit the session set replaces its
+/// row's value, in either table.
+std::string ulimit_table_bash(const std::map<char, std::string>& limits, bool hard_table) {
+    const auto show = [&limits](char letter, std::string_view fallback) {
+        return ulimit_value(limits, letter, fallback);
+    };
+    return "real-time non-blocking time  (microseconds, -R) " + show('R', "unlimited") + "\n" +
+           "core file size              (blocks, -c) " + show('c', hard_table ? "unlimited" : "0") +
+           "\n" + "data seg size               (kbytes, -d) " + show('d', "unlimited") + "\n" +
+           "scheduling priority                 (-e) " + show('e', "0") + "\n" +
+           "file size                   (blocks, -f) " + show('f', "unlimited") + "\n" +
+           "pending signals                     (-i) " + show('i', "15405") + "\n" +
+           "max locked memory           (kbytes, -l) " + show('l', "498572") + "\n" +
+           "max memory size             (kbytes, -m) " + show('m', "unlimited") + "\n" +
+           "open files                          (-n) " + show('n', hard_table ? "524288" : "1024") +
+           "\n" + "pipe size                (512 bytes, -p) " + show('p', "8") + "\n" +
+           "POSIX message queues         (bytes, -q) " + show('q', "819200") + "\n" +
+           "real-time priority                  (-r) " + show('r', "0") + "\n" +
+           "stack size                  (kbytes, -s) " +
+           show('s', hard_table ? "unlimited" : "8192") + "\n" +
+           "cpu time                   (seconds, -t) " + show('t', "unlimited") + "\n" +
+           "max user processes                  (-u) " + show('u', "15405") + "\n" +
+           "virtual memory              (kbytes, -v) " + show('v', "unlimited") + "\n" +
+           "file locks                          (-x) " + show('x', "unlimited") + "\n";
+}
+
+}  // namespace
+
 int Interpreter::b_ulimit(Args& argv, Io& io) {
     std::string flag = "-f";
     std::string value;
@@ -2676,79 +2847,17 @@ int Interpreter::b_ulimit(Args& argv, Io& io) {
         out(io, setting->second + "\n");
         return 0;
     }
-    if (flag.find('a') != std::string::npos && ash()) {
-        // BusyBox 1.19's shell_common.c table, "-%c: %-30s " and the value,
-        // with the camera's limits: 36 MiB of memory and 291 tasks.
-        out(io,
-            "-f: file size (blocks)             unlimited\n"
-            "-t: cpu time (seconds)             unlimited\n"
-            "-d: data seg size (kb)             unlimited\n"
-            "-s: stack size (kb)                8192\n"
-            "-c: core file size (blocks)        0\n"
-            "-m: resident set size (kb)         unlimited\n"
-            "-l: locked memory (kb)             64\n"
-            "-p: processes                      291\n"
-            "-n: file descriptors               1024\n"
-            "-v: address space (kb)             unlimited\n"
-            "-w: locks                          unlimited\n");
-        return 0;
-    }
-    if (flag.find('a') != std::string::npos && dash()) {
-        out(io,
-            "time(seconds)        unlimited\n"
-            "file(blocks)         unlimited\n"
-            "data(kbytes)         unlimited\n"
-            "stack(kbytes)        8192\n"
-            "coredump(blocks)     0\n"
-            "memory(kbytes)       unlimited\n"
-            "locked memory(kbytes) 498572\n"
-            "process              15405\n"
-            "nofiles              1024\n"
-            "vmemory(kbytes)      unlimited\n"
-            "locks                unlimited\n"
-            "rtprio               0\n");
-        return 0;
-    }
     if (flag.find('a') != std::string::npos) {
-        if (hard) {
-            out(io,
-                "real-time non-blocking time  (microseconds, -R) unlimited\n"
-                "core file size              (blocks, -c) unlimited\n"
-                "data seg size               (kbytes, -d) unlimited\n"
-                "scheduling priority                 (-e) 0\n"
-                "file size                   (blocks, -f) unlimited\n"
-                "pending signals                     (-i) 15405\n"
-                "max locked memory           (kbytes, -l) 498572\n"
-                "max memory size             (kbytes, -m) unlimited\n"
-                "open files                          (-n) 524288\n"
-                "pipe size                (512 bytes, -p) 8\n"
-                "POSIX message queues         (bytes, -q) 819200\n"
-                "real-time priority                  (-r) 0\n"
-                "stack size                  (kbytes, -s) unlimited\n"
-                "cpu time                   (seconds, -t) unlimited\n"
-                "max user processes                  (-u) 15405\n"
-                "virtual memory              (kbytes, -v) unlimited\n"
-                "file locks                          (-x) unlimited\n");
-            return 0;
+        // The -a tables live in helpers, so this function stays under the
+        // cognitive complexity threshold.
+        const auto& limits = ctx_->resource_limits;
+        if (ash()) {
+            out(io, ulimit_table_ash(limits));
+        } else if (dash()) {
+            out(io, ulimit_table_dash(limits));
+        } else {
+            out(io, ulimit_table_bash(limits, hard));
         }
-        out(io,
-            "real-time non-blocking time  (microseconds, -R) unlimited\n"
-            "core file size              (blocks, -c) 0\n"
-            "data seg size               (kbytes, -d) unlimited\n"
-            "scheduling priority                 (-e) 0\n"
-            "file size                   (blocks, -f) unlimited\n"
-            "pending signals                     (-i) 15405\n"
-            "max locked memory           (kbytes, -l) 498572\n"
-            "max memory size             (kbytes, -m) unlimited\n"
-            "open files                          (-n) 1024\n"
-            "pipe size                (512 bytes, -p) 8\n"
-            "POSIX message queues         (bytes, -q) 819200\n"
-            "real-time priority                  (-r) 0\n"
-            "stack size                  (kbytes, -s) 8192\n"
-            "cpu time                   (seconds, -t) unlimited\n"
-            "max user processes                  (-u) 15405\n"
-            "virtual memory              (kbytes, -v) unlimited\n"
-            "file locks                          (-x) unlimited\n");
         return 0;
     }
     switch (which) {
@@ -3609,7 +3718,11 @@ std::pair<int, bool> Interpreter::wait_id(const std::string& word,
         if (!pid_variable.empty()) {
             (void)set_var(pid_variable, std::to_string(job->second.pid), io);
         }
-        return {job->second.status, false};
+        // Waiting reaps the job, as in bash: a second wait for the same
+        // job is "no such job", not a second report of its status.
+        const int status = job->second.status;
+        ctx_->background_jobs.erase(job);
+        return {status, false};
     }
     if (word.starts_with('%')) {
         return {no_such_job("wait", word, io), dash()};
@@ -3947,12 +4060,22 @@ int Interpreter::b_kill(Args& argv, Io& io) {
     std::size_t signal = 15;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if ((word == "-s" || word == "-n") && i + 1 < argv.size()) {
-            signal = busybox_signal(argv[++i]).value_or(signal);
-            continue;
-        }
         if (word.starts_with('-')) {
-            signal = busybox_signal(std::string_view(word).substr(1)).value_or(signal);
+            // -s NAME, -n NUMBER or -NAME. An invalid signal is an error,
+            // as bash reports it, not a silent fall back to the previous
+            // signal.
+            const bool takes_value = word == "-s" || word == "-n";
+            if (takes_value && i + 1 >= argv.size()) {
+                err(io, prefix() + "kill: " + word + ": option requires an argument\n");
+                return 1;
+            }
+            const std::string spec = takes_value ? argv[++i] : word.substr(1);
+            const auto parsed = busybox_signal(spec);
+            if (!parsed) {
+                err(io, prefix() + "kill: " + spec + ": invalid signal specification\n");
+                return 1;
+            }
+            signal = *parsed;
             continue;
         }
         any = true;
@@ -4335,9 +4458,12 @@ int Interpreter::run_program(Args argv, Io& io, const std::string& caller) {
 namespace {
 
 struct XargsOptions {
-    std::size_t per_call = 0;  ///< -n or -L; 0 means all
-    std::string replace;       ///< -I
-    bool delimited = false;    ///< -0 or -d: split on `delimiter` only
+    std::size_t per_call = 0;  ///< -n: arguments per call; 0 means all
+    std::size_t per_line = 0;  ///< -L: input lines per call; 0 means not given
+    /// -L superseded by a later -n, or the other way round: GNU warns.
+    std::string superseded_warning;
+    std::string replace;     ///< -I
+    bool delimited = false;  ///< -0 or -d: split on `delimiter` only
     char delimiter = 0;
     bool no_run_if_empty = false;
     bool trace = false;
@@ -4357,8 +4483,26 @@ bool xargs_count(const std::vector<std::string>& argv, std::size_t& i, XargsOpti
         return false;
     }
     const std::string value = attached ? word.substr(2) : argv[++i];
-    if (word[1] == 'n' || word[1] == 'L') {
+    if (word[1] == 'n') {
+        if (options.per_line != 0) {
+            // GNU xargs: -L and -n are mutually exclusive, and the later
+            // one wins. The warning names the one being dropped.
+            options.superseded_warning =
+                "xargs: warning: options --max-lines and --max-args/-n are mutually exclusive, "
+                "ignoring previous --max-lines value\n";
+            options.per_line = 0;
+        }
         options.per_call = std::strtoul(value.c_str(), nullptr, 10);
+    } else if (word[1] == 'L') {
+        if (options.per_call != 0) {
+            options.superseded_warning =
+                "xargs: warning: options --max-args and -L are mutually exclusive, ignoring "
+                "previous --max-args value\n";
+            options.per_call = 0;
+        }
+        // -L counts lines, not arguments: it is a different limit from -n,
+        // not a spelling of it, so it gets its own field.
+        options.per_line = std::strtoul(value.c_str(), nullptr, 10);
     }
     return true;
 }
@@ -4534,10 +4678,49 @@ std::vector<std::vector<std::string>> xargs_calls(const std::vector<std::string>
     return calls;
 }
 
+/// -L: the unit is the line, not the word. Whole lines go into one call,
+/// up to per_line of them, so a line's words stay together where -n would
+/// have split them at the argument count. Blank lines are not lines, as in
+/// GNU xargs. (-n and -L are mutually exclusive in GNU xargs, so by the
+/// time this runs per_call is always 0; see xargs_count.)
+std::vector<std::vector<std::string>> xargs_line_calls(const std::vector<std::string>& command,
+                                                       std::string_view input,
+                                                       const XargsOptions& options) {
+    std::vector<std::vector<std::string>> calls;
+    std::vector<std::string> call = command;
+    std::size_t lines_in_call = 0;
+    const auto flush = [&]() {
+        if (call.size() > command.size()) {
+            calls.push_back(std::move(call));
+            call = command;
+            lines_in_call = 0;
+        }
+    };
+    for (const auto& line : split_lines(input)) {
+        const auto words = xargs_words(line);
+        if (words.empty()) {
+            continue;  // a blank line is not a line
+        }
+        if (lines_in_call >= options.per_line) {
+            flush();
+        }
+        call.insert(call.end(), words.begin(), words.end());
+        ++lines_in_call;
+        if (calls.size() >= limits::kMaxXargsCalls) {
+            break;
+        }
+    }
+    flush();
+    return calls;
+}
+
 }  // namespace
 
 int Interpreter::b_xargs(Args& argv, Io& io) {
     const XargsOptions options = parse_xargs(argv);
+    if (!options.superseded_warning.empty()) {
+        err(io, options.superseded_warning);
+    }
     Args command(argv.begin() + static_cast<std::ptrdiff_t>(std::min(options.first, argv.size())),
                  argv.end());
     if (command.empty()) {
@@ -4549,19 +4732,24 @@ int Interpreter::b_xargs(Args& argv, Io& io) {
         io.input->pos = io.input->data.size();
     }
     std::vector<std::string> items;
+    std::vector<std::vector<std::string>> calls;
     if (!options.replace.empty()) {
         items = xargs_lines(input);
     } else if (options.delimited) {
         items = xargs_pieces(input, options.delimiter);
+    } else if (options.per_line != 0) {
+        calls = xargs_line_calls(command, input, options);
     } else {
         items = xargs_words(input);
     }
-    if (items.empty() && (options.no_run_if_empty || !options.replace.empty())) {
+    if (items.empty() && calls.empty() && (options.no_run_if_empty || !options.replace.empty())) {
         return 0;
+    }
+    if (calls.empty()) {
+        calls = xargs_calls(command, items, options);
     }
 
     int status = 0;
-    auto calls = xargs_calls(command, items, options);
     for (std::size_t n = 0; n < calls.size() && n < limits::kMaxXargsCalls; ++n) {
         charge(1);
         if (options.trace) {
@@ -4699,13 +4887,29 @@ int Interpreter::b_time(Args& argv, Io& io) {
     int status = 0;
     const std::uint64_t before = slept_ms_;
     const std::size_t work_before = work_;
-    if (argv.size() > 1) {
-        status = dispatch(Args(argv.begin() + 1, argv.end()), io, line_);
+    // time -p is the POSIX option, not a command: only the first -p counts,
+    // a second one is the command's name, as bash treats it.
+    std::size_t first = 1;
+    bool posix = false;
+    if (first < argv.size() && argv[first] == "-p") {
+        posix = true;
+        ++first;
+    }
+    if (first < argv.size()) {
+        status = dispatch(
+            Args(argv.begin() + static_cast<std::ptrdiff_t>(first), argv.end()), io, line_);
     }
     // Real time is what the command slept and a little more; user time
     // grows with the work it did.
     const std::uint64_t user = 1 + (work_ - work_before) / 2000;
     const std::uint64_t real = slept_ms_ - before + 1 + user;
+    if (posix) {
+        const auto seconds = [](std::uint64_t ms) {
+            return std::format("{:.2f}", static_cast<double>(ms) / 1000.0);
+        };
+        err(io, "real " + seconds(real) + "\nuser " + seconds(user) + "\nsys " + seconds(0) + "\n");
+        return status;
+    }
     const auto field = [](std::uint64_t ms) {
         return std::format("{}m{}.{:03}s", ms / 60000, ms / 1000 % 60, ms % 1000);
     };

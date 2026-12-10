@@ -156,6 +156,43 @@ TEST(ParseLine, DistinguishesBackgroundFromAnd) {
     EXPECT_EQ(Separator::And, chained.segments[1].separator);
 }
 
+TEST(ParseLine, NewlineSeparatesCommands) {
+    const auto parsed = parse_command_line("id\nwhoami");
+    ASSERT_EQ(2U, parsed.segments.size());
+    EXPECT_EQ("id", parsed.segments[0].argv[0]);
+    EXPECT_EQ(Separator::None, parsed.segments[0].separator);
+    EXPECT_EQ(Separator::Semicolon, parsed.segments[1].separator);
+    EXPECT_EQ("whoami", parsed.segments[1].argv[0]);
+}
+
+TEST(ParseLine, BackslashNewlineIsNotASeparator) {
+    // A line continuation joins the lines before the scan sees a newline.
+    const auto parsed = parse_command_line("echo a\\\nid");
+    ASSERT_EQ(1U, parsed.segments.size());
+    EXPECT_EQ("echo", parsed.segments[0].argv[0]);
+}
+
+TEST(ParseLine, AParameterExpansionIsOneWordOfItsCommand) {
+    const auto parsed = parse_command_line("echo ${x:-a;b} ${y}; id");
+    ASSERT_EQ(2U, parsed.segments.size());
+    EXPECT_EQ("echo", parsed.segments[0].argv[0]);
+    EXPECT_EQ("id", parsed.segments[1].argv[0]);
+}
+
+TEST(ParseLine, NestedParameterExpansionsAreOneWord) {
+    const auto parsed = parse_command_line("echo ${x:-${y:-a;b}}; id");
+    ASSERT_EQ(2U, parsed.segments.size());
+    EXPECT_EQ("echo", parsed.segments[0].argv[0]);
+    EXPECT_EQ("id", parsed.segments[1].argv[0]);
+}
+
+TEST(ParseLine, NewlineInsideASubstitutionIsNotASeparator) {
+    const auto parsed = parse_command_line("echo $(id\nuname); whoami");
+    ASSERT_EQ(2U, parsed.segments.size());
+    EXPECT_EQ("echo", parsed.segments[0].argv[0]);
+    EXPECT_EQ("whoami", parsed.segments[1].argv[0]);
+}
+
 TEST(ParseLine, SeparatorsInsideQuotesAreNotSeparators) {
     const auto parsed = parse_command_line(R"(echo "a; b && c | d")");
     ASSERT_EQ(1U, parsed.segments.size());

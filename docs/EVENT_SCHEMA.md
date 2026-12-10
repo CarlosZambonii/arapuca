@@ -25,8 +25,8 @@ Present in every event, whatever its type.
 | `service` | string | `ssh`, `telnet`, `http`, `capture` or `honeypot`. Derived from `event_type` rather than stored, so the two cannot disagree |
 | `sensor` | string | Which honeypot produced this. Set from `sensor_name` or `ARAPUCA_SENSOR_NAME` |
 | `src_ip` | string | Attacker address. Empty when not applicable |
-| `src_port` | integer | Attacker source port |
-| `dst_port` | integer | Port on the honeypot that was reached |
+| `src_port` | integer | Attacker source port. `0` on `honeypot.lifecycle`, which belongs to no connection, and on `capture.*` before 8 December 2026 |
+| `dst_port` | integer | Port on the honeypot that was reached. `0` on `honeypot.lifecycle`, which belongs to no connection, and on `capture.*` before 8 December 2026 |
 | `session_id` | string | ULID. Present on everything that belongs to a session, absent otherwise |
 | `geo` | object | Absent when no GeoIP database is installed or the address has no entry |
 | `mitre` | object | Absent when no rule matched, which is normal |
@@ -34,13 +34,15 @@ Present in every event, whatever its type.
 ### `geo`
 
 Absent entirely rather than present and empty: it appears only when the
-database had a country, a city or a coordinate for the address. A honeypot
-with no database still collects everything else. The databases are DB-IP
-Lite by default (`dbip-city.mmdb`, `dbip-asn.mmdb`) and MaxMind GeoLite2 when
-an account is configured (`GeoLite2-City.mmdb`, `GeoLite2-ASN.mmdb`); the
-playbook points `geo.city_db` and `geo.asn_db` at whichever it installed.
-Inside a present `geo`, a string field is `""` when the database
-had a coordinate but no name for it.
+database had a country, a city, a coordinate or an ASN entry for the
+address. A honeypot with no database still collects everything else. The
+databases are DB-IP Lite by default (`dbip-city.mmdb`, `dbip-asn.mmdb`)
+and MaxMind GeoLite2 when an account is configured
+(`GeoLite2-City.mmdb`, `GeoLite2-ASN.mmdb`); the playbook points
+`geo.city_db` and `geo.asn_db` at whichever it installed. Inside a
+present `geo`, a name field is omitted when the database had no name for
+it, so an ASN-only hit carries `asn` and `as_org` and no empty country
+fields.
 
 | Field | Type |
 |-------|------|
@@ -67,12 +69,15 @@ field of the event, its subject:
 | `http.login_attempt` | `username` |
 | `capture.download` | `url` |
 
-The session start and end events, `capture.vt_lookup` and
-`honeypot.lifecycle` are not mapped.
+The session start and end events and `honeypot.lifecycle` are not mapped.
+`capture.vt_lookup` is not matched against the rules either: it carries the
+technique of the download that produced the sample, when that download had
+one (see below).
 
 The rule file is checked at startup: a `technique_id` must be `T` and four
 digits with an optional `.` and three, every rule needs a `tactic`, and two
-rules may not share an `id`.
+rules may not share an `id`. A subject longer than 1024 characters is
+matched on its first 1024 characters (`kMaxSubject`).
 
 | Field | Type | Example |
 |-------|------|---------|
@@ -225,6 +230,10 @@ interesting than a successful one. Since 8 December 2026 the envelope
 carries the `src_port`, `dst_port` and `geo` of the session that asked for the
 download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 
+The `mitre` envelope field is present only when the download succeeded
+(`outcome` is `ok`): a blocked or failed download transferred nothing, so
+it is not an ingress tool transfer, even though the rule matches any URL.
+
 | Field | Type | Notes |
 |-------|------|-------|
 | `url` | string | What the attacker asked for |
@@ -234,7 +243,7 @@ download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 | `tls_unverified` | boolean | True when certificate verification failed and the download was retried without it |
 | `final_url` | string | Present when redirects moved it |
 | `blocked_range` | string | Present when `outcome` is `blocked_address`: `loopback`, `private`, `link_local`, `carrier_grade_nat`, `multicast`, `reserved`, `unspecified`, `benchmark`, `unique_local`, `unsupported_family` |
-| `size_bytes` | integer | Present after a successful download |
+| `size_bytes` | integer | Present after a download, including a failed one, where it is the size of the partial body received; absent only for a blocked address, which has no body to measure |
 | `sha256` | string | Present after a successful download, when the quarantine is enabled |
 | `md5` | string | Same condition as `sha256` |
 | `quarantined` | boolean | Present after a successful download. `false` when the quarantine is disabled or the store failed |
@@ -250,6 +259,9 @@ Emitted once for every sample that reached the quarantine, so each stored
 `capture.download` has one. Before 8 December 2026 none was emitted for a
 duplicate or with VirusTotal disabled. Lookups run on their own worker, so
 the event can come well after its download; join the two by `sha256`.
+
+The envelope carries the `mitre` technique of the download that produced
+the sample (T1105, Ingress Tool Transfer), when the download event had one.
 
 | Field | Type | Notes |
 |-------|------|-------|

@@ -41,8 +41,9 @@ public:
     /// renamed over the state, so a crash leaves the old state or the new one
     /// and never a truncated file. try_acquire calls it after every slot it
     /// gives, because the interesting failure is a crash, and a crash gives no
-    /// chance to flush.
-    void persist() const;
+    /// chance to flush. That is the only caller: the public persist() that
+    /// used to sit here had none, so it was removed rather than kept as a
+    /// second way to write the same file.
     void load();
 
 private:

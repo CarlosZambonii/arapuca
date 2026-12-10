@@ -11,6 +11,7 @@
 //      never more permissive than the audited bound.
 #pragma once
 
+#include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
 
 #include <chrono>
@@ -32,7 +33,16 @@ struct SshConfig {
     bool enabled = true;
     std::uint16_t port = 2222;
     std::string banner = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4";
-    std::filesystem::path host_key = "/var/lib/arapuca/ssh_host_ed25519_key";
+    // The host the shell answers as: the prompt, `hostname`, `uname -a`,
+    // the HTTP error pages and the fake filesystem's /etc/hostname all name
+    // it. A sensor that impersonates another host sets this one value
+    // rather than editing the persona in several places.
+    std::string hostname = "srv-web-03";
+    // The state directory, not the install directory: it is the volume
+    // that survives a container restart (and the one writable path in the
+    // read-only container), so the key stays the same across deploys. The
+    // production config sets this same path explicitly.
+    std::filesystem::path host_key = "/var/lib/arapuca/state/ssh_host_ed25519_key";
     std::filesystem::path credentials_file = "config/credentials.yaml";
     std::filesystem::path filesystem_file = "config/filesystem.yaml";
     std::size_t max_sessions = 256;
@@ -47,6 +57,10 @@ struct TelnetConfig {
     std::uint16_t port = 2323;
     std::string banner;  // sent before the login prompt; empty sends none
     std::string hostname = "LocalHost";
+    // The camera's address on its LAN. ifconfig, `ip route`, netstat and the
+    // /proc/net files all derive from it: the gateway is the .1 of its /24,
+    // the network its .0. A second sensor answers as its own device.
+    std::string device_ip = "192.168.1.10";
     std::filesystem::path credentials_file = "config/telnet_credentials.yaml";
     std::filesystem::path filesystem_file = "config/telnet_filesystem.yaml";
     std::size_t max_sessions = 256;
@@ -60,6 +74,7 @@ struct HttpConfig {
     std::filesystem::path decoy_dir = "config/http";
     std::string server_header = "Apache/2.4.52 (Ubuntu)";
     std::size_t max_body_recorded = 8192;
+    std::size_t max_sessions = 256;
 };
 
 struct CaptureConfig {
@@ -71,6 +86,13 @@ struct CaptureConfig {
     /// attacker cannot fill the disk by downloading in a loop.
     std::uint64_t quarantine_max_total_bytes = 2UL * 1024 * 1024 * 1024;
     std::size_t quarantine_max_files = 5000;
+    /// URLs all source addresses together may hand to the capture engine in
+    /// any hour. The per address limit alone does not stop a botnet that
+    /// spreads a relay job across many addresses. Was a hardcoded 100 in
+    /// main.cpp; it is now a configuration value, but the compiled bound in
+    /// limits.hpp is the ceiling, so an operator can only lower it, never
+    /// raise it past 100.
+    std::size_t max_captures_per_hour = limits::kMaxCapturesPerHour;
     bool virustotal_enabled = true;
     /// Free tier allowances. Exceeding them gets the key throttled, so the
     /// client refuses rather than discovers it the hard way.
@@ -79,8 +101,8 @@ struct CaptureConfig {
 };
 
 struct GeoConfig {
-    std::filesystem::path city_db = "/var/lib/arapuca/geoip/GeoLite2-City.mmdb";
-    std::filesystem::path asn_db = "/var/lib/arapuca/geoip/GeoLite2-ASN.mmdb";
+    std::filesystem::path city_db = "/var/lib/arapuca/geoip/dbip-city.mmdb";
+    std::filesystem::path asn_db = "/var/lib/arapuca/geoip/dbip-asn.mmdb";
 };
 
 struct MitreConfig {

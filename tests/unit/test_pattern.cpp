@@ -31,6 +31,14 @@ TEST(Pattern, Brackets) {
     EXPECT_TRUE(match("[[:digit:]][[:alpha:]]", "1a"));
     EXPECT_TRUE(match("[]]", "]"));
     EXPECT_TRUE(match("[abc", "[abc"));  // an unclosed bracket is literal
+    // A reversed range matches nothing, in bash and here: the test is
+    // c >= low && c <= high, which no character satisfies when low is
+    // past high. Verified against real bash before pinning it.
+    EXPECT_FALSE(match("[z-a]", "a"));
+    EXPECT_FALSE(match("[z-a]", "m"));
+    EXPECT_FALSE(match("[z-a]", "z"));
+    EXPECT_FALSE(match("[z-a]", "-"));
+    EXPECT_TRUE(match("[!z-a]", "a"));
 }
 
 TEST(Pattern, QuotedCharactersAreLiteral) {

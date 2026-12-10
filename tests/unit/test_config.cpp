@@ -60,6 +60,7 @@ TEST(ConfigParse, EmptyDocumentYieldsDefaults) {
     EXPECT_TRUE(config.ssh.enabled);
     EXPECT_EQ(2222, config.ssh.port);
     EXPECT_EQ(8080, config.http.port);
+    EXPECT_EQ(arapuca::limits::kMaxCapturesPerHour, config.capture.max_captures_per_hour);
 }
 
 TEST(ConfigParse, PartialFileKeepsDefaultsForAbsentKeys) {
@@ -69,6 +70,20 @@ TEST(ConfigParse, PartialFileKeepsDefaultsForAbsentKeys) {
     // Untouched keys keep their defaults rather than being zeroed.
     EXPECT_EQ(8080, config.http.port);
     EXPECT_FALSE(config.ssh.banner.empty());
+    // The device identity defaults: the host the shell answers as and the
+    // camera's address on its LAN.
+    EXPECT_EQ("srv-web-03", config.ssh.hostname);
+    EXPECT_EQ("LocalHost", config.telnet.hostname);
+    EXPECT_EQ("192.168.1.10", config.telnet.device_ip);
+}
+
+TEST(ConfigParse, ReadsTheDeviceIdentity) {
+    const Config config = Config::parse(
+        "ssh:\n  hostname: srv-au-01\ntelnet:\n  hostname: cam-au-01\n  device_ip: "
+        "10.20.30.40\n");
+    EXPECT_EQ("srv-au-01", config.ssh.hostname);
+    EXPECT_EQ("cam-au-01", config.telnet.hostname);
+    EXPECT_EQ("10.20.30.40", config.telnet.device_ip);
 }
 
 TEST(ConfigParse, ReadsEverySection) {
@@ -89,10 +104,12 @@ http:
   port: 8080
   server_header: "nginx/1.24.0"
   max_body_recorded: 4096
+  max_sessions: 32
 capture:
   quarantine_dir: /tmp/arapuca/quarantine
   max_sample_bytes: 1048576
   quarantine_max_total_bytes: 536870912
+  max_captures_per_hour: 250
   virustotal:
     enabled: true
     requests_per_minute: 4
@@ -111,7 +128,9 @@ logging:
     EXPECT_EQ("SSH-2.0-OpenSSH_9.6p1", config.ssh.banner);
     EXPECT_EQ(64U, config.ssh.max_sessions);
     EXPECT_EQ("nginx/1.24.0", config.http.server_header);
+    EXPECT_EQ(32U, config.http.max_sessions);
     EXPECT_EQ(1048576U, config.capture.max_sample_bytes);
+    EXPECT_EQ(250U, config.capture.max_captures_per_hour);
     EXPECT_EQ("/tmp/GeoLite2-City.mmdb", config.geo.city_db);
     EXPECT_EQ(LogLevel::Debug, config.logging.level);
 }
@@ -199,6 +218,14 @@ TEST(ConfigClamp, CeilingIsEnforcedAndReported) {
     EXPECT_NE(std::string::npos, clamped.front().find("ssh.max_sessions"));
 }
 
+TEST(ConfigClamp, CaptureHourlyCeilingIsEnforced) {
+    Config config = Config::parse("capture:\n  max_captures_per_hour: 1000000\n");
+    const auto clamped = config.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMaxCapturesPerHour, config.capture.max_captures_per_hour);
+    ASSERT_FALSE(clamped.empty());
+    EXPECT_NE(std::string::npos, clamped.front().find("capture.max_captures_per_hour"));
+}
+
 TEST(ConfigClamp, StricterThanTheCeilingIsLeftAlone) {
     Config config = Config::parse("ssh:\n  max_sessions: 10\n");
     const auto clamped = config.validate_and_clamp();
@@ -208,10 +235,11 @@ TEST(ConfigClamp, StricterThanTheCeilingIsLeftAlone) {
 
 TEST(ConfigClamp, BodyAndSampleCeilingsAreEnforced) {
     Config config = Config::parse(
-        "http:\n  max_body_recorded: 99999999\ncapture:\n"
+        "http:\n  max_body_recorded: 99999999\n  max_sessions: 999999\ncapture:\n"
         "  max_sample_bytes: 999999999999\n");
     (void)config.validate_and_clamp();
     EXPECT_EQ(arapuca::limits::kMaxHttpBodyRecorded, config.http.max_body_recorded);
+    EXPECT_EQ(arapuca::limits::kMaxHttpSessions, config.http.max_sessions);
     EXPECT_EQ(arapuca::limits::kMaxSampleBytes, config.capture.max_sample_bytes);
 }
 
@@ -245,6 +273,24 @@ TEST(ConfigValidate, SensorNameHasTheToolsFormat) {
     }
     EXPECT_TRUE(refused(Config::parse("sensor_name: " + std::string(129, 'a') + "\n")));
     EXPECT_FALSE(refused(Config::parse("sensor_name: arapuca-au-sydney_1\n")));
+}
+
+// The name is substituted into the fake filesystem and into HTTP error
+// pages, so a quote or a slash in it would break the file that carries it
+// or the page that prints it. The address is the LAN the device code
+// derives a gateway, a network and a broadcast from, so a name or a prefix
+// here would silently build a wrong LAN.
+TEST(ConfigValidate, DeviceIdentityIsValidated) {
+    for (const char* bad : {"\"bad host\"", "\"-lead\"", "\"trail.\"", "\"\""}) {
+        EXPECT_TRUE(refused(Config::parse(std::string("ssh:\n  hostname: ") + bad + "\n"))) << bad;
+    }
+    EXPECT_FALSE(refused(Config::parse("ssh:\n  hostname: srv-au-01\n")));
+    for (const char* bad :
+         {"\"not-an-ip\"", "\"256.1.1.1\"", "\"1.2.3\"", "\"1.2.3.4.5\"", "\"192.168.1.10/24\""}) {
+        EXPECT_TRUE(refused(Config::parse(std::string("telnet:\n  device_ip: ") + bad + "\n")))
+            << bad;
+    }
+    EXPECT_FALSE(refused(Config::parse("telnet:\n  device_ip: 10.20.30.40\n")));
 }
 
 TEST(ConfigValidate, CollidingPortsAreRejected) {

@@ -340,7 +340,11 @@ private:
         } else if (c == 'q') {
             pad_string(shell_escape(take().value_or("")), spec);
         } else if (c == 'c') {
-            pad_string(take().value_or("").substr(0, 1), spec);
+            // %c prints the first byte of the argument, and a NUL byte for
+            // an empty or missing one, as bash does; the quote rule that
+            // makes %d print the code of 'a does not apply here.
+            const std::string argument = take().value_or("");
+            pad_string(argument.empty() ? std::string(1, '\0') : argument.substr(0, 1), spec);
         } else if (std::string_view("diouxX").find(c) != std::string_view::npos) {
             integer(spec);
         } else if (std::string_view("eEfFgGaA").find(c) != std::string_view::npos) {

@@ -173,6 +173,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
                    {"enabled",
                     "port",
                     "banner",
+                    "hostname",
                     "host_key",
                     "credentials_file",
                     "filesystem_file",
@@ -183,6 +184,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
         read(ssh, "enabled", config.ssh.enabled);
         read_port(ssh, "port", config.ssh.port);
         read(ssh, "banner", config.ssh.banner);
+        read(ssh, "hostname", config.ssh.hostname);
         read_path(ssh, "host_key", config.ssh.host_key);
         read_path(ssh, "credentials_file", config.ssh.credentials_file);
         read_path(ssh, "filesystem_file", config.ssh.filesystem_file);
@@ -201,6 +203,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
                     "port",
                     "banner",
                     "hostname",
+                    "device_ip",
                     "credentials_file",
                     "filesystem_file",
                     "max_sessions",
@@ -211,6 +214,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
         read_port(telnet, "port", config.telnet.port);
         read(telnet, "banner", config.telnet.banner);
         read(telnet, "hostname", config.telnet.hostname);
+        read(telnet, "device_ip", config.telnet.device_ip);
         read_path(telnet, "credentials_file", config.telnet.credentials_file);
         read_path(telnet, "filesystem_file", config.telnet.filesystem_file);
         read(telnet, "max_sessions", config.telnet.max_sessions);
@@ -222,15 +226,17 @@ Config Config::parse_checked(const std::string& yaml_text) {
     }
 
     if (const YAML::Node http = root["http"]) {
-        check_keys(http,
-                   "http",
-                   {"enabled", "port", "decoy_dir", "server_header", "max_body_recorded"},
-                   warnings);
+        check_keys(
+            http,
+            "http",
+            {"enabled", "port", "decoy_dir", "server_header", "max_body_recorded", "max_sessions"},
+            warnings);
         read(http, "enabled", config.http.enabled);
         read_port(http, "port", config.http.port);
         read_path(http, "decoy_dir", config.http.decoy_dir);
         read(http, "server_header", config.http.server_header);
         read(http, "max_body_recorded", config.http.max_body_recorded);
+        read(http, "max_sessions", config.http.max_sessions);
     }
 
     if (const YAML::Node capture = root["capture"]) {
@@ -242,6 +248,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
                     "max_sample_bytes",
                     "quarantine_max_total_bytes",
                     "quarantine_max_files",
+                    "max_captures_per_hour",
                     "virustotal"},
                    warnings);
         read(capture, "enabled", config.capture.enabled);
@@ -250,6 +257,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
         read(capture, "max_sample_bytes", config.capture.max_sample_bytes);
         read(capture, "quarantine_max_total_bytes", config.capture.quarantine_max_total_bytes);
         read(capture, "quarantine_max_files", config.capture.quarantine_max_files);
+        read(capture, "max_captures_per_hour", config.capture.max_captures_per_hour);
         if (const YAML::Node vt = capture["virustotal"]) {
             check_keys(vt,
                        "capture.virustotal",
@@ -328,19 +336,81 @@ bool valid_sensor_name(const std::string& name) {
            std::all_of(name.begin(), name.end(), name_char);
 }
 
+/// A host name as the shell prints it and the filesystem file carries it:
+/// letters, digits, '-' and '.', at most 64 characters, starting and ending
+/// in a letter or digit. The name is substituted into the fake filesystem
+/// and into HTTP error pages, so a quote or a slash in it would break the
+/// file that carries it or the page that prints it.
+bool valid_hostname(const std::string& name) {
+    const auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    };
+    const auto name_char = [&alnum](char c) { return alnum(c) || c == '-' || c == '.'; };
+    return !name.empty() && name.size() <= 64 && alnum(name.front()) && alnum(name.back()) &&
+           std::all_of(name.begin(), name.end(), name_char);
+}
+
+/// Four dot separated octets. The device code derives the gateway, the
+/// network and the broadcast from this address, so a name or a prefix here
+/// would silently build a wrong LAN.
+bool valid_ipv4(const std::string& address) {
+    std::size_t start = 0;
+    for (int part = 0; part < 4; ++part) {
+        // The last part runs to the end of the string, so a fifth part
+        // lands inside it and fails the digit check below.
+        const std::size_t dot = part == 3 ? address.size() : address.find('.', start);
+        if (dot == std::string::npos || dot == start || dot - start > 3) {
+            return false;
+        }
+        int value = 0;
+        for (std::size_t i = start; i < dot; ++i) {
+            const char c = address[i];
+            if (c < '0' || c > '9') {
+                return false;
+            }
+            value = value * 10 + (c - '0');
+        }
+        if (value > 255) {
+            return false;
+        }
+        start = dot + 1;
+    }
+    return true;
+}
+
+/// The names a sensor presents: its own name in the events, and the host
+/// name and device address its shells show. Kept out of validate_and_clamp
+/// so that function stays under the cognitive complexity threshold.
+void validate_identity(const Config& config) {
+    if (config.sensor_name.empty()) {
+        throw ConfigError("sensor_name must not be empty");
+    }
+    if (!valid_sensor_name(config.sensor_name)) {
+        throw ConfigError(
+            "sensor_name must be a letter or digit followed by letters, digits, "
+            "'-' or '_', at most 128 characters");
+    }
+    if (!valid_hostname(config.ssh.hostname)) {
+        throw ConfigError(
+            "ssh.hostname must be a hostname: letters, digits, '-' and '.', "
+            "at most 64 characters");
+    }
+    if (!valid_hostname(config.telnet.hostname)) {
+        throw ConfigError(
+            "telnet.hostname must be a hostname: letters, digits, '-' and '.', "
+            "at most 64 characters");
+    }
+    if (!valid_ipv4(config.telnet.device_ip)) {
+        throw ConfigError("telnet.device_ip must be an IPv4 address");
+    }
+}
+
 }  // namespace
 
 std::vector<std::string> Config::validate_and_clamp() {
     std::vector<std::string> clamped;
 
-    if (sensor_name.empty()) {
-        throw ConfigError("sensor_name must not be empty");
-    }
-    if (!valid_sensor_name(sensor_name)) {
-        throw ConfigError(
-            "sensor_name must be a letter or digit followed by letters, digits, "
-            "'-' or '_', at most 128 characters");
-    }
+    validate_identity(*this);
     if (events.path.empty()) {
         throw ConfigError("events.path must not be empty");
     }
@@ -386,6 +456,7 @@ std::vector<std::string> Config::validate_and_clamp() {
         require_positive(capture.max_sample_bytes, "capture.max_sample_bytes");
         require_positive(capture.quarantine_max_total_bytes, "capture.quarantine_max_total_bytes");
         require_positive(capture.quarantine_max_files, "capture.quarantine_max_files");
+        require_positive(capture.max_captures_per_hour, "capture.max_captures_per_hour");
     }
     if (capture.virustotal_enabled) {
         require_positive(capture.vt_requests_per_minute, "capture.virustotal.requests_per_minute");
@@ -412,8 +483,13 @@ std::vector<std::string> Config::validate_and_clamp() {
              clamped);
     clamp_to(
         http.max_body_recorded, limits::kMaxHttpBodyRecorded, "http.max_body_recorded", clamped);
+    clamp_to(http.max_sessions, limits::kMaxHttpSessions, "http.max_sessions", clamped);
     clamp_to(
         capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
+    clamp_to(capture.max_captures_per_hour,
+             limits::kMaxCapturesPerHour,
+             "capture.max_captures_per_hour",
+             clamped);
     const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {
         auto count = value.count();
         if (clamp_to(count, static_cast<decltype(count)>(ceiling), label, clamped)) {

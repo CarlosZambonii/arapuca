@@ -28,6 +28,20 @@ TEST(AuthPolicy, EmptyDocumentAcceptsNothing) {
     EXPECT_FALSE(policy.evaluate("root", "123456").accepted);
 }
 
+// A misspelled key must not silently drop the field it was meant to be: the
+// credential still loads, and the unknown key is reported. The warning goes
+// to the log, so the test pins the load behaviour, not the log line.
+TEST(AuthPolicy, UnknownKeysAreIgnoredAndTheCredentialStillLoads) {
+    const auto policy = AuthPolicy::from_yaml(R"(
+accep_after_failures: 3
+credentials:
+  - { username: "root", password: "123456", passwrod: "123456" }
+)");
+    EXPECT_EQ(1U, policy.size());
+    EXPECT_TRUE(policy.evaluate("root", "123456").accepted);
+    EXPECT_FALSE(policy.evaluate("root", "wrong").accepted);
+}
+
 TEST(AuthPolicy, AcceptsAListedPair) {
     const auto decision = small().evaluate("root", "123456");
     EXPECT_TRUE(decision.accepted);
@@ -97,6 +111,18 @@ TEST(AuthPolicy, IncompleteCredentialIsRejectedWithItsIndex) {
 
 TEST(AuthPolicy, NegativeAcceptAfterFailuresIsRejected) {
     EXPECT_THROW({ (void)AuthPolicy::from_yaml("accept_after_failures: -1\n"); }, AuthError);
+}
+
+// A mistyped value used to escape as a raw YAML::BadConversion: the .as<>()
+// calls sat outside the try that only wrapped YAML::Load.
+TEST(AuthPolicy, MistypedValuesAreRejectedAsAuthErrors) {
+    EXPECT_THROW({ (void)AuthPolicy::from_yaml("accept_after_failures: soon\n"); }, AuthError);
+    EXPECT_THROW(
+        { (void)AuthPolicy::from_yaml("credentials:\n  - { username: [root], password: x }\n"); },
+        AuthError);
+    EXPECT_THROW(
+        { (void)AuthPolicy::from_yaml("credentials:\n  - { username: root, password: [x] }\n"); },
+        AuthError);
 }
 
 TEST(AuthPolicy, ShippedListLoadsAndCoversTheUsualGuesses) {
