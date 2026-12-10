@@ -902,6 +902,38 @@ a:3
 )gold",
      R"gold()gold",
      0},
+    // M73: sort -k takes .char positions and the b and d modifiers. A key
+    // with its own letters uses only those: -k2b -n sorts as text.
+    {R"gold(printf 'a  x\nb y\nc   z\n' | sort -k2b; printf 'a  x\nb y\nc   z\n' | sort -k2)gold",
+     R"gold(a  x
+b y
+c   z
+c   z
+a  x
+b y
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'a!z\nab\n' | sort -k1d; printf 'aa xb\naa ax\n' | sort -k2.2,2.2; printf 'ab\nba\n' | sort -k1.2,1.2)gold",
+     R"gold(ab
+a!z
+aa ax
+aa xb
+ba
+ab
+)gold",
+     R"gold()gold",
+     0},
+    {R"gold(printf 'x  10\ny 9\n' | sort -k2b -n; printf 'x  10\ny 9\n' | sort -k2 -n; printf '  b\n a\n' | sort -b)gold",
+     R"gold(x  10
+y 9
+y 9
+x  10
+ a
+  b
+)gold",
+     R"gold()gold",
+     0},
     {R"gold(printf 'a\na\nb\nc\nc\nc\n' | uniq; printf 'a\na\nb\n' | uniq -c; printf 'a\na\nb\n' | uniq -d; printf 'a\na\nb\n' | uniq -u)gold",
      R"gold(a
 b

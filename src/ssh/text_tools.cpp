@@ -748,24 +748,71 @@ struct SortOptions {
     SortMode mode = SortMode::Text;
     bool unique = false;
     bool fold = false;
-    std::size_t key = 0;      ///< 1 based first field, 0 for the whole line
-    std::size_t key_end = 0;  ///< last field of the key, 0 for the end of the line
+    bool ignore_blanks = false;    ///< -b anywhere: ignore leading blanks
+    bool dictionary = false;       ///< -d anywhere: dictionary order
+    std::size_t key = 0;           ///< 1 based first field, 0 for the whole line
+    std::size_t key_end = 0;       ///< last field of the key, 0 for the end of the line
+    std::size_t key_char = 0;      ///< 1 based character in the first field, 0 for its start
+    std::size_t key_end_char = 0;  ///< 1 based character in the last field, 0 for its end
     char separator = '\0';
     std::string output;
     std::vector<std::string> files;
+    // What the key spec itself says. A spec with any option letter uses
+    // only its own letters; a bare spec inherits the global ones.
+    bool key_has_letters = false;
+    SortMode key_mode = SortMode::Text;
+    bool key_reverse = false;
+    bool key_fold = false;
+    bool key_ignore_blanks = false;
+    bool key_dictionary = false;
 };
 
+/// One half of -k, "field[.char]": the field number and the character
+/// inside it, 0 when no .char was given.
+void parse_key_position(const std::string& text, std::size_t& field, std::size_t& character) {
+    field = std::strtoul(text.c_str(), nullptr, 10);
+    const auto dot = text.find('.');
+    character = dot == std::string::npos ? 0 : std::strtoul(text.c_str() + dot + 1, nullptr, 10);
+}
+
 /// -k2 or -k2,3: the key runs from field 2 to field 3, or to the end of
-/// the line; n and r after a field number apply to the whole sort here.
+/// the line. A .char counts from the start of its field, and the letters
+/// after a position are that key's own options: n, r, b, d and f.
 void parse_key(const std::string& value, SortOptions& options) {
-    options.key = std::strtoul(value.c_str(), nullptr, 10);
     const auto comma = value.find(',');
-    options.key_end =
-        comma == std::string::npos ? 0 : std::strtoul(value.substr(comma + 1).c_str(), nullptr, 10);
-    if (value.find('n') != std::string::npos) {
-        options.mode = SortMode::Numeric;
+    parse_key_position(value.substr(0, comma), options.key, options.key_char);
+    if (comma == std::string::npos) {
+        options.key_end = 0;
+        options.key_end_char = 0;
+    } else {
+        parse_key_position(value.substr(comma + 1), options.key_end, options.key_end_char);
     }
-    options.reverse = options.reverse || value.find('r') != std::string::npos;
+    options.key_has_letters = value.find_first_of("bdfghinrMV") != std::string::npos;
+    for (const char letter : value) {
+        switch (letter) {
+            case 'n':
+                options.key_mode = SortMode::Numeric;
+                break;
+            case 'g':
+                options.key_mode = SortMode::General;
+                break;
+            case 'h':
+                options.key_mode = SortMode::Human;
+                break;
+            case 'M':
+                options.key_mode = SortMode::Month;
+                break;
+            case 'V':
+                options.key_mode = SortMode::Version;
+                break;
+            default:
+                break;
+        }
+    }
+    options.key_reverse = value.find('r') != std::string::npos;
+    options.key_fold = value.find('f') != std::string::npos;
+    options.key_ignore_blanks = value.find('b') != std::string::npos;
+    options.key_dictionary = value.find('d') != std::string::npos;
 }
 
 /// A cluster of sort's letter options, such as -rnu.
@@ -773,6 +820,8 @@ void sort_letters(const std::string& word, SortOptions& options) {
     options.reverse = options.reverse || word.find('r') != std::string::npos;
     options.unique = options.unique || word.find('u') != std::string::npos;
     options.fold = options.fold || word.find('f') != std::string::npos;
+    options.ignore_blanks = options.ignore_blanks || word.find('b') != std::string::npos;
+    options.dictionary = options.dictionary || word.find('d') != std::string::npos;
     // The last of -n -g -h -M -V given wins, as GNU reports no clash only
     // when they agree; mixing them is an error there.
     for (const char letter : word.substr(1)) {
@@ -859,10 +908,22 @@ std::string sort_key(const std::string& line, const SortOptions& options) {
     if (options.key > starts.size()) {
         return {};
     }
-    const std::size_t begin = starts[options.key - 1];
+    std::size_t begin = starts[options.key - 1];
+    // A .char counts from the start of its field, blanks included.
+    if (options.key_char > 1) {
+        begin = std::min(begin + options.key_char - 1, line.size());
+    }
     std::size_t end = line.size();
-    if (options.key_end != 0 && options.key_end < starts.size()) {
-        end = starts[options.key_end] - (options.separator != '\0' ? 1 : 0);
+    if (options.key_end != 0 && options.key_end <= starts.size()) {
+        if (options.key_end < starts.size()) {
+            end = starts[options.key_end] - (options.separator != '\0' ? 1 : 0);
+        }
+        if (options.key_end_char > 0) {
+            end = std::min(starts[options.key_end - 1] + options.key_end_char, end);
+        }
+    }
+    if (end < begin) {
+        return {};
     }
     return line.substr(begin, end - begin);
 }
@@ -938,8 +999,28 @@ std::string fold_case(std::string text) {
     return text;
 }
 
+/// Dictionary order keeps only letters, digits and blanks.
+std::string dictionary_key(const std::string& key) {
+    std::string out;
+    for (const char c : key) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (std::isalnum(byte) != 0 || c == ' ' || c == '\t') {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
 CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& argv) {
     const SortOptions options = parse_sort(argv);
+    // A key with its own letters uses only those; a bare key, or no key,
+    // inherits the global options.
+    const SortMode mode = options.key_has_letters ? options.key_mode : options.mode;
+    const bool reverse = options.key_has_letters ? options.key_reverse : options.reverse;
+    const bool fold = options.key_has_letters ? options.key_fold : options.fold;
+    const bool ignore_blanks =
+        options.key_has_letters ? options.key_ignore_blanks : options.ignore_blanks;
+    const bool dictionary = options.key_has_letters ? options.key_dictionary : options.dictionary;
     CommandOutcome outcome;
     std::vector<std::string> lines;
     for (const auto& source : gather_sources(context, options.files, "sort", outcome)) {
@@ -949,20 +1030,27 @@ CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& a
     }
     const auto key_of = [&](const std::string& line) {
         std::string key = sort_key(line, options);
-        return options.fold ? fold_case(std::move(key)) : key;
+        if (ignore_blanks) {
+            const std::size_t at = key.find_first_not_of(" \t");
+            key = at == std::string::npos ? std::string() : key.substr(at);
+        }
+        if (dictionary) {
+            key = dictionary_key(key);
+        }
+        return fold ? fold_case(std::move(key)) : key;
     };
     const auto less = [&](const std::string& a, const std::string& b) {
-        if (options.mode != SortMode::Text) {
+        if (mode != SortMode::Text) {
             const std::string x = key_of(a);
             const std::string y = key_of(b);
             int order = 0;
-            if (options.mode == SortMode::Version) {
+            if (mode == SortMode::Version) {
                 order = version_compare(x, y);
-            } else if (options.mode == SortMode::Month) {
+            } else if (mode == SortMode::Month) {
                 order = month_of(x) - month_of(y);
             } else {
-                const auto p = sort_number(x, options.mode);
-                const auto q = sort_number(y, options.mode);
+                const auto p = sort_number(x, mode);
+                const auto q = sort_number(y, mode);
                 order = static_cast<int>(p > q) - static_cast<int>(p < q);
             }
             if (order != 0) {
@@ -975,7 +1063,7 @@ CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& a
         return x != y ? x < y : a < b;
     };
     std::stable_sort(lines.begin(), lines.end(), less);
-    if (options.reverse) {
+    if (reverse) {
         std::reverse(lines.begin(), lines.end());
     }
     if (options.unique) {
