@@ -463,8 +463,13 @@ void SshService::Session::run() {
 bool SshService::Session::authenticate() {
     ssh_set_auth_methods(session_, SSH_AUTH_METHOD_PASSWORD);
 
-    // The same limit as the pre-login watchdog, so the two cannot drift.
-    const auto deadline = core::Clock::now() + kPreAuthTimeout;
+    // The same limit as the pre-login watchdog, so the two cannot drift:
+    // at most thirty seconds, less when the operator configured a shorter
+    // session timeout. A configured 300 s used to be ignored here, so a
+    // client was cut off at 30 s while the watchdog allowed it to stay.
+    const auto deadline =
+        core::Clock::now() +
+        std::min<std::chrono::seconds>(kPreAuthTimeout, service_.deps_.config->ssh.session_timeout);
     std::size_t attempts = 0;
 
     while (core::Clock::now() < deadline) {
