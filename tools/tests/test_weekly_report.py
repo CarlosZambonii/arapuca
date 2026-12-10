@@ -125,6 +125,33 @@ def test_build_compares_facet_tables_with_the_week_before():
     assert "| `id_rsa` | 12 | up 100% on the week before |" in report
 
 
+def test_build_does_not_call_a_row_new_or_gone_when_a_week_filled_its_top_n():
+    limit = weekly_report.FACET_LIMIT
+    this_week = [{"facet": f"C{i}", "count": 100 - i} for i in range(limit)]
+    last_week = [{"facet": f"C{i}", "count": 100 - i} for i in range(1, limit)]
+    last_week.append({"facet": "Dropped", "count": 50})
+    results = _results(countries=this_week)
+    previous = {
+        "totals": [{"events": 100, "attackers": 10, "sessions": 50}],
+        "authentication": [{"facet": "ssh", "attempts": 50}],
+        "blocked": [{"facet": "link_local", "attempts": 20}],
+        "techniques": [],
+        "countries": last_week,
+        "decoys": [],
+        "session_depth": [],
+        "samples": [],
+    }
+
+    report = weekly_report.build(results, previous, "2026-W53", sensor="arapuca-test")
+
+    # Both lists are full, so C0 may have ranked 16th last week and Dropped
+    # may have ranked 16th this week: neither is new, neither is gone.
+    assert f"| `C0` | 100 | not in last week's top {limit} |" in report
+    assert f"In last week's top {limit}, not in this week's: `Dropped` (50)." in report
+    assert "first week with data" not in report.split("## Where from")[1].split("##")[0]
+    assert "Not seen this week" not in report
+
+
 def test_build_compares_session_depth_and_sample_count():
     results = _results(
         session_depth=[

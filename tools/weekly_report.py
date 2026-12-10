@@ -31,6 +31,11 @@ MIN_COMMANDS_FOR_VERDICT = 3
 # The samples table is capped, and the summary says so when the cap is hit.
 SAMPLE_LIMIT = 25
 
+# The country, technique and decoy tables are a top N, not every facet: a
+# row missing from one week may only have ranked lower, and the comparison
+# says so instead of calling it new or gone.
+FACET_LIMIT = 15
+
 
 def plural(count: int, noun: str) -> str:
     """'1 new sample', '3 new samples'."""
@@ -45,11 +50,11 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
     f"FACET service {{window}}",
     countries=f"SELECT count(*) FROM Log WHERE {SCOPE} AND geo.country IS NOT NULL "
-    f"FACET geo.country LIMIT 15 {{window}}",
+    f"FACET geo.country LIMIT {FACET_LIMIT} {{window}}",
     techniques=f"SELECT count(*) FROM Log WHERE {SCOPE} AND mitre.technique_id IS NOT NULL "
-    f"FACET mitre.technique_id, mitre.technique LIMIT 15 {{window}}",
+    f"FACET mitre.technique_id, mitre.technique LIMIT {FACET_LIMIT} {{window}}",
     decoys=f"SELECT count(*) AS hits FROM Log WHERE {SCOPE} AND decoy IS NOT NULL "
-    f"FACET decoy LIMIT 15 {{window}}",
+    f"FACET decoy LIMIT {FACET_LIMIT} {{window}}",
     samples=f"SELECT latest(size_bytes) AS size FROM Log WHERE {SCOPE} AND "
     f"event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE "
     f"FACET sha256 LIMIT {SAMPLE_LIMIT} {{window}}",
@@ -93,6 +98,11 @@ def first_number(row: dict[str, Any]) -> int:
     return 0
 
 
+def escaped(name: str) -> str:
+    """A facet name safe inside a Markdown table cell."""
+    return name.replace("|", "\\|")
+
+
 def table(
     rows: list[dict[str, Any]],
     label: str,
@@ -101,18 +111,17 @@ def table(
 ) -> str:
     """A facet table, with a week-before comparison per row when previous is given.
 
-    A row this week has no match last week reads as a first week with data;
-    a facet last week had that this week does not is named below the table,
-    so churn is visible instead of silently vanishing from the ranking.
+    Both weeks are a top FACET_LIMIT. While a week's list is shorter than the
+    limit it holds every facet, so a row missing from it was not seen that
+    week; once the list is full, a missing row may only have ranked lower,
+    and the text says that instead.
     """
     prev = {facet_of(row): first_number(row) for row in previous} if previous is not None else None
     if not rows:
         text = "_Nothing recorded this week._\n"
         if prev:
-            gone = ", ".join(
-                f"`{name.replace('|', '\\|')}` ({count:,})" for name, count in prev.items()
-            )
-            text += f"\nLast week had {gone}.\n"
+            had = ", ".join(f"`{escaped(name)}` ({count:,})" for name, count in prev.items())
+            text += f"\nLast week had {had}.\n"
         return text
     header = f"| {label} | {value_label} |"
     separator = "|---|---:|"
@@ -120,21 +129,28 @@ def table(
         header += " Vs last week |"
         separator += "---|"
     lines = [header, separator]
+    previous_full = prev is not None and len(prev) >= FACET_LIMIT
     for row in rows:
-        name = facet_of(row).replace("|", "\\|") or "(empty)"
+        name = escaped(facet_of(row)) or "(empty)"
         line = f"| `{name}` | {first_number(row):,} |"
         if prev is not None:
-            line += f" {change(first_number(row), prev.get(facet_of(row), 0))} |"
+            if facet_of(row) not in prev and previous_full:
+                line += f" not in last week's top {FACET_LIMIT} |"
+            else:
+                line += f" {change(first_number(row), prev.get(facet_of(row), 0))} |"
         lines.append(line)
     if prev:
         current = {facet_of(row) for row in rows}
         gone = [(name, count) for name, count in prev.items() if name not in current]
         if gone:
+            heading = (
+                f"In last week's top {FACET_LIMIT}, not in this week's: "
+                if len(rows) >= FACET_LIMIT
+                else "Not seen this week, seen last week: "
+            )
             lines.append("")
             lines.append(
-                "Not seen this week, seen last week: "
-                + ", ".join(f"`{name.replace('|', '\\|')}` ({count:,})" for name, count in gone)
-                + "."
+                heading + ", ".join(f"`{escaped(name)}` ({count:,})" for name, count in gone) + "."
             )
     return "\n".join(lines) + "\n"
 
@@ -189,7 +205,8 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         )
     elif len(prev_samples) >= SAMPLE_LIMIT:
         samples_note = (
-            " (last week hit the 25-sample cap, so the count is not comparable with last week)."
+            f" (last week hit the {SAMPLE_LIMIT}-sample cap, so the count is not comparable "
+            "with last week)."
         )
     else:
         samples_note = f" ({change(len(samples), len(prev_samples))})."
