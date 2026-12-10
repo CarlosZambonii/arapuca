@@ -90,6 +90,22 @@ TEST(Shell, PipefailReportsTheFailedStage) {
     EXPECT_EQ("1 1 0\n", run(sh, "set -o pipefail; false | true; echo $? ${PIPESTATUS[*]}"));
 }
 
+// A nounset failure used to return 127 in a script. Real bash exits 1 for
+// it, in a script file and on stdin alike, verified on this machine.
+TEST(Shell, NounsetFailureIsOneInAScript) {
+    ShellContext ctx = context();
+    ctx.interactive = false;
+    Shell sh(registry(), std::move(ctx));
+    const auto result = sh.execute("set -u; echo $UNSET_VAR_XYZ; echo after");
+    EXPECT_EQ(1, result.status);
+    EXPECT_EQ("bash: line 1: UNSET_VAR_XYZ: unbound variable\n", result.error);
+    EXPECT_TRUE(result.output.empty());
+    // Interactive keeps 1 too, and the session goes on.
+    auto live = shell();
+    EXPECT_EQ(1, live.execute("set -u; echo $UNSET_VAR_XYZ").status);
+    EXPECT_EQ("after\n", run(live, "echo after"));
+}
+
 // Real bash shares the filesystem with its subshells: a file a subshell,
 // a pipeline stage, a background job or a command substitution creates
 // stays, while its variables and working directory do not leak back.
@@ -97,8 +113,9 @@ TEST(Shell, PipefailReportsTheFailedStage) {
 TEST(Shell, SubshellSharesTheFilesystemButNotShellState) {
     auto sh = shell();
     EXPECT_EQ("hi\n",
-              run(sh, "(echo hi > /tmp/subshell.txt; cd /tmp; X=from_subshell); "
-                      "cat /tmp/subshell.txt"));
+              run(sh,
+                  "(echo hi > /tmp/subshell.txt; cd /tmp; X=from_subshell); "
+                  "cat /tmp/subshell.txt"));
     EXPECT_EQ("unset\n", run(sh, "echo ${X-unset}"));
     EXPECT_EQ("/root\n", run(sh, "pwd"));
 }

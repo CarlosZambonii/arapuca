@@ -1009,6 +1009,20 @@ TEST(DashParity, DialectEndsWithTheChildShell) {
     EXPECT_EQ(127, result.status);
 }
 
+// Real dash exits 2 on an unbound variable in a script, unlike bash's 1,
+// verified on this machine; the child's fatal error is its own.
+TEST(DashParity, NounsetFailureExitsTwo) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    Shell shell(kRegistry, context);
+
+    const auto result = shell.execute("sh -c 'set -u; echo $UNSET_VAR_XYZ'; echo $?");
+    EXPECT_EQ("2\n", result.output);
+    EXPECT_EQ("sh: 1: UNSET_VAR_XYZ: parameter not set\n", result.error);
+}
+
 INSTANTIATE_TEST_SUITE_P(Scripts, DashParity, ::testing::ValuesIn(kCases));
 
 }  // namespace
