@@ -692,6 +692,21 @@ TEST(Shell, EveryWayToLookACommandUpAgrees) {
               std::vector<std::string>{});
 }
 
+// M25: `command` runs only what $PATH finds; -p searches the default
+// PATH, and a missing PATH is the shell's default one.
+TEST(Shell, CommandRunsOnlyWhatThePathFinds) {
+    auto sh = shell();
+    EXPECT_EQ(run(sh, "command ls /etc/hostname"), "/etc/hostname\n");
+    run(sh, "export PATH=/nonexistent");
+    EXPECT_EQ(run(sh, "command ls /etc/hostname; echo $?"), "bash: ls: command not found\n127\n");
+    EXPECT_EQ(run(sh, "command -p ls /etc/hostname"), "/etc/hostname\n");
+    EXPECT_EQ(run(sh, "command echo hi"), "hi\n");
+    run(sh, "unset PATH");
+    EXPECT_EQ(run(sh, "command ls /etc/hostname"), "/etc/hostname\n");
+    EXPECT_EQ(run(sh, "command nosuchthing; echo $?"),
+              "bash: nosuchthing: command not found\n127\n");
+}
+
 TEST(Shell, LookupsFindWhatRunsAndNothingElse) {
     auto sh = shell();
     // history is a bash builtin that the fake shell answers as a command.

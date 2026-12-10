@@ -295,15 +295,21 @@ bool CommandRegistry::is_applet(std::string_view name) const {
     return applets_.contains(name);
 }
 
-std::string search_path(const ShellContext& context, std::string_view name, bool executable) {
+std::string_view default_path(Persona persona) {
+    // The same values the shell starts with when the environment is empty.
+    return persona == Persona::Busybox ? std::string_view("/usr/sbin:/usr/bin:/sbin:/bin")
+                                       : std::string_view(
+                                             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:"
+                                             "/sbin:/bin");
+}
+
+std::string search_path_in(const ShellContext& context,
+                           std::string_view name,
+                           bool executable,
+                           std::string_view dirs) {
     if (name.empty() || name.find('/') != std::string_view::npos) {
         return {};
     }
-    const auto path = context.env.find("PATH");
-    if (path == context.env.end()) {
-        return {};
-    }
-    std::string_view dirs = path->second;
     while (true) {
         const auto colon = dirs.find(':');
         const std::string dir(dirs.substr(0, colon));
@@ -323,6 +329,14 @@ std::string search_path(const ShellContext& context, std::string_view name, bool
         }
         dirs.remove_prefix(colon + 1);
     }
+}
+
+std::string search_path(const ShellContext& context, std::string_view name, bool executable) {
+    // No PATH set is the shell's own default, as a fresh login has it.
+    const auto path = context.env.find("PATH");
+    const std::string_view dirs =
+        path == context.env.end() ? default_path(context.persona) : std::string_view(path->second);
+    return search_path_in(context, name, executable, dirs);
 }
 
 std::vector<std::string> CommandRegistry::names() const {
@@ -478,17 +492,16 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
             context_.env = {{"HOME", context_.cwd},
                             {"USER", context_.username},
                             {"SHELL", "/bin/sh"},
-                            {"PATH", "/usr/sbin:/usr/bin:/sbin:/bin"},
+                            {"PATH", std::string(default_path(context_.persona))},
                             {"PWD", context_.cwd}};
         } else {
-            context_.env = {
-                {"HOME", context_.home()},
-                {"USER", context_.username},
-                {"SHELL", "/bin/bash"},
-                {"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
-                {"TERM", "xterm-256color"},
-                {"LANG", "en_US.UTF-8"},
-                {"PWD", context_.cwd}};
+            context_.env = {{"HOME", context_.home()},
+                            {"USER", context_.username},
+                            {"SHELL", "/bin/bash"},
+                            {"PATH", std::string(default_path(context_.persona))},
+                            {"TERM", "xterm-256color"},
+                            {"LANG", "en_US.UTF-8"},
+                            {"PWD", context_.cwd}};
         }
     }
     // bash's own arrays, as a fresh bash 5.1.16 has them; BASH_VERSINFO is

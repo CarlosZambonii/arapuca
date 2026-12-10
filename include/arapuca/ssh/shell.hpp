@@ -505,12 +505,24 @@ private:
 /// like a mistake rather than a trap.
 [[nodiscard]] std::string command_not_found(std::string_view name);
 
+/// The PATH a fresh login of this persona has: the one the shell starts
+/// with when the environment is empty. Used when $PATH is unset, and by
+/// `command -p`.
+[[nodiscard]] std::string_view default_path(Persona persona);
+
 /// The first file for `name` in the session's $PATH that is executable (or,
 /// with `executable` false, any file), written as the $PATH entry and the
 /// name, as `which` and `command -v` print it. Empty when there is none, or
-/// when `name` has a slash.
+/// when `name` has a slash. When $PATH is unset, the persona's default PATH
+/// is searched instead of finding nothing.
 [[nodiscard]] std::string search_path(const ShellContext& context,
                                       std::string_view name,
                                       bool executable = true);
+
+/// search_path over the directories given, instead of the session's $PATH.
+[[nodiscard]] std::string search_path_in(const ShellContext& context,
+                                         std::string_view name,
+                                         bool executable,
+                                         std::string_view dirs);
 
 }  // namespace arapuca::ssh

@@ -2488,6 +2488,7 @@ int Interpreter::b_command(Args& argv, Io& io) {
     std::size_t i = 1;
     bool describe = false;
     bool verbose = false;
+    bool use_default = false;  ///< -p: search the default PATH, not $PATH
     while (i < argv.size() && argv[i].size() > 1 && argv[i][0] == '-') {
         if (argv[i] == "--") {
             ++i;
@@ -2495,6 +2496,7 @@ int Interpreter::b_command(Args& argv, Io& io) {
         }
         describe = describe || argv[i].find('v') != std::string::npos;
         verbose = verbose || argv[i].find('V') != std::string::npos;
+        use_default = use_default || argv[i].find('p') != std::string::npos;
         ++i;
     }
     if (i >= argv.size()) {
@@ -2524,8 +2526,15 @@ int Interpreter::b_command(Args& argv, Io& io) {
     if (name.find('/') != std::string::npos) {
         return run_path(name, std::move(rest), io, line_);
     }
-    if (const CommandHandler* handler = registry_->find(name); handler != nullptr && !missing) {
-        return run_handler(*handler, rest, io, line_);
+    // A handler runs only when $PATH (or the default PATH with -p) finds
+    // the file: `command` does not run what the shell would not find.
+    const std::string found = use_default
+                                  ? search_path_in(*ctx_, name, true, default_path(ctx_->persona))
+                                  : search_path(*ctx_, name);
+    if (!found.empty()) {
+        if (const CommandHandler* handler = registry_->find(name); handler != nullptr && !missing) {
+            return run_handler(*handler, rest, io, line_);
+        }
     }
     err(io,
         prefix() + name +
