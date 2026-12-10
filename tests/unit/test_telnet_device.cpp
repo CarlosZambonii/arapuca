@@ -800,6 +800,17 @@ TEST(TelnetDevice, TelnetdForegroundRefusals) {
     EXPECT_EQ(run(shell, "telnetd -F -p 1023; echo $?"), "0\n");
 }
 
+// L16: an unknown option is an error with the usage, as top and who do
+// for theirs, and the usage's own -K and -S are accepted.
+TEST(TelnetDevice, TelnetdRefusesUnknownOptions) {
+    Shell shell = make_session();
+    const std::string bad = run(shell, "telnetd -z; echo $?");
+    EXPECT_TRUE(bad.starts_with("telnetd: invalid option -- 'z'\nBusyBox v1.19.4")) << bad;
+    EXPECT_NE(std::string::npos, bad.find("Usage: telnetd [OPTIONS]\n"));
+    EXPECT_NE(std::string::npos, bad.find("\n1\n"));
+    EXPECT_EQ(run(shell, "telnetd -K -S; echo $?"), "0\n");
+}
+
 TEST(TelnetDevice, InitAndTelnetdAreTheDaemonsTheyAre) {
     auto shell = make_session();
     EXPECT_EQ(run(shell, "init; echo $?"), "init: must be run as PID 1\n1\n");

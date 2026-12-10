@@ -1556,10 +1556,15 @@ struct TelnetdOptions {
     std::string port = "23";
 };
 
-void telnetd_letter(TelnetdOptions& options,
-                    const std::vector<std::string>& argv,
-                    std::size_t& i,
-                    std::size_t& at) {
+/// One letter of telnetd's options. Returns an outcome for a letter the
+/// usage does not name, as top and who do for theirs: an unknown option is
+/// an error with the usage, not a silent success. -K and -S are in the
+/// usage and change only how the daemon lingers and logs, which the fake
+/// does not model, so they are accepted and nothing more.
+std::optional<CommandOutcome> telnetd_letter(TelnetdOptions& options,
+                                             const std::vector<std::string>& argv,
+                                             std::size_t& i,
+                                             std::size_t& at) {
     const char letter = argv[i][at];
     if (letter == 'F' || letter == 'w') {
         options.foreground = true;
@@ -1567,8 +1572,17 @@ void telnetd_letter(TelnetdOptions& options,
     if (letter == 'i') {
         options.inetd = true;
     }
+    if (letter == 'F' || letter == 'i') {
+        return std::nullopt;
+    }
+    if (letter == 'K' || letter == 'S') {
+        return std::nullopt;
+    }
     if (std::string_view("flpbw").find(letter) == std::string_view::npos) {
-        return;
+        return outcome_of({},
+                          std::format("telnetd: invalid option -- '{}'\n", letter) +
+                              busybox_usage("telnetd").value_or(""),
+                          1);
     }
     const std::string value = option_value(argv, i, at).value_or("");
     if (letter == 'p') {
@@ -1576,6 +1590,7 @@ void telnetd_letter(TelnetdOptions& options,
     } else if (letter == 'b' && value.find(':') != std::string::npos) {
         options.port = value.substr(value.find(':') + 1);
     }
+    return std::nullopt;
 }
 
 CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>& argv) {
@@ -1584,8 +1599,13 @@ CommandOutcome cmd_telnetd(ShellContext& context, const std::vector<std::string>
         if (argv[i].size() < 2 || argv[i][0] != '-') {
             continue;
         }
-        for (std::size_t at = 1; at < argv[i].size(); ++at) {
-            telnetd_letter(options, argv, i, at);
+        // option_value moves i onto the word a value came from; the letters
+        // of that word are the value, not more options.
+        const std::size_t word = i;
+        for (std::size_t at = 1; i == word && at < argv[i].size(); ++at) {
+            if (auto refused = telnetd_letter(options, argv, i, at)) {
+                return std::move(*refused);
+            }
         }
     }
     if (options.inetd) {
