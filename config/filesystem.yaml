@@ -65,6 +65,25 @@ root:
       machine-id:
         type: file
         content: "5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e\n"
+      # Read by a login shell, as on a real Ubuntu host: the SSH session
+      # sources this on login, the same call Telnet makes for the camera.
+      profile:
+        type: file
+        content: |
+          # /etc/profile: system-wide .profile file for the Bourne shell (sh(1))
+          # and Bourne compatible shells (bash(1), ksh(1), ash(1), ...).
+
+          if [ -d /etc/profile.d ]; then
+            for i in /etc/profile.d/*.sh; do
+              if [ -r $i ]; then
+                . $i
+              fi
+            done
+            unset i
+          fi
+
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          umask 022
       # What useradd -m copies into a new home.
       skel:
         type: dir

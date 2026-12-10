@@ -853,6 +853,9 @@ void SshService::Session::interactive() {
     // lives in the shell, so the editor reads it live; the shell outlives
     // the session, and with it the pointer.
     editor_.set_history(&shell_->context().history);
+    // The login shell reads /etc/profile, as the device's -sh does on
+    // Telnet login. A non-interactive session (bash -c) never sees it.
+    shell_->source_login_profile("/etc/profile");
 
     // The last login is fixed on purpose: it is the "Accepted publickey for
     // deploy from 10.0.3.9" line in the fake /var/log/auth.log, and the

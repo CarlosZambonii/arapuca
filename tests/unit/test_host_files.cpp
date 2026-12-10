@@ -132,10 +132,23 @@ TEST(HostFiles, ReleaseFilesNameTheSameUbuntu) {
 
 // /etc/shells names login shells only: tmux and screen are not login
 // shells on Ubuntu, and no such binaries exist in this filesystem.
+// L25: a login shell reads /etc/profile. The profile sets the Ubuntu
+// login PATH and umask, and leaves no history behind.
+TEST(HostFiles, TheLoginReadsEtcProfile) {
+    auto shell = make();
+    shell.source_login_profile("/etc/profile");
+    const auto result = shell.execute("echo $PATH; umask");
+    EXPECT_EQ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n0022\n",
+              result.output + result.error);
+    EXPECT_TRUE(shell.context().history.empty() ||
+                shell.context().history.back().find("profile") == std::string::npos);
+}
+
 TEST(HostFiles, ShellsListsOnlyLoginShells) {
-    EXPECT_EQ("# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n"
-              "/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n",
-              run("cat /etc/shells"));
+    EXPECT_EQ(
+        "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n"
+        "/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n",
+        run("cat /etc/shells"));
 }
 
 TEST(HostFiles, LscpuAgreesWithCpuinfoAndFlattensInAPipe) {
