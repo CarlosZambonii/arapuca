@@ -121,4 +121,20 @@ TEST(CaptureBudget, ARefusalByTheTotalChargesNothing) {
     EXPECT_TRUE(budget.admit("s2", "198.51.100.2", start + std::chrono::hours(1)));
 }
 
+// Expired entries used to linger until a table filled: a quiet sensor kept
+// them for ever. admit() now sweeps at most once a minute, so a session
+// idle for an hour is dropped on the next admit past the interval, even
+// when nothing is full.
+TEST(CaptureBudget, StaleEntriesAreSweptOnSchedule) {
+    auto budget = make(100, 100, 1);
+    const auto start = Clock::now();
+    EXPECT_TRUE(budget.admit("s1", "198.51.100.1", start));
+    // Thirty minutes on, the entry is stale but not expired: the sweep runs
+    // and finds nothing to drop, so the table stays full.
+    EXPECT_FALSE(budget.admit("s2", "198.51.100.2", start + std::chrono::minutes(30)));
+    // Past the hour the session is expired, and the scheduled sweep drops
+    // it, so the new session is admitted without the table ever filling.
+    EXPECT_TRUE(budget.admit("s2", "198.51.100.2", start + std::chrono::minutes(61)));
+}
+
 }  // namespace

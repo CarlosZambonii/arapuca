@@ -90,6 +90,10 @@ capture:
   # be able to fill the disk and take the honeypot down.
   quarantine_max_total_bytes: 2147483648
   quarantine_max_files: 5000
+  # URLs all source addresses together may hand to the capture engine in any
+  # hour. The per address limit alone does not stop a botnet that spreads a
+  # relay job across many addresses.
+  max_captures_per_hour: 100
   virustotal:
     enabled: true
     # The free tier allowances. Exceeding either gets the key throttled.

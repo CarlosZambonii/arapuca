@@ -11,6 +11,7 @@
 //      never more permissive than the audited bound.
 #pragma once
 
+#include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
 
 #include <chrono>
@@ -71,6 +72,12 @@ struct CaptureConfig {
     /// attacker cannot fill the disk by downloading in a loop.
     std::uint64_t quarantine_max_total_bytes = 2UL * 1024 * 1024 * 1024;
     std::size_t quarantine_max_files = 5000;
+    /// URLs all source addresses together may hand to the capture engine in
+    /// any hour. The per address limit alone does not stop a botnet that
+    /// spreads a relay job across many addresses. Was a hardcoded 100 in
+    /// main.cpp; an operator with a busier sensor raises it here instead of
+    /// rebuilding.
+    std::size_t max_captures_per_hour = limits::kMaxCapturesPerHour;
     bool virustotal_enabled = true;
     /// Free tier allowances. Exceeding them gets the key throttled, so the
     /// client refuses rather than discovers it the hard way.

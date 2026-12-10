@@ -225,6 +225,11 @@ void CaptureEngine::process(const CaptureJob& job) {
         return;
     }
 
+    // Recorded on the failure path too: a partial body is still a size, and
+    // a failed download with no size at all reads as a download that never
+    // started. Only the blocked address above has no body to measure.
+    event.detail["size_bytes"] = download.body.size();
+
     if (!download.ok()) {
         if (!download.error.empty()) {
             event.detail["error"] = util::sanitize(download.error, 512).text;
@@ -232,8 +237,6 @@ void CaptureEngine::process(const CaptureJob& job) {
         (void)bus_->publish(std::move(event));
         return;
     }
-
-    event.detail["size_bytes"] = download.body.size();
 
     if (quarantine_ == nullptr) {
         event.detail["quarantined"] = false;

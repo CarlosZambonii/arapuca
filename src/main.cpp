@@ -300,7 +300,7 @@ int main(int argc, char** argv) {
             arapuca::limits::kMaxCapturesPerSession,
             arapuca::limits::kMaxCapturesPerSourcePerHour,
             arapuca::limits::kMaxCaptureBudgetEntries,
-            arapuca::limits::kMaxCapturesPerHour,
+            config.capture.max_captures_per_hour,
         });
         const auto admit_capture =
             [&capture, &config, &capture_budget](arapuca::ssh::CaptureRequest request) {

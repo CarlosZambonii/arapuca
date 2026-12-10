@@ -7,6 +7,11 @@ namespace {
 
 constexpr auto kWindow = std::chrono::hours(1);
 
+/// How often admit() sweeps the tables even when nothing is full. Without
+/// it a quiet sensor kept expired entries until a flood filled the table,
+/// and the memory only ever came back under load.
+constexpr auto kSweepInterval = std::chrono::minutes(1);
+
 }  // namespace
 
 CaptureBudget::CaptureBudget(Limits limits) : limits_(limits) {}
@@ -40,9 +45,15 @@ bool CaptureBudget::admit(const std::string& session_id,
                           Clock::time_point now) {
     const std::lock_guard<std::mutex> lock(mutex_);
 
-    if ((!per_session_.contains(session_id) && per_session_.size() >= limits_.max_entries) ||
-        (!per_source_.contains(source_ip) && per_source_.size() >= limits_.max_entries)) {
+    // Swept on a schedule, not only when a table is full: expired entries
+    // are dropped within a minute of expiring instead of lingering until
+    // the next flood. The full-table sweep stays, for a burst that fills a
+    // table inside one interval.
+    if (now - last_sweep_ >= kSweepInterval ||
+        ((!per_session_.contains(session_id) && per_session_.size() >= limits_.max_entries) ||
+         (!per_source_.contains(source_ip) && per_source_.size() >= limits_.max_entries))) {
         sweep(now);
+        last_sweep_ = now;
     }
 
     auto session_it = per_session_.find(session_id);

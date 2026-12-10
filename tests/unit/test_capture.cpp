@@ -951,4 +951,29 @@ TEST_F(QuarantineTest, CaptureEventsCarryPortsGeoAndAVirusTotalOutcome) {
     EXPECT_EQ("FR", events.front().geo.value_or(arapuca::core::Geo{}).country_iso);
 }
 
+// A failed download still has a size: the partial body received before the
+// failure, or zero when nothing arrived. Without it a failed download reads
+// as one that never started. (ftp here: a refused scheme fails fast, past
+// the blocked-address return, which has no body to measure.)
+TEST_F(QuarantineTest, FailedDownloadsStillRecordTheirSize) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("ftp://example.com/sample")));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ("bad_scheme", events.front().detail.at("outcome").get<std::string>());
+    EXPECT_TRUE(events.front().detail.contains("size_bytes"))
+        << "size_bytes must be recorded on the failure path too";
+    EXPECT_EQ(0, events.front().detail.at("size_bytes").get<int>());
+}
+
 }  // namespace

@@ -60,6 +60,7 @@ TEST(ConfigParse, EmptyDocumentYieldsDefaults) {
     EXPECT_TRUE(config.ssh.enabled);
     EXPECT_EQ(2222, config.ssh.port);
     EXPECT_EQ(8080, config.http.port);
+    EXPECT_EQ(arapuca::limits::kMaxCapturesPerHour, config.capture.max_captures_per_hour);
 }
 
 TEST(ConfigParse, PartialFileKeepsDefaultsForAbsentKeys) {
@@ -93,6 +94,7 @@ capture:
   quarantine_dir: /tmp/arapuca/quarantine
   max_sample_bytes: 1048576
   quarantine_max_total_bytes: 536870912
+  max_captures_per_hour: 250
   virustotal:
     enabled: true
     requests_per_minute: 4
@@ -112,6 +114,7 @@ logging:
     EXPECT_EQ(64U, config.ssh.max_sessions);
     EXPECT_EQ("nginx/1.24.0", config.http.server_header);
     EXPECT_EQ(1048576U, config.capture.max_sample_bytes);
+    EXPECT_EQ(250U, config.capture.max_captures_per_hour);
     EXPECT_EQ("/tmp/GeoLite2-City.mmdb", config.geo.city_db);
     EXPECT_EQ(LogLevel::Debug, config.logging.level);
 }

@@ -242,6 +242,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
                     "max_sample_bytes",
                     "quarantine_max_total_bytes",
                     "quarantine_max_files",
+                    "max_captures_per_hour",
                     "virustotal"},
                    warnings);
         read(capture, "enabled", config.capture.enabled);
@@ -250,6 +251,7 @@ Config Config::parse_checked(const std::string& yaml_text) {
         read(capture, "max_sample_bytes", config.capture.max_sample_bytes);
         read(capture, "quarantine_max_total_bytes", config.capture.quarantine_max_total_bytes);
         read(capture, "quarantine_max_files", config.capture.quarantine_max_files);
+        read(capture, "max_captures_per_hour", config.capture.max_captures_per_hour);
         if (const YAML::Node vt = capture["virustotal"]) {
             check_keys(vt,
                        "capture.virustotal",
@@ -386,6 +388,7 @@ std::vector<std::string> Config::validate_and_clamp() {
         require_positive(capture.max_sample_bytes, "capture.max_sample_bytes");
         require_positive(capture.quarantine_max_total_bytes, "capture.quarantine_max_total_bytes");
         require_positive(capture.quarantine_max_files, "capture.quarantine_max_files");
+        require_positive(capture.max_captures_per_hour, "capture.max_captures_per_hour");
     }
     if (capture.virustotal_enabled) {
         require_positive(capture.vt_requests_per_minute, "capture.virustotal.requests_per_minute");

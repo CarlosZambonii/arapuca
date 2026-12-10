@@ -237,7 +237,7 @@ download; before, `src_port` and `dst_port` were `0` and `geo` was absent.
 | `tls_unverified` | boolean | True when certificate verification failed and the download was retried without it |
 | `final_url` | string | Present when redirects moved it |
 | `blocked_range` | string | Present when `outcome` is `blocked_address`: `loopback`, `private`, `link_local`, `carrier_grade_nat`, `multicast`, `reserved`, `unspecified`, `benchmark`, `unique_local`, `unsupported_family` |
-| `size_bytes` | integer | Present after a successful download |
+| `size_bytes` | integer | Present after a download, including a failed one, where it is the size of the partial body received; absent only for a blocked address, which has no body to measure |
 | `sha256` | string | Present after a successful download, when the quarantine is enabled |
 | `md5` | string | Same condition as `sha256` |
 | `quarantined` | boolean | Present after a successful download. `false` when the quarantine is disabled or the store failed |
