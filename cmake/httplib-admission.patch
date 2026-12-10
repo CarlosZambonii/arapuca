@@ -1,36 +1,36 @@
 --- a/httplib.h
 +++ b/httplib.h
-@@ -2394,6 +2394,9 @@
-   void decommission();
+@@ -2447,6 +2447,9 @@
 
    std::function<TaskQueue *(void)> new_task_queue;
-+
+
 +  // Optional admission lease, retained for the entire queued socket lifetime.
 +  std::function<std::shared_ptr<void>(const std::string &)> acquire_connection;
-
++
  protected:
    bool process_request(Stream &strm, const std::string &remote_addr,
-@@ -14728,8 +14731,21 @@
+                        int remote_port, const std::string &local_addr,
+@@ -15844,8 +15847,21 @@
 
-       if (tcp_nodelay_) { set_socket_opt(sock, IPPROTO_TCP, TCP_NODELAY, 1); }
+     if (!admit_accepted_socket(sock)) { continue; }
 
--      if (!task_queue->enqueue(
--              [this, sock]() { process_and_close_socket(sock); })) {
-+      std::shared_ptr<void> admission;
-+      if (acquire_connection) {
-+        std::string remote_addr;
-+        int remote_port = 0;
-+        detail::get_remote_ip_and_port(sock, remote_addr, remote_port);
-+        admission = acquire_connection(remote_addr);
-+        if (!admission) {
-+          detail::close_socket(sock);
-+          continue;
-+        }
+-    if (!task_queue.enqueue(
+-            [this, sock]() { process_and_close_socket(sock); })) {
++    std::shared_ptr<void> admission;
++    if (acquire_connection) {
++      std::string remote_addr;
++      int remote_port = 0;
++      detail::get_remote_ip_and_port(sock, remote_addr, remote_port);
++      admission = acquire_connection(remote_addr);
++      if (!admission) {
++        detail::close_socket(sock);
++        continue;
 +      }
-+      if (!task_queue->enqueue([this, sock, admission = std::move(admission)]() {
-+            process_and_close_socket(sock);
-+            (void)admission;
-+          })) {
-         output_error_log(Error::ResourceExhaustion, nullptr);
-         detail::shutdown_socket(sock);
-         detail::close_socket(sock);
++    }
++    if (!task_queue.enqueue([this, sock, admission = std::move(admission)]() {
++          process_and_close_socket(sock);
++          (void)admission;
++        })) {
+       output_error_log(Error::ResourceExhaustion, nullptr);
+       detail::shutdown_socket(sock);
+       detail::close_socket(sock);

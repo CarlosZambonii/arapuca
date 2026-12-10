@@ -44,7 +44,7 @@ cannot change what is built without the hash changing in a reviewed commit.
 |---------|-----|--------|
 | nlohmann/json | v3.12.0 | `65ee68451d8eb2b5f3a30b410476ab83deb3289b` |
 | spdlog | v1.17.0 | `79524ddd08a4ec981b7fea76afd08ee05f83755d` |
-| cpp-httplib | v0.64.0 | `24e58ce5b25d55045af4cd6f463e83a8082fbe6b` |
+| cpp-httplib | v0.70.0 | `1f59c57662156cc07bd7638b68534d90b430dff1` |
 | GoogleTest | v1.18.0 | `063de7e9578f82b369302001269680b4b1553359` |
 
 ## Updates
