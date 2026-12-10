@@ -692,9 +692,10 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
 }
 
 // The echo builtin always runs first, so this handler is not what prints.
-// The registration is what matters: it is the /bin/echo that which, type -a
-// and busybox --list report. Removing it as dead code would take echo out
-// of all three.
+// The registration is what matters: the registry is the catalogue of the
+// commands attackers type, and the coverage test pins echo in it, as it
+// does cd, exit and history, which are builtins with registry entries
+// too. Removing it as dead code would take echo out of the catalogue.
 CommandOutcome cmd_echo(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     std::string out;
     const bool no_newline = argv.size() > 1 && argv[1] == "-n";

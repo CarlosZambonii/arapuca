@@ -265,6 +265,18 @@ TEST(ShellBuiltins, TypeAListsEveryWayANameRuns) {
     EXPECT_EQ("shopt is a shell builtin\npushd is a shell builtin\n", run(sh, "type shopt pushd"));
 }
 
+// The echo handler stays registered even though the builtin always wins:
+// the registry is the catalogue of the commands attackers type, and the
+// coverage test pins echo in it, as it does cd, exit and history.
+TEST(ShellBuiltins, EchoStaysRegisteredAsACatalogueEntry) {
+    auto sh = bash_shell();
+    EXPECT_EQ("hi\n", run(sh, "echo hi"));
+    EXPECT_EQ("/usr/bin/echo\n", run(sh, "which echo"));
+    auto device = device_shell();
+    EXPECT_EQ("echo\n", run(device, "busybox --list | grep '^echo$'"));
+    EXPECT_EQ("hi\n", run(device, "echo hi"));
+}
+
 TEST(ShellBuiltins, TimeCountsWhatSleepWouldHaveSlept) {
     auto sh = bash_shell();
     EXPECT_EQ("\nreal\t0m2.002s\nuser\t0m0.001s\nsys\t0m0.000s\n", run(sh, "time sleep 2"));
