@@ -324,6 +324,8 @@ struct DuWalk {
     std::string err;
     int status = 0;
     std::size_t visited = 0;
+    /// Why the walk stopped at the cap, empty when it ran to the end.
+    std::string truncated;
 };
 
 /// make_human_readable_str(blocks, 512, unit).
@@ -371,6 +373,12 @@ std::uint64_t du_walk(DuWalk& walk, const std::string& shown, std::size_t depth)
         return 0;
     }
     if (++walk.visited > kMostVisits || walk.out.size() > limits::kMaxPipeBytes) {
+        // The cap is a limit of the fake pipe, not of du: stopping here
+        // without saying so would silently undercount, so the walk
+        // remembers why it stopped and cmd_du reports it.
+        if (walk.truncated.empty()) {
+            walk.truncated = walk.visited > kMostVisits ? "too many entries" : "too much output";
+        }
         return 0;
     }
     const std::string path = walk.context->resolve(shown);
@@ -467,6 +475,10 @@ CommandOutcome cmd_du(ShellContext& context, const std::vector<std::string>& arg
     }
     if (options.total) {
         walk.out += std::format("{}\ttotal\n", du_size(total, options.unit));
+    }
+    if (!walk.truncated.empty()) {
+        walk.err += std::format("du: output truncated: {}\n", walk.truncated);
+        walk.status = 1;
     }
     return outcome_of(std::move(walk.out), std::move(walk.err), walk.status);
 }
@@ -909,6 +921,8 @@ struct FindWalk {
     std::size_t visited = 0;
     std::size_t work = 0;
     bool pruned = false;
+    /// Why the walk stopped at the cap, empty when it ran to the end.
+    std::string truncated;
     std::vector<std::string> mounts;
     /// What -delete removes, deepest first: the path find shows, and the real one.
     std::vector<std::pair<std::string, std::string>> doomed;
@@ -1162,6 +1176,11 @@ void find_children(FindWalk& walk, const Found& found, std::size_t depth) {
 
 void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth) {
     if (++walk.visited; stop_walking(walk)) {
+        // As in du_walk: the cap is a limit of the fake pipe, so the walk
+        // remembers why it stopped and cmd_find reports it.
+        if (walk.truncated.empty()) {
+            walk.truncated = walk.visited > kMostVisits ? "too many entries" : "too much output";
+        }
         return;
     }
     const std::string path = walk.context->resolve(shown);
@@ -1305,6 +1324,10 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
     }
     for (const auto& path : paths) {
         find_walk(walk, path, 0);
+    }
+    if (!walk.truncated.empty()) {
+        walk.err += std::format("find: output truncated: {}\n", walk.truncated);
+        walk.status = 1;
     }
     for (const auto& [shown, real] : walk.doomed) {
         // action_delete(): rmdir or unlink, and a failure is only reported.

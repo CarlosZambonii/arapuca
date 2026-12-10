@@ -984,6 +984,38 @@ TEST(TelnetDevice, FindDeletePruneDeletesNothingUnderThePrunedDirectory) {
     EXPECT_EQ("/var/prune/sub/f\n", run(shell, "find /var/prune -name f"));
 }
 
+// L19: find and du used to stop at the pipe cap in silence, status 0.
+// A hundred files with long names push both past kMaxPipeBytes. The
+// session is not interactive, as an exec request is not, so stderr stays
+// its own stream: in an interactive session the shell merges it after
+// stdout, and stdout already fills the same 64 KiB cap.
+TEST(TelnetDevice, FindAndDuReportWhenThePipeCapCutsThemShort) {
+    ShellContext context;
+    context.persona = Persona::Busybox;
+    context.cwd = "/";
+    context.hostname = "LocalHost";
+    context.local_port = 23;
+    context.client_address = "203.0.113.7";
+    context.client_port = 40000;
+    context.vfs = device_files();
+    context.interactive = false;
+    arapuca::telnet::start_device_session(context);
+    Shell shell(registry(), std::move(context));
+    for (int i = 0; i < 100; ++i) {
+        const std::string name = "/var/" + std::string(700, 'a') + std::to_string(i);
+        ASSERT_EQ(arapuca::ssh::Vfs::WriteResult::Ok,
+                  shell.context().vfs.write_file(name, "", false));
+    }
+    const auto found = shell.execute("find /var");
+    EXPECT_EQ(1, found.status);
+    EXPECT_NE(std::string::npos, found.error.find("find: output truncated: too much output\n"))
+        << found.error;
+    const auto sized = shell.execute("du -a /var");
+    EXPECT_EQ(1, sized.status);
+    EXPECT_NE(std::string::npos, sized.error.find("du: output truncated: too much output\n"))
+        << sized.error;
+}
+
 TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
     auto shell = make_session();
     // BusyBox wget: no date, no resolver, the port the URL names.
