@@ -129,6 +129,61 @@ bool valid_duration(std::string_view text) {
     return end != nullptr && *end == '\0' && errno == 0 && parsed >= 0 && std::isfinite(parsed);
 }
 
+/// The value of a `set -o` option name, as `set -o` lists it and `test -o`
+/// reports it: the ones this shell models, from the session; the rest,
+/// bash's defaults for an interactive login or a -c text. Nothing for a
+/// name bash does not know, which `test -o` reports as false.
+std::optional<bool> shell_option(const ShellContext& context, std::string_view name) {
+    if (name == "errexit") {
+        return context.errexit;
+    }
+    if (name == "nounset") {
+        return context.nounset;
+    }
+    if (name == "noglob") {
+        return context.noglob;
+    }
+    if (name == "xtrace") {
+        return context.xtrace;
+    }
+    if (name == "pipefail") {
+        return context.pipefail;
+    }
+    if (name == "noclobber") {
+        return context.noclobber;
+    }
+    if (name == "braceexpand") {
+        return context.braceexpand.value_or(context.persona == Persona::Bash);
+    }
+    // The rest are listed with bash's defaults: a terminal makes emacs,
+    // histexpand, history and monitor on.
+    const bool tty = context.interactive;
+    if (name == "emacs" || name == "histexpand" || name == "history" || name == "monitor") {
+        return tty;
+    }
+    if (name == "hashall" || name == "interactive-comments") {
+        return true;
+    }
+    static const std::set<std::string_view, std::less<>> kOff = {"allexport",
+                                                                 "errtrace",
+                                                                 "functrace",
+                                                                 "ignoreeof",
+                                                                 "keyword",
+                                                                 "noexec",
+                                                                 "nolog",
+                                                                 "notify",
+                                                                 "onecmd",
+                                                                 "physical",
+                                                                 "posix",
+                                                                 "privileged",
+                                                                 "verbose",
+                                                                 "vi"};
+    if (kOff.contains(name)) {
+        return false;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::builtins() {
@@ -333,14 +388,24 @@ std::optional<bool> Interpreter::test_string(std::string_view op, std::string_vi
         return operand.empty();
     }
     if (op == "-t") {
+        // Real test is true when the descriptor is open on a terminal.
+        // This shell's descriptors 0, 1 and 2 are the terminal exactly
+        // when the session has one; 3 to 9 are files a redirection opened,
+        // and anything else is not open at all. All of those are false.
         return ctx_->has_terminal() && (operand == "0" || operand == "1" || operand == "2");
     }
     if (op == "-v") {
         return get_var(operand).has_value();
     }
     if (op == "-o") {
-        return (operand == "errexit" && ctx_->errexit) || (operand == "nounset" && ctx_->nounset) ||
-               (operand == "noglob" && ctx_->noglob) || (operand == "xtrace" && ctx_->xtrace);
+        if (ctx_->persona != Persona::Bash) {
+            // dash and ash list only the four options they model; anything
+            // else is false, as an unknown name is in bash.
+            return (operand == "errexit" && ctx_->errexit) ||
+                   (operand == "nounset" && ctx_->nounset) ||
+                   (operand == "noglob" && ctx_->noglob) || (operand == "xtrace" && ctx_->xtrace);
+        }
+        return shell_option(*ctx_, operand).value_or(false);
     }
     return std::nullopt;
 }
@@ -963,38 +1028,37 @@ std::string option_table(const ShellContext& context) {
     }
     // bash 5.1 lists every option, in name order; the ones this shell does
     // not model show bash's defaults for an interactive login or a -c text.
-    const bool tty = context.interactive;
-    const bool brace = context.braceexpand.value_or(true);
+    // The values come from shell_option, the same source test -o reports,
+    // so the two cannot drift apart.
     std::string out;
-    for (const auto& [name, on] :
-         std::initializer_list<std::pair<std::string_view, bool>>{{"allexport", false},
-                                                                  {"braceexpand", brace},
-                                                                  {"emacs", tty},
-                                                                  {"errexit", context.errexit},
-                                                                  {"errtrace", false},
-                                                                  {"functrace", false},
-                                                                  {"hashall", true},
-                                                                  {"histexpand", tty},
-                                                                  {"history", tty},
-                                                                  {"ignoreeof", false},
-                                                                  {"interactive-comments", true},
-                                                                  {"keyword", false},
-                                                                  {"monitor", tty},
-                                                                  {"noclobber", context.noclobber},
-                                                                  {"noexec", false},
-                                                                  {"noglob", context.noglob},
-                                                                  {"nolog", false},
-                                                                  {"notify", false},
-                                                                  {"nounset", context.nounset},
-                                                                  {"onecmd", false},
-                                                                  {"physical", false},
-                                                                  {"pipefail", context.pipefail},
-                                                                  {"posix", false},
-                                                                  {"privileged", false},
-                                                                  {"verbose", false},
-                                                                  {"vi", false},
-                                                                  {"xtrace", context.xtrace}}) {
-        out += row(name, on);
+    for (const std::string_view name : {"allexport",
+                                        "braceexpand",
+                                        "emacs",
+                                        "errexit",
+                                        "errtrace",
+                                        "functrace",
+                                        "hashall",
+                                        "histexpand",
+                                        "history",
+                                        "ignoreeof",
+                                        "interactive-comments",
+                                        "keyword",
+                                        "monitor",
+                                        "noclobber",
+                                        "noexec",
+                                        "noglob",
+                                        "nolog",
+                                        "notify",
+                                        "nounset",
+                                        "onecmd",
+                                        "physical",
+                                        "pipefail",
+                                        "posix",
+                                        "privileged",
+                                        "verbose",
+                                        "vi",
+                                        "xtrace"}) {
+        out += row(name, shell_option(context, name).value_or(false));
     }
     return out;
 }

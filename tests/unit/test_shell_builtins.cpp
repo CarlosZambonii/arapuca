@@ -139,6 +139,56 @@ TEST(ShellBuiltins, TestSUsesTheRealFileSize) {
     EXPECT_EQ("0\n", run(sh, "[ -s /tmp/full ]; echo $?"));
 }
 
+// test -t is true when the descriptor is open on a terminal, as real
+// test does. This shell's 0, 1 and 2 are the terminal exactly when the
+// session has one; 3 to 9 are files a redirection opened, and anything
+// else is not open at all.
+TEST(ShellBuiltins, TestTIsTrueOnlyForTheTerminalDescriptors) {
+    auto sh = bash_shell();
+    EXPECT_EQ("0\n", run(sh, "test -t 0; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "test -t 1; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "test -t 2; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test -t 3; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test -t 10; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test -t foo; echo $?"));
+    ShellContext ctx;
+    ctx.username = "root";
+    ctx.cwd = "/root";
+    ctx.interactive = false;
+    ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    Shell once(CommandRegistry::standard(), std::move(ctx));
+    EXPECT_EQ("1\n", run(once, "test -t 1; echo $?"));
+}
+
+// test -o reports every set -o option, with the same values set -o lists,
+// so the two cannot drift apart. Unknown names are false, as in bash, and
+// shopt options are not set -o options.
+TEST(ShellBuiltins, TestOReportsEverySetOOption) {
+    auto sh = bash_shell();
+    EXPECT_EQ("0\n", run(sh, "test -o braceexpand; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "test -o hashall; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "test -o emacs; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test -o nounset; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "set -u; test -o nounset; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "set -o pipefail; test -o pipefail; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "set +o pipefail; test -o pipefail; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test -o bogusoption; echo $?"));
+    EXPECT_EQ("1\n", run(sh, "test -o nullglob; echo $?"));
+    EXPECT_EQ("pipefail       \ton\n", run(sh, "set -o pipefail; set -o | grep pipefail"));
+    // A one shot shell has no terminal, so the tty-dependent options are off.
+    ShellContext ctx;
+    ctx.username = "root";
+    ctx.cwd = "/root";
+    ctx.interactive = false;
+    ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    Shell once(CommandRegistry::standard(), std::move(ctx));
+    EXPECT_EQ("1\n", run(once, "test -o emacs; echo $?"));
+    auto device = device_shell();
+    EXPECT_EQ("1\n", run(device, "test -o errexit; echo $?"));
+    EXPECT_EQ("1\n", run(device, "test -o pipefail; echo $?"));
+    EXPECT_EQ("0\n", run(device, "set -e; test -o errexit; echo $?"));
+}
+
 TEST(ShellBuiltins, JobsNamesTheCommandAndForgetsAReportedJob) {
     auto sh = bash_shell();
     (void)run(sh, "sleep 1 &");
