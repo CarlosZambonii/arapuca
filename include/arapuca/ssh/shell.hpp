@@ -424,6 +424,9 @@ private:
 class Shell {
 public:
     Shell(const CommandRegistry& registry, ShellContext context);
+    /// The shell keeps a pointer to the registry, so a temporary one would
+    /// dangle after the constructor returns. Refused at compile time.
+    Shell(CommandRegistry&& registry, ShellContext context) = delete;
 
     struct Result {
         /// Standard output, and in an interactive session standard error

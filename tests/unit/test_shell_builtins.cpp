@@ -133,7 +133,8 @@ TEST(ShellBuiltins, TestSUsesTheRealFileSize) {
     ASSERT_TRUE(ctx.vfs.create_file("/tmp/empty", ""));
     ASSERT_TRUE(ctx.vfs.set_declared_size("/tmp/empty", 4096));
     ASSERT_TRUE(ctx.vfs.create_file("/tmp/full", "x"));
-    Shell sh(CommandRegistry::standard(), std::move(ctx));
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    Shell sh(kRegistry, std::move(ctx));
     EXPECT_EQ("1\n", run(sh, "test -s /tmp/empty; echo $?"));
     EXPECT_EQ("0\n", run(sh, "test -s /tmp/full; echo $?"));
     EXPECT_EQ("0\n", run(sh, "[ -s /tmp/full ]; echo $?"));
@@ -156,7 +157,8 @@ TEST(ShellBuiltins, TestTIsTrueOnlyForTheTerminalDescriptors) {
     ctx.cwd = "/root";
     ctx.interactive = false;
     ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
-    Shell once(CommandRegistry::standard(), std::move(ctx));
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    Shell once(kRegistry, std::move(ctx));
     EXPECT_EQ("1\n", run(once, "test -t 1; echo $?"));
 }
 
@@ -181,7 +183,8 @@ TEST(ShellBuiltins, TestOReportsEverySetOOption) {
     ctx.cwd = "/root";
     ctx.interactive = false;
     ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
-    Shell once(CommandRegistry::standard(), std::move(ctx));
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    Shell once(kRegistry, std::move(ctx));
     EXPECT_EQ("1\n", run(once, "test -o emacs; echo $?"));
     auto device = device_shell();
     EXPECT_EQ("1\n", run(device, "test -o errexit; echo $?"));

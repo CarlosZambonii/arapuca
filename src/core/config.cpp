@@ -378,32 +378,39 @@ bool valid_ipv4(const std::string& address) {
     return true;
 }
 
+/// The names a sensor presents: its own name in the events, and the host
+/// name and device address its shells show. Kept out of validate_and_clamp
+/// so that function stays under the cognitive complexity threshold.
+void validate_identity(const Config& config) {
+    if (config.sensor_name.empty()) {
+        throw ConfigError("sensor_name must not be empty");
+    }
+    if (!valid_sensor_name(config.sensor_name)) {
+        throw ConfigError(
+            "sensor_name must be a letter or digit followed by letters, digits, "
+            "'-' or '_', at most 128 characters");
+    }
+    if (!valid_hostname(config.ssh.hostname)) {
+        throw ConfigError(
+            "ssh.hostname must be a hostname: letters, digits, '-' and '.', "
+            "at most 64 characters");
+    }
+    if (!valid_hostname(config.telnet.hostname)) {
+        throw ConfigError(
+            "telnet.hostname must be a hostname: letters, digits, '-' and '.', "
+            "at most 64 characters");
+    }
+    if (!valid_ipv4(config.telnet.device_ip)) {
+        throw ConfigError("telnet.device_ip must be an IPv4 address");
+    }
+}
+
 }  // namespace
 
 std::vector<std::string> Config::validate_and_clamp() {
     std::vector<std::string> clamped;
 
-    if (sensor_name.empty()) {
-        throw ConfigError("sensor_name must not be empty");
-    }
-    if (!valid_sensor_name(sensor_name)) {
-        throw ConfigError(
-            "sensor_name must be a letter or digit followed by letters, digits, "
-            "'-' or '_', at most 128 characters");
-    }
-    if (!valid_hostname(ssh.hostname)) {
-        throw ConfigError(
-            "ssh.hostname must be a hostname: letters, digits, '-' and '.', "
-            "at most 64 characters");
-    }
-    if (!valid_hostname(telnet.hostname)) {
-        throw ConfigError(
-            "telnet.hostname must be a hostname: letters, digits, '-' and '.', "
-            "at most 64 characters");
-    }
-    if (!valid_ipv4(telnet.device_ip)) {
-        throw ConfigError("telnet.device_ip must be an IPv4 address");
-    }
+    validate_identity(*this);
     if (events.path.empty()) {
         throw ConfigError("events.path must not be empty");
     }

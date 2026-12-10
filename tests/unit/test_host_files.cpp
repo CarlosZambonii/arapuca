@@ -335,12 +335,15 @@ TEST(HostFiles, TheAttackerSeesTheirOwnConnection) {
     context.login_time = std::chrono::system_clock::from_time_t(1793601000);
     context.shell_time = std::chrono::milliseconds(30);
     Shell sh(kRegistry, std::move(context));
+    // JCPU is the real time the shell has spent, so w runs first: every
+    // command before it adds its own run time to the pinned 30 ms, and a
+    // slow build (ASan, TSan) turned 0.03s into 0.04s.
+    EXPECT_EQ("root     pts/0    203.0.113.9      06:30    0.00s  0.03s  0.00s -bash\n",
+              sh.execute("w | tail -1").output);
     EXPECT_EQ("tcp        0    312 10.0.3.14:22            203.0.113.9:40000       ESTABLISHED\n",
               sh.execute("netstat -tnp | grep ESTAB").output);
     EXPECT_EQ("   4: 0E03000A:0016 097100CB:9C40 01\n",
               sh.execute("grep ' 01 ' /proc/net/tcp | cut -c1-36").output);
-    EXPECT_EQ("root     pts/0    203.0.113.9      06:30    0.00s  0.03s  0.00s -bash\n",
-              sh.execute("w | tail -1").output);
     EXPECT_EQ("root     pts/0        2026-11-02 06:30 (203.0.113.9)\n", sh.execute("who").output);
 }
 
