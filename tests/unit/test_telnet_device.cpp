@@ -406,7 +406,9 @@ TEST(TelnetDevice, PsIsBusybox119WithoutOptionsAndShowsTheSession) {
     const std::string shell_pid = pid.substr(0, pid.size() - 1);
     EXPECT_EQ(std::format("{:5} root      1240 S    -sh", std::stoi(shell_pid)),
               lines[lines.size() - 2]);
-    EXPECT_EQ(std::format("{:5} root      1236 R    ps", std::stoi(shell_pid) + 1), lines.back());
+    // The echo above is a foreground builtin, and it takes a pid like any
+    // other command (H11), so ps is two past the shell, not one.
+    EXPECT_EQ(std::format("{:5} root      1236 R    ps", std::stoi(shell_pid) + 2), lines.back());
 }
 
 TEST(TelnetDevice, PsReadsNoOptionsAndCutsAt79Columns) {
@@ -420,6 +422,22 @@ TEST(TelnetDevice, PsReadsNoOptionsAndCutsAt79Columns) {
     EXPECT_NE(std::string::npos, run(shell, "ps").find("/usr/bin/Sofia"));
     EXPECT_NE(std::string::npos,
               run(shell, "ps --help").find("This version of ps accepts no options"));
+}
+
+// H11: a foreground builtin takes a pid like any other command. ps names
+// its own pid on its last line, so a builtin between two ps runs moves the
+// second ps by two pids, not one.
+TEST(TelnetDevice, ForegroundBuiltinsTakeAPidLikeOtherCommands) {
+    Shell shell = make_session();
+    const auto first = lines_of(run(shell, "ps"));
+    ASSERT_GE(first.size(), 2U);
+    ASSERT_TRUE(first.back().ends_with(" ps"));
+    const int first_pid = std::stoi(first.back().substr(0, 5));
+    (void)run(shell, "echo hi");
+    const auto second = lines_of(run(shell, "ps"));
+    ASSERT_GE(second.size(), 2U);
+    ASSERT_TRUE(second.back().ends_with(" ps"));
+    EXPECT_EQ(first_pid + 2, std::stoi(second.back().substr(0, 5)));
 }
 
 TEST(TelnetDevice, EveryProcessPsShowsHasItsProcDirectory) {
@@ -450,7 +468,9 @@ TEST(TelnetDevice, EveryProcessPsShowsHasItsProcDirectory) {
 TEST(TelnetDevice, LoadavgCountsEveryThreadAndNamesTheLastPid) {
     Shell shell = make_session();
     const std::string pid = run(shell, "echo $$");
-    const std::string next = std::to_string(std::stoi(pid) + 1);
+    // The echo is a foreground builtin and takes a pid (H11), so the next
+    // pid after it is two past the shell, not one.
+    const std::string next = std::to_string(std::stoi(pid) + 2);
     EXPECT_EQ("1.02 1.04 1.05 1/53 " + next + "\n", run(shell, "cat /proc/loadavg"));
     EXPECT_NE(std::string::npos,
               run(shell, "cat /proc/self/status")

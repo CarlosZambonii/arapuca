@@ -1387,6 +1387,26 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     if (const auto builtin = builtins().find(name); builtin != builtins().end() && !missing) {
         // A builtin names itself in its own messages.
         const util::ScopedValue<std::string> command(dash_command_, std::string());
+        // A foreground builtin is a process like any other command: it
+        // takes the next pid, the way run_handler allocates one, so ps and
+        // /proc/self name it while it runs. A background job's builtin
+        // takes the job's pid the same way.
+        int command_pid = 0;
+        if (ctx_->persona == Persona::Busybox) {
+            command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid();
+        }
+        const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
+        if (command_pid != 0) {
+            telnet::add_device_command(*ctx_, argv);
+        }
+        const auto remove_process = [this, command_pid](const ShellContext*) {
+            if (command_pid != 0) {
+                ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
+                telnet::point_proc_self(*ctx_, ctx_->pid);
+            }
+        };
+        const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,
+                                                                                    remove_process);
         return (this->*builtin->second)(argv, io);
     }
     if (name.find('/') != std::string::npos) {
