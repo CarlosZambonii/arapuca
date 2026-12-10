@@ -54,7 +54,7 @@ resource "newrelic_nrql_alert_condition" "login_spike" {
 
 # --- 2. a command nobody has typed before ---------------------------------
 #
-# The highest signal condition of the three. Automated traffic repeats
+# The highest signal condition of the eight. Automated traffic repeats
 # itself, so a command this honeypot has never seen usually means a person,
 # a new toolkit, or a new campaign.
 
