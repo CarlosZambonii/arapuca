@@ -88,12 +88,15 @@ services:
       - ALL
 
     # 1 GB of RAM on the host, so the container gets a hard share of it and an
-    # attack burst cannot starve the New Relic agent or sshd. These are the
-    # Compose Specification's service keys, which docker compose v2 applies;
-    # deploy.resources has no equivalent of memswap_limit.
-    mem_limit: 400m
-    memswap_limit: 600m
-    cpus: 0.8
+    # attack burst cannot starve the New Relic agent or sshd. The limits live
+    # under deploy.resources, which docker compose v2 applies to a container;
+    # it has no equivalent of memswap_limit, so the swap cap is gone and the
+    # 400m memory limit is the binding constraint.
+    deploy:
+      resources:
+        limits:
+          memory: 400m
+          cpus: "0.8"
     # One thread per session, and the configured limits allow 256 SSH plus 256
     # Telnet at once, plus the acceptors and the capture worker. The old 256
     # was below that sum, so a full house of sessions failed to start threads.
