@@ -692,6 +692,24 @@ TEST(TelnetDevice, FindRefusesWhatItDoesNotKnow) {
               "log  run  tmp\n");
 }
 
+// find -size counts in blocks of the unit given (512 by default), -type
+// tells links from files, and -name takes a glob: the three primaries
+// bots use to size up a binary before fetching it.
+TEST(TelnetDevice, FindSizesTypesAndNames) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "find /usr/bin -size +5000k"), "/usr/bin/Sofia\n");
+    EXPECT_EQ(run(shell, "find /bin -size 835k"), "/bin/busybox\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type f"),
+              "/usr/bin/Sofia\n/usr/bin/curl\n/usr/bin/dvrHelper\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type l -name 'a*'"), "/usr/bin/awk\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type l -name 's*'"),
+              "/usr/bin/seq\n/usr/bin/sha256sum\n/usr/bin/sort\n");
+    EXPECT_EQ(run(shell, "find / -name 'rcS'"), "/etc/init.d/rcS\n");
+    EXPECT_EQ(run(shell, "find /etc -maxdepth 0"), "/etc\n");
+    EXPECT_EQ(run(shell, "find /usr/bin -type f -size +1c -size -200000c"),
+              "/usr/bin/curl\n/usr/bin/dvrHelper\n");
+}
+
 TEST(TelnetDevice, DuAndRmdirAnswerInBusyboxWords) {
     auto shell = make_session();
     EXPECT_EQ(run(shell, "du -sh /usr/bin/Sofia"), "5.4M\t/usr/bin/Sofia\n");
@@ -705,6 +723,37 @@ TEST(TelnetDevice, DuAndRmdirAnswerInBusyboxWords) {
               "rmdir: '/': Device or resource busy\n1\n");
     EXPECT_EQ(run(shell, "mkdir /var/x; touch /var/x/f; rmdir /var/x"),
               "rmdir: '/var/x': Directory not empty\n");
+}
+
+// du -s/-c/-d and the invalid-number error: the summary is one line, the
+// total is a line of its own, and a depth limit prints only down to it.
+TEST(TelnetDevice, DuSummarisesCountsAndRefuses) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "du -s /usr/bin/Sofia"), "5481\t/usr/bin/Sofia\n");
+    EXPECT_EQ(run(shell, "du -c /etc/init.d"), "1\t/etc/init.d\n1\ttotal\n");
+    EXPECT_EQ(run(shell, "du -m /usr/bin/Sofia"), "5\t/usr/bin/Sofia\n");
+    EXPECT_EQ(run(shell, "du /etc/hosts"), "1\t/etc/hosts\n");
+    const auto depth = lines_of(run(shell, "du -d 0 /etc"));
+    ASSERT_EQ(depth.size(), 1U);
+    EXPECT_TRUE(depth.front().ends_with("\t/etc")) << depth.front();
+    EXPECT_EQ(run(shell, "du -d x /etc; echo $?"), "du: invalid number 'x'\n1\n");
+}
+
+// Mount failures name the reason the kernel would give: a missing
+// device, a type the camera has no driver for, a file where a directory
+// belongs, a block device where a directory does not.
+TEST(TelnetDevice, MountRefusesWhatItCannotMount) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "mount -t jffs2 /nope /mnt; echo $?"),
+              "mount: mounting /nope on /mnt failed: No such file or directory\n255\n");
+    EXPECT_EQ(run(shell, "mount -t ext4 /dev/mtdblock0 /mnt; echo $?"),
+              "mount: mounting /dev/mtdblock0 on /mnt failed: No such device\n255\n");
+    EXPECT_EQ(run(shell, "mount -t jffs2 /dev/mtdblock0 /mnt; echo $?"),
+              "mount: mounting /dev/mtdblock0 on /mnt failed: Invalid argument\n255\n");
+    EXPECT_EQ(run(shell, "mount -t tmpfs tmpfs /etc/hosts; echo $?"),
+              "mount: mounting tmpfs on /etc/hosts failed: Not a directory\n255\n");
+    EXPECT_EQ(run(shell, "mount -t tmpfs tmpfs /nope; echo $?"),
+              "mount: mounting tmpfs on /nope failed: No such file or directory\n255\n");
 }
 
 TEST(TelnetDevice, MountReadsAndWritesProcMounts) {
@@ -722,6 +771,19 @@ TEST(TelnetDevice, MountReadsAndWritesProcMounts) {
     EXPECT_EQ(run(shell, "mount /dev/mtdblock5 /mnt; echo $?"),
               "mount: mounting /dev/mtdblock5 on /mnt failed: Device or resource busy\n255\n");
     EXPECT_EQ(run(shell, "mount foo; echo $?"), "mount: can't find foo in /etc/fstab\n1\n");
+}
+
+// telnetd in the foreground reports what the bind would report: a port
+// number outside the range, a port already taken, and nothing at all for
+// the inetd mode, which has no socket of its own.
+TEST(TelnetDevice, TelnetdForegroundRefusals) {
+    auto shell = make_session();
+    EXPECT_EQ(run(shell, "telnetd -F -p 99999; echo $?"),
+              "telnetd: number 99999 is not in 0..65535 range\n1\n");
+    EXPECT_EQ(run(shell, "telnetd -F -p 23; echo $?"),
+              "telnetd: bind: Address already in use\n1\n");
+    EXPECT_EQ(run(shell, "telnetd -i; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "telnetd -F -p 1023; echo $?"), "0\n");
 }
 
 TEST(TelnetDevice, InitAndTelnetdAreTheDaemonsTheyAre) {
