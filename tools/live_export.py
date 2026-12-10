@@ -29,6 +29,7 @@ import pathlib
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -230,6 +231,11 @@ QUERIES = {
     "countries": f"SELECT count(*) AS attacks, uniqueCount(src_ip) AS attackers "
     f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL "
     f"FACET geo.country_iso, geo.country LIMIT MAX SINCE 30 days ago",
+    # The total beside the list above. A FACET query is LIMIT MAX and says
+    # nothing when it cuts, so without this the page cannot tell a whole
+    # list from a cut one.
+    "countries_total": f"SELECT uniqueCount(geo.country_iso) AS total "
+    f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL SINCE 30 days ago",
     # Not the HTTP form: the sensor records its password as [redacted], which
     # would otherwise rank as a password everyone tries.
     "passwords": f"SELECT count(*) AS tries, uniqueCount(src_ip) AS sources FROM Log "
@@ -426,9 +432,18 @@ def mask(address: str) -> str:
 
 
 def iso_timestamp(value: Any) -> str:
+    """Milliseconds since the epoch to an ISO 8601 string, whole seconds.
+
+    The millis carry microseconds from the event clock; the rest of the
+    export is second precision, and a reader comparing strings should not
+    have to parse fractions to see two times are the same second.
+    """
     try:
         return (
-            datetime.fromtimestamp(float(value) / 1000.0, tz=UTC).isoformat().replace("+00:00", "Z")
+            datetime.fromtimestamp(float(value) / 1000.0, tz=UTC)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
         )
     except (TypeError, ValueError, OSError):
         return ""
@@ -459,6 +474,11 @@ def build(
             }
         )
     countries.sort(key=lambda item: item["attacks"], reverse=True)
+
+    # How many countries there are in the window, beside how many rows the
+    # LIMIT MAX query returned. The two agree while the list is whole; when
+    # fewer rows came back than there are countries, the list was cut.
+    countries_total = int(((results.get("countries_total") or [{}])[0].get("total")) or 0)
 
     def simple(key: str, value_field: str) -> list[dict[str, Any]]:
         out = []
@@ -604,7 +624,10 @@ def build(
     hourly = series("hourly")
 
     return {
-        "generated_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
+        "generated_at": datetime.now(tz=UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
         "window": "30 days",
         # Which sensor these figures are from, so a second sensor's file can
         # never be mistaken for this one's.
@@ -619,6 +642,8 @@ def build(
             "sessions": int(totals.get("sessions") or 0),
             "samples": int(captures.get("samples") or 0),
             "countries": len(countries),
+            "countries_total": countries_total,
+            "countries_truncated": len(countries) < countries_total,
         },
         "countries": countries,
         "origins": origins,
@@ -649,6 +674,7 @@ REQUIRED_RESULTS = (
     "totals",
     "captures",
     "countries",
+    "countries_total",
     "origins",
     "located",
     "passwords",
@@ -760,7 +786,18 @@ def main() -> int:
     api["sensor"] = arguments.sensor
 
     now_ms = int(time.time() * 1000)
-    results = {name: run_nrql(pin_window(query, now_ms), **api) for name, query in QUERIES.items()}
+    # The queries are independent reads over the same pinned window, so they
+    # run together instead of one after another: fifteen round trips on a
+    # schedule, each with its own retry, was the slow part of the export.
+    # run_nrql is one POST per call with no shared state, so threads are
+    # enough; the results are collected in QUERIES order either way.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = dict(
+            pool.map(
+                lambda item: (item[0], run_nrql(pin_window(item[1], now_ms), **api)),
+                QUERIES.items(),
+            )
+        )
 
     # A key that build() reads but QUERIES never asked for is a KeyError after
     # every query has already been paid for. It has happened once; the check

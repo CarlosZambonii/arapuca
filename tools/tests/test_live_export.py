@@ -46,6 +46,8 @@ def test_public_command_reads_a_command_by_its_applet_name():
 def test_iso_timestamp_from_millis():
     # 1_700_000_000_000 ms is 2023-11-14T22:13:20Z.
     assert live_export.iso_timestamp(1_700_000_000_000) == "2023-11-14T22:13:20Z"
+    # Whole seconds: the millis carry microseconds, the export does not.
+    assert live_export.iso_timestamp(1_700_000_000_123) == "2023-11-14T22:13:20Z"
     assert live_export.iso_timestamp(None) == ""
     assert live_export.iso_timestamp("nope") == ""
 
@@ -235,6 +237,7 @@ def _results_for_build():
         "totals": [{"events": 1380, "attackers": 15, "sessions": 334}],
         "captures": [{"samples": 0}],
         "countries": [{"facet": ["FR", "France"], "attacks": 718, "attackers": 1}],
+        "countries_total": [{"total": 1}],
         "passwords": [
             {"facet": "123456", "tries": 40, "sources": 9},
             {"facet": "hunter2", "tries": 3, "sources": 1},
@@ -284,12 +287,25 @@ def test_build_shapes_the_payload():
     payload = live_export.build(_results_for_build(), None)
     assert payload["totals"]["events"] == 1380
     assert payload["totals"]["countries"] == 1
+    assert payload["totals"]["countries_total"] == 1
+    assert payload["totals"]["countries_truncated"] is False
     assert payload["countries"][0]["iso2"] == "FR"
     assert payload["located_events"] == 756
     assert payload["collecting_since"] == "2023-11-03T08:26:40Z"
     assert payload["recent"][0]["ip"] == "203.0.113.x"  # masked
     assert payload["session"] is None
     assert payload["sessions"] == []
+
+
+def test_build_flags_a_country_list_cut_by_the_facet_cap():
+    # The countries query is LIMIT MAX and says nothing when it cuts, so the
+    # total beside it is what tells the page the list is short.
+    results = _results_for_build()
+    results["countries_total"] = [{"total": 3}]
+    payload = live_export.build(results, None)
+    assert payload["totals"]["countries"] == 1
+    assert payload["totals"]["countries_total"] == 3
+    assert payload["totals"]["countries_truncated"] is True
 
 
 def test_build_keeps_an_hourly_series_beside_the_daily_one():
