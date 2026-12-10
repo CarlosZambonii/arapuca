@@ -50,38 +50,47 @@ AuthPolicy AuthPolicy::from_yaml(const std::string& yaml_text) {
     if (!root.IsMap()) {
         throw AuthError("credentials file must be a mapping");
     }
-    warn_unknown_keys(root, "credentials", {"accept_after_failures", "credentials"});
 
-    if (const YAML::Node after = root["accept_after_failures"]) {
-        const auto value = after.as<int>();
-        if (value < 0) {
-            throw AuthError("accept_after_failures must not be negative");
+    // The .as<>() calls below throw YAML::BadConversion on a mistyped
+    // value, which is the same malformed file as a syntax error: it comes
+    // back as the loader's own error, never as a raw YAML exception.
+    try {
+        warn_unknown_keys(root, "credentials", {"accept_after_failures", "credentials"});
+
+        if (const YAML::Node after = root["accept_after_failures"]) {
+            const auto value = after.as<int>();
+            if (value < 0) {
+                throw AuthError("accept_after_failures must not be negative");
+            }
+            policy.accept_after_failures_ = static_cast<std::size_t>(value);
         }
-        policy.accept_after_failures_ = static_cast<std::size_t>(value);
-    }
 
-    const YAML::Node list = root["credentials"];
-    if (!list) {
-        return policy;
-    }
-    if (!list.IsSequence()) {
-        throw AuthError("credentials must be a sequence");
-    }
-
-    policy.credentials_.reserve(list.size());
-    for (std::size_t index = 0; index < list.size(); ++index) {
-        const YAML::Node entry = list[index];
-        if (!entry.IsMap() || !entry["username"] || !entry["password"]) {
-            throw AuthError("credential " + std::to_string(index) +
-                            " needs a username and a password");
+        const YAML::Node list = root["credentials"];
+        if (!list) {
+            return policy;
         }
-        warn_unknown_keys(entry, "credential " + std::to_string(index), {"username", "password"});
-        Credential credential;
-        credential.username = entry["username"].as<std::string>();
-        // Quoting matters here: 123456 is a number in YAML, and this field has
-        // to survive as the string an attacker actually typed.
-        credential.password = entry["password"].as<std::string>();
-        policy.credentials_.push_back(std::move(credential));
+        if (!list.IsSequence()) {
+            throw AuthError("credentials must be a sequence");
+        }
+
+        policy.credentials_.reserve(list.size());
+        for (std::size_t index = 0; index < list.size(); ++index) {
+            const YAML::Node entry = list[index];
+            if (!entry.IsMap() || !entry["username"] || !entry["password"]) {
+                throw AuthError("credential " + std::to_string(index) +
+                                " needs a username and a password");
+            }
+            warn_unknown_keys(
+                entry, "credential " + std::to_string(index), {"username", "password"});
+            Credential credential;
+            credential.username = entry["username"].as<std::string>();
+            // Quoting matters here: 123456 is a number in YAML, and this field has
+            // to survive as the string an attacker actually typed.
+            credential.password = entry["password"].as<std::string>();
+            policy.credentials_.push_back(std::move(credential));
+        }
+    } catch (const YAML::Exception& error) {
+        throw AuthError(std::string("cannot parse credentials: ") + error.what());
     }
 
     return policy;

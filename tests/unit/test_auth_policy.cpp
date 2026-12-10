@@ -113,6 +113,18 @@ TEST(AuthPolicy, NegativeAcceptAfterFailuresIsRejected) {
     EXPECT_THROW({ (void)AuthPolicy::from_yaml("accept_after_failures: -1\n"); }, AuthError);
 }
 
+// A mistyped value used to escape as a raw YAML::BadConversion: the .as<>()
+// calls sat outside the try that only wrapped YAML::Load.
+TEST(AuthPolicy, MistypedValuesAreRejectedAsAuthErrors) {
+    EXPECT_THROW({ (void)AuthPolicy::from_yaml("accept_after_failures: soon\n"); }, AuthError);
+    EXPECT_THROW(
+        { (void)AuthPolicy::from_yaml("credentials:\n  - { username: [root], password: x }\n"); },
+        AuthError);
+    EXPECT_THROW(
+        { (void)AuthPolicy::from_yaml("credentials:\n  - { username: root, password: [x] }\n"); },
+        AuthError);
+}
+
 TEST(AuthPolicy, ShippedListLoadsAndCoversTheUsualGuesses) {
     const auto policy =
         AuthPolicy::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/credentials.yaml");

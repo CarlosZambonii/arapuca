@@ -261,6 +261,14 @@ TEST(VfsLoad, UnknownTypeIsRejected) {
     EXPECT_THROW({ (void)Vfs::from_yaml("x:\n  type: socket\n"); }, VfsError);
 }
 
+// A mistyped value used to escape as a raw YAML::BadConversion: the .as<>()
+// calls sat outside the try that only wrapped YAML::Load.
+TEST(VfsLoad, MistypedValuesAreRejectedAsVfsErrors) {
+    EXPECT_THROW({ (void)Vfs::from_yaml("x:\n  type: file\n  size: not-a-number\n"); }, VfsError);
+    EXPECT_THROW({ (void)Vfs::from_yaml("x:\n  type: [a, b]\n"); }, VfsError);
+    EXPECT_THROW({ (void)Vfs::from_yaml("root:\n  type: dir\nmtime: [1, 2]\n"); }, VfsError);
+}
+
 TEST(VfsLoad, FileWithChildrenIsRejected) {
     EXPECT_THROW(
         { (void)Vfs::from_yaml("x:\n  type: file\n  children:\n    y:\n      type: file\n"); },

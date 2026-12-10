@@ -295,38 +295,45 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
         return vfs;
     }
 
-    const YAML::Node tree = root.IsMap() && root["root"] ? root["root"] : root;
-    if (!tree.IsMap()) {
-        throw VfsError("filesystem description must be a mapping");
-    }
-    if (root.IsMap() && root["root"]) {
-        // Only with a "root" key does this level have attributes of its own.
-        // A bare mapping's keys are entry names, checked one by one in
-        // build_tree below.
-        warn_unknown_keys(root, "filesystem", {"root", "mtime"});
-    }
-
-    // A top level "mtime" dates every entry that names no time of its own,
-    // as a firmware image built on one day does.
-    const std::string mtime =
-        root.IsMap() && root["root"] && root["mtime"] ? root["mtime"].as<std::string>() : "";
-
-    // The document describes the children of /, so a top level "root" key is
-    // optional sugar rather than another level of nesting.
-    if (tree["children"] || tree["type"]) {
-        build_tree(tree, vfs.root_, 0, mtime, "/");
-        vfs.root_.is_directory = true;
-    } else {
-        if (!mtime.empty()) {
-            vfs.root_.mtime = mtime;
+    // The .as<>() calls below throw YAML::BadConversion on a mistyped
+    // value, which is the same malformed file as a syntax error: it comes
+    // back as the loader's own error, never as a raw YAML exception.
+    try {
+        const YAML::Node tree = root.IsMap() && root["root"] ? root["root"] : root;
+        if (!tree.IsMap()) {
+            throw VfsError("filesystem description must be a mapping");
         }
-        for (const auto& child : tree) {
-            const auto name = child.first.as<std::string>();
-            if (name.empty() || name.find('/') != std::string::npos) {
-                throw VfsError("invalid top level entry name '" + name + "'");
+        if (root.IsMap() && root["root"]) {
+            // Only with a "root" key does this level have attributes of its own.
+            // A bare mapping's keys are entry names, checked one by one in
+            // build_tree below.
+            warn_unknown_keys(root, "filesystem", {"root", "mtime"});
+        }
+
+        // A top level "mtime" dates every entry that names no time of its own,
+        // as a firmware image built on one day does.
+        const std::string mtime =
+            root.IsMap() && root["root"] && root["mtime"] ? root["mtime"].as<std::string>() : "";
+
+        // The document describes the children of /, so a top level "root" key is
+        // optional sugar rather than another level of nesting.
+        if (tree["children"] || tree["type"]) {
+            build_tree(tree, vfs.root_, 0, mtime, "/");
+            vfs.root_.is_directory = true;
+        } else {
+            if (!mtime.empty()) {
+                vfs.root_.mtime = mtime;
             }
-            build_tree(child.second, vfs.root_.children[name], 1, mtime, "/" + name);
+            for (const auto& child : tree) {
+                const auto name = child.first.as<std::string>();
+                if (name.empty() || name.find('/') != std::string::npos) {
+                    throw VfsError("invalid top level entry name '" + name + "'");
+                }
+                build_tree(child.second, vfs.root_.children[name], 1, mtime, "/" + name);
+            }
         }
+    } catch (const YAML::Exception& error) {
+        throw VfsError(std::string("cannot parse filesystem description: ") + error.what());
     }
 
     return vfs;
