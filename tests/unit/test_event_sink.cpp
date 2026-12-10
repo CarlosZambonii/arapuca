@@ -218,6 +218,19 @@ public:
     }
 };
 
+/// A sink that throws something that is not a std::exception, so the fan-out
+/// can prove a foreign throw is counted, not fatal.
+class ForeignThrowingSink final : public arapuca::core::EventSink {
+public:
+    void write(const Event& /*event*/) override {
+        throw 42;
+    }
+
+    void flush() override {
+        throw 42;
+    }
+};
+
 std::vector<std::string> commands_of(const RecordingSink& sink) {
     std::vector<std::string> commands;
     commands.reserve(sink.events.size());
@@ -270,6 +283,30 @@ TEST_F(SinkTest, FanOutIsolatesAFailingSink) {
     EXPECT_EQ((std::vector<std::string>{"whoami", "id"}), commands_of(*second_ptr));
     EXPECT_EQ(1, first_ptr->flushes);
     EXPECT_EQ(1, second_ptr->flushes);
+    EXPECT_EQ((std::vector<std::uint64_t>{0, 3, 0}), fan.write_failures());
+}
+
+TEST_F(SinkTest, FanOutIsolatesANonStandardThrow) {
+    arapuca::core::FanOutSink fan;
+    auto first = std::make_unique<RecordingSink>();
+    auto second = std::make_unique<RecordingSink>();
+    RecordingSink* first_ptr = first.get();
+    RecordingSink* second_ptr = second.get();
+    fan.add(std::move(first));
+    fan.add(std::make_unique<ForeignThrowingSink>());
+    fan.add(std::move(second));
+
+    // A foreign throw must not escape the fan-out, let alone terminate the
+    // writer thread: the event still reaches the last sink and the failures
+    // are counted against the middle sink only.
+    EXPECT_NO_THROW({
+        fan.write(make_event("whoami"));
+        fan.write(make_event("id"));
+        fan.flush();
+    });
+
+    EXPECT_EQ((std::vector<std::string>{"whoami", "id"}), commands_of(*first_ptr));
+    EXPECT_EQ((std::vector<std::string>{"whoami", "id"}), commands_of(*second_ptr));
     EXPECT_EQ((std::vector<std::uint64_t>{0, 3, 0}), fan.write_failures());
 }
 

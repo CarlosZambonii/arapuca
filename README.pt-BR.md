@@ -230,7 +230,7 @@ Um objeto JSON por linha, documentado campo a campo em
      na legenda. Nada de imagem inventada: um dashboard com números
      fabricados representaria mal o que o projeto produz. -->
 
-Dois dashboards e uma política de alertas com seis condições, definidos em
+Dois dashboards e uma política de alertas com oito condições, definidos em
 [`deploy/terraform/newrelic/`](deploy/terraform/newrelic/) e criados por
 `terraform apply`, nunca na mão pelo console.
 

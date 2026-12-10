@@ -254,7 +254,7 @@ One JSON object per line, documented field by field in
 
 ### Dashboards
 
-Two dashboards and an alert policy with six conditions, defined in
+Two dashboards and an alert policy with eight conditions, defined in
 [`deploy/terraform/newrelic/`](deploy/terraform/newrelic/) and created by
 `terraform apply`, never by hand in the console.
 
