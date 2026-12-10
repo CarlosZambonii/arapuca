@@ -96,14 +96,18 @@ void writer_loop(arapuca::core::EventBus& bus, arapuca::core::JsonlFileSink& sin
     sink.flush();
 }
 
-void publish_lifecycle(arapuca::core::EventBus& bus,
-                       const arapuca::core::Config& config,
-                       std::string_view phase,
-                       const arapuca::core::JsonlFileSink* sink,
-                       std::uint64_t capture_drops,
-                       const arapuca::http::HttpService* http,
-                       const arapuca::ssh::SshService* ssh = nullptr,
-                       const arapuca::telnet::TelnetService* telnet = nullptr) {
+/// Build a lifecycle event from the counters as they are now. Split from
+/// the publish so the stop event can be built after the writer has drained:
+/// built before the drain, its written/dropped counts are a snapshot from
+/// before the last events reached the disk.
+arapuca::core::Event make_lifecycle_event(arapuca::core::EventBus& bus,
+                                          const arapuca::core::Config& config,
+                                          std::string_view phase,
+                                          const arapuca::core::JsonlFileSink* sink,
+                                          std::uint64_t capture_drops,
+                                          const arapuca::http::HttpService* http,
+                                          const arapuca::ssh::SshService* ssh = nullptr,
+                                          const arapuca::telnet::TelnetService* telnet = nullptr) {
     auto event =
         arapuca::core::Event::make(arapuca::core::EventType::HoneypotLifecycle, config.sensor_name);
     event.detail = {{"phase", std::string(phase)}, {"version", std::string(arapuca::kVersion)}};
@@ -128,7 +132,22 @@ void publish_lifecycle(arapuca::core::EventBus& bus,
         event.detail["written_events"] = sink->written();
         event.detail["write_failures"] = sink->write_failures();
     }
-    (void)bus.publish(std::move(event));
+    return event;
+}
+
+/// Publish a lifecycle event through the bus. Returns false when the bus
+/// refused it, which the caller logs: a dropped lifecycle event used to be
+/// silent, so a dead writer looked like a healthy honeypot.
+bool publish_lifecycle(arapuca::core::EventBus& bus,
+                       const arapuca::core::Config& config,
+                       std::string_view phase,
+                       const arapuca::core::JsonlFileSink* sink,
+                       std::uint64_t capture_drops,
+                       const arapuca::http::HttpService* http,
+                       const arapuca::ssh::SshService* ssh = nullptr,
+                       const arapuca::telnet::TelnetService* telnet = nullptr) {
+    return bus.publish(
+        make_lifecycle_event(bus, config, phase, sink, capture_drops, http, ssh, telnet));
 }
 
 void wait_for_shutdown(arapuca::core::EventBus& bus,
@@ -138,7 +157,9 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
                        const arapuca::http::HttpService& http,
                        const arapuca::ssh::SshService& ssh,
                        const arapuca::telnet::TelnetService& telnet) {
-    publish_lifecycle(bus, config, "start", &sink, capture.dropped(), &http, &ssh, &telnet);
+    if (!publish_lifecycle(bus, config, "start", &sink, capture.dropped(), &http, &ssh, &telnet)) {
+        arapuca::core::log().warn("lifecycle start event was dropped by the event bus");
+    }
     arapuca::core::log().info("arapuca is running, send SIGTERM to stop");
 
     constexpr auto kHeartbeatInterval = std::chrono::seconds{30};
@@ -147,8 +168,10 @@ void wait_for_shutdown(arapuca::core::EventBus& bus,
         std::this_thread::sleep_for(std::chrono::milliseconds{250});
         const auto now = std::chrono::steady_clock::now();
         if (now >= next_heartbeat) {
-            publish_lifecycle(
-                bus, config, "heartbeat", &sink, capture.dropped(), &http, &ssh, &telnet);
+            if (!publish_lifecycle(
+                    bus, config, "heartbeat", &sink, capture.dropped(), &http, &ssh, &telnet)) {
+                arapuca::core::log().warn("lifecycle heartbeat event was dropped by the event bus");
+            }
             next_heartbeat = now + kHeartbeatInterval;
         }
         if (g_reopen.exchange(false)) {
@@ -429,12 +452,20 @@ int main(int argc, char** argv) {
                 "shutdown deadline of {} s spent before the capture stop, skipping it",
                 arapuca::limits::kShutdownDeadlineSeconds);
         }
-        publish_lifecycle(bus, config, "stop", &sink, capture.dropped(), &http, &ssh, &telnet);
-
         // Run the guard now rather than at scope exit, so everything queued
-        // is on disk before the counters below are read. Resetting leaves it
-        // empty, so it does not run a second time.
+        // is on disk before the stop event is built: the stop event's
+        // counters used to be read before this drain, so they were a
+        // snapshot from before the last events reached the disk. Resetting
+        // leaves the guard empty, so it does not run a second time.
         writer_guard.reset();
+
+        // Written straight to the sink, not through the bus: the bus is
+        // closed by the drain above, so a publish here would be refused.
+        // The writer thread is joined, and JsonlFileSink::write takes its
+        // own lock, so this is still the only writer.
+        sink.write(make_lifecycle_event(
+            bus, config, "stop", &sink, capture.dropped(), &http, &ssh, &telnet));
+        sink.flush();
 
         arapuca::core::log().info("wrote {} events, dropped {}, write failures {}",
                                   sink.written(),
