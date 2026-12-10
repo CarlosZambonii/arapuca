@@ -61,6 +61,45 @@ def test_build_truncates_a_file_too_large_for_a_phone():
     assert len(entry["content"]) <= ceiling
 
 
+def test_build_truncates_by_bytes_not_characters():
+    # "é" is two bytes in UTF-8. A character count would let a file of them
+    # through at twice the budget; a byte cut that lands inside one must not
+    # leave half a character on the page.
+    limit = shell_export.MAX_FILE_BYTES
+    content = "a" * (limit - 1) + "é" + "b" * 10
+    entry = shell_export.build({"root": {"big": {"type": "file", "content": content}}})["files"][
+        "/big"
+    ]
+    # The "é" straddles the cut at limit - 1, so it is dropped whole.
+    assert entry["content"] == "a" * (limit - 1) + shell_export.TRUNCATION_NOTE
+    assert len(entry["content"].encode("utf-8")) == limit - 1 + len(
+        shell_export.TRUNCATION_NOTE.encode("utf-8")
+    )
+    entry["content"].encode("utf-8").decode("utf-8")  # no half character survives
+
+
+def test_build_truncates_a_multibyte_tail_cleanly():
+    # A file that is all two byte characters: the cut lands mid character.
+    content = "é" * (shell_export.MAX_FILE_BYTES // 2 + 10)
+    entry = shell_export.build({"root": {"big": {"type": "file", "content": content}}})["files"][
+        "/big"
+    ]
+    head = entry["content"][: -len(shell_export.TRUNCATION_NOTE)]
+    assert head == "é" * (shell_export.MAX_FILE_BYTES // 2)
+    assert len(head.encode("utf-8")) == shell_export.MAX_FILE_BYTES
+
+
+def test_build_takes_the_hostname_from_the_filesystem():
+    tree = _tree()
+    tree["root"]["etc"]["children"]["hostname"]["content"] = "other-host\n"
+    assert shell_export.build(tree)["hostname"] == "other-host"
+
+
+def test_build_without_a_hostname_file_keeps_the_daemon_default():
+    tree = {"root": {"etc": {"type": "dir", "children": {}}}}
+    assert shell_export.build(tree)["hostname"] == "srv-web-03"
+
+
 def test_the_committed_export_matches_the_filesystem_the_daemon_loads():
     """The page claims its terminal answers what the honeypot would answer.
 
