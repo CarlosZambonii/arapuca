@@ -104,6 +104,25 @@ TEST(ShellBuiltins, UlimitHardLimitsDifferFromTheSoftOnes) {
               run(sh, "ulimit -Ha").find("open files                          (-n) 524288\n"));
 }
 
+// H18: ulimit -a reports the limits the session set, not the table's
+// defaults, in bash, dash and ash.
+TEST(ShellBuiltins, UlimitAllReportsTheLimitsTheSessionSet) {
+    auto sh = bash_shell();
+    (void)run(sh, "ulimit -n 2048; ulimit -s 4096");
+    EXPECT_NE(std::string::npos,
+              run(sh, "ulimit -a").find("open files                          (-n) 2048\n"));
+    EXPECT_NE(std::string::npos,
+              run(sh, "ulimit -a").find("stack size                  (kbytes, -s) 4096\n"));
+    EXPECT_NE(std::string::npos,
+              run(sh, "ulimit -Ha").find("open files                          (-n) 2048\n"));
+    EXPECT_NE(std::string::npos,
+              run(sh, "dash -c 'ulimit -n 2048; ulimit -a'").find("nofiles              2048\n"));
+    auto device = device_shell();
+    (void)run(device, "ulimit -n 2048");
+    EXPECT_NE(std::string::npos,
+              run(device, "ulimit -a").find("-n: file descriptors               2048\n"));
+}
+
 TEST(ShellBuiltins, JobsNamesTheCommandAndForgetsAReportedJob) {
     auto sh = bash_shell();
     (void)run(sh, "sleep 1 &");

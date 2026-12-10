@@ -2678,77 +2678,82 @@ int Interpreter::b_ulimit(Args& argv, Io& io) {
     }
     if (flag.find('a') != std::string::npos && ash()) {
         // BusyBox 1.19's shell_common.c table, "-%c: %-30s " and the value,
-        // with the camera's limits: 36 MiB of memory and 291 tasks.
+        // with the camera's limits: 36 MiB of memory and 291 tasks. A limit
+        // the session set replaces its row's value.
+        const auto show = [&](char letter, std::string_view fallback) {
+            if (const auto setting = ctx_->resource_limits.find(letter);
+                setting != ctx_->resource_limits.end()) {
+                return setting->second;
+            }
+            return std::string(fallback);
+        };
         out(io,
-            "-f: file size (blocks)             unlimited\n"
-            "-t: cpu time (seconds)             unlimited\n"
-            "-d: data seg size (kb)             unlimited\n"
-            "-s: stack size (kb)                8192\n"
-            "-c: core file size (blocks)        0\n"
-            "-m: resident set size (kb)         unlimited\n"
-            "-l: locked memory (kb)             64\n"
-            "-p: processes                      291\n"
-            "-n: file descriptors               1024\n"
-            "-v: address space (kb)             unlimited\n"
-            "-w: locks                          unlimited\n");
+            "-f: file size (blocks)             " + show('f', "unlimited") + "\n" +
+                "-t: cpu time (seconds)             " + show('t', "unlimited") + "\n" +
+                "-d: data seg size (kb)             " + show('d', "unlimited") + "\n" +
+                "-s: stack size (kb)                " + show('s', "8192") + "\n" +
+                "-c: core file size (blocks)        " + show('c', "0") + "\n" +
+                "-m: resident set size (kb)         " + show('m', "unlimited") + "\n" +
+                "-l: locked memory (kb)             " + show('l', "64") + "\n" +
+                "-p: processes                      " + show('p', "291") + "\n" +
+                "-n: file descriptors               " + show('n', "1024") + "\n" +
+                "-v: address space (kb)             " + show('v', "unlimited") + "\n" +
+                "-w: locks                          " + show('w', "unlimited") + "\n");
         return 0;
     }
     if (flag.find('a') != std::string::npos && dash()) {
+        const auto show = [&](char letter, std::string_view fallback) {
+            if (const auto setting = ctx_->resource_limits.find(letter);
+                setting != ctx_->resource_limits.end()) {
+                return setting->second;
+            }
+            return std::string(fallback);
+        };
         out(io,
-            "time(seconds)        unlimited\n"
-            "file(blocks)         unlimited\n"
-            "data(kbytes)         unlimited\n"
-            "stack(kbytes)        8192\n"
-            "coredump(blocks)     0\n"
-            "memory(kbytes)       unlimited\n"
-            "locked memory(kbytes) 498572\n"
-            "process              15405\n"
-            "nofiles              1024\n"
-            "vmemory(kbytes)      unlimited\n"
-            "locks                unlimited\n"
-            "rtprio               0\n");
+            "time(seconds)        " + show('t', "unlimited") + "\n" + "file(blocks)         " +
+                show('f', "unlimited") + "\n" + "data(kbytes)         " + show('d', "unlimited") +
+                "\n" + "stack(kbytes)        " + show('s', "8192") + "\n" +
+                "coredump(blocks)     " + show('c', "0") + "\n" + "memory(kbytes)       " +
+                show('m', "unlimited") + "\n" + "locked memory(kbytes) " + show('l', "498572") +
+                "\n" + "process              " + show('p', "15405") + "\n" +
+                "nofiles              " + show('n', "1024") + "\n" + "vmemory(kbytes)      " +
+                show('v', "unlimited") + "\n" + "locks                " + show('x', "unlimited") +
+                "\n" + "rtprio               " + show('R', "0") + "\n");
         return 0;
     }
     if (flag.find('a') != std::string::npos) {
-        if (hard) {
-            out(io,
-                "real-time non-blocking time  (microseconds, -R) unlimited\n"
-                "core file size              (blocks, -c) unlimited\n"
-                "data seg size               (kbytes, -d) unlimited\n"
-                "scheduling priority                 (-e) 0\n"
-                "file size                   (blocks, -f) unlimited\n"
-                "pending signals                     (-i) 15405\n"
-                "max locked memory           (kbytes, -l) 498572\n"
-                "max memory size             (kbytes, -m) unlimited\n"
-                "open files                          (-n) 524288\n"
-                "pipe size                (512 bytes, -p) 8\n"
-                "POSIX message queues         (bytes, -q) 819200\n"
-                "real-time priority                  (-r) 0\n"
-                "stack size                  (kbytes, -s) unlimited\n"
-                "cpu time                   (seconds, -t) unlimited\n"
-                "max user processes                  (-u) 15405\n"
-                "virtual memory              (kbytes, -v) unlimited\n"
-                "file locks                          (-x) unlimited\n");
-            return 0;
-        }
-        out(io,
-            "real-time non-blocking time  (microseconds, -R) unlimited\n"
-            "core file size              (blocks, -c) 0\n"
-            "data seg size               (kbytes, -d) unlimited\n"
-            "scheduling priority                 (-e) 0\n"
-            "file size                   (blocks, -f) unlimited\n"
-            "pending signals                     (-i) 15405\n"
-            "max locked memory           (kbytes, -l) 498572\n"
-            "max memory size             (kbytes, -m) unlimited\n"
-            "open files                          (-n) 1024\n"
-            "pipe size                (512 bytes, -p) 8\n"
-            "POSIX message queues         (bytes, -q) 819200\n"
-            "real-time priority                  (-r) 0\n"
-            "stack size                  (kbytes, -s) 8192\n"
-            "cpu time                   (seconds, -t) unlimited\n"
-            "max user processes                  (-u) 15405\n"
-            "virtual memory              (kbytes, -v) unlimited\n"
-            "file locks                          (-x) unlimited\n");
+        const auto show = [&](char letter, std::string_view fallback) {
+            if (const auto setting = ctx_->resource_limits.find(letter);
+                setting != ctx_->resource_limits.end()) {
+                return setting->second;
+            }
+            return std::string(fallback);
+        };
+        // bash's -a table, soft or hard: a limit the session set replaces
+        // its row's value, in either table.
+        const auto table = [&](bool hard_table) {
+            return "real-time non-blocking time  (microseconds, -R) " + show('R', "unlimited") +
+                   "\n" + "core file size              (blocks, -c) " +
+                   show('c', hard_table ? "unlimited" : "0") + "\n" +
+                   "data seg size               (kbytes, -d) " + show('d', "unlimited") + "\n" +
+                   "scheduling priority                 (-e) " + show('e', "0") + "\n" +
+                   "file size                   (blocks, -f) " + show('f', "unlimited") + "\n" +
+                   "pending signals                     (-i) " + show('i', "15405") + "\n" +
+                   "max locked memory           (kbytes, -l) " + show('l', "498572") + "\n" +
+                   "max memory size             (kbytes, -m) " + show('m', "unlimited") + "\n" +
+                   "open files                          (-n) " +
+                   show('n', hard_table ? "524288" : "1024") + "\n" +
+                   "pipe size                (512 bytes, -p) " + show('p', "8") + "\n" +
+                   "POSIX message queues         (bytes, -q) " + show('q', "819200") + "\n" +
+                   "real-time priority                  (-r) " + show('r', "0") + "\n" +
+                   "stack size                  (kbytes, -s) " +
+                   show('s', hard_table ? "unlimited" : "8192") + "\n" +
+                   "cpu time                   (seconds, -t) " + show('t', "unlimited") + "\n" +
+                   "max user processes                  (-u) " + show('u', "15405") + "\n" +
+                   "virtual memory              (kbytes, -v) " + show('v', "unlimited") + "\n" +
+                   "file locks                          (-x) " + show('x', "unlimited") + "\n";
+        };
+        out(io, table(hard));
         return 0;
     }
     switch (which) {
