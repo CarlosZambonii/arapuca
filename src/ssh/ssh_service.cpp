@@ -1061,16 +1061,27 @@ void SshService::stop() {
         for (const auto& entry : pre_auth_) {
             (void)::shutdown(entry.first, SHUT_RDWR);
         }
-        // Sessions hold a reference to this service, so the wait goes on
-        // past the grace period; the grace period only makes a stuck session
-        // visible in the log.
+        // Sessions hold a reference to this service, so stop() waits for
+        // them rather than return while they are still running. The grace
+        // period only makes a stuck session visible in the log. The second
+        // wait has its own bound: past it stop() returns and the session is
+        // left to finish on its own, because a shutdown that waits for ever
+        // on one client never finishes at all.
         if (!workers_done_.wait_for(lock, std::chrono::seconds{limits::kStopGraceSeconds}, [this] {
                 return pre_auth_.empty();
             })) {
             core::log().error("{} SSH sessions did not finish within {} s of stop, still waiting",
                               pre_auth_.size(),
                               limits::kStopGraceSeconds);
-            workers_done_.wait(lock, [this] { return pre_auth_.empty(); });
+            if (!workers_done_.wait_for(lock,
+                                        std::chrono::seconds{limits::kStopFinalWaitSeconds},
+                                        [this] { return pre_auth_.empty(); })) {
+                core::log().error(
+                    "{} SSH sessions still did not finish {} s later, stop is returning "
+                    "without them",
+                    pre_auth_.size(),
+                    limits::kStopFinalWaitSeconds);
+            }
         }
     }
     if (bind_ != nullptr) {

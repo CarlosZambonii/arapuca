@@ -55,6 +55,23 @@ inline constexpr long kMaxSshSessionSeconds = 3600;
 // down. Past it the process logs and goes on shutting down rather than hang.
 inline constexpr long kStopGraceSeconds = 10;
 
+// How long the second wait in stop() lasts once the grace period is spent.
+// A session woken by the socket shutdown normally finishes in well under a
+// second; thirty seconds is for the one wedged in a write to a peer that
+// never reads. Past it stop() returns and the session is left to finish on
+// its own, because a shutdown that waits for ever on one client never
+// finishes at all. The process exits right after, so the window where a
+// straggler outlives its service is the teardown itself.
+inline constexpr long kStopFinalWaitSeconds = 30;
+
+// Wall clock budget for the whole shutdown sequence in main(): capture drain,
+// HTTP, Telnet and SSH stops. Past it main logs and skips the stops that are
+// left, rather than wait on a stop that already spent its own budget. Sized
+// above the sum of the individual budgets (20 s capture drain, and 10 s
+// grace + 30 s final wait for each of SSH and Telnet), so it only bites when
+// a stop overruns its own bound.
+inline constexpr long kShutdownDeadlineSeconds = 120;
+
 // Ceilings for the idle and session timeouts and the flush interval a
 // configuration file may set. A day of idling is already absurd for a
 // honeypot session; above it the value is a mistake.

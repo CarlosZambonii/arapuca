@@ -396,10 +396,39 @@ int main(int argc, char** argv) {
 
         arapuca::core::log().info("shutting down");
 
+        // One deadline for the whole shutdown, so a stop that overruns its
+        // own bound cannot stretch the teardown without limit. Each stop is
+        // bounded on its own; the deadline only bites when one of them
+        // spends more than its budget, and the stops it skips run again,
+        // bounded, from the destructors at scope exit.
+        const auto shutdown_deadline =
+            std::chrono::steady_clock::now() +
+            std::chrono::seconds{arapuca::limits::kShutdownDeadlineSeconds};
+        const auto shutdown_expired = [&] {
+            return std::chrono::steady_clock::now() >= shutdown_deadline;
+        };
         http.stop();
-        telnet.stop();
-        ssh.stop();
-        capture.stop();
+        if (!shutdown_expired()) {
+            telnet.stop();
+        } else {
+            arapuca::core::log().error(
+                "shutdown deadline of {} s spent before the Telnet stop, skipping it",
+                arapuca::limits::kShutdownDeadlineSeconds);
+        }
+        if (!shutdown_expired()) {
+            ssh.stop();
+        } else {
+            arapuca::core::log().error(
+                "shutdown deadline of {} s spent before the SSH stop, skipping it",
+                arapuca::limits::kShutdownDeadlineSeconds);
+        }
+        if (!shutdown_expired()) {
+            capture.stop();
+        } else {
+            arapuca::core::log().error(
+                "shutdown deadline of {} s spent before the capture stop, skipping it",
+                arapuca::limits::kShutdownDeadlineSeconds);
+        }
         publish_lifecycle(bus, config, "stop", &sink, capture.dropped(), &http, &ssh, &telnet);
 
         // Run the guard now rather than at scope exit, so everything queued
