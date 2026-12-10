@@ -106,6 +106,22 @@ TEST(EventSchema, GeoIsNestedAndOptional) {
     EXPECT_FALSE(json.at("geo").contains("latitude"));
 }
 
+TEST(EventSchema, AsnOnlyGeoCarriesNoEmptyCountryFields) {
+    Event event = sample();
+    Geo geo;
+    geo.asn = 37963U;
+    geo.as_org = "Alibaba";
+    event.geo = geo;
+
+    const auto json = event.to_json();
+    EXPECT_TRUE(json.contains("geo"));
+    EXPECT_FALSE(json.at("geo").contains("country_iso"));
+    EXPECT_FALSE(json.at("geo").contains("country"));
+    EXPECT_FALSE(json.at("geo").contains("city"));
+    EXPECT_EQ(37963U, json.at("geo").at("asn").get<unsigned>());
+    EXPECT_EQ("Alibaba", json.at("geo").at("as_org").get<std::string>());
+}
+
 TEST(EventSchema, MitreIsNestedAndOptional) {
     Event event = sample();
     EXPECT_FALSE(event.to_json().contains("mitre"));

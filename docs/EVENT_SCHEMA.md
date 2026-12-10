@@ -34,13 +34,15 @@ Present in every event, whatever its type.
 ### `geo`
 
 Absent entirely rather than present and empty: it appears only when the
-database had a country, a city or a coordinate for the address. A honeypot
-with no database still collects everything else. The databases are DB-IP
-Lite by default (`dbip-city.mmdb`, `dbip-asn.mmdb`) and MaxMind GeoLite2 when
-an account is configured (`GeoLite2-City.mmdb`, `GeoLite2-ASN.mmdb`); the
-playbook points `geo.city_db` and `geo.asn_db` at whichever it installed.
-Inside a present `geo`, a string field is `""` when the database
-had a coordinate but no name for it.
+database had a country, a city, a coordinate or an ASN entry for the
+address. A honeypot with no database still collects everything else. The
+databases are DB-IP Lite by default (`dbip-city.mmdb`, `dbip-asn.mmdb`)
+and MaxMind GeoLite2 when an account is configured
+(`GeoLite2-City.mmdb`, `GeoLite2-ASN.mmdb`); the playbook points
+`geo.city_db` and `geo.asn_db` at whichever it installed. Inside a
+present `geo`, a name field is omitted when the database had no name for
+it, so an ASN-only hit carries `asn` and `as_org` and no empty country
+fields.
 
 | Field | Type |
 |-------|------|

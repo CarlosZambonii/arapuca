@@ -89,9 +89,18 @@ nlohmann::json Event::to_json() const {
 
     if (geo.has_value()) {
         nlohmann::json geo_json = nlohmann::json::object();
-        geo_json["country_iso"] = geo->country_iso;
-        geo_json["country"] = geo->country;
-        geo_json["city"] = geo->city;
+        // An ASN-only hit carries no names: writing the empty strings
+        // would contradict the schema, which says geo appears only with
+        // a country, a city, a coordinate or an ASN entry.
+        if (!geo->country_iso.empty()) {
+            geo_json["country_iso"] = geo->country_iso;
+        }
+        if (!geo->country.empty()) {
+            geo_json["country"] = geo->country;
+        }
+        if (!geo->city.empty()) {
+            geo_json["city"] = geo->city;
+        }
         if (geo->latitude.has_value()) {
             geo_json["latitude"] = *geo->latitude;
         }
