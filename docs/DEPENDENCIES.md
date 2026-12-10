@@ -13,7 +13,7 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
     build-essential cmake ninja-build pkg-config \
     libssl-dev libcurl4-openssl-dev \
-    libssh-dev libyaml-cpp-dev libmaxminddb-dev libminizip-dev
+    libssh-dev libyaml-cpp-dev libmaxminddb-dev
 ```
 
 Optional, for the static analysis and sanitizer presets:
@@ -29,16 +29,19 @@ sudo apt-get install -y --no-install-recommends clang clang-tidy clang-format
 | `libmaxminddb-dev` | 1.9.1 | City and ASN lookups from .mmdb databases (DB-IP Lite by default) | phase 2 |
 | `libssh-dev` | 0.10.6 | SSH server side protocol | phase 3 |
 | `libyaml-cpp-dev` | 0.8.0 | configuration files | phase 3 |
-| `libminizip-dev` | 1.3.dfsg | writing the password protected quarantine zip | phase 5 |
 
 Each library becomes `REQUIRED` in `cmake/Dependencies.cmake` in the phase that first links
 it, so a checkout at any commit builds with exactly the packages that commit needs.
 
 ## Fetched libraries
 
-Header only dependencies are fetched by CMake and pinned to **an exact tag and the full
-commit hash of that tag**. A branch name is never used, and a retagged upstream release
-cannot change what is built without the hash changing in a reviewed commit.
+Libraries that noble does not ship, and the header only ones, are fetched by CMake and
+pinned to **an exact tag and the full commit hash of that tag**. A branch name is never
+used, and a retagged upstream release cannot change what is built without the hash changing
+in a reviewed commit. minizip-ng is the one fetched library that is compiled rather than
+header only: noble ships no minizip-ng package, and it writes the quarantine archives with
+WinZip AES-256. Only zlib deflate, OpenSSL AES and the legacy PKWARE cipher are built, so
+archives stored before the AES switch still read.
 
 | Library | Tag | Commit |
 |---------|-----|--------|
@@ -46,6 +49,7 @@ cannot change what is built without the hash changing in a reviewed commit.
 | spdlog | v1.17.0 | `79524ddd08a4ec981b7fea76afd08ee05f83755d` |
 | cpp-httplib | v0.70.0 | `1f59c57662156cc07bd7638b68534d90b430dff1` |
 | GoogleTest | v1.18.0 | `063de7e9578f82b369302001269680b4b1553359` |
+| minizip-ng | 4.2.2 | `7b2387161c542fa9f427352dcdef76097d0d692b` |
 
 ## Updates
 

@@ -109,6 +109,11 @@ is bumped only on a breaking change to the envelope and is documented in
   there, and `X-Content-Type-Options`, `X-Frame-Options` and
   `Permissions-Policy` have no meta equivalent.
 * cpp-httplib moved from v0.64.0 to v0.70.0, with the admission patch rebased.
+* Quarantine samples are now stored with WinZip AES-256 instead of legacy
+  PKWARE ZipCrypto. minizip-ng 4.2.2 is fetched by CMake and pinned by tag and
+  commit hash, since noble ships no minizip-ng package; the system libminizip
+  is no longer used, in the build or in the image. Samples stored before the
+  switch still read: minizip-ng decrypts both ciphers with the same password.
 
 ### Fixed
 

@@ -4,15 +4,18 @@
 
 #include <nlohmann/json.hpp>
 
-#include <minizip/zip.h>
+#include <mz.h>
+#include <mz_strm.h>
+#include <mz_zip.h>
+#include <mz_zip_rw.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <zlib.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <fstream>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -216,63 +219,60 @@ void write_encrypted_zip(const std::filesystem::path& path,
     if (password.empty()) {
         throw QuarantineError("quarantine archive password must be configured");
     }
-    zipFile archive = zipOpen64(path.string().c_str(), APPEND_STATUS_CREATE);
-    if (archive == nullptr) {
+    // The writer takes the entry as one buffer with a 32 bit length. Samples
+    // are capped at limits::kMaxSampleBytes (32 MiB) before they reach here,
+    // so the cast cannot overflow; refuse rather than truncate regardless.
+    if (data.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+        throw QuarantineError("sample is too large for the quarantine archive");
+    }
+
+    void* writer = mz_zip_writer_create();
+    if (writer == nullptr) {
+        throw QuarantineError("cannot create the quarantine archive " + path.string());
+    }
+    mz_zip_writer_set_password(writer, password.c_str());
+    // set_aes only affects the path based add calls; the entry below carries
+    // the AES version and strength itself. Stating it here keeps the intent
+    // in one place: every new sample is AES, never the legacy cipher.
+    mz_zip_writer_set_aes(writer, 1);
+    mz_zip_writer_set_compress_method(writer, MZ_COMPRESS_METHOD_DEFLATE);
+    mz_zip_writer_set_compress_level(writer, MZ_COMPRESS_LEVEL_DEFAULT);
+
+    if (mz_zip_writer_open_file(writer, path.string().c_str(), 0, 0) != MZ_OK) {
+        mz_zip_writer_delete(&writer);
         throw QuarantineError("cannot create the quarantine archive " + path.string());
     }
 
     if (::chmod(path.c_str(), S_IRUSR) != 0) {
-        zipClose(archive, nullptr);
+        mz_zip_writer_close(writer);
+        mz_zip_writer_delete(&writer);
         throw QuarantineError("cannot restrict access to the quarantine archive");
     }
 
-    const zip_fileinfo info{};
-
-    // minizip needs the CRC of the plaintext up front to seed the legacy
-    // encryption stream.
-    // zlib takes unsigned char*, and a sample is a byte buffer by definition.
-    // The suppression is on the line itself rather than above it, because a
-    // NOLINTNEXTLINE at the top of a multi line comment applies to the next
-    // comment line, not to the code.
-    const auto* bytes = reinterpret_cast<const Bytef*>(data.data());  // NOLINT
-    const uLong crc = ::crc32(0L, bytes, static_cast<uInt>(data.size()));
-
+    // WinZip AES-256. The strength is set explicitly: the writer would
+    // default an unset strength to 256, but the cipher of new samples is the
+    // point of this function and must not depend on a library default.
+    // Samples stored before the switch use legacy ZipCrypto; minizip-ng
+    // reads both, so they stay openable.
     const std::string entry(entry_name);
-    const int opened = zipOpenNewFileInZip3_64(archive,
-                                               entry.c_str(),
-                                               &info,
-                                               nullptr,
-                                               0,
-                                               nullptr,
-                                               0,
-                                               nullptr,
-                                               Z_DEFLATED,
-                                               Z_DEFAULT_COMPRESSION,
-                                               0,
-                                               -MAX_WBITS,
-                                               DEF_MEM_LEVEL,
-                                               Z_DEFAULT_STRATEGY,
-                                               password.empty() ? nullptr : password.c_str(),
-                                               crc,
-                                               1);
-    if (opened != ZIP_OK) {
-        zipClose(archive, nullptr);
-        throw QuarantineError("cannot add an entry to " + path.string());
+    mz_zip_file info{};
+    info.filename = entry.c_str();
+    info.compression_method = MZ_COMPRESS_METHOD_DEFLATE;
+    info.aes_version = MZ_AES_VERSION;
+    info.aes_strength = MZ_AES_STRENGTH_256;
+
+    const auto* bytes = data.empty() ? "" : data.data();
+    const std::int32_t added =
+        mz_zip_writer_add_buffer(writer, bytes, static_cast<std::int32_t>(data.size()), &info);
+    if (added != MZ_OK) {
+        mz_zip_writer_close(writer);
+        mz_zip_writer_delete(&writer);
+        throw QuarantineError("cannot write the sample into " + path.string());
     }
 
-    if (!data.empty()) {
-        const int written =
-            zipWriteInFileInZip(archive, data.data(), static_cast<unsigned>(data.size()));
-        if (written != ZIP_OK) {
-            zipCloseFileInZip(archive);
-            zipClose(archive, nullptr);
-            throw QuarantineError("cannot write the sample into " + path.string());
-        }
-    }
-
-    const int entry_status = zipCloseFileInZip(archive);
-    const int archive_status = zipClose(archive, nullptr);
-    if (entry_status != ZIP_OK || archive_status != ZIP_OK) {
+    const std::int32_t closed = mz_zip_writer_close(writer);
+    mz_zip_writer_delete(&writer);
+    if (closed != MZ_OK) {
         throw QuarantineError("cannot finalize the quarantine archive");
     }
 }

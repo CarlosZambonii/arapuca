@@ -136,7 +136,7 @@ suportada, no CI, no container e na VPS.
 sudo apt-get install -y --no-install-recommends \
     build-essential cmake ninja-build pkg-config \
     libssl-dev libcurl4-openssl-dev \
-    libssh-dev libyaml-cpp-dev libmaxminddb-dev libminizip-dev
+    libssh-dev libyaml-cpp-dev libmaxminddb-dev
 
 cmake --preset dev
 cmake --build --preset dev

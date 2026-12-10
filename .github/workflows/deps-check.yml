@@ -2,11 +2,14 @@ name: Native dependency check
 
 # Dependabot cannot read CMake FetchContent declarations, so this job compares
 # the pinned tags in cmake/Dependencies.cmake against the latest upstream
-# release and opens an issue when one falls behind. The four repositories
-# below are every FetchContent dependency there is; a fifth must be added to
+# release and opens an issue when one falls behind. The five repositories
+# below are every FetchContent dependency there is; a sixth must be added to
 # the list in the same commit. Bumps stay manual and
 # reviewed, which is the point: a C++ dependency bump has to pass CI on both
 # architectures before it lands.
+#
+# minizip-ng tags its releases as bare versions (`4.2.0`, no `v` prefix),
+# where the others use `vX.Y.Z`, so the tag match below allows both.
 #
 # The same job also checks the apt side: every package in
 # scripts/build-deps.txt still exists in noble, and every pinned runtime
@@ -44,6 +47,7 @@ jobs:
             [SPDLOG]="gabime/spdlog"
             [HTTPLIB]="yhirose/cpp-httplib"
             [GTEST]="google/googletest"
+            [MINIZIPNG]="zlib-ng/minizip-ng"
           )
           outdated=""
           for key in "${!repos[@]}"; do
@@ -51,7 +55,7 @@ jobs:
             pinned=$(grep -oP "set\(ARAPUCA_${key}_TAG\s+\"\K[^\"]+" cmake/Dependencies.cmake)
             latest=$(git ls-remote --tags --refs "https://github.com/${repo}" \
               | sed 's#.*refs/tags/##' \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' \
               | sort -V | tail -1)
             echo "${repo}: pinned ${pinned}, latest ${latest}"
             if [ "$pinned" != "$latest" ]; then
