@@ -268,7 +268,6 @@ std::vector<arapuca::core::Event> lookups_in(arapuca::core::EventBus& bus) {
     return all;
 }
 
-}  // namespace
 
 // A VirusTotal call can take its whole timeout. It ran on the download
 // worker, so every capture queued behind it waited too.
@@ -975,5 +974,77 @@ TEST_F(QuarantineTest, FailedDownloadsStillRecordTheirSize) {
         << "size_bytes must be recorded on the failure path too";
     EXPECT_EQ(0, events.front().detail.at("size_bytes").get<int>());
 }
+
+// A blocked address is the most interesting failure there is: an attacker
+// aiming at the cloud metadata service. The engine event names the range
+// and carries no size, because there was no body to measure.
+TEST_F(QuarantineTest, ABlockedAddressNamesItsRangeAndHasNoSize) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("http://169.254.169.254/latest/meta-data/")));
+    engine.stop();
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ("blocked_address", events.front().detail.at("outcome").get<std::string>());
+    EXPECT_EQ("link_local", events.front().detail.at("blocked_range").get<std::string>());
+    EXPECT_FALSE(events.front().detail.contains("size_bytes"))
+        << "a blocked address has no body to measure";
+    EXPECT_TRUE(events.front().detail.contains("error"));
+}
+
+// A lookup asked for after stop() still gets its event, at once, with the
+// reason — a stored sample never loses its vt_lookup pairing to shutdown.
+TEST_F(QuarantineTest, AlookupAfterStopIsAnsweredWithTheReason) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    engine.stop();
+    arapuca::capture::CaptureJob job = job_for("http://203.0.113.9/malware");
+    arapuca::capture::VtJob lookup{"abc123", job};
+    engine.request_lookup(std::move(lookup));
+
+    std::vector<arapuca::core::Event> events;
+    (void)bus.consume(events, 16, std::chrono::milliseconds{50});
+    ASSERT_EQ(1U, events.size());
+    EXPECT_EQ(arapuca::core::EventType::CaptureVtLookup, events.front().type);
+    EXPECT_EQ("error", events.front().detail.at("vt_status").get<std::string>());
+    EXPECT_EQ("not looked up: the honeypot was stopping",
+              events.front().detail.at("error").get<std::string>());
+}
+
+// start() and stop() are idempotent: a second start is a no-op, a second
+// stop does nothing, and a stopped engine still refuses jobs.
+TEST_F(QuarantineTest, StartAndStopAreIdempotent) {
+    arapuca::core::Config settings;
+    settings.capture.enabled = true;
+    settings.capture.quarantine_dir = dir_;
+    arapuca::core::EventBus bus(16);
+    const arapuca::enrich::MitreMapper mitre;
+    arapuca::capture::CaptureEngine engine(settings, bus, mitre);
+
+    engine.start();
+    engine.start();
+    ASSERT_TRUE(engine.submit(job_for("file:///dev/null")));
+    engine.stop();
+    engine.stop();
+    EXPECT_FALSE(engine.submit(job_for("file:///dev/null")));
+    EXPECT_EQ(1U, engine.processed());
+    EXPECT_EQ(0U, engine.queued());
+}
+
+}  // namespace
 
 }  // namespace
