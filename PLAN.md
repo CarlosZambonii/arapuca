@@ -267,7 +267,7 @@ Per type additional fields:
 |------------|--------------|
 | `ssh.auth_attempt` | `username`, `password`, `auth_method`, `accepted`, `client_version` |
 | `ssh.session_start` | `client_version`, `kex_algo` |
-| `ssh.channel_denied` | `request_type` (`direct-tcpip`, `tcpip-forward`, `x11-req`, `subsystem`, ...), `subsystem_name`, `target_host`, `target_port` |
+| `ssh.channel_denied` | `request_type` (`direct-tcpip`, `tcpip-forward`, `x11-req`, `subsystem`, ...), `target_host`, `target_port` |
 | `ssh.command` | `command`, `command_argv0`, `seq`, `since_prev_ms`, `response_bytes` |
 | `ssh.session_end` | `duration_ms`, `command_count`, `classification` (`bot` or `likely_human`), `classification_score` |
 | `http.request` | `method`, `path`, `query`, `status`, `user_agent`, `headers` (truncated map), `body` (truncated, redacted), `body_truncated`, `decoy` |
