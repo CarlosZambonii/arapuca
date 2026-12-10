@@ -999,7 +999,7 @@ std::uint64_t age_of(const VfsNode& node, const FindExpr& leaf) {
                         : static_cast<std::uint64_t>(duration_cast<days>(elapsed).count());
 }
 
-bool test(FindWalk& walk, const FindExpr& leaf, const Found& found);
+bool test(FindWalk& walk, const FindExpr& leaf, const Found& found, bool actions);
 
 /// Where `shown` is with its directories resolved but not its last part,
 /// which may itself be a link.
@@ -1015,18 +1015,24 @@ std::string own_path(ShellContext& context, const std::string& shown) {
 
 // NOLINTBEGIN(misc-no-recursion): as deep as the expression, which the
 // parser limits to kMostNesting.
-bool evaluate(FindWalk& walk, const FindExpr& expr, const Found& found) {
+//
+// With `actions` false the expression is only asked whether it prunes:
+// -print and -delete answer true without printing or dooming anything, so
+// the walk can ask before it descends. -prune still sets walk.pruned.
+bool evaluate(FindWalk& walk, const FindExpr& expr, const Found& found, bool actions) {
     switch (expr.kind) {
         case FindExpr::Kind::Or:
-            return evaluate(walk, expr.parts[0], found) || evaluate(walk, expr.parts[1], found);
+            return evaluate(walk, expr.parts[0], found, actions) ||
+                   evaluate(walk, expr.parts[1], found, actions);
         case FindExpr::Kind::And:
-            return evaluate(walk, expr.parts[0], found) && evaluate(walk, expr.parts[1], found);
+            return evaluate(walk, expr.parts[0], found, actions) &&
+                   evaluate(walk, expr.parts[1], found, actions);
         case FindExpr::Kind::Not:
-            return !evaluate(walk, expr.parts[0], found);
+            return !evaluate(walk, expr.parts[0], found, actions);
         case FindExpr::Kind::Leaf:
             break;
     }
-    return test(walk, expr, found);
+    return test(walk, expr, found, actions);
 }
 
 // NOLINTEND(misc-no-recursion)
@@ -1065,7 +1071,7 @@ bool act(FindWalk& walk, const FindExpr& leaf, const Found& found) {
     }
 }
 
-bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
+bool test(FindWalk& walk, const FindExpr& leaf, const Found& found, bool actions) {
     const VfsNode& node = *found.node;
     switch (leaf.primary) {
         case Primary::True:
@@ -1108,6 +1114,15 @@ bool test(FindWalk& walk, const FindExpr& leaf, const Found& found) {
             return compare(leaf.sign, links, leaf.number);
         }
         default:
+            if (!actions) {
+                // -prune is the question being asked; the other actions
+                // are true as tests but do nothing until visit() runs.
+                if (leaf.primary == Primary::Prune) {
+                    walk.pruned = true;
+                }
+                return leaf.primary == Primary::Print || leaf.primary == Primary::Print0 ||
+                       leaf.primary == Primary::Prune || leaf.primary == Primary::Delete;
+            }
             return act(walk, leaf, found);
     }
 }
@@ -1116,7 +1131,7 @@ void visit(FindWalk& walk, const Found& found, std::size_t depth) {
     if (depth < walk.options->min_depth) {
         return;
     }
-    if (evaluate(walk, *walk.expr, found) && walk.options->print) {
+    if (evaluate(walk, *walk.expr, found, true) && walk.options->print) {
         walk.out += found.shown + "\n";
     }
 }
@@ -1161,6 +1176,12 @@ void find_walk(FindWalk& walk, const std::string& shown, std::size_t depth) {
     walk.pruned = false;
     if (!walk.options->depth_first) {
         visit(walk, found, depth);
+    } else {
+        // visit() runs after the children in depth-first mode, so -prune
+        // would never stop the descent: ask the expression now, without
+        // its side effects, whether it prunes this directory. The real
+        // visit below still prints and deletes.
+        (void)evaluate(walk, *walk.expr, found, false);
     }
     const bool descend = node->is_directory && (follow || !node->is_link()) && !walk.pruned;
     if (descend) {

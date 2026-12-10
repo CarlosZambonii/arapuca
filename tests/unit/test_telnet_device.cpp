@@ -963,6 +963,27 @@ TEST(TelnetDevice, FindDeleteReportsWhatItCannotRemove) {
               "log  run  tmp\n/bin/busybox\n");
 }
 
+// M14: in depth-first mode -prune used to be decided after the descent,
+// so it never stopped one. -type d -prune prunes every directory it
+// meets, so only the start is listed; the pruned directory is still
+// listed itself, but nothing under it is.
+TEST(TelnetDevice, FindDepthPruneSkipsThePrunedDirectory) {
+    Shell shell = make_session();
+    (void)run(shell, "mkdir -p /var/prune/sub; touch /var/prune/sub/f");
+    EXPECT_EQ("/var/prune\n", run(shell, "find /var/prune -depth -type d -prune"));
+    EXPECT_EQ("/var/prune\n", run(shell, "find /var/prune -type d -prune"));
+}
+
+// M14: -delete implies -depth, so the same prune must hold the deletion
+// back: the directory is doomed but not empty, so it and its children stay.
+TEST(TelnetDevice, FindDeletePruneDeletesNothingUnderThePrunedDirectory) {
+    Shell shell = make_session();
+    (void)run(shell, "mkdir -p /var/prune/sub; touch /var/prune/sub/f");
+    const std::string out = run(shell, "find /var/prune -delete -prune; echo $?");
+    EXPECT_NE(out.find("find: /var/prune: Directory not empty\n"), std::string::npos) << out;
+    EXPECT_EQ("/var/prune/sub/f\n", run(shell, "find /var/prune -name f"));
+}
+
 TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
     auto shell = make_session();
     // BusyBox wget: no date, no resolver, the port the URL names.
