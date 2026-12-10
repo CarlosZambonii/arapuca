@@ -40,6 +40,10 @@
       triesNote: "credenciais e comandos",
       attackTitle: "MITRE ATT&CK",
       attackNote: "mapeado por regras em yaml",
+      techUnclassified: "As t\u00e9cnicas acima cobrem {classified} de {total} eventos. " +
+                  "Os outros {unclassified} n\u00e3o s\u00e3o comandos: tentativas de " +
+                  "login, in\u00edcios e fins de sess\u00e3o e outros eventos que nenhuma " +
+                  "regra mapeia para uma t\u00e9cnica.",
       recentTitle: "Tentativas recentes",
       recentNote: "endere\u00e7os mascarados",
       topCountries: "Pa\u00edses",
@@ -62,9 +66,14 @@
       statAddresses: "endere\u00e7os \u00fanicos",
       statCountries: "pa\u00edses",
       statSamples: "amostras capturadas",
+      samplesNote: "As amostras em si nunca s\u00e3o publicadas. O <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">feed p\u00fablico de hashes</a> lista o SHA-256 de cada amostra capturada.",
       statusLive: "dados recentes",
       statusStale: "dados atrasados",
       statusPending: "dados indisponíveis",
+      /* The export runs hourly on paper, but GitHub only delivers about
+         three successful runs a day, so a snapshot a few hours old is the
+         normal state, not a failure. */
+      updateCadence: "atualizado algumas vezes ao dia",
       collectingFor: "coletando h\u00e1 ",
       dayOne: "1 dia",
       dayMany: " dias",
@@ -91,6 +100,19 @@
       mapUnavailable: "n\u00e3o foi poss\u00edvel carregar a geometria do mapa",
       mapHint: "arraste para girar, role ou pince para aproximar",
       bootSkip: "qualquer tecla para pular",
+      bootSkipBtn: "Pular",
+      bootLines: [
+        ["arapuca 0.1.0", "c++20, libssh, cpp-httplib"],
+        ["bind ssh :22", "ok"],
+        ["bind telnet :23", "ok"],
+        ["bind http :80 :8080", "ok"],
+        ["carregar base geoip de cidades", "ok"],
+        ["carregar regras mitre att&ck", "ok"],
+        ["montar quarentena, somente leitura", "ok"],
+        ["exec desativado em tempo de compila\u00e7\u00e3o", "ok"],
+        ["", ""],
+        ["ouvindo. tudo abaixo desta linha foi digitado por outra pessoa.", ""]
+      ],
       guessTitle: "A sua senha j\u00e1 foi tentada aqui?",
       guessPlaceholder: "digite uma senha",
       guessGo: "verificar",
@@ -187,9 +209,9 @@
       mapCaveatA: "O globo mostra ",
       mapCaveatB: " dos ",
       mapCaveatC: " eventos (",
-      mapCaveatD: "). O resto vem de endere\u00e7os que a base de GeoIP n\u00e3o " +
-                  "localiza at\u00e9 a cidade, ent\u00e3o os n\u00fameros acima s\u00e3o " +
-                  "maiores do que a soma do globo.",
+      mapCaveatD: "). {unlocated} eventos n\u00e3o t\u00eam pa\u00eds na base de " +
+                  "GeoIP, ent\u00e3o as listas de pa\u00edses e cidades somam menos que " +
+                  "o total.",
       geoCredit: "Dados de IP para localiza\u00e7\u00e3o por ",
       legendNote: "A cor no globo \u00e9 por pa\u00eds e cobre o territ\u00f3rio " +
                   "inteiro, inclusive departamentos ultramarinos: a Fran\u00e7a acesa " +
@@ -203,9 +225,11 @@
     statAddresses: "unique addresses",
     statCountries: "countries",
     statSamples: "samples captured",
+    samplesNote: "The samples themselves are never published. The <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">public hash feed</a> lists the SHA-256 of each captured sample.",
     statusLive: "recent data",
     statusStale: "data delayed",
     statusPending: "data unavailable",
+    updateCadence: "updated a few times a day",
     collectingFor: "collecting for ",
     dayOne: "1 day",
     dayMany: " days",
@@ -232,6 +256,19 @@
     mapUnavailable: "map geometry could not be loaded",
     mapHint: "drag to spin, scroll or pinch to zoom",
     bootSkip: "press any key to skip",
+    bootSkipBtn: "Skip",
+    bootLines: [
+      ["arapuca 0.1.0", "c++20, libssh, cpp-httplib"],
+      ["bind ssh :22", "ok"],
+      ["bind telnet :23", "ok"],
+      ["bind http :80 :8080", "ok"],
+      ["load geoip city database", "ok"],
+      ["load mitre att&ck rules", "ok"],
+      ["mount quarantine, read only", "ok"],
+      ["exec disabled at compile time", "ok"],
+      ["", ""],
+      ["listening. everything below this line was typed by someone else.", ""]
+    ],
     guessTitle: "Has your password been tried here?",
     guessPlaceholder: "type a password",
     guessGo: "check",
@@ -256,6 +293,10 @@
     intentUnmapped: "No rule matched",
     playbookTitle: "The script they run",
     playbookPlay: "play",
+    techUnclassified: "The techniques above cover {classified} of {total} events. " +
+                  "The other {unclassified} are not commands: login attempts, " +
+                  "session starts and ends, and other events no rule maps to " +
+                  "a technique.",
     playbookNote: "Stage by stage, in the order the sensor saw it, from the sessions it " +
                   "captured. Each stage is what the rules in yaml made of those commands.",
     tagDigits: "digits only",
@@ -322,9 +363,9 @@
     mapCaveatA: "The globe places ",
     mapCaveatB: " of ",
     mapCaveatC: " events (",
-    mapCaveatD: "). The rest come from addresses the GeoIP database cannot " +
-                "resolve to a city, so the figures above are larger than the " +
-                "globe adds up to.",
+    mapCaveatD: "). {unlocated} events have no country in the GeoIP " +
+                "database, so the country and city lists add up to less than " +
+                "the total.",
     geoCredit: "IP geolocation data by "
   };
 
@@ -408,6 +449,36 @@
 
   function el(id) { return document.getElementById(id); }
   function num(value) { return (value || 0).toLocaleString("en-US"); }
+
+  /* Timestamps arrive as ISO strings, sometimes with fractional seconds
+     ("2026-12-10T09:27:50.176065Z"). A Date parses both shapes, so format
+     from the parsed value and never from the raw string, and always name the
+     zone: the sensor, the export and this page all speak UTC. */
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  function formatStamp(iso) {
+    var date = new Date(iso || "");
+    if (!isNaN(date.getTime())) {
+      return date.getUTCFullYear() + "-" + pad2(date.getUTCMonth() + 1) + "-" + pad2(date.getUTCDate()) +
+        " " + pad2(date.getUTCHours()) + ":" + pad2(date.getUTCMinutes()) + ":" +
+        pad2(date.getUTCSeconds()) + " UTC";
+    }
+    return String(iso || "").replace(/\.\d+/, "").replace("T", " ").replace("Z", " UTC");
+  }
+  var MONTHS_SHORT = {
+    en: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    pt: ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+  };
+  function monthShort(date) {
+    return (MONTHS_SHORT[lang] || MONTHS_SHORT.en)[date.getUTCMonth()];
+  }
+  /* "09 Dec 14:33" / "09 dez 14:33": day and hour, the two things that tell
+     two sessions from the same country apart. */
+  function formatShortDayTime(iso) {
+    var date = new Date(iso || "");
+    if (isNaN(date.getTime())) { return (iso || "").slice(0, 10); }
+    return pad2(date.getUTCDate()) + " " + monthShort(date) + " " +
+      pad2(date.getUTCHours()) + ":" + pad2(date.getUTCMinutes());
+  }
 
   function text(node, value) { node.textContent = value; return node; }
 
@@ -506,6 +577,12 @@
   // from zero, when the live refresh brings new numbers.
   var statNodes = {};
 
+  // The last value each tile showed. A language switch rebuilds the tiles
+  // from scratch, and a fresh node with no memory would count up from zero
+  // through figures that never happened. Seeding the new node with the old
+  // value makes the switch show the final figure straight away.
+  var lastStatValues = {};
+
   function renderStats(totals) {
     // Four, not five. Five tiles leave one alone in a row at phone width,
     // and session count is the least interesting of them to a visitor.
@@ -531,11 +608,42 @@
       box.appendChild(k);
       holder.appendChild(box);
       statNodes[item.key] = n;
+      // Seed with the value the tile already showed, so animateCount sees
+      // from === to on a language switch and writes the figure directly.
+      n.dataset.value = lastStatValues[item.key] || 0;
       animateCount(n, item.n || 0);
+      lastStatValues[item.key] = item.n || 0;
     });
+
+    // The samples are never published; the note points at the public hash
+    // feed instead, and only while there is anything captured to point at.
+    var note = el("samples-note");
+    if (note) { note.hidden = !(totals.samples > 0); }
   }
 
   /* ---------- ranked lists ---------- */
+
+  /* The export aggregates withheld values into one line ("[username
+     withheld]", "[command withheld]"), but an older snapshot can carry the
+     same label several times over, once per slice it was counted in. Merge
+     identical labels, adding their values, so the list shows one row per
+     thing. A single aggregated line passes through untouched. */
+  function mergeRows(rows) {
+    var merged = [];
+    var byKey = {};
+    (rows || []).forEach(function (row) {
+      var key = (row.label || "") + "\u0000" + (row.key || "");
+      if (byKey[key]) {
+        byKey[key].value += row.value || 0;
+        return;
+      }
+      var copy = { label: row.label, value: row.value || 0 };
+      if (row.key) { copy.key = row.key; }
+      byKey[key] = copy;
+      merged.push(copy);
+    });
+    return merged;
+  }
 
   function renderRank(id, rows, cool, onPick) {
     var holder = el(id);
@@ -549,6 +657,7 @@
       return;
     }
 
+    rows = mergeRows(rows);
     var top = rows.reduce(function (max, row) { return Math.max(max, row.value); }, 0) || 1;
 
     rows.forEach(function (row) {
@@ -1292,9 +1401,11 @@
 
   /* ---------- techniques and feed ---------- */
 
-  function renderTechniques(rows) {
+  function renderTechniques(rows, data) {
     var holder = el("techniques");
     holder.textContent = "";
+    var note = el("techniques-note");
+    if (note) { note.hidden = true; }
     if (!rows || !rows.length) {
       el("tech-section").hidden = true;
       return;
@@ -1332,6 +1443,22 @@
 
       holder.appendChild(card);
     });
+
+    /* The techniques cover only the events a rule matched. The rest are not
+       commands at all — login attempts, session starts and ends — so they
+       have no technique to show. The count comes from the export when it
+       sends it; an older snapshot without the field simply shows no note
+       rather than a figure this page made up. */
+    var totals = (data && data.totals) || {};
+    var classified = typeof totals.classified_events === "number" ? totals.classified_events : null;
+    var total = totals.events || 0;
+    if (note && classified !== null && total > classified) {
+      note.textContent = t("techUnclassified")
+        .replace("{classified}", num(classified))
+        .replace("{total}", num(total))
+        .replace("{unclassified}", num(total - classified));
+      note.hidden = false;
+    }
   }
 
   function describe(event) {
@@ -1398,7 +1525,18 @@
 
     var when = document.createElement("span");
     when.className = "t";
-    when.textContent = event.at ? event.at.slice(11, 19) : "";
+    /* The column is narrow, so the day goes on one line and the hour on the
+       next, with the full timestamp on hover: a bare HH:MM:SS never says
+       which day it was, or in which zone. */
+    var at = new Date(event.at || "");
+    if (!isNaN(at.getTime())) {
+      when.appendChild(document.createTextNode(pad2(at.getUTCDate()) + " " + monthShort(at)));
+      when.appendChild(document.createElement("br"));
+      when.appendChild(document.createTextNode(pad2(at.getUTCHours()) + ":" + pad2(at.getUTCMinutes()) + " UTC"));
+      when.title = formatStamp(event.at);
+    } else {
+      when.textContent = event.at ? event.at.slice(11, 19) : "";
+    }
     line.appendChild(when);
 
     var who = document.createElement("span");
@@ -1516,10 +1654,17 @@
 
   /* The export ships a list. A live.json written before it did carries one
      session under its own key, and the page can reach a visitor an hour before
-     the next export runs, so both shapes are read. */
+     the next export runs, so both shapes are read. The list is sorted here
+     as well as in the export: oldest first, whatever order the file arrived
+     in, so the picker reads as a timeline rather than a shuffle. */
   function replaySessionsOf(data) {
-    if (data.sessions && data.sessions.length) { return data.sessions; }
-    return data.session ? [data.session] : [];
+    var list;
+    if (data.sessions && data.sessions.length) { list = data.sessions.slice(); }
+    else { list = data.session ? [data.session] : []; }
+    list.sort(function (a, b) {
+      return Date.parse(a.started_at || "") - Date.parse(b.started_at || "");
+    });
+    return list;
   }
 
   /* The prompt the honeypot actually printed. BusyBox ash shows the working
@@ -1643,11 +1788,11 @@
       count.textContent = session.commands.length;
       tab.appendChild(count);
 
-      // Two bots can share a country, a service and a length; the day is
-      // what tells their tabs apart.
+      // Two bots can share a country, a service and a length; the day and
+      // the hour are what tell their tabs apart.
       var when = document.createElement("span");
       when.className = "d";
-      when.textContent = (session.started_at || "").slice(0, 10);
+      when.textContent = formatShortDayTime(session.started_at);
       tab.appendChild(when);
 
       tab.addEventListener("click", function () { replaySelect(index); });
@@ -1666,7 +1811,7 @@
     var parts = [];
     if (session.country) { parts.push(session.country); }
     if (session.ip && session.ip !== "unknown") { parts.push(session.ip); }
-    if (session.started_at) { parts.push(session.started_at.slice(0, 10)); }
+    if (session.started_at) { parts.push(formatShortDayTime(session.started_at)); }
     el("replay-where").textContent = t("replayFrom") + (parts.join(" \u00b7 ") || "?");
 
     var total = session.commands.length;
@@ -1770,15 +1915,19 @@
     screen.scrollTop = screen.scrollHeight;
 
     var text = entry.command;
+    // Typed a token at a time, never a character at a time: a line caught
+    // mid-word ("echo [arguments withhel") reads as a broken command, while
+    // a line that grows word by word always reads as a command in progress.
+    var tokens = text.split(/(\s+)/).filter(function (part) { return part !== ""; });
     var i = 0;
     function tick() {
       if (!replay.playing) { return; }
-      if (i < text.length) {
-        cmd.textContent += text.charAt(i);
+      if (i < tokens.length) {
+        cmd.textContent += tokens[i];
         i += 1;
         screen.scrollTop = screen.scrollHeight;
-        // A little jitter around 26ms reads as hands, not a ticker.
-        replay.timer = setTimeout(tick, 18 + Math.random() * 22);
+        // A little jitter around 90ms reads as hands, not a ticker.
+        replay.timer = setTimeout(tick, 55 + Math.random() * 70);
       } else {
         line.removeChild(cursor);
         replay.step += 1;
@@ -1883,11 +2032,27 @@
     svg.textContent = "";
 
     var width = Math.max(280, holder.clientWidth || 600);
-    var height = 44;
+    // Room above the bars for the peak value, and below the baseline for the
+    // dates: bars alone, with no axis and no numbers, do not say when the
+    // spike was or how big it is. The stylesheet fixes the svg height, so
+    // the taller box is set here, where the drawing lives.
+    var height = 68;
+    var topPad = 12;
+    var baseline = 50;
     svg.setAttribute("viewBox", "0 0 " + width + " " + height);
+    svg.style.height = height + "px";
     var top = daily.reduce(function (max, day) { return Math.max(max, day.count || 0); }, 0) || 1;
     var slot = width / daily.length;
     var barWidth = Math.max(1, slot - 2);
+
+    // The peak value, so the tallest bar has a number on it.
+    var peak = svgEl("text", {
+      x: "0", y: (topPad - 3).toFixed(1),
+      fill: token("--ink-faint", "#5e6e86"), "font-size": "9",
+      "font-family": "inherit"
+    });
+    peak.textContent = num(top);
+    svg.appendChild(peak);
 
     // A baseline across the whole window. A sensor that has been public for
     // two days inside a thirty day chart is mostly empty, and twenty eight
@@ -1896,10 +2061,36 @@
     svg.appendChild(svgEl("rect", {
       class: "track",
       x: "0",
-      y: (height - 1).toFixed(1),
+      y: (baseline - 1).toFixed(1),
       width: width.toFixed(1),
       height: "1"
     }));
+
+    // Dates under the axis: first, middle and last, plus every day that saw
+    // nothing, so a hole in the data is labelled rather than blank.
+    var labelled = {};
+    function axisLabel(index, anchor) {
+      var day = daily[index];
+      if (!day || labelled[index]) { return; }
+      labelled[index] = true;
+      var at = new Date(day.at || "");
+      var label = svgEl("text", {
+        x: (index * slot + (anchor === "middle" ? slot / 2 : anchor === "end" ? slot - 1 : 1)).toFixed(1),
+        y: (height - 4).toFixed(1),
+        fill: token("--ink-faint", "#5e6e86"), "font-size": "9",
+        "text-anchor": anchor, "font-family": "inherit"
+      });
+      label.textContent = isNaN(at.getTime())
+        ? (day.at || "").slice(0, 10)
+        : pad2(at.getUTCDate()) + " " + monthShort(at);
+      svg.appendChild(label);
+    }
+    axisLabel(0, "start");
+    axisLabel(Math.floor((daily.length - 1) / 2), "middle");
+    axisLabel(daily.length - 1, "end");
+    daily.forEach(function (day, index) {
+      if ((day.count || 0) === 0) { axisLabel(index, "middle"); }
+    });
 
     daily.forEach(function (day, index) {
       var count = day.count || 0;
@@ -1909,13 +2100,29 @@
       // persistent brute forcer's spike rather than a flat line.
       var rect = null;
       if (count > 0) {
-        var h = Math.max(2, Math.sqrt(count / top) * (height - 4));
+        var h = Math.max(2, Math.sqrt(count / top) * (baseline - topPad - 2));
         rect = svgEl("rect", {
           class: "bar",
           x: (index * slot).toFixed(1),
-          y: (height - h).toFixed(1),
+          y: (baseline - h).toFixed(1),
           width: barWidth.toFixed(1),
           height: h.toFixed(1)
+        });
+        svg.appendChild(rect);
+      } else {
+        // A day with no attacks still happened: a two pixel stub on the
+        // baseline, in the faint colour, with its date labelled below and
+        // its zero in the tooltip, instead of a gap that reads as missing
+        // data. Days before the sensor existed are cut by timelineSeries,
+        // so a zero here really means a quiet day. No "bar" class: the
+        // stylesheet paints bars amber, and this stub is deliberately faint.
+        rect = svgEl("rect", {
+          x: (index * slot).toFixed(1),
+          y: (baseline - 2).toFixed(1),
+          width: barWidth.toFixed(1),
+          height: "2",
+          fill: token("--ink-faint", "#5e6e86"),
+          opacity: "0.55"
         });
         svg.appendChild(rect);
       }
@@ -1927,8 +2134,15 @@
         x: (index * slot).toFixed(1),
         y: "0",
         width: slot.toFixed(1),
-        height: String(height)
+        height: String(baseline)
       });
+      // The value as a tooltip, for a reader who cannot hover the caption
+      // into place, and for touch, where there is no hover at all.
+      var tip = svgEl("title", {});
+      tip.textContent = chosen.hours
+        ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
+        : num(count) + t("timelineDay") + date;
+      hit.appendChild(tip);
       hit.addEventListener("mouseenter", function () {
         el("timeline-caption").textContent = chosen.hours
           ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
@@ -2121,7 +2335,7 @@
     if (arrivals > 0) { renderChips(recent); applyFeedFilter(); }
 
     renderRankPair(fresh);
-    renderTechniques(fresh.techniques);
+    renderTechniques(fresh.techniques, fresh);
     renderTimeline(fresh);
     renderMap();
     renderReplay(replaySessionsOf(fresh));
@@ -2132,14 +2346,17 @@
     var stamp = Date.parse(data.generated_at || "");
     var valid = Number.isFinite(stamp);
     var delay = Date.now() - stamp;
+    /* The cron asks for hourly, but GitHub delivers about three successful
+       runs a day, so a snapshot a few hours old is the normal state. Only a
+       gap over half a day reads as delayed. */
     var status = state.unavailable ? "statusUnavailable" : !valid ? "statusPending"
-      : delay > 3 * 60 * 60 * 1000 ? "statusStale"
+      : delay > 12 * 60 * 60 * 1000 ? "statusStale"
       : data.totals.events > 0 ? "statusLive" : "statusCollecting";
     el("status").textContent = t(status);
     var dot = document.querySelector(".pulse");
     if (dot) { dot.classList.toggle("live", status === "statusLive"); }
     el("generated").textContent = valid
-      ? t("updated") + data.generated_at.replace("T", " ").replace("Z", " UTC")
+      ? t("updated") + formatStamp(data.generated_at) + " \u00b7 " + t("updateCadence")
       : t("statusPending");
   }
 
@@ -2160,7 +2377,7 @@
     }
 
     renderRankPair(data);
-    renderTechniques(data.techniques);
+    renderTechniques(data.techniques, data);
     renderFeed(data.recent);
     renderTimeline(data);
     renderReplay(replaySessionsOf(data));
@@ -2223,7 +2440,7 @@
     // The blank one is not a password, and at four times the next entry it
     // left every other cell too small to label. It is in the pairs list
     // beside it, where it reads as what it is.
-    var items = (rows || []).filter(function (row) {
+    var items = mergeRows(rows || []).filter(function (row) {
       return row.value > 0 && row.label !== "(empty)" && row.label !== t("empty");
     }).slice(0, 12);
     clearEmptyBoxes(svg.parentNode);
@@ -2437,20 +2654,48 @@
   }
 
   // Walk the stages one at a time, so a room can follow what is happening.
+  // The step being played is outlined as well as undimmed: with a single
+  // stage, dimming the rest and undimming it happens in the same frame and
+  // nothing visibly changes at all, which is why the button looked dead.
   function playPlaybook() {
     var items = el("playbook").querySelectorAll("li");
     if (!items.length) { return; }
     if (playbook.timer) { clearTimeout(playbook.timer); playbook.timer = null; }
     playbook.at = 0;
-    items.forEach(function (item) { item.classList.add("dim"); });
+    var button = el("playbook-play");
+    items.forEach(function (item) {
+      item.classList.add("dim");
+      item.style.outline = "";
+    });
+
+    function mark(item, on) {
+      if (!item) { return; }
+      if (on) {
+        item.style.outline = "1px solid " + token("--amber", "#f2a33c");
+        item.style.outlineOffset = "2px";
+        if (item.scrollIntoView) {
+          item.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+        }
+      } else {
+        item.style.outline = "";
+      }
+    }
 
     function step() {
       if (playbook.at >= items.length) {
-        items.forEach(function (item) { item.classList.remove("dim"); });
+        items.forEach(function (item) {
+          item.classList.remove("dim");
+          mark(item, false);
+        });
         playbook.timer = null;
+        if (button) { button.textContent = t("playbookPlay"); }
         return;
       }
-      items[playbook.at].classList.remove("dim");
+      var current = items[playbook.at];
+      if (playbook.at > 0) { mark(items[playbook.at - 1], false); }
+      current.classList.remove("dim");
+      mark(current, true);
+      if (button) { button.textContent = t("playbookPlay") + " " + (playbook.at + 1) + "/" + items.length; }
       playbook.at += 1;
       playbook.timer = setTimeout(step, 900);
     }
@@ -2562,16 +2807,24 @@
   function renderCaveat() {
     var data = state.data || {};
     var note = el("map-caveat");
-    var located = data.located_events || 0;
     var total = (data.totals && data.totals.events) || 0;
+    // The export may send the unlocated count directly; otherwise it is the
+    // gap between the total and what GeoIP placed.
+    var unlocated = data.totals && typeof data.totals.unlocated_events === "number"
+      ? data.totals.unlocated_events
+      : total - (data.located_events || 0);
+    var located = total - unlocated;
 
     if (!total || !located || located >= total) {
       note.hidden = true;
       return;
     }
-    var share = Math.round((located / total) * 100);
+    // Two decimals, and never rounded up to 100: 619,134 of 619,392 is
+    // 99.96%, and writing 100% would claim the globe covers everything.
+    var share = ((located / total) * 100).toFixed(2);
     note.textContent = t("mapCaveatA") + num(located) + t("mapCaveatB") + num(total) +
-                       t("mapCaveatC") + share + "%" + t("mapCaveatD");
+                       t("mapCaveatC") + share + "%" +
+                       t("mapCaveatD").replace("{unlocated}", num(unlocated));
     note.hidden = false;
   }
 
@@ -3340,19 +3593,13 @@
      but the lines are the real surfaces and the real enrichment, and it buys
      the thing underneath the time it needs to fetch its data. Skipped whole
      under reduced motion, and skipped for the rest of the session once
-     somebody has dismissed it, because the second viewing is an obstacle. */
-  var BOOT_LINES = [
-    ["arapuca 0.1.0", "c++20, libssh, cpp-httplib"],
-    ["bind ssh :22", "ok"],
-    ["bind telnet :23", "ok"],
-    ["bind http :80 :8080", "ok"],
-    ["load geoip city database", "ok"],
-    ["load mitre att&ck rules", "ok"],
-    ["mount quarantine, read only", "ok"],
-    ["exec disabled at compile time", "ok"],
-    ["", ""],
-    ["listening. everything below this line was typed by someone else.", ""]
-  ];
+     somebody has dismissed it, because the second viewing is an obstacle.
+     The lines live in the language dictionaries, not here: a log fixed in
+     one language stays in that language whatever the visitor chose. */
+  function bootLines() {
+    var table = STRINGS[lang] || {};
+    return table.bootLines || FALLBACK.bootLines || [];
+  }
   var BOOT_SKIPPED = "arapuca-boot-skipped";
 
   function runBoot() {
@@ -3373,7 +3620,8 @@
     var LINE_MS = 95;
     var plan = [];
     var total = 0;
-    BOOT_LINES.forEach(function (entry) {
+    var lines = bootLines();
+    lines.forEach(function (entry) {
       plan.push({ start: total, chars: entry[0].length });
       total += entry[0].length * CHAR_MS + LINE_MS;
     });
@@ -3387,10 +3635,10 @@
 
     function text() {
       var out = "";
-      for (var i = 0; i < line && i < BOOT_LINES.length; i += 1) {
-        out += bootLine(BOOT_LINES[i], BOOT_LINES[i][0].length);
+      for (var i = 0; i < line && i < lines.length; i += 1) {
+        out += bootLine(lines[i], lines[i][0].length);
       }
-      if (line < BOOT_LINES.length) { out += bootLine(BOOT_LINES[line], column); }
+      if (line < lines.length) { out += bootLine(lines[line], column); }
       return out;
     }
 
@@ -3442,7 +3690,7 @@
       if (finished) { return; }
       finished = true;
       if (frame) { cancelAnimationFrame(frame); }
-      line = BOOT_LINES.length;
+      line = lines.length;
       paint();
       if (skipped) {
         try { sessionStorage.setItem(BOOT_SKIPPED, "1"); } catch (error) { /* private window */ }
@@ -3456,6 +3704,10 @@
     function onSkip() { done(true); }
     document.addEventListener("keydown", onSkip, true);
     document.addEventListener("pointerdown", onSkip, true);
+    // A visible button, not just a keypress: the overlay covers the page,
+    // and a visitor on a touchscreen has no key to press.
+    var skipButton = el("boot-skip");
+    if (skipButton) { skipButton.addEventListener("click", onSkip); }
     frame = requestAnimationFrame(tick);
   }
 
@@ -3603,6 +3855,9 @@
   }
 
   function boot() {
+    // Language first: the boot log reads it, so choosing it after the boot
+    // starts would leave the log in the default language.
+    applyLanguage(initialLanguage());
     runBoot();
     applyTheme(initialTheme());
     var themeButton = el("theme-btn");
@@ -3615,7 +3870,6 @@
     document.querySelectorAll(".lang-btn").forEach(function (button) {
       button.addEventListener("click", function () { applyLanguage(button.dataset.lang); });
     });
-    applyLanguage(initialLanguage());
     bindMapGestures();
     bindInteractions();
 
