@@ -377,6 +377,87 @@ TEST(TelnetServer, StopDisconnectsAnOpenSession) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
 }
 
+TEST(TelnetServer, ThreeBadLoginsCloseTheConnection) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        (void)client.read_until("login: ");
+        client.send("root\r\n");
+        (void)client.read_until("Password: ");
+        client.send("wrong-password\r\n");
+        EXPECT_NE(client.read_until("Login incorrect").find("Login incorrect"),
+                  std::string::npos);
+    }
+    // The fourth prompt never comes: the service closes the connection
+    // instead of asking again.
+    EXPECT_EQ(client.read_until("login: ").find("login: "), std::string::npos);
+
+    const auto events = honeypot.events();
+    EXPECT_EQ(TelnetHoneypot::of_type(events, EventType::TelnetAuthAttempt).size(), 3U);
+    EXPECT_TRUE(TelnetHoneypot::has(events, EventType::TelnetSessionEnd));
+}
+
+TEST(TelnetServer, CommandEventsCarrySegmentsAndStderrBytes) {
+    TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+
+    (void)client.read_until("login: ");
+    client.send("root\r\n");
+    (void)client.read_until("Password: ");
+    client.send("xc3511\r\n");
+    (void)client.read_until("# ");
+    client.send("echo hi | cat\r\n");
+    (void)client.read_until("# ");
+    client.send("ls /nope\r\n");
+    (void)client.read_until("# ");
+    client.send("exit\r\n");
+
+    const auto commands =
+        TelnetHoneypot::of_type(honeypot.events(), EventType::TelnetCommand);
+    ASSERT_EQ(commands.size(), 3U);
+    EXPECT_EQ(commands[0].detail.at("command").get<std::string>(), "echo hi | cat");
+    EXPECT_EQ(commands[0].detail.at("segments").get<std::size_t>(), 2U);
+    EXPECT_EQ(commands[1].detail.at("command").get<std::string>(), "ls /nope");
+    EXPECT_EQ(commands[1].detail.at("segments").get<std::size_t>(), 1U);
+    // Always 0 on Telnet by design: the session is interactive, so its
+    // error output reaches the terminal with the rest (the ls error is in
+    // the response, not a separate stream).
+    EXPECT_EQ(commands[0].detail.at("stderr_bytes").get<std::size_t>(), 0U);
+    EXPECT_EQ(commands[1].detail.at("stderr_bytes").get<std::size_t>(), 0U);
+}
+
+TEST(TelnetServer, TwoLoginsRunAtOnce) {
+    TelnetHoneypot honeypot;
+    const RawClient first(honeypot.port());
+    const RawClient second(honeypot.port());
+    ASSERT_TRUE(first.connected());
+    ASSERT_TRUE(second.connected());
+
+    (void)first.read_until("login: ");
+    first.send("root\r\n");
+    (void)second.read_until("login: ");
+    second.send("root\r\n");
+    (void)first.read_until("Password: ");
+    first.send("xc3511\r\n");
+    (void)second.read_until("Password: ");
+    second.send("xc3511\r\n");
+    (void)first.read_until("# ");
+    (void)second.read_until("# ");
+    first.send("echo from-first\r\n");
+    second.send("echo from-second\r\n");
+    EXPECT_NE(first.read_until("# ").find("from-first"), std::string::npos);
+    EXPECT_NE(second.read_until("# ").find("from-second"), std::string::npos);
+    first.send("exit\r\n");
+    second.send("exit\r\n");
+
+    const auto starts =
+        TelnetHoneypot::of_type(honeypot.events(), EventType::TelnetSessionStart);
+    EXPECT_EQ(starts.size(), 2U);
+}
+
 TEST(TelnetServer, RefusesAnUnknownCredential) {
     const TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());

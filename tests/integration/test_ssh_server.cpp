@@ -421,6 +421,89 @@ TEST(SshServer, CommandsAreAnsweredAndRecorded) {
     EXPECT_EQ("T1003.008", commands[1].mitre.value_or(arapuca::core::Mitre{}).technique_id);
 }
 
+TEST(SshServer, CommandEventsCarrySegmentsAndStderrBytes) {
+    Honeypot honeypot;
+    std::string output;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
+        ASSERT_TRUE(client.open_session_channel());
+        ASSERT_TRUE(client.request_shell());
+        (void)client.read_for(300ms);
+
+        client.write("whoami | cat\r");
+        output += client.read_for(400ms);
+        client.write("ls /nope\r");
+        output += client.read_for(400ms);
+        client.write("exit\r");
+        (void)client.read_for(300ms);
+    }
+
+    const auto commands = Honeypot::of_type(honeypot.events(), EventType::SshCommand);
+    ASSERT_GE(commands.size(), 2U);
+    EXPECT_EQ("whoami | cat", commands[0].detail.at("command").get<std::string>());
+    EXPECT_EQ(2, commands[0].detail.at("segments").get<int>());
+    // The interactive shell merges stderr into the output, so its event
+    // carries no separate stderr bytes; the exec request below does.
+    EXPECT_EQ(0, commands[0].detail.at("stderr_bytes").get<int>());
+    EXPECT_EQ("ls /nope", commands[1].detail.at("command").get<std::string>());
+    EXPECT_EQ(1, commands[1].detail.at("segments").get<int>());
+    EXPECT_EQ(0, commands[1].detail.at("stderr_bytes").get<int>());
+}
+
+TEST(SshServer, ExecRequestCarriesStderrBytes) {
+    Honeypot honeypot;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
+        ASSERT_TRUE(client.open_session_channel());
+        ASSERT_TRUE(client.request_exec("ls /nope"));
+        (void)client.read_for(500ms);
+    }
+
+    const auto commands = Honeypot::of_type(honeypot.events(), EventType::SshCommand);
+    ASSERT_FALSE(commands.empty());
+    EXPECT_EQ("ls /nope", commands.front().detail.at("command").get<std::string>());
+    EXPECT_EQ(1, commands.front().detail.at("segments").get<int>());
+    // Non-interactive: the error stays on its own stream, so the event
+    // counts its bytes. (The client's stdout read sees nothing of it: the
+    // service writes it to the channel's stderr.)
+    EXPECT_GT(commands.front().detail.at("stderr_bytes").get<int>(), 0);
+}
+
+TEST(SshServer, TwoLoginsRunAtOnce) {
+    Honeypot honeypot;
+    std::string first_output;
+    std::string second_output;
+    {
+        Client first(honeypot.port());
+        Client second(honeypot.port());
+        ASSERT_TRUE(first.connect());
+        ASSERT_TRUE(second.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, first.authenticate("root", "123456"));
+        ASSERT_EQ(SSH_AUTH_SUCCESS, second.authenticate("root", "123456"));
+        ASSERT_TRUE(first.open_session_channel());
+        ASSERT_TRUE(second.open_session_channel());
+        ASSERT_TRUE(first.request_shell());
+        ASSERT_TRUE(second.request_shell());
+        (void)first.read_for(300ms);
+        (void)second.read_for(300ms);
+
+        first.write("echo from-first\r");
+        second.write("echo from-second\r");
+        first_output = first.read_for(400ms);
+        second_output = second.read_for(400ms);
+    }
+
+    EXPECT_NE(first_output.find("from-first"), std::string::npos);
+    EXPECT_NE(second_output.find("from-second"), std::string::npos);
+
+    const auto starts = Honeypot::of_type(honeypot.events(), EventType::SshSessionStart);
+    EXPECT_EQ(starts.size(), 2U);
+}
+
 // Safety invariant S10, on the wire rather than in a unit test.
 TEST(SshServer, PortForwardingIsRefusedAndRecorded) {
     Honeypot honeypot;
