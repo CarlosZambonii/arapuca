@@ -939,6 +939,13 @@ def main() -> int:
 
     path = pathlib.Path(arguments.output)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # codeql[py/clear-text-storage-sensitive-data]: false positive by
+    # design. The payload only ever carries passwords from the
+    # PUBLIC_PASSWORDS allowlist seen from at least MIN_SOURCES_FOR_PASSWORD
+    # sources; password_or_blank() blanks everything else before it reaches
+    # the payload, and the pairs merge keeps only that shown value. The
+    # file written here is the public live.json, so that allowlist gate is
+    # the whole point of the export.
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     print(

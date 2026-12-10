@@ -1445,7 +1445,7 @@
     });
 
     /* The techniques cover only the events a rule matched. The rest are not
-       commands at all — login attempts, session starts and ends — so they
+       commands at all, login attempts, session starts and ends, so they
        have no technique to show. The count comes from the export when it
        sends it; an older snapshot without the field simply shows no note
        rather than a figure this page made up. */
