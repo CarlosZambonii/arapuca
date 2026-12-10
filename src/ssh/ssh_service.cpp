@@ -334,7 +334,7 @@ void SshService::Session::emit_command(const std::string& line,
     const auto since =
         command_count_ == 0 ? std::int64_t{0} : enrich::gap_ms(last_received_, received);
     if (command_count_ > 0) {
-        signals_.inter_command_gaps_ms.push_back(since);
+        signals_.record_gap(since);
     }
     last_received_ = received;
     ++command_count_;

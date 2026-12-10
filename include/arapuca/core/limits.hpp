@@ -30,6 +30,13 @@ inline constexpr std::size_t kMaxClientVersion = 256;
 /// stops growing the transcript, so a bot in a loop cannot exhaust memory.
 inline constexpr std::size_t kMaxCommandsPerSession = 2000;
 
+/// Gaps recorded per session, one per command after the first. The same
+/// 2000 as the command cap: a session of N commands has N-1 gaps, so the
+/// vector can never hold more than commands-1 entries, and this cap is the
+/// explicit guard on the vector itself rather than a consequence of the
+/// command cap. SessionSignals::record_gap enforces it.
+inline constexpr std::size_t kMaxInterCommandGaps = kMaxCommandsPerSession;
+
 /// Concurrent SSH sessions, process wide and per source address.
 inline constexpr std::size_t kMaxSshSessions = 256;
 inline constexpr std::size_t kMaxSshSessionsPerIp = 8;
