@@ -75,6 +75,10 @@ SeparatorMatch match_separator(std::string_view line, std::size_t index) {
         return doubled('&') ? SeparatorMatch{Separator::And, 2}
                             : SeparatorMatch{Separator::Background, 1};
     }
+    if (character == '\n') {
+        // A newline ends a command, as ; does.
+        return {Separator::Semicolon, 1};
+    }
     return {};
 }
 
@@ -140,10 +144,12 @@ std::vector<std::string> tokenize(std::string_view input) {
 
 namespace {
 
-/// Where the scan of a line is: inside quotes, a $( ) or backticks.
+/// Where the scan of a line is: inside quotes, a $( ) or backticks, or a
+/// ${ } parameter expansion.
 struct ScanState {
     Quote quote = Quote::None;
     std::size_t substitution_depth = 0;
+    std::size_t brace_depth = 0;
     bool in_backticks = false;
 };
 
@@ -165,12 +171,24 @@ bool scan_substitution(std::string_view line, std::size_t& index, ScanState& sta
         ++index;
         return true;
     }
+    if (character == '$' && index + 1 < line.size() && line[index + 1] == '{') {
+        ++state.brace_depth;
+        ++index;
+        return true;
+    }
     if (state.substitution_depth > 0 && character == '(') {
         ++state.substitution_depth;
         return true;
     }
     if (state.substitution_depth > 0 && character == ')') {
         --state.substitution_depth;
+        return true;
+    }
+    // A } closes a ${...} only outside a command substitution of its own,
+    // whose own ) closes it, and outside backticks.
+    if (state.brace_depth > 0 && state.substitution_depth == 0 && !state.in_backticks &&
+        character == '}') {
+        --state.brace_depth;
         return true;
     }
     return false;
@@ -214,7 +232,8 @@ ParsedCommandLine parse_command_line(std::string_view line) {
         if (scan_substitution(line, index, state) || toggle_quote(state.quote, character)) {
             continue;
         }
-        if (state.quote != Quote::None || state.substitution_depth > 0 || state.in_backticks) {
+        if (state.quote != Quote::None || state.substitution_depth > 0 || state.brace_depth > 0 ||
+            state.in_backticks) {
             continue;
         }
 
