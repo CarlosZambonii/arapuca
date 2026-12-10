@@ -886,11 +886,13 @@
       notify: Persist the firewall rules
 
   handlers:
-    # Only when a rule changed: run unconditionally it reported a change on
-    # every run and hid the runs that really changed the firewall.
+    # Only when a rule changed, and the change is already reported by the
+    # task that notified this handler. Saving the rules is idempotent
+    # persistence, so reporting changed here as well hid the runs that
+    # really changed the firewall.
     - name: Persist the firewall rules
       ansible.builtin.command: netfilter-persistent save
-      changed_when: true
+      changed_when: false
 
     - name: Reload the quarantine mount unit
       ansible.builtin.systemd:
