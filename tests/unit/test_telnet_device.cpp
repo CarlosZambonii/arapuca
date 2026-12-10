@@ -10,6 +10,7 @@
 #include <arapuca/ssh/vfs.hpp>
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
+#include <arapuca/telnet/session_registry.hpp>
 
 #include "command_lookup_probe.hpp"
 
@@ -1215,6 +1216,39 @@ TEST(TelnetDevice, WhoNamesNoHostWhenThePeerIsUnknown) {
     const std::string out = run(shell, "who");
     EXPECT_EQ(out.find("198.51.100"), std::string::npos) << out;
     EXPECT_EQ(out.find(':', out.rfind("  ")), std::string::npos) << out;  // no host:port
+}
+
+TEST(TelnetDevice, UptimeAndWhoCountEveryRegisteredLogin) {
+    using arapuca::telnet::telnet_sessions;
+    // Two other logins, on other peers: this shell is a third user, and
+    // who lists all three — the two registered entries and its own pts/0.
+    const auto first =
+        telnet_sessions().add("root", "198.51.100.1:40001", std::chrono::system_clock::now());
+    const auto second =
+        telnet_sessions().add("admin", "198.51.100.2:40002", std::chrono::system_clock::now());
+    Shell shell = make_session();
+    EXPECT_TRUE(std::regex_match(
+        run(shell, "uptime"),
+        std::regex(
+            R"(^ \d\d:\d\d:\d\d up 5 days,  3:\d\d,  3 users,  load average: 1\.02, 1\.04, 1\.05\n$)")))
+        << run(shell, "uptime");
+    const std::string who = run(shell, "who");
+    EXPECT_EQ(3U, lines_of(who).size()) << who;
+    EXPECT_NE(who.find("198.51.100.1:40001"), std::string::npos) << who;
+    EXPECT_NE(who.find("198.51.100.2:40002"), std::string::npos) << who;
+    EXPECT_NE(who.find("203.0.113.7:40000"), std::string::npos) << who;
+    // One logout: two users left, and the entry is gone from who.
+    telnet_sessions().remove(first);
+    EXPECT_NE(run(shell, "uptime").find("  2 users,  load average"), std::string::npos);
+    EXPECT_EQ(run(shell, "who").find("198.51.100.1:40001"), std::string::npos);
+    telnet_sessions().remove(second);
+    // A login that is this session's own peer is not counted twice.
+    const auto own =
+        telnet_sessions().add("root", "203.0.113.7:40000", std::chrono::system_clock::now());
+    EXPECT_NE(run(shell, "uptime").find("  1 users,  load average"), std::string::npos);
+    EXPECT_EQ(1U, lines_of(run(shell, "who")).size());
+    telnet_sessions().remove(own);
+    EXPECT_TRUE(telnet_sessions().list().empty());
 }
 
 TEST(TelnetDevice, InterfaceChangesStayForTheSession) {

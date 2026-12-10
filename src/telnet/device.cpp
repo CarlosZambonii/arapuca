@@ -5,6 +5,7 @@
 // same /proc file another command reads.
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
+#include <arapuca/telnet/session_registry.hpp>
 
 #include <algorithm>
 #include <array>
@@ -1338,9 +1339,37 @@ CommandOutcome cmd_df(ShellContext& context, const std::vector<std::string>& arg
     return outcome;
 }
 
+/// The host as telnetd writes it into utmp: address:port, or nothing
+/// when the peer could not be read.
+std::string utmp_host(const ShellContext& context) {
+    return context.client_address.empty()
+               ? std::string()
+               : std::format("{}:{}", context.client_address, context.client_port);
+}
+
+/// Whether this session is one of the registered logins: same user,
+/// same peer. A unit test's shell never registers, so it never matches.
+bool is_registered(const ShellContext& context) {
+    const std::string host = utmp_host(context);
+    return std::ranges::any_of(telnet_sessions().list(), [&](const TelnetSessionEntry& entry) {
+        return entry.username == context.username && entry.host == host;
+    });
+}
+
+/// One utmp line, as BusyBox who prints it: user, tty, idle, login
+/// time, host.
+std::string who_line(std::string_view username,
+                     std::string_view tty,
+                     std::chrono::system_clock::time_point login_time,
+                     std::string_view host) {
+    const std::string when = format_time("%b %e %H:%M:%S ", login_time, false);
+    return std::format(
+        "{:<15} {:<15} {:<7} {:<16.16} {}\n", username.substr(0, 32), tty, "00:00", when, host);
+}
+
 /// " 22:31:02 up 5 days,  3:41,  1 users,  load average: ...", with the
 /// plural BusyBox 1.19 always uses for the users.
-CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_uptime(ShellContext& context, const std::vector<std::string>& /*argv*/) {
     const auto up = static_cast<unsigned>(device_uptime());
     const std::tm now = broken_down(std::chrono::system_clock::now(), false);
     std::string out = std::format(" {:02}:{:02}:{:02} up ", now.tm_hour, now.tm_min, now.tm_sec);
@@ -1352,7 +1381,10 @@ CommandOutcome cmd_uptime(ShellContext& /*context*/, const std::vector<std::stri
     const unsigned hours = (minutes / 60) % 24;
     out += hours != 0 ? std::format("{:2}:{:02}", hours, minutes % 60)
                       : std::format("{} min", minutes % 60);
-    out += ",  1 users,  load average: 1.02, 1.04, 1.05\n";
+    // The logins in the shared utmp, plus this session when it is not
+    // one of them.
+    const std::size_t users = telnet_sessions().list().size() + (is_registered(context) ? 0 : 1);
+    out += std::format(",  {} users,  load average: 1.02, 1.04, 1.05\n", users);
     return ok(std::move(out));
 }
 
@@ -1567,7 +1599,9 @@ CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& a
     return ok(format_time(format, when, utc) + "\n");
 }
 
-// who: the one utmp entry, this session's, on the pty telnetd gave it.
+// who: the logins in the shared utmp, and this session's own entry
+// when it is not one of them — a unit test's shell never registers, so
+// it still sees its own pts/0 line.
 CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& argv) {
     bool header = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
@@ -1592,18 +1626,12 @@ CommandOutcome cmd_who(ShellContext& context, const std::vector<std::string>& ar
     if (header) {
         out += "USER\t\tTTY\t\tIDLE\tTIME\t\t HOST\n";
     }
-    // telnetd writes the peer as address:port into utmp, and login keeps it.
-    const std::string when = format_time("%b %e %H:%M:%S ", context.login_time, false);
-    const std::string host =
-        context.client_address.empty()
-            ? std::string()
-            : std::format("{}:{}", context.client_address, context.client_port);
-    out += std::format("{:<15} {:<15} {:<7} {:<16.16} {}\n",
-                       context.username.substr(0, 32),
-                       "pts/0",
-                       "00:00",
-                       when,
-                       host);
+    for (const auto& entry : telnet_sessions().list()) {
+        out += who_line(entry.username, entry.tty, entry.login_time, entry.host);
+    }
+    if (!is_registered(context)) {
+        out += who_line(context.username, "pts/0", context.login_time, utmp_host(context));
+    }
     return ok(std::move(out));
 }
 

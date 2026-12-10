@@ -455,6 +455,38 @@ TEST(TelnetServer, TwoLoginsRunAtOnce) {
     EXPECT_EQ(starts.size(), 2U);
 }
 
+TEST(TelnetServer, TwoLoginsSeeEachOtherInUptimeAndWho) {
+    TelnetHoneypot honeypot;
+    const RawClient first(honeypot.port());
+    const RawClient second(honeypot.port());
+    ASSERT_TRUE(first.connected());
+    ASSERT_TRUE(second.connected());
+
+    (void)first.read_until("login: ");
+    first.send("root\r\n");
+    (void)second.read_until("login: ");
+    second.send("root\r\n");
+    (void)first.read_until("Password: ");
+    first.send("xc3511\r\n");
+    (void)second.read_until("Password: ");
+    second.send("xc3511\r\n");
+    (void)first.read_until("# ");
+    (void)second.read_until("# ");
+    // Both prompts are out, so both logins are in the shared utmp.
+    first.send("uptime\r\n");
+    EXPECT_NE(first.read_until("# ").find("  2 users,  load average"), std::string::npos);
+    first.send("who\r\n");
+    const std::string who = first.read_until("# ");
+    std::size_t peers = 0;
+    for (std::size_t at = who.find("127.0.0.1:"); at != std::string::npos;
+         at = who.find("127.0.0.1:", at + 1)) {
+        ++peers;
+    }
+    EXPECT_EQ(2U, peers) << who;
+    first.send("exit\r\n");
+    second.send("exit\r\n");
+}
+
 TEST(TelnetServer, RefusesAnUnknownCredential) {
     const TelnetHoneypot honeypot;
     const RawClient client(honeypot.port());

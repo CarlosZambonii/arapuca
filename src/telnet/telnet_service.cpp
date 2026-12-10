@@ -7,6 +7,7 @@
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
 #include <arapuca/telnet/protocol.hpp>
+#include <arapuca/telnet/session_registry.hpp>
 #include <arapuca/telnet/telnet_service.hpp>
 #include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
@@ -19,6 +20,7 @@
 
 #include <array>
 #include <chrono>
+#include <format>
 #include <memory>
 #include <optional>
 #include <system_error>
@@ -477,6 +479,17 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     // reporting 2323 in netstat would be lying about its own telnetd.
     context.local_port = 23;
     start_device_session(context);
+    // One more login in the shared utmp, gone when the session ends: the
+    // host is address:port as telnetd wrote it, or nothing when the peer
+    // could not be read, as utmp leaves it.
+    const TelnetSessionRegistration registration(
+        telnet_sessions(),
+        telnet_sessions().add(
+            context.username,
+            context.client_address.empty()
+                ? std::string()
+                : std::format("{}:{}", context.client_address, context.client_port),
+            context.login_time));
     shell_ = std::make_unique<ssh::Shell>(*service_.deps_.registry, std::move(context));
     // The device's -sh is a login shell: /etc/profile sets its PATH and its
     // stack limit before the first prompt.
