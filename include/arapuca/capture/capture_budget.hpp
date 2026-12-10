@@ -68,7 +68,7 @@ private:
 
     Limits limits_;
     std::mutex mutex_;
-    Clock::time_point last_sweep_{};
+    Clock::time_point last_sweep_;
     std::unordered_map<std::string, SessionUse> per_session_;
     std::unordered_map<std::string, std::deque<Clock::time_point>> per_source_;
     /// Every admitted URL in the last hour, whatever its source. Never longer

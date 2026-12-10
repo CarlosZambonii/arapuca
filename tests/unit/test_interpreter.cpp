@@ -364,10 +364,13 @@ TEST(Interpreter, ALeaseCopyAssignmentStartsEmpty) {
     EXPECT_EQ(0U, assigned.held());
     EXPECT_EQ(before + 1024, MemoryLease::in_use());
     EXPECT_EQ(1024U, original.held());
-    // Self-assignment keeps what is held.
-    assigned = assigned;
+    // Self-assignment keeps what is held. Through a reference, because
+    // clang rejects a literal `x = x` with -Wself-assign-overloaded.
+    const MemoryLease& assigned_alias = assigned;
+    assigned = assigned_alias;
     EXPECT_EQ(0U, assigned.held());
-    original = original;
+    const MemoryLease& original_alias = original;
+    original = original_alias;
     EXPECT_EQ(1024U, original.held());
     EXPECT_EQ(before + 1024, MemoryLease::in_use());
 }
