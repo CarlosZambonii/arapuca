@@ -119,8 +119,32 @@ TEST(TextCommands, GrepIncludeAndExcludeFilter) {
     EXPECT_EQ(run(sh, "grep -l hit /tmp/g/a.c /tmp/g/b.h --include=*.h"), "/tmp/g/b.h\n");
 }
 
-// H21: -a reads a binary file as text, -I skips it, a match in one is a
-// single line on stderr, and -b prints byte offsets.
+// H22: -f/-F do not silently discard the request: the current contents
+// are shown and a note says following is not supported.
+TEST(TextCommands, HeadTailFollowShowsTheCurrentContentsWithANote) {
+    Shell sh = shell();
+    EXPECT_EQ(run(sh, "printf 'a\\nb\\n' | tail -f"),
+              "a\nb\ntail: following is not supported in this shell; showing the current "
+              "contents only\n");
+    EXPECT_EQ(sh.execute("printf 'a\\nb\\n' | tail -f").status, 0);
+    run(sh, "printf 'a\\nb\\n' > /tmp/f");
+    EXPECT_EQ(run(sh, "head -f /tmp/f"),
+              "a\nb\nhead: following is not supported in this shell; showing the current "
+              "contents only\n");
+    EXPECT_EQ(run(sh, "tail -F /tmp/f"),
+              "a\nb\ntail: following is not supported in this shell; showing the current "
+              "contents only\n");
+    EXPECT_EQ(run(sh, "tail --follow=name /tmp/f"),
+              "a\nb\ntail: following is not supported in this shell; showing the current "
+              "contents only\n");
+    // A file that is not there is still an error, with no follow note.
+    const auto missing = sh.execute("tail -f /nonexistent");
+    EXPECT_EQ(missing.status, 1);
+    EXPECT_EQ(missing.output,
+              "tail: cannot open '/nonexistent' for reading: No such file or "
+              "directory\n");
+}
+
 TEST(TextCommands, GrepTextBinaryAndByteOffset) {
     Shell sh = shell();
     run(sh, "printf 'hello\\0world\\nfoo hello\\n' > /tmp/bin");

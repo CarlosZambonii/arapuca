@@ -2108,6 +2108,7 @@ struct HeadTailOptions {
     bool all_but = false;    ///< head -n -N, head -c -N: all but the last N
     bool quiet = false;      ///< -q: never a file name header
     bool verbose = false;    ///< -v: a header even for one file
+    bool follow = false;     ///< -f/-F: a fake shell cannot follow a file
     std::vector<std::string> files;
 };
 
@@ -2160,7 +2161,26 @@ std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
         } else if (word == "-v" || word == "--verbose") {
             options.verbose = true;
             options.quiet = false;
-        } else if (word != "-f" && word != "-F") {
+        } else if (word == "-f" || word == "-F" || word == "--follow" ||
+                   word.starts_with("--follow=")) {
+            // -f/-F are not discarded: nothing can append while a command
+            // runs, so following would hang the session. cmd_head_tail
+            // prints the current contents and says so instead.
+            options.follow = true;
+        } else if (word.size() > 1 && word[0] == '-' && word[1] != '-' &&
+                   word.find_first_not_of("qfFv", 1) == std::string::npos) {
+            if (word.find('q') != std::string::npos) {
+                options.quiet = true;
+                options.verbose = false;
+            }
+            if (word.find('v') != std::string::npos) {
+                options.verbose = true;
+                options.quiet = false;
+            }
+            if (word.find_first_of("fF") != std::string::npos) {
+                options.follow = true;
+            }
+        } else {
             options.files.push_back(word);
         }
     }
@@ -2210,6 +2230,8 @@ std::string select_head_tail(const std::string& text, bool head, const HeadTailO
     return out;
 }
 
+void follow_note(const std::string& name, const HeadTailOptions& options, CommandOutcome& outcome);
+
 CommandOutcome cmd_head_tail(ShellContext& context,
                              const std::vector<std::string>& argv,
                              bool from_start) {
@@ -2220,11 +2242,15 @@ CommandOutcome cmd_head_tail(ShellContext& context,
     }
 
     if (options.files.empty()) {
+        CommandOutcome outcome;
         if (options.verbose) {
-            return ok("==> standard input <==\n" +
-                      select_head_tail(context.input, from_start, options));
+            outcome.output =
+                "==> standard input <==\n" + select_head_tail(context.input, from_start, options);
+        } else {
+            outcome.output = select_head_tail(context.input, from_start, options);
         }
-        return ok(select_head_tail(context.input, from_start, options));
+        follow_note(name, options, outcome);
+        return outcome;
     }
 
     CommandOutcome outcome;
@@ -2266,7 +2292,19 @@ CommandOutcome cmd_head_tail(ShellContext& context,
             break;
         }
     }
+    follow_note(name, options, outcome);
     return outcome;
+}
+
+/// -f/-F cannot follow a file here: nothing appends while a command runs,
+/// and waiting would hang the session. The current contents are shown and
+/// the note says so, on stderr so a pipe still gets clean output.
+void follow_note(const std::string& name, const HeadTailOptions& options, CommandOutcome& outcome) {
+    if (options.follow && outcome.status == 0) {
+        outcome.error += name +
+                         ": following is not supported in this shell; showing the current "
+                         "contents only\n";
+    }
 }
 
 struct GrepOptions {
