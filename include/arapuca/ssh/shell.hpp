@@ -96,6 +96,10 @@ struct ShellContext {
     struct Function {
         std::shared_ptr<const script::Node> body;
         std::size_t nodes = 0;
+        /// Redirections written on the definition, such as the > file in
+        /// f() { ...; } > file: they apply on every call, inside any
+        /// redirections the call itself carries.
+        std::vector<script::Redirect> redirects;
     };
 
     std::map<std::string, Function> functions;

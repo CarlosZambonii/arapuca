@@ -134,6 +134,25 @@ TEST(Shell, SubshellSharesTheFilesystemButNotShellState) {
     EXPECT_EQ("/root\n", run(sh, "pwd"));
 }
 
+// Redirections written on a function definition apply on every call,
+// as in bash, and nothing is created at definition time. Verified
+// against real bash before pinning it here.
+TEST(Shell, FunctionDefinitionRedirectsApplyOnEveryCall) {
+    auto sh = shell();
+    EXPECT_EQ("hi\n", run(sh, "f() { echo hi; } > /tmp/fn_out; f; cat /tmp/fn_out"));
+    EXPECT_EQ("hi\n", run(sh, "f; cat /tmp/fn_out"));
+    EXPECT_EQ("yo\nyo\n", run(sh, "g() { echo yo; } >> /tmp/fn_out2; g; g; cat /tmp/fn_out2"));
+    EXPECT_EQ("1\n", run(sh, "h() { echo hey; } > /tmp/fn_out3; test -f /tmp/fn_out3; echo $?"));
+    EXPECT_EQ("hey\n", run(sh, "h; cat /tmp/fn_out3"));
+    // The definition's redirect wins over the call's, applied innermost.
+    EXPECT_EQ("", run(sh, "h > /tmp/fn_out4; cat /tmp/fn_out4"));
+    EXPECT_EQ("hey\n", run(sh, "cat /tmp/fn_out3"));
+    EXPECT_EQ("got:abc\n",
+              run(sh,
+                  "printf 'abc\\n' > /tmp/fn_in; "
+                  "r() { read x; echo got:$x; } < /tmp/fn_in; r"));
+}
+
 TEST(Shell, PipelineStageAndBackgroundJobKeepTheirFiles) {
     auto sh = shell();
     EXPECT_EQ("hi\n", run(sh, "echo hi > /tmp/pipe.txt | cat; cat /tmp/pipe.txt"));

@@ -258,7 +258,7 @@ private:
                        bool permanent = false);
 
     int dispatch(Args argv, Io& io, std::size_t line);
-    int call_function(const Node& body, Args argv, Io& io);
+    int call_function(const ShellContext::Function& function, Args argv, Io& io, std::size_t line);
     int run_handler(const CommandHandler& handler, const Args& argv, Io& io, std::size_t line);
     void refresh_proc_self(std::string_view program);
     int apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io);

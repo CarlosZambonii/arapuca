@@ -473,7 +473,7 @@ int Interpreter::execute_node(const Node& node, Io& io) {
             if (!is_new) {
                 replaced = previous->second;
             }
-            ctx_->functions[node.name] = ShellContext::Function{node.body, nodes};
+            ctx_->functions[node.name] = ShellContext::Function{node.body, nodes, node.redirects};
             if (!account()) {
                 if (replaced) {
                     ctx_->functions[node.name] = *replaced;
@@ -1384,8 +1384,8 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     const std::string name = argv.front();
 
     if (const auto function = ctx_->functions.find(name); function != ctx_->functions.end()) {
-        const auto body = function->second.body;  // keep it alive if it redefines itself
-        return call_function(*body, std::move(argv), io);
+        const auto body = function->second;  // keep it alive if it redefines itself
+        return call_function(body, std::move(argv), io, line);
     }
     // dash has none of bash's own builtins, and no program of those names
     // is installed either.
@@ -1886,7 +1886,10 @@ int Interpreter::run_path(const std::string& path, Args argv, Io& io, std::size_
     return run_text(content, io, Args(argv.begin() + 1, argv.end()), true, path, path);
 }
 
-int Interpreter::call_function(const Node& body, Args argv, Io& io) {
+int Interpreter::call_function(const ShellContext::Function& function,
+                               Args argv,
+                               Io& io,
+                               std::size_t line) {
     if (depth_ >= limits::kMaxCallDepth) {
         err(io,
             prefix() + argv.front() + ": maximum function nesting level exceeded (" +
@@ -1931,7 +1934,18 @@ int Interpreter::call_function(const Node& body, Args argv, Io& io) {
 
     int status = 0;
     try {
-        status = execute(body, io);
+        // Redirections written on the definition apply on every call,
+        // inside any the call itself carries: the definition's file wins
+        // over the call's, as in bash.
+        if (function.redirects.empty()) {
+            status = execute(*function.body, io);
+        } else {
+            status = with_redirects(
+                function.redirects,
+                io,
+                [&](Io& inner) { return execute(*function.body, inner); },
+                line);
+        }
     } catch (const ReturnSignal& returned) {
         status = returned.status;
     } catch (...) {
