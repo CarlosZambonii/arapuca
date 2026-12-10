@@ -1,7 +1,9 @@
 # MITRE ATT&CK mapping rules for Arapuca.
 #
-# First match wins, so order is priority: put the specific rules above the
-# general ones. Matching is case insensitive unless a rule says otherwise.
+# Best match wins: the rule whose match starts earliest in the subject is the
+# primary action, ties go to the longest match, then to file order. Order no
+# longer decides, so keep the file grouped by tactic, not by priority.
+# Matching is case insensitive unless a rule says otherwise.
 #
 # match kinds:
 #   contains  (default)  the pattern appears anywhere in the subject
@@ -174,7 +176,9 @@ rules:
 
   # --- Execution and persistence -------------------------------------------
   # Before unix-shell: `nc -e /bin/sh` is a reverse shell over a raw
-  # socket first, and the first matching rule wins.
+  # socket first. Best match keeps it that way because the netcat rule
+  # matches at the start of the command and the shell rule only at its
+  # argument, whatever order the two rules sit in.
   - id: netcat-channel
     technique_id: T1095
     technique: Non-Application Layer Protocol

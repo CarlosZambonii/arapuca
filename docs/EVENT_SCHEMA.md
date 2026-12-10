@@ -56,9 +56,10 @@ fields.
 
 ### `mitre`
 
-Populated by the first matching rule in `config/mitre.yaml`. Each rule
-names event types and a pattern, and the pattern is tested against one
-field of the event, its subject:
+Populated by the best matching rule in `config/mitre.yaml`: the match that
+starts earliest in the subject wins, then the longest match, then file
+order. Each rule names event types and a pattern, and the pattern is tested
+against one field of the event, its subject:
 
 | Event type | Subject |
 |------------|---------|
