@@ -37,8 +37,8 @@ def test_report_uses_completed_week_and_joins_labels_for_selected_sensor(monkeyp
     assert "fixture-label" in report
     assert "sensor `arapuca-au-sydney-1`" in report
     assert (tmp_path / "latest.md").read_text(encoding="utf-8") == report
-    assert all("SINCE '2026-12-28' UNTIL '2027-01-04'" in query for query in queries[:-3])
-    assert all("SINCE '2026-12-21' UNTIL '2026-12-28'" in query for query in queries[-3:])
+    assert all("SINCE '2026-12-28' UNTIL '2027-01-04'" in query for query in queries[:-8])
+    assert all("SINCE '2026-12-21' UNTIL '2026-12-28'" in query for query in queries[-8:])
 
 
 def test_report_refuses_a_week_with_zero_events(monkeypatch, tmp_path, capsys):
@@ -68,7 +68,135 @@ def test_plural_says_one_sample_and_many_samples():
     assert weekly_report.plural(1200, "new sample") == "1,200 new samples"
 
 
-def test_build_compares_each_headline_number_with_the_week_before():
+def _results(**overrides):
+    results = {
+        "totals": [{"events": 110, "attackers": 11, "sessions": 55}],
+        "authentication": [{"facet": "ssh", "attempts": 60}],
+        "countries": [],
+        "techniques": [],
+        "decoys": [],
+        "samples": [],
+        "blocked": [{"facet": "link_local", "attempts": 10}],
+        "denied": [],
+        "session_depth": [],
+        "classification": [],
+        "undecided": [],
+        "verdicts": [],
+    }
+    results.update(overrides)
+    return results
+
+
+def test_build_compares_facet_tables_with_the_week_before():
+    results = _results(
+        techniques=[
+            {"facet": ["T1110", "Brute Force"], "count": 20},
+            {"facet": ["T1078", "Valid Accounts"], "count": 5},
+        ],
+        countries=[
+            {"facet": "China", "count": 30},
+            {"facet": "Brazil", "count": 8},
+        ],
+        decoys=[{"facet": "id_rsa", "hits": 12}],
+    )
+    previous = {
+        "totals": [{"events": 100, "attackers": 10, "sessions": 50}],
+        "authentication": [{"facet": "ssh", "attempts": 50}],
+        "blocked": [{"facet": "link_local", "attempts": 20}],
+        "techniques": [
+            {"facet": ["T1110", "Brute Force"], "count": 10},
+            {"facet": ["T1027", "Obfuscated Files"], "count": 7},
+        ],
+        "countries": [{"facet": "China", "count": 30}],
+        "decoys": [{"facet": "id_rsa", "hits": 6}],
+        "session_depth": [],
+        "samples": [],
+    }
+
+    report = weekly_report.build(results, previous, "2026-W53", sensor="arapuca-test")
+
+    # A row present both weeks carries its own change, a new row says so,
+    # and a facet that vanished is named instead of dropped silently.
+    assert "| `T1110 / Brute Force` | 20 | up 100% on the week before |" in report
+    assert "| `T1078 / Valid Accounts` | 5 | first week with data |" in report
+    assert "Not seen this week, seen last week: `T1027 / Obfuscated Files` (7)." in report
+    assert "| `China` | 30 | about the same as the week before |" in report
+    assert "| `Brazil` | 8 | first week with data |" in report
+    assert "| `id_rsa` | 12 | up 100% on the week before |" in report
+
+
+def test_build_compares_session_depth_and_sample_count():
+    results = _results(
+        session_depth=[
+            {"facet": "ssh", "sessions": 40, "single_command": 5, "average_commands": 3.5},
+            {"facet": "telnet", "sessions": 10, "single_command": 2, "average_commands": 1.2},
+        ],
+        samples=[
+            {"facet": "aaa", "size": 100, "label": "unknown"},
+            {"facet": "bbb", "size": 200, "label": "unknown"},
+            {"facet": "ccc", "size": 300, "label": "unknown"},
+        ],
+    )
+    previous = {
+        "totals": [{"events": 100, "attackers": 10, "sessions": 50}],
+        "authentication": [{"facet": "ssh", "attempts": 50}],
+        "blocked": [{"facet": "link_local", "attempts": 20}],
+        "techniques": [],
+        "countries": [],
+        "decoys": [],
+        "session_depth": [
+            {"facet": "ssh", "sessions": 20, "single_command": 4, "average_commands": 2.0},
+        ],
+        "samples": [{"facet": "old", "size": 50}],
+    }
+
+    report = weekly_report.build(results, previous, "2026-W53", sensor="arapuca-test")
+
+    assert "| ssh | 40 | 5 | 3.5 | up 100% on the week before |" in report
+    assert "| telnet | 10 | 2 | 1.2 | first week with data |" in report
+    assert "**3 new samples** captured and quarantined (up 200% on the week before)." in report
+
+
+def test_build_does_not_compare_sample_counts_at_the_cap():
+    results = _results(
+        samples=[{"facet": f"sample-{n}", "size": 10} for n in range(weekly_report.SAMPLE_LIMIT)],
+    )
+    previous = {
+        "totals": [{"events": 100, "attackers": 10, "sessions": 50}],
+        "authentication": [{"facet": "ssh", "attempts": 50}],
+        "blocked": [{"facet": "link_local", "attempts": 20}],
+        "techniques": [],
+        "countries": [],
+        "decoys": [],
+        "session_depth": [],
+        "samples": [{"facet": "old", "size": 50}],
+    }
+
+    report = weekly_report.build(results, previous, "2026-W53", sensor="arapuca-test")
+
+    assert (
+        "**25 new samples** captured and quarantined "
+        "(the 25 most recent are listed below; the cap means the count "
+        "is not comparable with last week)."
+    ) in report
+
+
+def test_build_names_what_vanished_when_a_table_is_empty():
+    results = _results(countries=[])
+    previous = {
+        "totals": [{"events": 100, "attackers": 10, "sessions": 50}],
+        "authentication": [{"facet": "ssh", "attempts": 50}],
+        "blocked": [{"facet": "link_local", "attempts": 20}],
+        "techniques": [],
+        "countries": [{"facet": "China", "count": 30}],
+        "decoys": [],
+        "session_depth": [],
+        "samples": [],
+    }
+
+    report = weekly_report.build(results, previous, "2026-W53", sensor="arapuca-test")
+
+    assert "_Nothing recorded this week._\n\nLast week had `China` (30)." in report
     results = {
         "totals": [{"events": 110, "attackers": 11, "sessions": 55}],
         "authentication": [{"facet": "ssh", "attempts": 60}],
