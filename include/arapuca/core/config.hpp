@@ -33,7 +33,11 @@ struct SshConfig {
     bool enabled = true;
     std::uint16_t port = 2222;
     std::string banner = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4";
-    std::filesystem::path host_key = "/var/lib/arapuca/ssh_host_ed25519_key";
+    // The state directory, not the install directory: it is the volume
+    // that survives a container restart (and the one writable path in the
+    // read-only container), so the key stays the same across deploys. The
+    // production config sets this same path explicitly.
+    std::filesystem::path host_key = "/var/lib/arapuca/state/ssh_host_ed25519_key";
     std::filesystem::path credentials_file = "config/credentials.yaml";
     std::filesystem::path filesystem_file = "config/filesystem.yaml";
     std::size_t max_sessions = 256;

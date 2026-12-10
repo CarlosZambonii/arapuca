@@ -120,7 +120,7 @@ teste, e várias são garantidas pela estrutura do código, não por revisão.
 | S2 | Todo buffer controlado pelo atacante tem limite | Todos os limites num único cabeçalho, aplicados antes de alocar. O interpretador tem limite de trabalho, de tempo por linha e por sessão, de profundidade e de memória, com um orçamento para o processo inteiro e um teto de execuções simultâneas. Com fuzzing |
 | S3 | Amostras nunca são executáveis | Gravadas com modo `0400`, e o volume da quarentena é `noexec` |
 | S4 | Amostras nunca são enviadas | O cliente do VirusTotal não tem função de upload, e não dá para adicionar uma sem mudar a interface |
-| S5 | O processo não é privilegiado | uid 10001, portas altas, e o host mapeia a 22 e a 80 nelas |
+| S5 | O processo não é privilegiado | uid 10001, portas altas, e o host mapeia a 22, a 23 e a 80 nelas |
 | S6 | O sshd real sai da porta 22 antes dela ser exposta | O cloud-init move no primeiro boot, o Ansible se recusa a rodar se ainda estiver lá, e o Terraform mantém a 22 fechada até o container subir |
 | S7 | Segredos nunca chegam ao repositório | Só variáveis de ambiente, com `.env.example` e uma checagem no CI contra endereço público commitado |
 | S8 | O atacante não consegue encher o disco | Teto de bytes e de arquivos na quarentena, com remoção do mais antigo, mais logrotate |

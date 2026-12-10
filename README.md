@@ -126,7 +126,7 @@ tests, and several are enforced structurally rather than by review.
 | S2 | Every attacker controlled buffer is bounded | All limits in one header, applied before allocation. The interpreter is bounded in work, wall clock time per line and per session, nesting depth and memory, with a process wide budget and a cap on runs at once. Fuzzed |
 | S3 | Samples are never executable | Written mode `0400`, and the quarantine mount is `noexec` |
 | S4 | Samples are never uploaded | The VirusTotal client has no upload function, and none can be added without changing its interface |
-| S5 | The process is unprivileged | uid 10001, high ports, the host maps 22 and 80 onto them |
+| S5 | The process is unprivileged | uid 10001, high ports, the host maps 22, 23 and 80 onto them |
 | S6 | The real sshd leaves port 22 before 22 is exposed | cloud-init moves it at first boot; Ansible refuses to run if it is still there; Terraform keeps 22 closed until the container is up |
 | S7 | Secrets never reach the repository | Environment variables only, with `.env.example` and a CI check for committed public addresses |
 | S8 | An attacker cannot fill the disk | Quarantine byte and file caps with oldest first eviction, plus logrotate |

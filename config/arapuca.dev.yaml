@@ -10,6 +10,7 @@
 # Then, from another terminal:
 #
 #   ssh -p 2222 root@127.0.0.1          # password 123456
+#   telnet 127.0.0.1 2323              # BusyBox camera, root / xc3511
 #   curl http://127.0.0.1:8080/.env
 #   tail -f var/events.jsonl | jq .
 #

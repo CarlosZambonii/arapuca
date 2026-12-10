@@ -65,6 +65,7 @@ flowchart TB
     subgraph VPS["Oracle Ampere A1 VM"]
         subgraph DOCKER["Docker container (non root, read only FS)"]
             SSH["SSH honeypot<br/>libssh server<br/>port 2222"]
+            TEL["Telnet honeypot<br/>BusyBox camera<br/>port 2323"]
             HTTP["HTTP honeypot<br/>cpp-httplib<br/>port 8080"]
             SHELL["Fake shell<br/>virtual filesystem<br/>command emulator"]
             CAP["Capture engine<br/>isolated downloader<br/>quarantine"]
@@ -87,11 +88,14 @@ flowchart TB
     end
 
     A -->|port 22| SSH
+    A -->|port 23| TEL
     A -->|port 80| HTTP
     SSH --> SHELL
+    TEL --> SHELL
     SHELL -->|wget or curl seen| CAP
     CAP -->|sha256| VT
     SSH --> BUS
+    TEL --> BUS
     HTTP --> BUS
     CAP --> BUS
     BUS --> ENR --> SINK
