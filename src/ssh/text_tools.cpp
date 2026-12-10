@@ -8,6 +8,7 @@
 
 #include <arapuca/capture/hashing.hpp>
 #include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/printf_format.hpp>
 #include <arapuca/ssh/regex.hpp>
 #include <arapuca/ssh/shell_text.hpp>
 #include <arapuca/ssh/text_input.hpp>
@@ -16,6 +17,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -198,8 +200,59 @@ std::string seq_format(double value, int decimals, std::size_t width) {
     return text;
 }
 
+/// Validate a seq -f format the way GNU seq reports it: exactly one
+/// floating conversion, no length modifier, no star. Nothing when it is
+/// usable; the message without the "seq: " prefix otherwise.
+std::optional<std::string> seq_format_error(std::string_view format) {
+    std::size_t conversions = 0;
+    for (std::size_t i = 0; i < format.size(); ++i) {
+        if (format[i] != '%') {
+            continue;
+        }
+        if (i + 1 < format.size() && format[i + 1] == '%') {
+            ++i;  // %% is a literal percent, not a directive
+            continue;
+        }
+        std::size_t at = i + 1;
+        while (at < format.size() &&
+               std::string_view("-+ #0").find(format[at]) != std::string_view::npos) {
+            ++at;
+        }
+        if (at < format.size() && format[at] == '*') {
+            return "format '" + std::string(format) + "' has unknown %* directive";
+        }
+        while (at < format.size() && std::isdigit(static_cast<unsigned char>(format[at])) != 0) {
+            ++at;
+        }
+        if (at < format.size() && format[at] == '.') {
+            ++at;
+            while (at < format.size() &&
+                   std::isdigit(static_cast<unsigned char>(format[at])) != 0) {
+                ++at;
+            }
+        }
+        if (at >= format.size()) {
+            return "format '" + std::string(format) + "' ends in %";
+        }
+        if (std::string_view("aAeEfFgG").find(format[at]) == std::string_view::npos) {
+            return "format '" + std::string(format) + "' has unknown %" +
+                   std::string(1, format[at]) + " directive";
+        }
+        ++conversions;
+        i = at;
+    }
+    if (conversions == 0) {
+        return "format '" + std::string(format) + "' has no % directive";
+    }
+    if (conversions > 1) {
+        return "format '" + std::string(format) + "' has too many % directives";
+    }
+    return std::nullopt;
+}
+
 CommandOutcome cmd_seq(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     std::string separator = "\n";
+    std::string format;  ///< -f: a printf format for each number
     bool equal_width = false;
     std::vector<std::string> numbers;
     for (std::size_t i = 1; i < argv.size(); ++i) {
@@ -208,6 +261,14 @@ CommandOutcome cmd_seq(ShellContext& /*context*/, const std::vector<std::string>
             separator = argv[++i];
         } else if (word.starts_with("-s") && word.size() > 2) {
             separator = word.substr(2);
+        } else if (word == "-f" || word == "--format") {
+            if (i + 1 < argv.size()) {
+                format = argv[++i];
+            }
+        } else if (word.starts_with("--format=")) {
+            format = word.substr(9);
+        } else if (word.starts_with("-f") && word.size() > 2) {
+            format = word.substr(2);
         } else if (word == "-w" || word == "--equal-width") {
             equal_width = true;
         } else {
@@ -219,6 +280,14 @@ CommandOutcome cmd_seq(ShellContext& /*context*/, const std::vector<std::string>
     }
     if (numbers.size() > 3) {
         return usage_error("seq", "extra operand '" + numbers[3] + "'");
+    }
+    if (!format.empty()) {
+        if (const auto error = seq_format_error(format)) {
+            CommandOutcome outcome;
+            outcome.error = "seq: " + *error + "\n";
+            outcome.status = 1;
+            return outcome;
+        }
     }
     std::vector<SeqNumber> parsed;
     for (const auto& number : numbers) {
@@ -251,7 +320,17 @@ CommandOutcome cmd_seq(ShellContext& /*context*/, const std::vector<std::string>
         if (n > 0) {
             outcome.output += separator;
         }
-        outcome.output += seq_format(value, decimals, width);
+        if (!format.empty()) {
+            // The format does the rounding: the value goes in at full
+            // precision, as the shortest string that reads back to it.
+            char buffer[64];
+            const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value);
+            const std::string argument(buffer, written.ptr);
+            outcome.output +=
+                format_printf(format, {argument}, nullptr, limits::kMaxPipeBytes).text;
+        } else {
+            outcome.output += seq_format(value, decimals, width);
+        }
         if (outcome.output.size() >= limits::kMaxPipeBytes) {
             break;
         }
@@ -268,6 +347,7 @@ struct WcCounts {
     std::size_t lines = 0;
     std::size_t words = 0;
     std::size_t bytes = 0;
+    std::size_t chars = 0;  ///< UTF-8 characters: continuation bytes do not count
     std::size_t longest = 0;
 };
 
@@ -277,7 +357,11 @@ WcCounts count_text(std::string_view text) {
     bool in_word = false;
     std::size_t line_length = 0;
     for (const char c : text) {
-        const bool space = std::isspace(static_cast<unsigned char>(c)) != 0;
+        const auto byte = static_cast<unsigned char>(c);
+        if ((byte & 0xC0U) != 0x80U) {
+            ++counts.chars;
+        }
+        const bool space = std::isspace(byte) != 0;
         if (!space && !in_word) {
             ++counts.words;
         }
@@ -305,8 +389,10 @@ std::string wc_row(const WcCounts& counts,
             value = counts.lines;
         } else if (column == 'w') {
             value = counts.words;
-        } else if (column == 'c' || column == 'm') {
+        } else if (column == 'c') {
             value = counts.bytes;
+        } else if (column == 'm') {
+            value = counts.chars;
         }
         std::string number = std::to_string(value);
         if (number.size() < width) {
@@ -346,12 +432,22 @@ CommandOutcome cmd_wc(ShellContext& context, const std::vector<std::string>& arg
         total.lines += counts.back().lines;
         total.words += counts.back().words;
         total.bytes += counts.back().bytes;
+        total.chars += counts.back().chars;
         total.longest = std::max(total.longest, counts.back().longest);
         any_stdin = any_stdin || source.name == "-";
     }
-    // GNU wc pads to the width of the largest file size; standard input has
-    // no size it can know, so it uses 7. A lone count is not padded.
-    std::size_t width = std::max<std::size_t>(1, std::to_string(total.bytes).size());
+    // GNU wc pads to the width of the largest total among the columns shown;
+    // standard input has no size it can know, so it uses 7. A lone count is
+    // not padded.
+    std::size_t width = 1;
+    for (const char column : columns) {
+        const std::size_t total_for = column == 'l'   ? total.lines
+                                      : column == 'w' ? total.words
+                                      : column == 'm' ? total.chars
+                                      : column == 'L' ? total.longest
+                                                      : total.bytes;
+        width = std::max(width, std::to_string(total_for).size());
+    }
     if (any_stdin) {
         width = 7;
     }
@@ -461,7 +557,10 @@ bool selected(const std::vector<Range>& ranges, std::size_t position) {
     return position <= std::prev(after)->to;
 }
 
-std::string cut_fields(std::string_view line, char delimiter, const std::vector<Range>& ranges) {
+std::string cut_fields(std::string_view line,
+                       char delimiter,
+                       const std::string& output_delimiter,
+                       const std::vector<Range>& ranges) {
     std::string out;
     std::size_t field = 1;
     std::size_t start = 0;
@@ -470,7 +569,7 @@ std::string cut_fields(std::string_view line, char delimiter, const std::vector<
         const auto end = line.find(delimiter, start);
         if (selected(ranges, field)) {
             if (!first) {
-                out.push_back(delimiter);
+                out += output_delimiter;
             }
             out += line.substr(start, end - start);
             first = false;
@@ -488,7 +587,10 @@ struct CutOptions {
     std::string list;
     char mode = 0;  ///< f, c or b
     char delimiter = '\t';
+    /// --output-delimiter, empty means the input delimiter.
+    std::string output_delimiter;
     bool only_delimited = false;
+    bool zero_terminated = false;  ///< -z: records end with NUL, not a newline
     std::vector<std::string> files;
 };
 
@@ -502,13 +604,26 @@ CutOptions parse_cut(const std::vector<std::string>& argv) {
         if ((takes && i + 1 < argv.size()) || attached) {
             const std::string value = attached ? word.substr(2) : argv[++i];
             if (word[1] == 'd') {
+                // POSIX names one delimiter character; a longer -d takes its
+                // first character (GNU instead errors on a multi-character
+                // delimiter).
                 options.delimiter = value.empty() ? '\0' : value.front();
             } else {
                 options.mode = word[1];
                 options.list = value;
             }
-        } else if (word == "-s") {
-            options.only_delimited = true;
+        } else if (word == "--output-delimiter" && i + 1 < argv.size()) {
+            options.output_delimiter = argv[++i];
+        } else if (word.starts_with("--output-delimiter=")) {
+            options.output_delimiter = word.substr(19);
+        } else if (word.size() > 1 && word[0] == '-' &&
+                   word.find_first_not_of("sz", 1) == std::string::npos) {
+            if (word.find('s') != std::string::npos) {
+                options.only_delimited = true;
+            }
+            if (word.find('z') != std::string::npos) {
+                options.zero_terminated = true;
+            }
         } else {
             options.files.push_back(word);
         }
@@ -535,7 +650,11 @@ std::optional<std::string> cut_line(std::string_view line,
         }
         return std::string(line);
     }
-    return cut_fields(line, options.delimiter, ranges);
+    return cut_fields(line,
+                      options.delimiter,
+                      options.output_delimiter.empty() ? std::string(1, options.delimiter)
+                                                       : options.output_delimiter,
+                      ranges);
 }
 
 CommandOutcome cmd_cut(ShellContext& context, const std::vector<std::string>& argv) {
@@ -550,13 +669,43 @@ CommandOutcome cmd_cut(ShellContext& context, const std::vector<std::string>& ar
     CommandOutcome outcome;
     std::vector<std::string> lines;
     for (const auto& source : gather_sources(context, options.files, "cut", outcome)) {
-        for (const auto line : split_lines(source.text)) {
-            if (auto cut = cut_line(line, options, ranges.value())) {
-                lines.push_back(std::move(cut.value()));
+        if (options.zero_terminated) {
+            // NUL-terminated records, cut the same way as lines.
+            std::size_t start = 0;
+            while (start < source.text.size()) {
+                const auto end = source.text.find('\0', start);
+                const std::string_view line =
+                    end == std::string::npos
+                        ? std::string_view(source.text).substr(start)
+                        : std::string_view(source.text).substr(start, end - start);
+                if (auto cut = cut_line(line, options, ranges.value())) {
+                    lines.push_back(std::move(cut.value()));
+                }
+                if (end == std::string::npos) {
+                    break;
+                }
+                start = end + 1;
+            }
+        } else {
+            for (const auto line : split_lines(source.text)) {
+                if (auto cut = cut_line(line, options, ranges.value())) {
+                    lines.push_back(std::move(cut.value()));
+                }
             }
         }
     }
-    outcome.output = join_lines(lines);
+    if (options.zero_terminated) {
+        // Every record is written with its terminator, as GNU cut does.
+        for (const auto& line : lines) {
+            if (outcome.output.size() + line.size() + 1 > limits::kMaxPipeBytes) {
+                break;
+            }
+            outcome.output += line;
+            outcome.output.push_back('\0');
+        }
+    } else {
+        outcome.output = join_lines(lines);
+    }
     return outcome;
 }
 
@@ -1227,10 +1376,15 @@ CommandOutcome cmd_dirname(ShellContext& /*context*/, const std::vector<std::str
 CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& argv) {
     std::string input_file;
     std::string output_file;
-    std::size_t block = 512;
+    std::size_t ibs = 512;
+    std::size_t obs = 512;
     auto count = static_cast<std::size_t>(-1);
     std::size_t skip = 0;
+    std::size_t seek = 0;
     bool quiet = false;
+    bool notrunc = false;
+    bool sync = false;
+    bool noerror = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         const auto equals = word.find('=');
@@ -1245,40 +1399,111 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
             input_file = value;
         } else if (key == "of") {
             output_file = value;
-        } else if (key == "bs" || key == "ibs") {
-            block = std::max<std::size_t>(1, number);
+        } else if (key == "bs") {
+            ibs = std::max<std::size_t>(1, number);
+            obs = ibs;
+        } else if (key == "ibs") {
+            ibs = std::max<std::size_t>(1, number);
+        } else if (key == "obs") {
+            obs = std::max<std::size_t>(1, number);
         } else if (key == "count") {
             count = number;
         } else if (key == "skip") {
             skip = number;
+        } else if (key == "seek") {
+            seek = number;
         } else if (key == "status") {
             quiet = value == "none";
+        } else if (key == "conv") {
+            // A comma list; an unknown conversion is an error, as GNU reports
+            // it. noerror is accepted and has nothing to do here: a read
+            // never fails part-way in this shell.
+            std::size_t start = 0;
+            while (start <= value.size()) {
+                const auto comma = value.find(',', start);
+                const std::string conversion = value.substr(start, comma - start);
+                if (conversion == "notrunc") {
+                    notrunc = true;
+                } else if (conversion == "sync") {
+                    sync = true;
+                } else if (conversion == "noerror") {
+                    noerror = true;
+                } else {
+                    return usage_error("dd", "invalid conversion: '" + conversion + "'");
+                }
+                if (comma == std::string::npos) {
+                    break;
+                }
+                start = comma + 1;
+            }
         }
     }
+    (void)noerror;
     CommandOutcome outcome;
+    std::string zeros;
     std::string_view data = context.input;
     if (!input_file.empty()) {
-        const VfsNode* node = context.vfs.find(context.resolve(input_file));
-        if (node == nullptr || node->is_directory) {
-            outcome.error = "dd: failed to open '" + input_file + "': No such file or directory\n";
-            outcome.status = 1;
-            return outcome;
+        if (input_file == "/dev/zero") {
+            // An endless source of NUL bytes, bounded by what the caller
+            // asked for (or a pipe's worth with no count).
+            const std::size_t wanted = count == static_cast<std::size_t>(-1)
+                                           ? limits::kMaxPipeBytes
+                                           : std::min(count * ibs, limits::kMaxPipeBytes);
+            zeros.assign(wanted, '\0');
+            data = zeros;
+        } else {
+            const VfsNode* node = context.vfs.find(context.resolve(input_file));
+            if (node == nullptr || node->is_directory) {
+                outcome.error =
+                    "dd: failed to open '" + input_file + "': No such file or directory\n";
+                outcome.status = 1;
+                return outcome;
+            }
+            data = node->content;
         }
-        data = node->content;
     }
-    const std::size_t start = std::min(data.size(), skip * block);
-    const std::size_t wanted = count == static_cast<std::size_t>(-1) ? data.size() : count * block;
-    const std::string_view copied = data.substr(start, std::min(wanted, data.size() - start));
-    if (output_file.empty()) {
-        outcome.output = std::string(copied);
+    const std::size_t start = std::min(data.size(), skip * ibs);
+    const std::size_t available = data.size() - start;
+    const std::size_t wanted =
+        count == static_cast<std::size_t>(-1) ? available : std::min(count * ibs, available);
+    std::string copied(data.substr(start, wanted));
+    if (sync && copied.size() % ibs != 0) {
+        // A short final block is padded with NULs to a full input block.
+        copied.append(ibs - copied.size() % ibs, '\0');
+    }
+    std::string written;
+    if (!output_file.empty() && notrunc) {
+        // Keep the existing file past what is written, padding with NULs up
+        // to the seek offset when it is shorter.
+        const std::size_t at = std::min(seek * obs, limits::kMaxPipeBytes);
+        const VfsNode* existing = context.vfs.find(context.resolve(output_file));
+        if (existing != nullptr && !existing->is_directory) {
+            written = existing->content;
+        }
+        if (written.size() < at) {
+            written.append(at - written.size(), '\0');
+        }
+        if (written.size() < at + copied.size()) {
+            written.resize(at + copied.size(), '\0');
+        }
+        written.replace(at, copied.size(), copied);
     } else {
-        outcome.writes.push_back({context.resolve(output_file), std::string(copied), false, {}});
+        // A fresh file (or stdout): NULs fill the seek offset, then the data.
+        const std::size_t pad = std::min(seek * obs, limits::kMaxPipeBytes);
+        written.assign(pad, '\0');
+        written += copied;
+    }
+    if (output_file.empty()) {
+        outcome.output = written;
+    } else {
+        outcome.writes.push_back({context.resolve(output_file), written, false, {}});
     }
     if (!quiet) {
-        const std::size_t full = copied.size() / block;
-        const std::size_t partial = copied.size() % block == 0 ? 0 : 1;
-        const std::string records = std::to_string(full) + "+" + std::to_string(partial);
-        outcome.error = records + " records in\n" + records + " records out\n";
+        const auto records = [](std::size_t size, std::size_t block) {
+            return std::to_string(size / block) + "+" + std::to_string(size % block == 0 ? 0 : 1);
+        };
+        outcome.error = records(copied.size(), ibs) + " records in\n" +
+                        records(copied.size(), obs) + " records out\n";
         // BusyBox prints the two record lines only, unless it was built with
         // FEATURE_DD_THIRD_STATUS_LINE; GNU dd adds the bytes and the speed.
         if (context.persona != Persona::Busybox) {
@@ -1374,6 +1599,16 @@ bool base64_decode(std::string_view text, bool ignore_garbage, std::string& out)
             continue;
         }
         const auto value = kBase64.find(c);
+        // Each group of four is independent: padding ends one group, so a
+        // value at the start of the next group is not after padding, and
+        // the leftover bits of the finished group are padding bits, not
+        // part of the next one. That is what lets concatenated encodings
+        // such as "YQ==Yg==" decode.
+        if (symbols % 4 == 1) {
+            padding = false;
+            buffer = 0;
+            bits = 0;
+        }
         if (value == std::string_view::npos || padding) {
             return false;
         }
@@ -1415,7 +1650,12 @@ CommandOutcome cmd_base64(ShellContext& context, const std::vector<std::string>&
     if (sources.empty()) {
         return outcome;
     }
-    const std::string_view text = sources.front().text;
+    // Every source is read, in order, as GNU base64 reads them (GNU errors
+    // on a second file operand; this shell concatenates instead).
+    std::string text;
+    for (const auto& source : sources) {
+        text += source.text;
+    }
     if (!decode) {
         outcome.output = base64_encode(text, wrap);
         return outcome;
@@ -1431,8 +1671,7 @@ CommandOutcome cmd_base64(ShellContext& context, const std::vector<std::string>&
 
 /// expr's grammar, lowest precedence first: | & comparisons + - * / % :
 /// and the keyword functions. Exit status 0 for a non-null, non-zero result,
-/// 1 for null or zero, 2 for bad syntax, 3 for an error such as division by
-/// zero.
+/// 1 for null or zero, 2 for bad syntax and errors such as division by zero.
 class Expr {
 public:
     explicit Expr(const std::vector<std::string>& argv) : args_(&argv) {}

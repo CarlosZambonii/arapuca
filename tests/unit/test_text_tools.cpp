@@ -226,4 +226,108 @@ TEST(TextTools, AwkFileOutputGoesThroughThePermissionCheck) {
     EXPECT_EQ(nullptr, user.context().vfs.find("/etc/evil"));
 }
 
+// M74: seq -f formats each number with one printf conversion; the format
+// errors are GNU seq's own messages.
+TEST(TextTools, SeqFormatOptionFormatsEachNumber) {
+    auto sh = make();
+    EXPECT_EQ("1.00\n2.00\n3.00\n", sh.execute("seq -f '%.2f' 1 3").output);
+    EXPECT_EQ("001.0\n002.0\n", sh.execute("seq -f '%05.1f' 1 2").output);
+    EXPECT_EQ("x1\nx2\n", sh.execute("seq -f 'x%g' 1 2").output);
+    EXPECT_EQ("1.000000e+00\n2.000000e+00\n", sh.execute("seq --format=%e 1 2").output);
+    const auto none = sh.execute("seq -f 'abc' 1 2");
+    EXPECT_EQ("", none.output);
+    EXPECT_EQ("seq: format 'abc' has no % directive\n", none.error);
+    EXPECT_EQ(1, none.status);
+    const auto unknown = sh.execute("seq -f '%d %d' 1 2");
+    EXPECT_EQ("seq: format '%d %d' has unknown %d directive\n", unknown.error);
+    EXPECT_EQ(1, unknown.status);
+    const auto too_many = sh.execute("seq -f '%f %f' 1 2");
+    EXPECT_EQ("seq: format '%f %f' has too many % directives\n", too_many.error);
+    EXPECT_EQ(1, too_many.status);
+    const auto ends = sh.execute("seq -f '%' 1 2");
+    EXPECT_EQ("seq: format '%' ends in %\n", ends.error);
+    EXPECT_EQ(1, ends.status);
+}
+
+// M74: wc -m counts UTF-8 characters, not bytes: "héllo\n" is 6
+// characters in 7 bytes.
+TEST(TextTools, WcCountsCharactersNotBytes) {
+    auto sh = make();
+    EXPECT_EQ("6\n", sh.execute("printf 'héllo\\n' | wc -m").output);
+    EXPECT_EQ("7\n", sh.execute("printf 'héllo\\n' | wc -c").output);
+    (void)sh.execute("printf 'héllo\\n' > /tmp/w");
+    EXPECT_EQ("1 6 7 /tmp/w\n", sh.execute("wc -lmc /tmp/w").output);
+    EXPECT_EQ("6 /tmp/w\n", sh.execute("wc -m /tmp/w").output);
+}
+
+// M74: cut --output-delimiter joins with the given string, -z cuts
+// NUL-terminated records, and a multi-character -d takes its first
+// character, as POSIX names one delimiter.
+TEST(TextTools, CutOutputDelimiterAndZeroTerminatedRecords) {
+    auto sh = make();
+    EXPECT_EQ("a|c\n",
+              sh.execute("printf 'a:b:c\\n' | cut -d: --output-delimiter='|' -f1,3").output);
+    EXPECT_EQ("a|c\n",
+              sh.execute("printf 'a:b:c\\n' | cut -d: --output-delimiter '|' -f1,3").output);
+    EXPECT_EQ("b\n", sh.execute("printf 'a:b\\n' | cut -d ':x' -f2").output);
+    const auto nul = sh.execute("printf 'a:b\\0d:e\\0' | cut -z -d: -f2");
+    EXPECT_EQ(std::string("b\0e\0", 4), nul.output);
+    const auto no_trailing = sh.execute("printf 'a:b\\0d:e' | cut -z -d: -f2");
+    EXPECT_EQ(std::string("b\0e\0", 4), no_trailing.output);
+}
+
+// M74: dd reads /dev/zero, counts input and output blocks separately, pads
+// with seek, keeps the tail with conv=notrunc, pads short blocks with
+// conv=sync, and reports an unknown conversion like GNU.
+TEST(TextTools, DdBlockSizesSeekAndConversions) {
+    auto sh = make();
+    const auto zero = sh.execute("dd if=/dev/zero bs=4 count=2");
+    EXPECT_EQ(std::string(8, '\0'), zero.output);
+    EXPECT_EQ("2+0 records in\n2+0 records out\n8 bytes copied, 0.000112 s, 1 kB/s\n", zero.error);
+    (void)sh.execute("printf 'abcdefgh' > /tmp/in");
+    const auto split = sh.execute("dd if=/tmp/in obs=4 count=1");
+    EXPECT_EQ("abcdefgh", split.output);
+    EXPECT_EQ("0+1 records in\n2+0 records out\n8 bytes copied, 0.000112 s, 1 kB/s\n", split.error);
+    (void)sh.execute("printf 'AB' > /tmp/in2");
+    (void)sh.execute("dd if=/tmp/in2 of=/tmp/out bs=1 seek=2");
+    ASSERT_NE(nullptr, sh.context().vfs.find("/tmp/out"));
+    EXPECT_EQ(std::string("\0\0AB", 4), sh.context().vfs.find("/tmp/out")->content);
+    (void)sh.execute("printf '0123456789' > /tmp/base");
+    (void)sh.execute("dd if=/tmp/in2 of=/tmp/base bs=1 seek=2 conv=notrunc");
+    ASSERT_NE(nullptr, sh.context().vfs.find("/tmp/base"));
+    EXPECT_EQ("01AB456789", sh.context().vfs.find("/tmp/base")->content);
+    const auto synced = sh.execute("printf 'ab' | dd bs=4 count=1 conv=sync");
+    EXPECT_EQ(std::string("ab\0\0", 4), synced.output);
+    EXPECT_EQ("1+0 records in\n1+0 records out\n4 bytes copied, 0.000112 s, 1 kB/s\n",
+              synced.error);
+    const auto bad = sh.execute("dd conv=nope");
+    EXPECT_EQ("", bad.output);
+    EXPECT_EQ("dd: invalid conversion: 'nope'\nTry 'dd --help' for more information.\n", bad.error);
+    EXPECT_EQ(1, bad.status);
+}
+
+// M74: base64 reads every source, in order, and a padded group ends at its
+// own quantum, so concatenated encodings decode.
+TEST(TextTools, Base64ReadsEverySource) {
+    auto sh = make();
+    (void)sh.execute("printf 'a' > /tmp/b1");
+    (void)sh.execute("printf 'b' > /tmp/b2");
+    EXPECT_EQ("YWI=\n", sh.execute("base64 /tmp/b1 /tmp/b2").output);
+    EXPECT_EQ("ab", sh.execute("printf 'YQ==Yg==' | base64 -d").output);
+    (void)sh.execute("printf 'YQ==' > /tmp/c1");
+    (void)sh.execute("printf 'Yg==' > /tmp/c2");
+    EXPECT_EQ("ab", sh.execute("base64 -d /tmp/c1 /tmp/c2").output);
+}
+
+// M74: expr division by zero is exit status 2 with a message, as GNU expr
+// reports it; the code already did this, so the test pins it.
+TEST(TextTools, ExprDivisionByZeroIsStatusTwo) {
+    auto sh = make();
+    const auto div = sh.execute("expr 1 / 0");
+    EXPECT_EQ("", div.output);
+    EXPECT_EQ("expr: division by zero\n", div.error);
+    EXPECT_EQ(2, div.status);
+    EXPECT_EQ(2, sh.execute("expr 1 % 0").status);
+}
+
 }  // namespace
