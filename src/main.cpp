@@ -35,6 +35,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -210,6 +211,38 @@ int check_health(const std::string& config_path) {
         std::cerr << "unhealthy: " << error.what() << "\n";
         return 1;
     }
+}
+
+/// The failed-login tracker for Telnet: the one SSH uses when both
+/// credential files ask for the same threshold, else none, so the Telnet
+/// service keeps its own. Kept out of main so that function stays under
+/// the cognitive complexity threshold.
+arapuca::ssh::AttemptTracker* telnet_attempts(const arapuca::ssh::AuthPolicy& ssh_credentials,
+                                              const arapuca::ssh::AuthPolicy& telnet_credentials,
+                                              arapuca::ssh::AttemptTracker& shared) {
+    if (telnet_credentials.accept_after_failures() == ssh_credentials.accept_after_failures()) {
+        return &shared;
+    }
+    arapuca::core::log().info(
+        "SSH and Telnet use different accept_after_failures; failed logins are "
+        "counted per service");
+    return nullptr;
+}
+
+/// One step of the shutdown sequence: runs `stop` unless the shared
+/// deadline is already spent, and logs the skip when it is. Kept out of
+/// main so that function stays under the cognitive complexity threshold.
+template<typename Stop>
+void stop_before_deadline(std::chrono::steady_clock::time_point deadline,
+                          std::string_view what,
+                          Stop&& stop) {
+    if (std::chrono::steady_clock::now() < deadline) {
+        std::forward<Stop>(stop)();
+        return;
+    }
+    arapuca::core::log().error("shutdown deadline of {} s spent before the {} stop, skipping it",
+                               arapuca::limits::kShutdownDeadlineSeconds,
+                               what);
 }
 
 }  // namespace
@@ -398,13 +431,7 @@ int main(int argc, char** argv) {
         // Shared only when both files ask for the same threshold. With two
         // different thresholds there is no single count that honours both,
         // so each service keeps its own, as before.
-        if (telnet_credentials.accept_after_failures() == credentials.accept_after_failures()) {
-            telnet_deps.attempts = &shared_attempts;
-        } else {
-            arapuca::core::log().info(
-                "SSH and Telnet use different accept_after_failures; failed logins are "
-                "counted per service");
-        }
+        telnet_deps.attempts = telnet_attempts(credentials, telnet_credentials, shared_attempts);
         telnet_deps.filesystem = &telnet_filesystem;
         telnet_deps.mitre = &mitre;
         telnet_deps.geo = &geo;
@@ -440,31 +467,10 @@ int main(int argc, char** argv) {
         const auto shutdown_deadline =
             std::chrono::steady_clock::now() +
             std::chrono::seconds{arapuca::limits::kShutdownDeadlineSeconds};
-        const auto shutdown_expired = [&] {
-            return std::chrono::steady_clock::now() >= shutdown_deadline;
-        };
         http.stop();
-        if (!shutdown_expired()) {
-            telnet.stop();
-        } else {
-            arapuca::core::log().error(
-                "shutdown deadline of {} s spent before the Telnet stop, skipping it",
-                arapuca::limits::kShutdownDeadlineSeconds);
-        }
-        if (!shutdown_expired()) {
-            ssh.stop();
-        } else {
-            arapuca::core::log().error(
-                "shutdown deadline of {} s spent before the SSH stop, skipping it",
-                arapuca::limits::kShutdownDeadlineSeconds);
-        }
-        if (!shutdown_expired()) {
-            capture.stop();
-        } else {
-            arapuca::core::log().error(
-                "shutdown deadline of {} s spent before the capture stop, skipping it",
-                arapuca::limits::kShutdownDeadlineSeconds);
-        }
+        stop_before_deadline(shutdown_deadline, "Telnet", [&telnet] { telnet.stop(); });
+        stop_before_deadline(shutdown_deadline, "SSH", [&ssh] { ssh.stop(); });
+        stop_before_deadline(shutdown_deadline, "capture", [&capture] { capture.stop(); });
         // Run the guard now rather than at scope exit, so everything queued
         // is on disk before the stop event is built: the stop event's
         // counters used to be read before this drain, so they were a

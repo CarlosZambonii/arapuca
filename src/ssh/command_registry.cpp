@@ -891,7 +891,7 @@ std::string free_human(std::uint64_t kib) {
     if (kib == 0) {
         return "0B";
     }
-    if (kib >= 1024 * 1024) {
+    if (kib >= std::uint64_t{1024} * 1024) {
         return std::format("{:.1f}Gi", static_cast<double>(kib) / 1048576.0);
     }
     if (kib >= 1024) {
@@ -906,7 +906,7 @@ std::string df_human(std::uint64_t kib) {
     if (kib == 0) {
         return "0";
     }
-    if (kib >= 1024 * 1024) {
+    if (kib >= std::uint64_t{1024} * 1024) {
         const double gib = static_cast<double>(kib) / 1048576.0;
         if (gib < 10.0) {
             return std::format("{:.1f}G", gib);
@@ -930,10 +930,12 @@ std::uint64_t vfs_used_kib(const ShellContext& context) {
     std::uint64_t bytes = 0;
     std::vector<std::string> stack{"/"};
     while (!stack.empty()) {
-        std::string path = std::move(stack.back());
+        const std::string path = std::move(stack.back());
         stack.pop_back();
         for (const std::string& name : context.vfs.list(path)) {
-            const std::string child = path == "/" ? "/" + name : path + "/" + name;
+            std::string child = path == "/" ? std::string() : path;
+            child += '/';
+            child += name;
             const VfsNode* node = context.vfs.find_link(child);
             if (node == nullptr) {
                 continue;
@@ -1128,7 +1130,7 @@ CommandOutcome cmd_free(ShellContext& context, const std::vector<std::string>& a
     }
     // The same memory as /proc/meminfo, in KiB, scaled the way procps does:
     // a plain shift, so 4030400 KiB is 3935 MiB and 3 GiB.
-    const std::array<std::uint64_t, 6> kMemory = {
+    const std::array<std::uint64_t, 6> memory_kib = {
         memory.total, memory.used, memory.free, memory.shared, memory.buff_cache, memory.available};
     unsigned shift = 0;
     if (has_flag(argv, 'm') || has_option(argv, "--mega") || has_option(argv, "--mebi")) {
@@ -1139,7 +1141,7 @@ CommandOutcome cmd_free(ShellContext& context, const std::vector<std::string>& a
     std::ostringstream out;
     out << "               total        used        free      shared  buff/cache   available\n"
         << "Mem:    ";
-    for (const auto kib : kMemory) {
+    for (const auto kib : memory_kib) {
         out << std::setw(12) << (kib >> shift);
     }
     out << "\nSwap:   " << std::setw(12) << (memory.swap_total >> shift) << std::setw(12)
@@ -2544,6 +2546,50 @@ bool parse_count(std::string value, bool head, HeadTailOptions& options) {
 }
 
 /// Parse head and tail's options. Returns an error message when one is bad.
+/// The head and tail flags that take no value: -q, -v, -f and -F, their
+/// long forms, and a cluster of them such as -qv. True when `word` was one.
+/// Kept apart from parse_head_tail so that function stays under the
+/// cognitive complexity threshold.
+bool apply_head_tail_flag(const std::string& word, HeadTailOptions& options) {
+    const auto set_quiet = [&options] {
+        options.quiet = true;
+        options.verbose = false;
+    };
+    const auto set_verbose = [&options] {
+        options.verbose = true;
+        options.quiet = false;
+    };
+    if (word == "-q" || word == "--quiet" || word == "--silent") {
+        set_quiet();
+        return true;
+    }
+    if (word == "-v" || word == "--verbose") {
+        set_verbose();
+        return true;
+    }
+    if (word == "-f" || word == "-F" || word == "--follow" || word.starts_with("--follow=")) {
+        // -f/-F are not discarded: nothing can append while a command
+        // runs, so following would hang the session. cmd_head_tail
+        // prints the current contents and says so instead.
+        options.follow = true;
+        return true;
+    }
+    if (word.size() > 1 && word[0] == '-' && word[1] != '-' &&
+        word.find_first_not_of("qfFv", 1) == std::string::npos) {
+        if (word.find('q') != std::string::npos) {
+            set_quiet();
+        }
+        if (word.find('v') != std::string::npos) {
+            set_verbose();
+        }
+        if (word.find_first_of("fF") != std::string::npos) {
+            options.follow = true;
+        }
+        return true;
+    }
+    return false;
+}
+
 std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
                                            bool head,
                                            HeadTailOptions& options) {
@@ -2566,32 +2612,7 @@ std::optional<std::string> parse_head_tail(const std::vector<std::string>& argv,
             }
         } else if (numeric_flag) {
             (void)parse_count(word.substr(1), head, options);
-        } else if (word == "-q" || word == "--quiet" || word == "--silent") {
-            options.quiet = true;
-            options.verbose = false;
-        } else if (word == "-v" || word == "--verbose") {
-            options.verbose = true;
-            options.quiet = false;
-        } else if (word == "-f" || word == "-F" || word == "--follow" ||
-                   word.starts_with("--follow=")) {
-            // -f/-F are not discarded: nothing can append while a command
-            // runs, so following would hang the session. cmd_head_tail
-            // prints the current contents and says so instead.
-            options.follow = true;
-        } else if (word.size() > 1 && word[0] == '-' && word[1] != '-' &&
-                   word.find_first_not_of("qfFv", 1) == std::string::npos) {
-            if (word.find('q') != std::string::npos) {
-                options.quiet = true;
-                options.verbose = false;
-            }
-            if (word.find('v') != std::string::npos) {
-                options.verbose = true;
-                options.quiet = false;
-            }
-            if (word.find_first_of("fF") != std::string::npos) {
-                options.follow = true;
-            }
-        } else {
+        } else if (!apply_head_tail_flag(word, options)) {
             options.files.push_back(word);
         }
     }

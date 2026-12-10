@@ -1125,7 +1125,9 @@ void add_subtree(const ssh::VfsNode& node,
         return;
     }
     for (const auto& [name, child] : node.children) {
-        const std::string at = path == "/" ? "/" + name : path + "/" + name;
+        std::string at = path == "/" ? std::string() : path;
+        at += '/';
+        at += name;
         if (child.is_directory && !child.is_link()) {
             // Another filesystem's files, not this one's.
             if (std::ranges::any_of(mounts, [&](const Mount& mount) { return mount.dir == at; })) {

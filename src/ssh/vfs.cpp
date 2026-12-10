@@ -210,7 +210,10 @@ void build_tree(const YAML::Node& node,
                 name.find('/') != std::string::npos) {
                 throw VfsError("invalid entry name '" + name + "'");
             }
-            build_tree(child.second, target.children[name], depth + 1, mtime, path + "/" + name);
+            std::string child_path = path;
+            child_path += '/';
+            child_path += name;
+            build_tree(child.second, target.children[name], depth + 1, mtime, child_path);
         }
     }
 }

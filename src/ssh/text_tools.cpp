@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <format>
 #include <optional>
 #include <set>
 #include <string>
@@ -250,6 +251,9 @@ std::optional<std::string> seq_format_error(std::string_view format) {
     return std::nullopt;
 }
 
+// Keep GNU seq's option parsing and output in one place, as the
+// program does.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_seq(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     std::string separator = "\n";
     std::string format;  ///< -f: a printf format for each number
@@ -323,9 +327,8 @@ CommandOutcome cmd_seq(ShellContext& /*context*/, const std::vector<std::string>
         if (!format.empty()) {
             // The format does the rounding: the value goes in at full
             // precision, as the shortest string that reads back to it.
-            char buffer[64];
-            const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value);
-            const std::string argument(buffer, written.ptr);
+            // std::format's default for a double is that shortest form.
+            const std::string argument = std::format("{}", value);
             outcome.output +=
                 format_printf(format, {argument}, nullptr, limits::kMaxPipeBytes).text;
         } else {
@@ -440,13 +443,22 @@ CommandOutcome cmd_wc(ShellContext& context, const std::vector<std::string>& arg
     // standard input has no size it can know, so it uses 7. A lone count is
     // not padded.
     std::size_t width = 1;
+    const auto total_for = [&total](char column) -> std::size_t {
+        switch (column) {
+            case 'l':
+                return total.lines;
+            case 'w':
+                return total.words;
+            case 'm':
+                return total.chars;
+            case 'L':
+                return total.longest;
+            default:
+                return total.bytes;
+        }
+    };
     for (const char column : columns) {
-        const std::size_t total_for = column == 'l'   ? total.lines
-                                      : column == 'w' ? total.words
-                                      : column == 'm' ? total.chars
-                                      : column == 'L' ? total.longest
-                                                      : total.bytes;
-        width = std::max(width, std::to_string(total_for).size());
+        width = std::max(width, std::to_string(total_for(column)).size());
     }
     if (any_stdin) {
         width = 7;
@@ -657,6 +669,9 @@ std::optional<std::string> cut_line(std::string_view line,
                       ranges);
 }
 
+// Keep GNU cut's option parsing and output in one place, as the
+// program does.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_cut(ShellContext& context, const std::vector<std::string>& argv) {
     const CutOptions options = parse_cut(argv);
     if (options.mode == 0) {
@@ -802,6 +817,9 @@ std::array<bool, 256> membership(const std::string& set, bool complement) {
     return members;
 }
 
+// Keep GNU tr's option parsing and output in one place, as the
+// program does.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_tr(ShellContext& context, const std::vector<std::string>& argv) {
     bool remove = false;
     bool squeeze = false;
@@ -921,7 +939,8 @@ struct SortOptions {
 void parse_key_position(const std::string& text, std::size_t& field, std::size_t& character) {
     field = std::strtoul(text.c_str(), nullptr, 10);
     const auto dot = text.find('.');
-    character = dot == std::string::npos ? 0 : std::strtoul(text.c_str() + dot + 1, nullptr, 10);
+    character =
+        dot == std::string::npos ? 0 : std::strtoul(text.substr(dot + 1).c_str(), nullptr, 10);
 }
 
 /// -k2 or -k2,3: the key runs from field 2 to field 3, or to the end of
@@ -1160,6 +1179,9 @@ std::string dictionary_key(const std::string& key) {
     return out;
 }
 
+// Keep GNU sort's option parsing and output in one place, as the
+// program does.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_sort(ShellContext& context, const std::vector<std::string>& argv) {
     const SortOptions options = parse_sort(argv);
     // A key with its own letters uses only those; a bare key, or no key,
@@ -1373,6 +1395,9 @@ CommandOutcome cmd_dirname(ShellContext& /*context*/, const std::vector<std::str
 
 /// dd if= of= bs= count= skip=: Mirai uses it to read the first bytes of a
 /// file it dropped, and checks the record counts on standard error.
+// Keep GNU dd's option parsing and output in one place, as the
+// program does.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& argv) {
     std::string input_file;
     std::string output_file;

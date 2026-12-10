@@ -150,6 +150,7 @@ TEST(CaptureBudget, ConcurrentAdmitsNeverExceedTheCaps) {
     // exactly three get in, however the calls interleave.
     {
         std::vector<std::thread> threads;
+        threads.reserve(8);
         for (int i = 0; i < 8; ++i) {
             threads.emplace_back([&] {
                 if (budget.admit("s1", "198.51.100.7", now)) {
@@ -167,6 +168,7 @@ TEST(CaptureBudget, ConcurrentAdmitsNeverExceedTheCaps) {
     // cap is 4, so exactly four get in.
     {
         std::vector<std::thread> threads;
+        threads.reserve(8);
         for (int i = 0; i < 8; ++i) {
             threads.emplace_back([&, i] {
                 if (budget.admit("s" + std::to_string(i + 10), "198.51.100.8", now)) {

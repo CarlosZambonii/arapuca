@@ -78,6 +78,8 @@ public:
 
     TelnetSessionRegistration(const TelnetSessionRegistration&) = delete;
     TelnetSessionRegistration& operator=(const TelnetSessionRegistration&) = delete;
+    TelnetSessionRegistration(TelnetSessionRegistration&&) = delete;
+    TelnetSessionRegistration& operator=(TelnetSessionRegistration&&) = delete;
 
     [[nodiscard]] const TelnetSessionEntry& entry() const {
         return entry_;

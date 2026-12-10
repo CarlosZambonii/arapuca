@@ -449,7 +449,7 @@ bool Interpreter::test_file(std::string_view op,
         // The bytes actually in the file, not the size its directory entry
         // declares: a stub with a declared size and no content is empty.
         // A directory or a link keeps its listed size.
-        return node.is_directory || node.is_link() ? node.size() > 0 : node.content.size() > 0;
+        return node.is_directory || node.is_link() ? node.size() > 0 : !node.content.empty();
     }
     if (op == "-r") {
         return !denied;
@@ -2722,6 +2722,81 @@ int Interpreter::b_unalias(Args& argv, Io& io) {
     return status;
 }
 
+namespace {
+
+/// A ulimit -a row's value: the limit the session set, else the default.
+std::string ulimit_value(const std::map<char, std::string>& limits,
+                         char letter,
+                         std::string_view fallback) {
+    if (const auto setting = limits.find(letter); setting != limits.end()) {
+        return setting->second;
+    }
+    return std::string(fallback);
+}
+
+/// BusyBox 1.19's shell_common.c table, "-%c: %-30s " and the value, with
+/// the camera's limits: 36 MiB of memory and 291 tasks. A limit the session
+/// set replaces its row's value.
+std::string ulimit_table_ash(const std::map<char, std::string>& limits) {
+    const auto show = [&limits](char letter, std::string_view fallback) {
+        return ulimit_value(limits, letter, fallback);
+    };
+    return "-f: file size (blocks)             " + show('f', "unlimited") + "\n" +
+           "-t: cpu time (seconds)             " + show('t', "unlimited") + "\n" +
+           "-d: data seg size (kb)             " + show('d', "unlimited") + "\n" +
+           "-s: stack size (kb)                " + show('s', "8192") + "\n" +
+           "-c: core file size (blocks)        " + show('c', "0") + "\n" +
+           "-m: resident set size (kb)         " + show('m', "unlimited") + "\n" +
+           "-l: locked memory (kb)             " + show('l', "64") + "\n" +
+           "-p: processes                      " + show('p', "291") + "\n" +
+           "-n: file descriptors               " + show('n', "1024") + "\n" +
+           "-v: address space (kb)             " + show('v', "unlimited") + "\n" +
+           "-w: locks                          " + show('w', "unlimited") + "\n";
+}
+
+/// dash's -a table.
+std::string ulimit_table_dash(const std::map<char, std::string>& limits) {
+    const auto show = [&limits](char letter, std::string_view fallback) {
+        return ulimit_value(limits, letter, fallback);
+    };
+    return "time(seconds)        " + show('t', "unlimited") + "\n" + "file(blocks)         " +
+           show('f', "unlimited") + "\n" + "data(kbytes)         " + show('d', "unlimited") + "\n" +
+           "stack(kbytes)        " + show('s', "8192") + "\n" + "coredump(blocks)     " +
+           show('c', "0") + "\n" + "memory(kbytes)       " + show('m', "unlimited") + "\n" +
+           "locked memory(kbytes) " + show('l', "498572") + "\n" + "process              " +
+           show('p', "15405") + "\n" + "nofiles              " + show('n', "1024") + "\n" +
+           "vmemory(kbytes)      " + show('v', "unlimited") + "\n" + "locks                " +
+           show('x', "unlimited") + "\n" + "rtprio               " + show('R', "0") + "\n";
+}
+
+/// bash's -a table, soft or hard: a limit the session set replaces its
+/// row's value, in either table.
+std::string ulimit_table_bash(const std::map<char, std::string>& limits, bool hard_table) {
+    const auto show = [&limits](char letter, std::string_view fallback) {
+        return ulimit_value(limits, letter, fallback);
+    };
+    return "real-time non-blocking time  (microseconds, -R) " + show('R', "unlimited") + "\n" +
+           "core file size              (blocks, -c) " + show('c', hard_table ? "unlimited" : "0") +
+           "\n" + "data seg size               (kbytes, -d) " + show('d', "unlimited") + "\n" +
+           "scheduling priority                 (-e) " + show('e', "0") + "\n" +
+           "file size                   (blocks, -f) " + show('f', "unlimited") + "\n" +
+           "pending signals                     (-i) " + show('i', "15405") + "\n" +
+           "max locked memory           (kbytes, -l) " + show('l', "498572") + "\n" +
+           "max memory size             (kbytes, -m) " + show('m', "unlimited") + "\n" +
+           "open files                          (-n) " + show('n', hard_table ? "524288" : "1024") +
+           "\n" + "pipe size                (512 bytes, -p) " + show('p', "8") + "\n" +
+           "POSIX message queues         (bytes, -q) " + show('q', "819200") + "\n" +
+           "real-time priority                  (-r) " + show('r', "0") + "\n" +
+           "stack size                  (kbytes, -s) " +
+           show('s', hard_table ? "unlimited" : "8192") + "\n" +
+           "cpu time                   (seconds, -t) " + show('t', "unlimited") + "\n" +
+           "max user processes                  (-u) " + show('u', "15405") + "\n" +
+           "virtual memory              (kbytes, -v) " + show('v', "unlimited") + "\n" +
+           "file locks                          (-x) " + show('x', "unlimited") + "\n";
+}
+
+}  // namespace
+
 int Interpreter::b_ulimit(Args& argv, Io& io) {
     std::string flag = "-f";
     std::string value;
@@ -2772,84 +2847,17 @@ int Interpreter::b_ulimit(Args& argv, Io& io) {
         out(io, setting->second + "\n");
         return 0;
     }
-    if (flag.find('a') != std::string::npos && ash()) {
-        // BusyBox 1.19's shell_common.c table, "-%c: %-30s " and the value,
-        // with the camera's limits: 36 MiB of memory and 291 tasks. A limit
-        // the session set replaces its row's value.
-        const auto show = [&](char letter, std::string_view fallback) {
-            if (const auto setting = ctx_->resource_limits.find(letter);
-                setting != ctx_->resource_limits.end()) {
-                return setting->second;
-            }
-            return std::string(fallback);
-        };
-        out(io,
-            "-f: file size (blocks)             " + show('f', "unlimited") + "\n" +
-                "-t: cpu time (seconds)             " + show('t', "unlimited") + "\n" +
-                "-d: data seg size (kb)             " + show('d', "unlimited") + "\n" +
-                "-s: stack size (kb)                " + show('s', "8192") + "\n" +
-                "-c: core file size (blocks)        " + show('c', "0") + "\n" +
-                "-m: resident set size (kb)         " + show('m', "unlimited") + "\n" +
-                "-l: locked memory (kb)             " + show('l', "64") + "\n" +
-                "-p: processes                      " + show('p', "291") + "\n" +
-                "-n: file descriptors               " + show('n', "1024") + "\n" +
-                "-v: address space (kb)             " + show('v', "unlimited") + "\n" +
-                "-w: locks                          " + show('w', "unlimited") + "\n");
-        return 0;
-    }
-    if (flag.find('a') != std::string::npos && dash()) {
-        const auto show = [&](char letter, std::string_view fallback) {
-            if (const auto setting = ctx_->resource_limits.find(letter);
-                setting != ctx_->resource_limits.end()) {
-                return setting->second;
-            }
-            return std::string(fallback);
-        };
-        out(io,
-            "time(seconds)        " + show('t', "unlimited") + "\n" + "file(blocks)         " +
-                show('f', "unlimited") + "\n" + "data(kbytes)         " + show('d', "unlimited") +
-                "\n" + "stack(kbytes)        " + show('s', "8192") + "\n" +
-                "coredump(blocks)     " + show('c', "0") + "\n" + "memory(kbytes)       " +
-                show('m', "unlimited") + "\n" + "locked memory(kbytes) " + show('l', "498572") +
-                "\n" + "process              " + show('p', "15405") + "\n" +
-                "nofiles              " + show('n', "1024") + "\n" + "vmemory(kbytes)      " +
-                show('v', "unlimited") + "\n" + "locks                " + show('x', "unlimited") +
-                "\n" + "rtprio               " + show('R', "0") + "\n");
-        return 0;
-    }
     if (flag.find('a') != std::string::npos) {
-        const auto show = [&](char letter, std::string_view fallback) {
-            if (const auto setting = ctx_->resource_limits.find(letter);
-                setting != ctx_->resource_limits.end()) {
-                return setting->second;
-            }
-            return std::string(fallback);
-        };
-        // bash's -a table, soft or hard: a limit the session set replaces
-        // its row's value, in either table.
-        const auto table = [&](bool hard_table) {
-            return "real-time non-blocking time  (microseconds, -R) " + show('R', "unlimited") +
-                   "\n" + "core file size              (blocks, -c) " +
-                   show('c', hard_table ? "unlimited" : "0") + "\n" +
-                   "data seg size               (kbytes, -d) " + show('d', "unlimited") + "\n" +
-                   "scheduling priority                 (-e) " + show('e', "0") + "\n" +
-                   "file size                   (blocks, -f) " + show('f', "unlimited") + "\n" +
-                   "pending signals                     (-i) " + show('i', "15405") + "\n" +
-                   "max locked memory           (kbytes, -l) " + show('l', "498572") + "\n" +
-                   "max memory size             (kbytes, -m) " + show('m', "unlimited") + "\n" +
-                   "open files                          (-n) " +
-                   show('n', hard_table ? "524288" : "1024") + "\n" +
-                   "pipe size                (512 bytes, -p) " + show('p', "8") + "\n" +
-                   "POSIX message queues         (bytes, -q) " + show('q', "819200") + "\n" +
-                   "real-time priority                  (-r) " + show('r', "0") + "\n" +
-                   "stack size                  (kbytes, -s) " +
-                   show('s', hard_table ? "unlimited" : "8192") + "\n" +
-                   "cpu time                   (seconds, -t) " + show('t', "unlimited") + "\n" +
-                   "max user processes                  (-u) " + show('u', "15405") + "\n" +
-                   "virtual memory              (kbytes, -v) " + show('v', "unlimited") + "\n" +
-                   "file locks                          (-x) " + show('x', "unlimited") + "\n";
-        };
-        out(io, table(hard));
+        // The -a tables live in helpers, so this function stays under the
+        // cognitive complexity threshold.
+        const auto& limits = ctx_->resource_limits;
+        if (ash()) {
+            out(io, ulimit_table_ash(limits));
+        } else if (dash()) {
+            out(io, ulimit_table_dash(limits));
+        } else {
+            out(io, ulimit_table_bash(limits, hard));
+        }
         return 0;
     }
     switch (which) {
@@ -4052,29 +4060,22 @@ int Interpreter::b_kill(Args& argv, Io& io) {
     std::size_t signal = 15;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if (word == "-s" || word == "-n") {
-            // An invalid signal is an error, as bash reports it, not a
-            // silent fall back to the previous signal.
-            if (i + 1 >= argv.size()) {
+        if (word.starts_with('-')) {
+            // -s NAME, -n NUMBER or -NAME. An invalid signal is an error,
+            // as bash reports it, not a silent fall back to the previous
+            // signal.
+            const bool takes_value = word == "-s" || word == "-n";
+            if (takes_value && i + 1 >= argv.size()) {
                 err(io, prefix() + "kill: " + word + ": option requires an argument\n");
                 return 1;
             }
-            const std::string value = argv[++i];
-            if (const auto parsed = busybox_signal(value)) {
-                signal = *parsed;
-            } else {
-                err(io, prefix() + "kill: " + value + ": invalid signal specification\n");
+            const std::string spec = takes_value ? argv[++i] : word.substr(1);
+            const auto parsed = busybox_signal(spec);
+            if (!parsed) {
+                err(io, prefix() + "kill: " + spec + ": invalid signal specification\n");
                 return 1;
             }
-            continue;
-        }
-        if (word.starts_with('-')) {
-            if (const auto parsed = busybox_signal(std::string_view(word).substr(1))) {
-                signal = *parsed;
-            } else {
-                err(io, prefix() + "kill: " + word.substr(1) + ": invalid signal specification\n");
-                return 1;
-            }
+            signal = *parsed;
             continue;
         }
         any = true;

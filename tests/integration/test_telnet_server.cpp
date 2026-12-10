@@ -456,7 +456,7 @@ TEST(TelnetServer, TwoLoginsRunAtOnce) {
 }
 
 TEST(TelnetServer, TwoLoginsSeeEachOtherInUptimeAndWho) {
-    TelnetHoneypot honeypot;
+    const TelnetHoneypot honeypot;
     const RawClient first(honeypot.port());
     const RawClient second(honeypot.port());
     ASSERT_TRUE(first.connected());

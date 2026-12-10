@@ -462,21 +462,22 @@ std::optional<AesEntry> aes_entry_of(const std::string& archive) {
         std::string_view(archive).substr(archive.size() - kEocdBytes, 4) != kEocd) {
         return std::nullopt;
     }
-    const auto u16 = [&archive](std::size_t at) -> std::optional<std::uint16_t> {
+    // One byte of the archive as an unsigned value. The callers check the
+    // bounds first.
+    const auto byte = [&archive](std::size_t at) {
+        return static_cast<std::uint32_t>(static_cast<unsigned char>(archive[at]));
+    };
+    const auto u16 = [&archive, &byte](std::size_t at) -> std::optional<std::uint16_t> {
         if (at + 2 > archive.size()) {
             return std::nullopt;
         }
-        const auto* bytes = reinterpret_cast<const unsigned char*>(archive.data() + at);
-        return static_cast<std::uint16_t>(bytes[0] | (bytes[1] << 8));
+        return static_cast<std::uint16_t>(byte(at) | (byte(at + 1) << 8));
     };
-    const auto u32 = [&archive](std::size_t at) -> std::optional<std::uint32_t> {
+    const auto u32 = [&archive, &byte](std::size_t at) -> std::optional<std::uint32_t> {
         if (at + 4 > archive.size()) {
             return std::nullopt;
         }
-        const auto* bytes = reinterpret_cast<const unsigned char*>(archive.data() + at);
-        return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8) |
-               (static_cast<std::uint32_t>(bytes[2]) << 16) |
-               (static_cast<std::uint32_t>(bytes[3]) << 24);
+        return byte(at) | (byte(at + 1) << 8) | (byte(at + 2) << 16) | (byte(at + 3) << 24);
     };
     const auto cd_offset = u32(archive.size() - kEocdBytes + 16);
     if (!cd_offset.has_value()) {
@@ -535,7 +536,7 @@ TEST_F(QuarantineTest, StoredSampleRoundTrips) {
 
     const auto read = read_first_zip_entry(result.path, config().password);
     ASSERT_TRUE(read.has_value());
-    EXPECT_EQ("secret payload bytes", *read);
+    EXPECT_EQ("secret payload bytes", read.value_or(""));
 }
 
 // New samples are WinZip AES-256, not the legacy ZipCrypto the writer used
@@ -548,10 +549,11 @@ TEST_F(QuarantineTest, NewArchivesUseAes256) {
 
     const auto aes = aes_entry_of(arapuca::testing::read_whole_file(result.path));
     ASSERT_TRUE(aes.has_value());
-    EXPECT_EQ(99, aes->method);
-    EXPECT_EQ(1, aes->version);
-    EXPECT_EQ(3, aes->strength);
-    EXPECT_EQ(8, aes->actual_method);
+    const AesEntry entry = aes.value_or(AesEntry{});
+    EXPECT_EQ(99, entry.method);
+    EXPECT_EQ(1, entry.version);
+    EXPECT_EQ(3, entry.strength);
+    EXPECT_EQ(8, entry.actual_method);
 }
 
 // Samples stored before the AES switch use legacy ZipCrypto. They are still
@@ -567,7 +569,7 @@ TEST_F(QuarantineTest, LegacyZipCryptoArchiveStillReads) {
     for (int i = 0; i < 64; ++i) {
         expected += "legacy sample payload\n";
     }
-    EXPECT_EQ(expected, *read);
+    EXPECT_EQ(expected, read.value_or(""));
 }
 
 TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
@@ -1055,9 +1057,10 @@ TEST_F(QuarantineTest, AVtLookupCarriesTheDownloadsTechnique) {
     ASSERT_EQ(1U, events.size());
     EXPECT_EQ(arapuca::core::EventType::CaptureVtLookup, events.front().type);
     ASSERT_TRUE(events.front().mitre.has_value());
-    EXPECT_EQ("T1105", events.front().mitre->technique_id);
-    EXPECT_EQ("Ingress Tool Transfer", events.front().mitre->technique);
-    EXPECT_EQ("Command and Control", events.front().mitre->tactic);
+    const auto tagged = events.front().mitre.value_or(arapuca::core::Mitre{});
+    EXPECT_EQ("T1105", tagged.technique_id);
+    EXPECT_EQ("Ingress Tool Transfer", tagged.technique);
+    EXPECT_EQ("Command and Control", tagged.tactic);
 }
 
 // A lookup asked for after stop() still gets its event, at once, with the
@@ -1072,7 +1075,7 @@ TEST_F(QuarantineTest, AlookupAfterStopIsAnsweredWithTheReason) {
 
     engine.start();
     engine.stop();
-    arapuca::capture::CaptureJob job = job_for("http://203.0.113.9/malware");
+    const arapuca::capture::CaptureJob job = job_for("http://203.0.113.9/malware");
     arapuca::capture::VtJob lookup{"abc123", job};
     engine.request_lookup(std::move(lookup));
 

@@ -398,7 +398,7 @@ TEST(SshServer, AcceptedLoginReachesAShell) {
 // The prompt names the host the sensor is configured as, not the shipped
 // one: the shell reads ssh.hostname from the configuration.
 TEST(SshServer, PromptNamesTheConfiguredHost) {
-    Honeypot honeypot("srv-au-01");
+    const Honeypot honeypot("srv-au-01");
     std::string banner;
     {
         Client client(honeypot.port());

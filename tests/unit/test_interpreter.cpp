@@ -354,7 +354,7 @@ TEST(Interpreter, ALeaseCopyAssignmentStartsEmpty) {
     MemoryLease original;
     ASSERT_TRUE(original.grow(1024));
     EXPECT_EQ(before + 1024, MemoryLease::in_use());
-    MemoryLease copy(original);
+    const MemoryLease copy(original);
     EXPECT_EQ(0U, copy.held());
     EXPECT_EQ(before + 1024, MemoryLease::in_use());
     MemoryLease assigned;

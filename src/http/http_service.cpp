@@ -127,8 +127,9 @@ std::string host_without_port(const std::string& host) {
     if (colon == std::string::npos) {
         return host;
     }
-    const std::string_view before(host.data(), colon);
-    const std::string_view after(host.data() + colon + 1, host.size() - colon - 1);
+    const std::string_view view(host);
+    const std::string_view before = view.substr(0, colon);
+    const std::string_view after = view.substr(colon + 1);
     // Only strip when the tail is a port number and what precedes it is a
     // name or an IPv4 address. A bare IPv6 address has more colons and no
     // dots, so its last group is not a port.

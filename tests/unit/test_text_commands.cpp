@@ -170,7 +170,7 @@ TEST(TextCommands, HeadTailFollowShowsTheCurrentContentsWithANote) {
 // match takes :. A non-number after -A is an error, not a silent zero.
 TEST(TextCommands, GrepContextLines) {
     Shell sh = shell();
-    const char* input = "printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\n' | grep ";
+    const char* input = R"(printf 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n' | grep )";
     EXPECT_EQ(run(sh, std::string(input) + "-A1 four"), "four\nfive\n");
     EXPECT_EQ(run(sh, std::string(input) + "-B1 four"), "three\nfour\n");
     EXPECT_EQ(run(sh, std::string(input) + "-C1 four"), "three\nfour\nfive\n");
@@ -204,7 +204,7 @@ TEST(TextCommands, CutTakesTheFirstCharacterOfAMultiCharDelimiter) {
 
 TEST(TextCommands, GrepTextBinaryAndByteOffset) {
     Shell sh = shell();
-    run(sh, "printf 'hello\\0world\\nfoo hello\\n' > /tmp/bin");
+    run(sh, R"(printf 'hello\0world\nfoo hello\n' > /tmp/bin)");
     EXPECT_EQ(run(sh, "grep hello /tmp/bin"), "grep: /tmp/bin: binary file matches\n");
     EXPECT_EQ(0, sh.execute("grep hello /tmp/bin").status);
     EXPECT_EQ(run(sh, "grep -l hello /tmp/bin"), "/tmp/bin\n");

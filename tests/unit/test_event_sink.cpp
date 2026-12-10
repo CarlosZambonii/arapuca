@@ -220,6 +220,7 @@ public:
 
 std::vector<std::string> commands_of(const RecordingSink& sink) {
     std::vector<std::string> commands;
+    commands.reserve(sink.events.size());
     for (const Event& event : sink.events) {
         commands.push_back(event.detail.at("command").get<std::string>());
     }
