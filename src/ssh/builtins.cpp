@@ -4753,13 +4753,29 @@ int Interpreter::b_time(Args& argv, Io& io) {
     int status = 0;
     const std::uint64_t before = slept_ms_;
     const std::size_t work_before = work_;
-    if (argv.size() > 1) {
-        status = dispatch(Args(argv.begin() + 1, argv.end()), io, line_);
+    // time -p is the POSIX option, not a command: only the first -p counts,
+    // a second one is the command's name, as bash treats it.
+    std::size_t first = 1;
+    bool posix = false;
+    if (first < argv.size() && argv[first] == "-p") {
+        posix = true;
+        ++first;
+    }
+    if (first < argv.size()) {
+        status = dispatch(
+            Args(argv.begin() + static_cast<std::ptrdiff_t>(first), argv.end()), io, line_);
     }
     // Real time is what the command slept and a little more; user time
     // grows with the work it did.
     const std::uint64_t user = 1 + (work_ - work_before) / 2000;
     const std::uint64_t real = slept_ms_ - before + 1 + user;
+    if (posix) {
+        const auto seconds = [](std::uint64_t ms) {
+            return std::format("{:.2f}", static_cast<double>(ms) / 1000.0);
+        };
+        err(io, "real " + seconds(real) + "\nuser " + seconds(user) + "\nsys " + seconds(0) + "\n");
+        return status;
+    }
     const auto field = [](std::uint64_t ms) {
         return std::format("{}m{}.{:03}s", ms / 60000, ms / 1000 % 60, ms % 1000);
     };

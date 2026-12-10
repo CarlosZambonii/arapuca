@@ -270,6 +270,15 @@ TEST(ShellBuiltins, TimeCountsWhatSleepWouldHaveSlept) {
     EXPECT_EQ("\nreal\t0m2.002s\nuser\t0m0.001s\nsys\t0m0.000s\n", run(sh, "time sleep 2"));
 }
 
+// M78: time -p is the POSIX option, with its own format: seconds with two
+// decimals, no leading blank line, no tabs.
+TEST(ShellBuiltins, TimePortableOptionUsesPosixFormat) {
+    auto sh = bash_shell();
+    EXPECT_EQ("real 2.00\nuser 0.00\nsys 0.00\n", run(sh, "time -p sleep 2"));
+    EXPECT_EQ("real 0.00\nuser 0.00\nsys 0.00\n", run(sh, "time -p true"));
+    EXPECT_EQ("real 0.00\nuser 0.00\nsys 0.00\n", run(sh, "time -p"));
+}
+
 TEST(ShellBuiltins, NiceAndStdbufReadTheirValues) {
     auto sh = bash_shell();
     EXPECT_EQ("0\n5\n5\n10\n", run(sh, "nice; nice -n 5 nice; nice -5 nice; nice nice"));
