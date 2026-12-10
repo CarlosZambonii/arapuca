@@ -1643,6 +1643,13 @@
       count.textContent = session.commands.length;
       tab.appendChild(count);
 
+      // Two bots can share a country, a service and a length; the day is
+      // what tells their tabs apart.
+      var when = document.createElement("span");
+      when.className = "d";
+      when.textContent = (session.started_at || "").slice(0, 10);
+      tab.appendChild(when);
+
       tab.addEventListener("click", function () { replaySelect(index); });
       holder.appendChild(tab);
     });

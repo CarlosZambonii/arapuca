@@ -58,34 +58,112 @@ PUBLIC_PASSWORDS = frozenset(
     }
 )
 
+# The names the honeypot's own fake shells answer. A command is only ever
+# shown by name, with its arguments withheld, so the list is the vocabulary
+# of src/ssh/command_registry.cpp, src/telnet/busybox_applets.cpp and
+# src/telnet/device_applets.cpp, plus the bare words a Telnet bot types
+# while finding a shell (enable, system, shell). Anything outside it is
+# still "[command withheld]": a name the shells do not know is either an
+# attacker's own binary or a typo, and neither belongs on a public page.
 PUBLIC_COMMANDS = frozenset(
     {
+        "apt",
+        "apt-get",
+        "awk",
+        "basename",
         "busybox",
         "cat",
         "cd",
+        "chattr",
         "chmod",
+        "chown",
+        "cp",
+        "crontab",
         "curl",
+        "cxt",
+        "date",
+        "df",
+        "dir",
+        "dirname",
+        "du",
         "echo",
+        "egrep",
+        "enable",
+        "env",
+        "exit",
+        "export",
+        "expr",
+        "fgrep",
+        "find",
+        "free",
         "ftpget",
+        "grep",
+        "head",
+        "history",
         "hostname",
+        "htop",
         "id",
+        "ifconfig",
+        "init",
+        "ip",
+        "ln",
+        "logout",
         "ls",
+        "lsattr",
+        "lscpu",
+        "md5sum",
         "mkdir",
         "mount",
+        "mv",
+        "netstat",
+        "nproc",
+        "printenv",
         "ps",
         "pwd",
         "rm",
+        "rmdir",
+        "sed",
+        "seq",
+        "service",
         "sh",
+        "sha256sum",
+        "shell",
+        "ss",
+        "su",
+        "sudo",
+        "system",
+        "systemctl",
+        "tail",
+        "tar",
+        "tee",
+        "telnetd",
         "tftp",
+        "top",
+        "touch",
+        "tr",
         "uname",
         "uname -a",
         "uname -m",
+        "uniq",
         "uptime",
+        "v",
+        "w",
         "wget",
+        "whereis",
+        "which",
+        "who",
         "whoami",
     }
 )
 PUBLIC_USERNAMES = frozenset({"admin", "guest", "root", "support", "user"})
+
+
+def _command_name(value: str) -> str:
+    # "/bin/busybox", "//bin/busybox" and "./busybox" are the same applet
+    # reached by a path; the name is what the replay shows, the path is not
+    # part of it.
+    first = value.split(maxsplit=1)[0]
+    return first.rsplit("/", 1)[-1] or first
 
 
 def public_command(value: str) -> str:
@@ -93,8 +171,11 @@ def public_command(value: str) -> str:
         return ""
     if value == "(empty)" or value in PUBLIC_COMMANDS:
         return value
-    name = value.split(maxsplit=1)[0]
+    name = _command_name(value)
     if name in PUBLIC_COMMANDS:
+        parts = value.split(maxsplit=1)
+        if len(parts) == 1 and parts[0] == name:
+            return name
         return f"{name} [arguments withheld]"
     return "[command withheld]"
 
@@ -227,6 +308,7 @@ def collect_sessions(
     api: ApiSettings, results: dict[str, list[dict[str, Any]]]
 ) -> list[dict[str, Any]]:
     sessions: list[dict[str, Any]] = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
     for picked in results.get("top_sessions") or []:
         if len(sessions) >= REPLAY_SESSIONS:
             break
@@ -243,6 +325,17 @@ def collect_sessions(
 
         session = collect_session(api, names[0])
         if session:
+            # One bot running the same dropper script five times is one
+            # replay, not five: the picker is for different attacks, so a
+            # session whose commands read exactly like one already picked
+            # is skipped and the next busiest session takes its place.
+            signature = (
+                session.get("ip", ""),
+                tuple(item.get("command", "") for item in session.get("commands", [])),
+            )
+            if signature in seen:
+                continue
+            seen.add(signature)
             sessions.append(session)
     return sessions
 
