@@ -6,13 +6,17 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <fstream>
 #include <initializer_list>
 #include <optional>
 #include <ranges>
 #include <sstream>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 namespace arapuca::ssh {
 namespace {
@@ -151,6 +155,70 @@ void load_entry(const YAML::Node& node, VfsNode& target) {
         }
     } else {
         throw VfsError("unknown filesystem entry type '" + type + "'");
+    }
+}
+
+/// The two shapes `ls -l` prints a time in: "Mar 23  2022" names a year,
+/// "Nov  2 14:30" a time, which ls only shows for dates within the last
+/// six months, so the year is the current one. Nothing parseable sorts
+/// first, as the oldest date there is.
+std::optional<std::tuple<int, int, int, int, int>> parse_ls_mtime(const std::string& mtime) {
+    static constexpr std::array<std::string_view, 12> kMonths = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const auto digits = [](std::string_view text) -> std::optional<int> {
+        if (text.empty()) {
+            return std::nullopt;
+        }
+        int value = 0;
+        for (const char c : text) {
+            if (c < '0' || c > '9') {
+                return std::nullopt;
+            }
+            value = value * 10 + (c - '0');
+            if (value > 100000) {
+                return std::nullopt;
+            }
+        }
+        return value;
+    };
+    std::istringstream in(mtime);
+    std::string month;
+    int day = 0;
+    std::string rest;
+    if (!(in >> month >> day >> rest)) {
+        return std::nullopt;
+    }
+    const auto* const found = std::ranges::find(kMonths, month);
+    if (found == kMonths.end() || day < 1 || day > 31) {
+        return std::nullopt;
+    }
+    const int month_number = static_cast<int>(found - kMonths.begin()) + 1;
+    const auto colon = rest.find(':');
+    if (colon == std::string::npos) {
+        const auto year = digits(rest);
+        if (!year.has_value() || *year < 1970 || *year > 3000) {
+            return std::nullopt;
+        }
+        return std::tuple{*year, month_number, day, 0, 0};
+    }
+    const auto hour = digits(rest.substr(0, colon));
+    const auto minute = digits(rest.substr(colon + 1));
+    if (!hour.has_value() || !minute.has_value() || *hour > 23 || *minute > 59) {
+        return std::nullopt;
+    }
+    const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm utc{};
+    if (::gmtime_r(&now, &utc) == nullptr) {
+        return std::nullopt;
+    }
+    return std::tuple{utc.tm_year + 1900, month_number, day, *hour, *minute};
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+void collect_nodes(VfsNode& node, std::vector<VfsNode*>& out) {
+    out.push_back(&node);
+    for (auto& [name, child] : node.children) {
+        collect_nodes(child, out);
     }
 }
 
@@ -338,6 +406,31 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
     } catch (const YAML::Exception& error) {
         throw VfsError(std::string("cannot parse filesystem description: ") + error.what());
     }
+
+    // The loader dates every entry, but the order `test -nt`/`-ot` reads
+    // is a sequence number, and until now only files a session wrote got
+    // one: two fixture files compared equal whatever their mtimes said.
+    // Order the loaded tree by its mtimes, ties sharing one step, so
+    // -nt and -ot read the dates the filesystem was described with, and
+    // a file written from now on still lands after all of them.
+    std::vector<VfsNode*> nodes;
+    collect_nodes(vfs.root_, nodes);
+    std::ranges::stable_sort(nodes, [](const VfsNode* a, const VfsNode* b) {
+        static constexpr std::tuple<int, int, int, int, int> kOldest{0, 0, 0, 0, 0};
+        return parse_ls_mtime(a->mtime).value_or(kOldest) <
+               parse_ls_mtime(b->mtime).value_or(kOldest);
+    });
+    std::size_t order = 0;
+    std::optional<std::tuple<int, int, int, int, int>> last;
+    for (VfsNode* node : nodes) {
+        const auto key = parse_ls_mtime(node->mtime).value_or(std::tuple{0, 0, 0, 0, 0});
+        if (!last.has_value() || *last != key) {
+            ++order;
+            last = key;
+        }
+        node->mtime_order = order;
+    }
+    vfs.mtime_order_ = order;
 
     return vfs;
 }

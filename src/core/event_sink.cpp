@@ -175,6 +175,20 @@ void FanOutSink::for_each(const std::function<void(EventSink&)>& call, const cha
                             attached.failures,
                             error.what());
             }
+        } catch (...) {
+            // A sink may throw something that is not a std::exception. Letting
+            // it escape would unwind out of the writer thread and terminate
+            // the daemon, so count it the same way, without a message to show.
+            Attached& attached = sinks_[i];
+            ++attached.failures;
+            if (attached.failures == 1 || attached.failures % 1000 == 0) {
+                log().error(
+                    "event sink {} failed to {} with a non-standard exception "
+                    "({} failures so far)",
+                    i,
+                    action,
+                    attached.failures);
+            }
         }
     }
 }

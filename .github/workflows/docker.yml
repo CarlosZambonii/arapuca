@@ -3,6 +3,13 @@ name: Container
 on:
   push:
     branches: [main]
+    # Data only: iocs/ and reports/ are written by their own workflows, so a
+    # change confined to them needs no image build. A text-rule violation in
+    # a report then waits for the next code change to be caught; that is the
+    # accepted cost of not building the image for data.
+    paths-ignore:
+      - "iocs/**"
+      - "reports/**"
     tags: ["v*"]
   pull_request:
     paths:

@@ -467,7 +467,7 @@ int main(int argc, char** argv) {
         const auto shutdown_deadline =
             std::chrono::steady_clock::now() +
             std::chrono::seconds{arapuca::limits::kShutdownDeadlineSeconds};
-        http.stop();
+        stop_before_deadline(shutdown_deadline, "HTTP", [&http] { http.stop(); });
         stop_before_deadline(shutdown_deadline, "Telnet", [&telnet] { telnet.stop(); });
         stop_before_deadline(shutdown_deadline, "SSH", [&ssh] { ssh.stop(); });
         stop_before_deadline(shutdown_deadline, "capture", [&capture] { capture.stop(); });

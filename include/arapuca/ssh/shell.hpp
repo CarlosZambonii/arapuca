@@ -18,6 +18,7 @@
 #include <arapuca/ssh/shell_memory.hpp>
 #include <arapuca/ssh/vfs.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -265,8 +266,30 @@ struct ShellContext {
     std::uint16_t local_port = 22;
     /// The name of the command now being run, which /proc/self/comm shows.
     std::string current_command;
+    /// The pid /proc/self/status last named: the same command run again
+    /// takes a new pid, so the status is rewritten even when the name is
+    /// the same.
+    int current_command_pid = 0;
     /// When the session logged in, which `who` shows.
     std::chrono::system_clock::time_point login_time = std::chrono::system_clock::now();
+
+    /// What a bare `exec` left open on one descriptor: `exec 3>&1` dups
+    /// fd 3 onto stdout for every line after it, `exec 3<file` leaves fd
+    /// 3 reading that file where the last read stopped. A fresh
+    /// Interpreter is built for every line, so the shell itself keeps
+    /// them; a command's own redirects never touch them.
+    struct ExecFd {
+        enum class Kind : std::uint8_t { Dup, InputFile, OutputFile };
+        Kind kind = Kind::Dup;
+        /// Dup: the descriptor it was duped from, 1 or 2.
+        int target = 1;
+        /// InputFile / OutputFile: the file it reads or writes.
+        std::string path;
+        /// InputFile: bytes already read, where the next read resumes.
+        std::size_t offset = 0;
+    };
+
+    std::array<std::optional<ExecFd>, 10> exec_fds;
 
     /// Whether standard input and output are a terminal at all, which
     /// `[ -t 1 ]` and ls's columns ask.

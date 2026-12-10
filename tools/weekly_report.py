@@ -31,6 +31,11 @@ MIN_COMMANDS_FOR_VERDICT = 3
 # The samples table is capped, and the summary says so when the cap is hit.
 SAMPLE_LIMIT = 25
 
+# The country, technique and decoy tables are a top N, not every facet: a
+# row missing from one week may only have ranked lower, and the comparison
+# says so instead of calling it new or gone.
+FACET_LIMIT = 15
+
 
 def plural(count: int, noun: str) -> str:
     """'1 new sample', '3 new samples'."""
@@ -45,11 +50,11 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"IN ('ssh.auth_attempt', 'telnet.auth_attempt', 'http.login_attempt') "
     f"FACET service {{window}}",
     countries=f"SELECT count(*) FROM Log WHERE {SCOPE} AND geo.country IS NOT NULL "
-    f"FACET geo.country LIMIT 15 {{window}}",
+    f"FACET geo.country LIMIT {FACET_LIMIT} {{window}}",
     techniques=f"SELECT count(*) FROM Log WHERE {SCOPE} AND mitre.technique_id IS NOT NULL "
-    f"FACET mitre.technique_id, mitre.technique LIMIT 15 {{window}}",
+    f"FACET mitre.technique_id, mitre.technique LIMIT {FACET_LIMIT} {{window}}",
     decoys=f"SELECT count(*) AS hits FROM Log WHERE {SCOPE} AND decoy IS NOT NULL "
-    f"FACET decoy LIMIT 15 {{window}}",
+    f"FACET decoy LIMIT {FACET_LIMIT} {{window}}",
     samples=f"SELECT latest(size_bytes) AS size FROM Log WHERE {SCOPE} AND "
     f"event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE "
     f"FACET sha256 LIMIT {SAMPLE_LIMIT} {{window}}",
@@ -93,13 +98,60 @@ def first_number(row: dict[str, Any]) -> int:
     return 0
 
 
-def table(rows: list[dict[str, Any]], label: str, value_label: str = "count") -> str:
+def escaped(name: str) -> str:
+    """A facet name safe inside a Markdown table cell."""
+    return name.replace("|", "\\|")
+
+
+def table(
+    rows: list[dict[str, Any]],
+    label: str,
+    value_label: str = "count",
+    previous: list[dict[str, Any]] | None = None,
+) -> str:
+    """A facet table, with a week-before comparison per row when previous is given.
+
+    Both weeks are a top FACET_LIMIT. While a week's list is shorter than the
+    limit it holds every facet, so a row missing from it was not seen that
+    week; once the list is full, a missing row may only have ranked lower,
+    and the text says that instead.
+    """
+    prev = {facet_of(row): first_number(row) for row in previous} if previous is not None else None
     if not rows:
-        return "_Nothing recorded this week._\n"
-    lines = [f"| {label} | {value_label} |", "|---|---:|"]
+        text = "_Nothing recorded this week._\n"
+        if prev:
+            had = ", ".join(f"`{escaped(name)}` ({count:,})" for name, count in prev.items())
+            text += f"\nLast week had {had}.\n"
+        return text
+    header = f"| {label} | {value_label} |"
+    separator = "|---|---:|"
+    if prev is not None:
+        header += " Vs last week |"
+        separator += "---|"
+    lines = [header, separator]
+    previous_full = prev is not None and len(prev) >= FACET_LIMIT
     for row in rows:
-        name = facet_of(row).replace("|", "\\|") or "(empty)"
-        lines.append(f"| `{name}` | {first_number(row):,} |")
+        name = escaped(facet_of(row)) or "(empty)"
+        line = f"| `{name}` | {first_number(row):,} |"
+        if prev is not None:
+            if facet_of(row) not in prev and previous_full:
+                line += f" not in last week's top {FACET_LIMIT} |"
+            else:
+                line += f" {change(first_number(row), prev.get(facet_of(row), 0))} |"
+        lines.append(line)
+    if prev:
+        current = {facet_of(row) for row in rows}
+        gone = [(name, count) for name, count in prev.items() if name not in current]
+        if gone:
+            heading = (
+                f"In last week's top {FACET_LIMIT}, not in this week's: "
+                if len(rows) >= FACET_LIMIT
+                else "Not seen this week, seen last week: "
+            )
+            lines.append("")
+            lines.append(
+                heading + ", ".join(f"`{escaped(name)}` ({count:,})" for name, count in gone) + "."
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -126,18 +178,38 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
     before_sessions = int(before.get("sessions") or 0)
 
     samples = results["samples"]
+    prev_samples = previous.get("samples") or []
     blocked = results["blocked"]
     blocked_total = sum(first_number(row) for row in blocked)
     before_blocked = sum(first_number(row) for row in previous.get("blocked") or [])
     auth_total = sum(first_number(row) for row in results["authentication"])
     before_auth = sum(first_number(row) for row in previous.get("authentication") or [])
 
+    prev_depth = {
+        facet_of(row): int(row.get("sessions") or 0) for row in previous.get("session_depth") or []
+    }
     session_depth = [
         f"| {facet_of(row)} | {int(row.get('sessions') or 0):,} | "
         f"{int(row.get('single_command') or 0):,} | "
-        f"{float(row.get('average_commands') or 0):.1f} |"
+        f"{float(row.get('average_commands') or 0):.1f} | "
+        f"{change(int(row.get('sessions') or 0), prev_depth.get(facet_of(row), 0))} |"
         for row in results["session_depth"]
     ]
+
+    # The sample list is capped at SAMPLE_LIMIT, so a count comparison is
+    # only honest when neither week hit the cap.
+    if len(samples) >= SAMPLE_LIMIT:
+        samples_note = (
+            f" (the {SAMPLE_LIMIT} most recent are listed below; the cap means "
+            "the count is not comparable with last week)."
+        )
+    elif len(prev_samples) >= SAMPLE_LIMIT:
+        samples_note = (
+            f" (last week hit the {SAMPLE_LIMIT}-sample cap, so the count is not comparable "
+            "with last week)."
+        )
+    else:
+        samples_note = f" ({change(len(samples), len(prev_samples))})."
 
     parts = [
         f"# Arapuca weekly report, {week}",
@@ -150,12 +222,7 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         f"- **{events:,} events** ({change(events, before_events)}) from "
         f"**{attackers:,} distinct addresses** ({change(attackers, before_attackers)}) "
         f"across **{sessions:,} sessions** ({change(sessions, before_sessions)}).",
-        f"- **{plural(len(samples), 'new sample')}** captured and quarantined"
-        + (
-            f" (the {SAMPLE_LIMIT} most recent are listed below)."
-            if len(samples) >= SAMPLE_LIMIT
-            else "."
-        ),
+        f"- **{plural(len(samples), 'new sample')}** captured and quarantined" + samples_note,
         f"- **{blocked_total:,} download attempts refused** "
         f"by the address policy ({change(blocked_total, before_blocked)}).",
         "",
@@ -178,11 +245,11 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         "",
         "## MITRE ATT&CK",
         "",
-        table(results["techniques"], "technique", "events"),
+        table(results["techniques"], "technique", "events", previous.get("techniques") or []),
         "",
         "## Where from",
         "",
-        table(results["countries"], "country", "events"),
+        table(results["countries"], "country", "events", previous.get("countries") or []),
         "",
         "## Sessions",
         "",
@@ -190,8 +257,8 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         f"{sessions:,} sessions in the summary also count logins that never ran a "
         "command, so the two numbers differ on purpose.",
         "",
-        "| Protocol | Sessions | One command | Mean commands |",
-        "|---|---:|---:|---:|",
+        "| Protocol | Sessions | One command | Mean commands | Vs last week |",
+        "|---|---:|---:|---:|---|",
         *session_depth,
         "",
         f"Sessions of {MIN_COMMANDS_FOR_VERDICT} or more commands, by verdict:",
@@ -213,7 +280,7 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         "Whoever took these credentials will use them somewhere, and that use is",
         "visible from elsewhere. Every value in them is fabricated.",
         "",
-        table(results["decoys"], "decoy", "hits"),
+        table(results["decoys"], "decoy", "hits", previous.get("decoys") or []),
         "",
         "## Samples captured",
         "",
@@ -300,14 +367,26 @@ def main() -> int:
     for sample in results["samples"]:
         sample["label"] = labels.get(facet_of(sample))
     # The week before, for the numbers the report compares: the headline
-    # totals and the two totals that are sums, not ranks (authentication
-    # attempts and refused downloads). A change against last week's top 15
-    # countries, techniques or decoys mostly measures which bots happened
-    # to run, so those tables carry no comparison. Sample counts are not
-    # compared either: the list is capped at SAMPLE_LIMIT.
+    # totals, the two totals that are sums rather than ranks (authentication
+    # attempts and refused downloads), and the per-row tables (techniques,
+    # countries, session depth, decoys). A per-row change against last
+    # week's top 15 still mostly measures which bots happened to run, so
+    # each row says so in plain words ("first week with data", "about the
+    # same") instead of a bare percentage, and a facet that vanished is
+    # named rather than dropped. Sample counts are compared only when
+    # neither week hit the SAMPLE_LIMIT cap; see build().
     previous = {
         name: run_nrql(QUERIES[name].format(window=previous_window), **api)
-        for name in ("totals", "authentication", "blocked")
+        for name in (
+            "totals",
+            "authentication",
+            "blocked",
+            "techniques",
+            "countries",
+            "session_depth",
+            "decoys",
+            "samples",
+        )
     }
 
     # Every figure in the report hangs off this total. Zero events in a whole

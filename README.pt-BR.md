@@ -230,7 +230,7 @@ Um objeto JSON por linha, documentado campo a campo em
      na legenda. Nada de imagem inventada: um dashboard com números
      fabricados representaria mal o que o projeto produz. -->
 
-Dois dashboards e uma política de alertas com seis condições, definidos em
+Dois dashboards e uma política de alertas com oito condições, definidos em
 [`deploy/terraform/newrelic/`](deploy/terraform/newrelic/) e criados por
 `terraform apply`, nunca na mão pelo console.
 
@@ -301,7 +301,9 @@ include/arapuca/  src/        cabeçalhos públicos e implementação
   telnet/                     servidor Telnet, câmera BusyBox, shell falso
   http/                       painel admin, iscas, registro de requisições
   capture/                    política de endereço, download, quarentena, VirusTotal
-config/                       credenciais, filesystem, regras ATT&CK, iscas, logins e filesystem Telnet
+config/                       credenciais, filesystem, regras ATT&CK, iscas
+  telnet_credentials.yaml     logins do Telnet: padrões de fábrica da tabela do Mirai
+  telnet_filesystem.yaml      filesystem do Telnet: câmera XiongMai, applets BusyBox
 deploy/                       Dockerfile, compose, cloud-init, Terraform, Ansible
 tools/                        exportação NerdGraph e geração de relatório
 tests/                        unitários, integração e alvos de fuzzing

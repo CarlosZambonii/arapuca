@@ -1730,7 +1730,17 @@ struct TelnetdOptions {
 /// usage does not name, as top and who do for theirs: an unknown option is
 /// an error with the usage, not a silent success. -K and -S are in the
 /// usage and change only how the daemon lingers and logs, which the fake
-/// does not model, so they are accepted and nothing more.
+/// does not model, so they are accepted and nothing more:
+/// -K closes the connection as soon as the login exits, instead of
+/// waiting for the programs on the slave pty to close it. The daemon
+/// telnetd starts here is only a /proc entry and a listening line in
+/// /proc/net/tcp: it never serves a login, has no pty and no connection
+/// to close, so there is no login exit for -K to act on.
+/// -S logs connections to syslog. The camera's tree has no syslog sink
+/// (no /var/log/syslog, no logger, no syslog daemon), and the daemon
+/// serves no connections, while real telnetd logs per connection, not
+/// at startup; writing a line when the command runs would invent a
+/// connection that never happened.
 std::optional<CommandOutcome> telnetd_letter(TelnetdOptions& options,
                                              const std::vector<std::string>& argv,
                                              std::size_t& i,

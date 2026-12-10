@@ -299,6 +299,7 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
     io.fds[1] = &streams_->out;
     io.fds[2] = ctx_->interactive ? &streams_->out : &streams_->err;
     terminal_ = &streams_->out;
+    seed_exec_fds(io);
 
     int status = ctx_->last_status;
     try {
@@ -331,6 +332,16 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
     // A command line run once ends its shell; a login shell ends at exit.
     if (!ctx_->interactive || ctx_->exit_requested) {
         status = run_exit_trap(io, status);
+    }
+
+    // A file a line read from leaves the offset where the next line
+    // resumes it.
+    for (std::size_t fd = 3; fd < ctx_->exec_fds.size(); ++fd) {
+        auto& record = ctx_->exec_fds.at(fd);
+        if (record.has_value() && record->kind == ShellContext::ExecFd::Kind::InputFile &&
+            io.inputs.at(fd) != nullptr) {
+            record->offset = io.inputs.at(fd)->pos;
+        }
     }
 
     for (auto& [path, buffer] : persistent_) {
@@ -656,6 +667,7 @@ int Interpreter::run_pipeline(const Node& node, Io& io) {
         std::string buffer;
         if (i + 1 < node.children.size()) {
             stage.fds[1] = &buffer;
+            stage.open_null[1] = false;
         }
         // Every stage of a pipeline runs in a subshell: an assignment or a
         // cd in one does not reach the shell that started the pipeline.
@@ -1179,17 +1191,21 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         return redirect_failure(scope, target + ": Connection refused");
     }
     auto input = std::make_shared<Input>();
-    if (target != "/dev/null" && target != "/dev/zero") {
+    if (target == "/dev/null" || target == "/dev/zero") {
+        input->path = target;
+    } else {
         const std::string path = ctx_->resolve(target);
         const VfsNode* file = ctx_->vfs.find(path);
         if (file == nullptr && redirect.op == Redirect::Op::ReadWrite && can_write(path)) {
             (void)ctx_->vfs.write_file(path, "", true);
+            input->path = path;
         } else if (file == nullptr) {
             return open_failure(scope, target, "No such file or directory", true);
         } else if (file->is_directory) {
             return open_failure(scope, target, "Is a directory", true);
         } else {
             input->data = file->content.substr(0, limits::kMaxPipeBytes);
+            input->path = path;
         }
     }
     if (redirect.fd <= 0) {
@@ -1205,7 +1221,13 @@ bool Interpreter::redirect_duplicate(const Redirect& redirect,
                                      std::size_t fd,
                                      RedirectScope& scope) {
     if (target == "-") {
+        // Closing a descriptor closes it outright, whatever it was
+        // open for.
         scope.io.fds.at(fd) = nullptr;
+        scope.io.open_null.at(fd) = false;
+        if (fd >= 3) {
+            scope.io.inputs.at(fd) = nullptr;
+        }
         return true;
     }
     if (all_digits(target)) {
@@ -1214,11 +1236,23 @@ bool Interpreter::redirect_duplicate(const Redirect& redirect,
             // is written there goes nowhere.
             if (coproc_writers_.contains(target)) {
                 scope.io.fds.at(fd) = nullptr;
+                scope.io.open_null.at(fd) = true;
                 return true;
             }
             return redirect_failure(scope, target + ": Bad file descriptor");
         }
-        scope.io.fds.at(fd) = scope.io.fds.at(static_cast<std::size_t>(target[0] - '0'));
+        const auto from = static_cast<std::size_t>(target[0] - '0');
+        // Duping a descriptor that is closed is an error, as bash
+        // reports it, instead of silently dropping the output. A null
+        // entry is not always closed: /dev/null is a null sink, and a
+        // descriptor open only for reading dups fine in bash.
+        if (scope.io.fds.at(from) == nullptr && scope.io.inputs.at(from) == nullptr &&
+            !scope.io.open_null.at(from)) {
+            return redirect_failure(scope, target + ": Bad file descriptor");
+        }
+        scope.io.fds.at(fd) = scope.io.fds.at(from);
+        scope.io.open_null.at(fd) =
+            scope.io.open_null.at(from) || scope.io.inputs.at(from) != nullptr;
         return true;
     }
     if (redirect.fd >= 0) {
@@ -1231,12 +1265,19 @@ bool Interpreter::redirect_duplicate(const Redirect& redirect,
     }
     scope.io.fds[1] = sink;
     scope.io.fds[2] = sink;
+    scope.io.open_null[1] = sink == nullptr;
+    scope.io.open_null[2] = sink == nullptr;
     return true;
 }
 
 bool Interpreter::redirect_duplicate_input(const std::string& target,
                                            std::size_t fd,
                                            RedirectScope& scope) {
+    if (target == "-" && fd >= 3) {
+        // Closing a descriptor closes it outright, whatever it was.
+        scope.io.fds.at(fd) = nullptr;
+        scope.io.open_null.at(fd) = false;
+    }
     if (fd != 0 && fd < 3) {
         return true;  // 1<&0 and the like: nothing here reads those
     }
@@ -1318,8 +1359,11 @@ bool Interpreter::apply_redirect(const Redirect& redirect, RedirectScope& scope)
             if (redirect.op == Op::OutputBoth || redirect.op == Op::AppendBoth) {
                 scope.io.fds[1] = sink;
                 scope.io.fds[2] = sink;
+                scope.io.open_null[1] = sink == nullptr;
+                scope.io.open_null[2] = sink == nullptr;
             } else {
                 scope.io.fds.at(fd) = sink;
+                scope.io.open_null.at(fd) = sink == nullptr;
             }
             return true;
         }
@@ -1344,6 +1388,84 @@ bool Interpreter::apply_redirect(const Redirect& redirect, RedirectScope& scope)
     return true;
 }
 
+void Interpreter::record_exec_fds(const RedirectScope& scope) {
+    // What each descriptor 3 to 9 is after this `exec`, read off the
+    // scope itself: a file it writes is the buffer one of this scope's
+    // files opened (checked first, because stdout duped onto a file
+    // points at that buffer too), then a dup of stdout or stderr, then
+    // a file it reads, with how much was already read. A descriptor
+    // `exec` closed, or one this shell cannot reopen on the next line,
+    // is forgotten.
+    for (std::size_t fd = 3; fd < scope.io.fds.size(); ++fd) {
+        if (scope.io.inputs.at(fd) != nullptr) {
+            const std::string& path = scope.io.inputs.at(fd)->path;
+            if (path.empty()) {
+                ctx_->exec_fds.at(fd).reset();
+            } else {
+                ctx_->exec_fds.at(fd) = ShellContext::ExecFd{
+                    ShellContext::ExecFd::Kind::InputFile, -1, path, scope.io.inputs.at(fd)->pos};
+            }
+        } else if (scope.io.fds.at(fd) != nullptr) {
+            const auto file = std::ranges::find_if(scope.files, [&](const auto& entry) {
+                return entry.second.get() == scope.io.fds.at(fd);
+            });
+            if (file != scope.files.end()) {
+                ctx_->exec_fds.at(fd) = ShellContext::ExecFd{
+                    ShellContext::ExecFd::Kind::OutputFile, -1, file->first, 0};
+            } else if (scope.io.fds.at(fd) == scope.io.fds.at(1)) {
+                ctx_->exec_fds.at(fd) =
+                    ShellContext::ExecFd{ShellContext::ExecFd::Kind::Dup, 1, {}, 0};
+            } else if (scope.io.fds.at(fd) == scope.io.fds.at(2)) {
+                ctx_->exec_fds.at(fd) =
+                    ShellContext::ExecFd{ShellContext::ExecFd::Kind::Dup, 2, {}, 0};
+            } else {
+                // A buffer this scope did not open: a coprocess, a pipe.
+                ctx_->exec_fds.at(fd).reset();
+            }
+        } else {
+            ctx_->exec_fds.at(fd).reset();
+        }
+    }
+}
+
+void Interpreter::seed_exec_fds(Io& io) {
+    // The descriptors a bare `exec` left open, rebuilt for this line: a
+    // dup points at this line's stdout or stderr, a file it reads starts
+    // where the last read stopped, and a file it writes gets a buffer
+    // the end of the line flushes.
+    for (std::size_t fd = 3; fd < ctx_->exec_fds.size(); ++fd) {
+        const auto& record = ctx_->exec_fds.at(fd);
+        if (!record.has_value()) {
+            continue;
+        }
+        switch (record->kind) {
+            case ShellContext::ExecFd::Kind::Dup:
+                io.fds.at(fd) = io.fds.at(static_cast<std::size_t>(record->target));
+                io.open_null.at(fd) = io.open_null.at(static_cast<std::size_t>(record->target));
+                break;
+            case ShellContext::ExecFd::Kind::InputFile: {
+                auto input = std::make_shared<Input>();
+                input->path = record->path;
+                if (record->path != "/dev/null" && record->path != "/dev/zero") {
+                    if (const VfsNode* file = ctx_->vfs.find(record->path);
+                        file != nullptr && !file->is_directory) {
+                        input->data = file->content.substr(0, limits::kMaxPipeBytes);
+                    }
+                }
+                input->pos = std::min(record->offset, input->data.size());
+                io.inputs.at(fd) = std::move(input);
+                break;
+            }
+            case ShellContext::ExecFd::Kind::OutputFile: {
+                auto buffer = std::make_unique<std::string>();
+                io.fds.at(fd) = buffer.get();
+                persistent_.emplace_back(record->path, std::move(buffer));
+                break;
+            }
+        }
+    }
+}
+
 int Interpreter::with_redirects(const std::vector<Redirect>& redirects,
                                 Io& io,
                                 const std::function<int(Io&)>& action,
@@ -1361,6 +1483,7 @@ int Interpreter::with_redirects(const std::vector<Redirect>& redirects,
     }
 
     if (permanent) {
+        record_exec_fds(scope);
         io = scope.io;
         for (auto& file : scope.files) {
             persistent_.push_back(std::move(file));
@@ -1393,10 +1516,12 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
     if (const auto builtin = builtins().find(name); builtin != builtins().end() && !missing) {
         // A builtin names itself in its own messages.
         const util::ScopedValue<std::string> command(dash_command_, std::string());
-        // A foreground builtin is a process like any other command: it
-        // takes the next pid, the way run_handler allocates one, so ps and
-        // /proc/self name it while it runs. A background job's builtin
-        // takes the job's pid the same way.
+        // On the device a builtin is a BusyBox applet, a process like any
+        // other command: it takes the next pid, so ps and /proc/self name
+        // it while it runs, and a background job's builtin takes the
+        // job's pid the same way. bash and dash run their builtins inside
+        // the shell itself, with no fork: no pid, and /proc/self stays the
+        // shell's own.
         int command_pid = 0;
         if (ctx_->persona == Persona::Busybox) {
             // No pid left means no /proc entry for this command; the
@@ -1519,27 +1644,30 @@ void Interpreter::refresh_proc_self(std::string_view program) {
     }
     std::string comm(basename_of(program));
     comm.resize(std::min<std::size_t>(comm.size(), 15));  // TASK_COMM_LEN less the NUL
-    if (ctx_->current_command == comm && ctx_->persona != Persona::Busybox) {
+    const int pid = ctx_->command_pid != 0 ? ctx_->command_pid : ctx_->next_pid;
+    if (ctx_->current_command == comm && ctx_->persona != Persona::Busybox &&
+        ctx_->current_command_pid == pid) {
         return;
     }
     ctx_->current_command = comm;
+    ctx_->current_command_pid = pid;
     // The device's /proc/self is a link to the command's own /proc/<pid>,
     // written by add_device_command; nothing to write here.
     if (ctx_->persona == Persona::Busybox) {
         return;
     }
-    const std::string pid =
-        std::to_string(ctx_->command_pid != 0 ? ctx_->command_pid : ctx_->next_pid);
+    const std::string pid_text = std::to_string(pid);
     const std::string id = ctx_->username == "root" ? "0" : "1000";
     ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
     ctx_->vfs.set_generated(
         "/proc/self/status",
-        "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid +
-            "\nNgid:\t0\nPid:\t" + pid + "\nPPid:\t" + std::to_string(ctx_->pid) +
+        "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid_text +
+            "\nNgid:\t0\nPid:\t" + pid_text + "\nPPid:\t" + std::to_string(ctx_->pid) +
             "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + id +
             "\t" + id + "\t" + id + "\t" + id + "\nFDSize:\t64\nGroups:\t" +
-            (id == "0" ? std::string() : std::string("4 24 27 30 46 110 ")) + "\nNStgid:\t" + pid +
-            "\nNSpid:\t" + pid + "\nNSpgid:\t" + pid + "\nNSsid:\t" + std::to_string(ctx_->pid) +
+            (id == "0" ? std::string() : std::string("4 24 27 30 46 110 ")) + "\nNStgid:\t" +
+            pid_text + "\nNSpid:\t" + pid_text + "\nNSpgid:\t" + pid_text + "\nNSsid:\t" +
+            std::to_string(ctx_->pid) +
             "\nVmPeak:\t    5812 kB\nVmSize:\t    5812 kB\nVmLck:\t       0 kB\nVmPin:\t       0 "
             "kB\n"
             "VmHWM:\t    1024 kB\nVmRSS:\t    1024 kB\nRssAnon:\t      88 kB\nRssFile:\t     936 "
@@ -1581,18 +1709,21 @@ int Interpreter::run_handler(const CommandHandler& handler,
     }
     charge(1 + argument_bytes / 16 + ctx_->input.size() / 64);
     ctx_->output_is_terminal = ctx_->has_terminal() && io.fds[1] == terminal_;
-    int command_pid = 0;
-    if (ctx_->persona == Persona::Busybox) {
-        // No pid left means no /proc entry for this command; the handler
-        // still runs, as the shell has nothing else to say.
-        command_pid = job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
-    }
+    // A program is a fork in every persona, so it takes the next pid and
+    // two in a row never share one. No pid left means no /proc entry for
+    // this command; the handler still runs, as the shell has nothing else
+    // to say. Only the device's /proc is built per process (BusyBox
+    // applets, /proc/self a link to the pid); the Ubuntu persona keeps
+    // its own /proc, which refresh_proc_self rewrites below.
+    const int command_pid =
+        job_pid_ != 0 ? std::exchange(job_pid_, 0) : ctx_->allocate_pid().value_or(0);
     const util::ScopedValue current_pid(ctx_->command_pid, command_pid);
-    if (command_pid != 0) {
+    const bool device = ctx_->persona == Persona::Busybox;
+    if (device && command_pid != 0) {
         telnet::add_device_command(*ctx_, argv);
     }
-    const auto remove_process = [this, command_pid](const ShellContext*) {
-        if (command_pid != 0) {
+    const auto remove_process = [this, command_pid, device](const ShellContext*) {
+        if (device && command_pid != 0) {
             ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
             telnet::point_proc_self(*ctx_, ctx_->pid);
         }
@@ -2481,6 +2612,7 @@ Interpreter::Snapshot Interpreter::snapshot() {
     saved.exit_requested = ctx_->exit_requested;
     saved.traps = ctx_->traps;
     saved.pipe_status = pipe_status_;
+    saved.exec_fds = ctx_->exec_fds;
     return saved;
 }
 
@@ -2513,6 +2645,7 @@ void Interpreter::restore(Snapshot saved) {
     ctx_->exit_requested = saved.exit_requested;
     recount_variables();
     ctx_->traps = std::move(saved.traps);
+    ctx_->exec_fds = std::move(saved.exec_fds);
 }
 
 // --- expansion -----------------------------------------------------------------
