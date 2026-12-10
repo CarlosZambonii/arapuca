@@ -826,7 +826,15 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
         result.error_truncated = true;
     }
     result.urls = std::move(streams.urls);
-    result.unknown_commands = std::move(streams.unknown);
+    // Distinct normalized names, in first-seen order: the classifier counts
+    // unknown commands as a typo signal, and one typo typed three ways
+    // (`foo`, `/bin/foo`, `./foo`) is one typo, not three.
+    for (auto& name : streams.unknown) {
+        if (std::find(result.unknown_commands.begin(), result.unknown_commands.end(), name) ==
+            result.unknown_commands.end()) {
+            result.unknown_commands.push_back(std::move(name));
+        }
+    }
     result.status = context_.last_status;
     result.exit_requested = context_.exit_requested;
     context_.env["PWD"] = context_.cwd;

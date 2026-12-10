@@ -352,6 +352,20 @@ TEST(Shell, UnknownCommandsAreReportedForAlerting) {
     EXPECT_EQ(2U, result.unknown_commands.size());
 }
 
+// One unknown command typed twice is one unknown command: the count is of
+// distinct names, so the classifier's typo signal is not inflated by
+// repetition. Case is preserved (`FOO` is not `foo`, lookup is case
+// sensitive), and a slashed spelling (`/bin/foo`, `./foo`) never reaches
+// the unknown list at all: run_path answers "No such file" first.
+TEST(Shell, UnknownCommandsAreCountedOncePerDistinctName) {
+    auto sh = shell();
+    const auto result = sh.execute("foo; foo; /bin/foo; ./foo; FOO; bar");
+    ASSERT_EQ(3U, result.unknown_commands.size());
+    EXPECT_EQ("foo", result.unknown_commands[0]);
+    EXPECT_EQ("FOO", result.unknown_commands[1]);
+    EXPECT_EQ("bar", result.unknown_commands[2]);
+}
+
 // --- separators -----------------------------------------------------------
 
 TEST(Shell, AndStopsOnFailure) {

@@ -1409,8 +1409,16 @@ int Interpreter::dispatch(Args argv, Io& io, std::size_t line) {
         return run_handler(*handler, argv, io, line);
     }
 
+    // Recorded by basename, the way the shell records a program everywhere
+    // else (/proc/self/comm, the pid table), so a name that reaches here
+    // with a path is one unknown command under its own name, not one per
+    // spelling. No lowercasing: lookup is case sensitive, so `LS` is not
+    // `ls`, and folding it would claim the attacker typed a command that
+    // exists. (Today a slashed name is answered by run_path before it
+    // reaches here; the basename is the standing invariant, not a live
+    // path.)
     if (streams_->unknown.size() < limits::kMaxUrlsPerLine) {
-        streams_->unknown.push_back(name);
+        streams_->unknown.emplace_back(basename_of(name));
     }
     if (ctx_->persona == Persona::Busybox || dash()) {
         err(io, prefix(line) + name + ": not found\n");
