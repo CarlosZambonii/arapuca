@@ -102,6 +102,10 @@ private:
     void register_login_routes(const std::string& server_header);
     void register_catch_all(const std::string& server_header);
 
+    /// The port the listener bound, or the configured port before listen.
+    /// Error pages and events report the bound port, never a literal.
+    [[nodiscard]] std::uint16_t effective_port() const;
+
     HttpDependencies deps_;
     DecoyStore decoys_;
     std::unique_ptr<Impl> impl_;

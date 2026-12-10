@@ -203,7 +203,43 @@ TEST(HttpServer, The404PageKeepsOnlyHostNameCharacters) {
     ASSERT_TRUE(response);
     EXPECT_EQ(404, response->status);
     EXPECT_EQ(std::string::npos, response->body.find("a'b"));
-    EXPECT_NE(std::string::npos, response->body.find("abcd.example:80"));
+    // The port rides in the Host header is stripped: the page prints the
+    // host and the bound port separately, never "example:80 Port <bound>".
+    EXPECT_NE(std::string::npos, response->body.find("abcd.example"));
+    EXPECT_EQ(std::string::npos, response->body.find("abcd.example:80"));
+    EXPECT_NE(std::string::npos, response->body.find("Port " + std::to_string(honeypot.port())));
+}
+
+// The error pages used to answer "Port 80" on a service listening on 8080
+// (and, in the tests, on an ephemeral port). They now print the bound port
+// and the configured server header, on both the routed and the error
+// handler paths.
+TEST(HttpServer, ErrorPagesShowTheBoundPort) {
+    const Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    const std::string port = "Port " + std::to_string(honeypot.port());
+
+    const auto not_found = client.Get("/nothing/here");
+    ASSERT_TRUE(not_found);
+    EXPECT_EQ(404, not_found->status);
+    EXPECT_NE(std::string::npos, not_found->body.find("Apache/2.4.52 (Ubuntu) Server at"));
+    EXPECT_NE(std::string::npos, not_found->body.find(port));
+    EXPECT_EQ(std::string::npos, not_found->body.find("Port 80"));
+
+    const auto put = client.Put("/login", "x", "text/plain");
+    ASSERT_TRUE(put);
+    EXPECT_EQ(405, put->status);
+    EXPECT_NE(std::string::npos, put->body.find(port));
+    EXPECT_EQ(std::string::npos, put->body.find("Port 80"));
+
+    httplib::Request request;
+    request.method = "PROPFIND";
+    request.path = "/webdav/";
+    const auto unrouted = client.send(request);
+    ASSERT_TRUE(unrouted);
+    EXPECT_EQ(405, unrouted->status);
+    EXPECT_NE(std::string::npos, unrouted->body.find(port));
+    EXPECT_EQ(std::string::npos, unrouted->body.find("Port 80"));
 }
 
 TEST(HttpServer, UnknownPathGetsAPlausible404) {
