@@ -1190,6 +1190,9 @@ bool read_value_option(const std::string& word, const std::string& value, ReadOp
         options.count = is_integer(value)
                             ? static_cast<std::size_t>(std::max<std::int64_t>(0, to_integer(value)))
                             : 0;
+        // -n reads up to N chars and still stops at the delimiter; -N
+        // reads exactly N, and the delimiter is just a character.
+        options.exact = word == "-N";
     } else if (word == "-d") {
         options.delimiter = value.empty() ? '\0' : value.front();
     } else {
@@ -1838,10 +1841,8 @@ void Interpreter::set_attribute(const std::string& word, char attribute) {
     }
 }
 
-std::pair<std::string, bool> Interpreter::read_record(Input& input,
-                                                      bool raw,
-                                                      char delimiter,
-                                                      std::optional<std::size_t> count) {
+std::pair<std::string, bool> Interpreter::read_record(
+    Input& input, bool raw, char delimiter, std::optional<std::size_t> count, bool exact) {
     std::string line;
     while (input.pos < input.data.size()) {
         charge(1);
@@ -1856,7 +1857,9 @@ std::pair<std::string, bool> Interpreter::read_record(Input& input,
             }
             continue;
         }
-        if (c == delimiter) {
+        // -N reads exactly count characters: the delimiter is one of them.
+        // -n still stops at it, and succeeds on it as well as on the count.
+        if (!exact && c == delimiter) {
             return {line, true};
         }
         line.push_back(c);
@@ -1967,9 +1970,18 @@ int Interpreter::read_names(const ReadOptions& options, Input* source, Io& io) {
         }
         return 1;
     }
-    auto [line, found] = read_record(*source, options.raw, options.delimiter, options.count);
+    auto [line, found] =
+        read_record(*source, options.raw, options.delimiter, options.count, options.exact);
     if (options.names.empty()) {
         (void)set_var("REPLY", std::move(line), io);
+        return found ? 0 : 1;
+    }
+    if (options.exact) {
+        // -N reads exact characters: no IFS splitting, no trimming, the
+        // whole read goes to the first name and the rest stay empty.
+        for (std::size_t n = 0; n < options.names.size(); ++n) {
+            (void)set_var(options.names[n], n == 0 ? line : std::string(), io);
+        }
         return found ? 0 : 1;
     }
     const std::string ifs = get_var("IFS").value_or(" \t\n");
@@ -2004,7 +2016,15 @@ int Interpreter::b_read(Args& argv, Io& io) {
         (void)read_array(*options.array, {}, io);
         return 1;
     }
-    auto [line, found] = read_record(*source, options.raw, options.delimiter, options.count);
+    auto [line, found] =
+        read_record(*source, options.raw, options.delimiter, options.count, options.exact);
+    if (options.exact) {
+        // -N with -a: one element holding the exact characters, unsplit.
+        if (!read_array(*options.array, {line}, io)) {
+            return 1;
+        }
+        return found ? 0 : 1;
+    }
     const std::string ifs = get_var("IFS").value_or(" \t\n");
     if (!read_array(*options.array, all_fields(line, ifs), io)) {
         return 1;

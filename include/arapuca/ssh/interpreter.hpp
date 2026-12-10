@@ -41,6 +41,7 @@ struct ReadOptions {
     bool raw = false;
     char delimiter = '\n';
     std::optional<std::size_t> count;
+    bool exact = false;  ///< -N: read exactly count chars, delimiter included
     std::vector<std::string> names;
     std::optional<std::string> timeout;  ///< -t
     std::optional<std::string> fd;       ///< -u
@@ -551,7 +552,8 @@ private:
     std::pair<std::string, bool> read_record(Input& input,
                                              bool raw,
                                              char delimiter,
-                                             std::optional<std::size_t> count);
+                                             std::optional<std::size_t> count,
+                                             bool exact = false);
     /// What `type` says about a name: its kind and the sentence, or nothing.
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> describe(
         const std::string& name) const;

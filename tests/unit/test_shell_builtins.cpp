@@ -216,6 +216,28 @@ TEST(ShellBuiltins, ReadTimesOutAndChecksItsDescriptor) {
               run(sh, "read -t abc x; echo $?"));
 }
 
+// M71: -n reads up to N characters and still stops at the delimiter;
+// -N reads exactly N, and the delimiter is just a character. At end of
+// input with fewer than N, both fail, as bash does: there is no more
+// input to wait for here.
+TEST(ShellBuiltins, ReadNReadsUpToAndReadNReadsExactly) {
+    auto sh = bash_shell();
+    EXPECT_EQ("[ab] 0\n", run(sh, "read -n 3 x <<< 'ab'; echo \"[$x] $?\""));
+    EXPECT_EQ("[abc] 0\n", run(sh, "read -n 3 x <<< 'abcdef'; echo \"[$x] $?\""));
+    EXPECT_EQ("[ab\n] 0\n", run(sh, "read -N 3 x <<< 'ab'; echo \"[$x] $?\""));
+    EXPECT_EQ("[abc] 0\n", run(sh, "read -N 3 x <<< 'abcdef'; echo \"[$x] $?\""));
+    run(sh, "printf 'ab' > /tmp/short");
+    EXPECT_EQ("[ab] 1\n", run(sh, "read -n 3 x < /tmp/short; echo \"[$x] $?\""));
+    EXPECT_EQ("[ab] 1\n", run(sh, "read -N 3 x < /tmp/short; echo \"[$x] $?\""));
+    EXPECT_EQ("[ab\n] 0\n",
+              run(sh, "printf 'ab\\ncd\\n' > /tmp/two; read -N 3 x < /tmp/two; echo \"[$x] $?\""));
+    // -N does no IFS processing at all: the newline stays, extra names
+    // stay empty, and -a gets one element with the exact characters.
+    EXPECT_EQ("[ab\n][] 0\n", run(sh, "read -N 3 a b <<< 'ab'; echo \"[$a][$b] $?\""));
+    EXPECT_EQ("a b c\n1\n",
+              run(sh, "read -N 5 -a arr <<< 'a b c'; echo ${arr[0]}; echo ${#arr[@]}"));
+}
+
 TEST(ShellBuiltins, CdFollowsCdpathAndResolvesLinksWithP) {
     auto sh = bash_shell();
     EXPECT_EQ("/etc/ssh\n/etc/ssh\n", run(sh, "CDPATH=/etc; cd ssh; pwd"));
