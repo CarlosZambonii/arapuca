@@ -39,10 +39,10 @@ variable "sensor_aliases" {
     # under is "arapuca"; tools/nerdgraph.py keeps the same pair in
     # SENSOR_ALIASES, and a new alias belongs there first. An alias equal to
     # sensor_name would only repeat it in the filter.
-    condition = length(var.sensor_aliases) > 0
+    condition = (length(var.sensor_aliases) > 0
       && length(var.sensor_aliases) == length(distinct(var.sensor_aliases))
       && alltrue([for alias in var.sensor_aliases : contains(["arapuca"], alias)])
-      && !contains(var.sensor_aliases, var.sensor_name)
+    && !contains(var.sensor_aliases, var.sensor_name))
     error_message = "sensor_aliases must be a non-empty list of unique names this sensor reported under before sensor_name. The only known alias is \"arapuca\" (SENSOR_ALIASES in tools/nerdgraph.py); it must not repeat sensor_name."
   }
 }
