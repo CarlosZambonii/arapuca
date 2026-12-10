@@ -479,6 +479,10 @@ std::vector<std::string> Config::validate_and_clamp() {
     clamp_to(http.max_sessions, limits::kMaxHttpSessions, "http.max_sessions", clamped);
     clamp_to(
         capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
+    clamp_to(capture.max_captures_per_hour,
+             limits::kMaxCapturesPerHour,
+             "capture.max_captures_per_hour",
+             clamped);
     const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {
         auto count = value.count();
         if (clamp_to(count, static_cast<decltype(count)>(ceiling), label, clamped)) {

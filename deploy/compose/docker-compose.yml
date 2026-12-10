@@ -88,10 +88,12 @@ services:
       - ALL
 
     # 1 GB of RAM on the host, so the container gets a hard share of it and an
-    # attack burst cannot starve the New Relic agent or sshd. The limits live
-    # under deploy.resources, which docker compose v2 applies to a container;
-    # it has no equivalent of memswap_limit, so the swap cap is gone and the
-    # 400m memory limit is the binding constraint.
+    # attack burst cannot starve the New Relic agent or sshd. The memory limit
+    # lives under deploy.resources, which docker compose v2 applies to a
+    # container, and memswap_limit caps memory plus swap at 600m together:
+    # 400m of RAM and 200m of swap. memswap_limit is a service level key, so
+    # it works alongside deploy.resources.
+    memswap_limit: 600m
     deploy:
       resources:
         limits:

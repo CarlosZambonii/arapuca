@@ -218,6 +218,14 @@ TEST(ConfigClamp, CeilingIsEnforcedAndReported) {
     EXPECT_NE(std::string::npos, clamped.front().find("ssh.max_sessions"));
 }
 
+TEST(ConfigClamp, CaptureHourlyCeilingIsEnforced) {
+    Config config = Config::parse("capture:\n  max_captures_per_hour: 1000000\n");
+    const auto clamped = config.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMaxCapturesPerHour, config.capture.max_captures_per_hour);
+    ASSERT_FALSE(clamped.empty());
+    EXPECT_NE(std::string::npos, clamped.front().find("capture.max_captures_per_hour"));
+}
+
 TEST(ConfigClamp, StricterThanTheCeilingIsLeftAlone) {
     Config config = Config::parse("ssh:\n  max_sessions: 10\n");
     const auto clamped = config.validate_and_clamp();
