@@ -381,7 +381,10 @@ bool Interpreter::test_file(std::string_view op,
         return node.is_directory;
     }
     if (op == "-s") {
-        return node.size() > 0;
+        // The bytes actually in the file, not the size its directory entry
+        // declares: a stub with a declared size and no content is empty.
+        // A directory or a link keeps its listed size.
+        return node.is_directory || node.is_link() ? node.size() > 0 : node.content.size() > 0;
     }
     if (op == "-r") {
         return !denied;

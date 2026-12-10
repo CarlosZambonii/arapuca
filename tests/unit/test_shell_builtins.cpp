@@ -123,6 +123,22 @@ TEST(ShellBuiltins, UlimitAllReportsTheLimitsTheSessionSet) {
               run(device, "ulimit -a").find("-n: file descriptors               2048\n"));
 }
 
+// H19: test -s reads the bytes actually in the file. A stub with a
+// declared size and no content is empty; a file with content is not.
+TEST(ShellBuiltins, TestSUsesTheRealFileSize) {
+    ShellContext ctx;
+    ctx.username = "root";
+    ctx.cwd = "/root";
+    ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    ASSERT_TRUE(ctx.vfs.create_file("/tmp/empty", ""));
+    ASSERT_TRUE(ctx.vfs.set_declared_size("/tmp/empty", 4096));
+    ASSERT_TRUE(ctx.vfs.create_file("/tmp/full", "x"));
+    Shell sh(CommandRegistry::standard(), std::move(ctx));
+    EXPECT_EQ("1\n", run(sh, "test -s /tmp/empty; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "test -s /tmp/full; echo $?"));
+    EXPECT_EQ("0\n", run(sh, "[ -s /tmp/full ]; echo $?"));
+}
+
 TEST(ShellBuiltins, JobsNamesTheCommandAndForgetsAReportedJob) {
     auto sh = bash_shell();
     (void)run(sh, "sleep 1 &");
