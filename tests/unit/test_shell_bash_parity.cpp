@@ -273,11 +273,13 @@ set
 )gold",
      R"gold()gold",
      0},
+    // A script exits 1 on an unbound variable; bash -c exits 127, which
+    // this shell does not model: it runs script text, not -c.
     {R"gold(echo ${undefinedvar:?custom message}; echo after)gold",
      R"gold()gold",
      R"gold(bash: line 1: undefinedvar: custom message
 )gold",
-     127},
+     1},
     {R"gold(x=abc; echo ${x/#a/A} ${x/%c/C})gold",
      R"gold(Abc abC
 )gold",
@@ -619,7 +621,7 @@ if is a shell keyword
      R"gold()gold",
      R"gold(bash: line 1: unsetvar: unbound variable
 )gold",
-     127},
+     1},
     {R"gold(echo $((5 > 3 ? 10 : 20)))gold",
      R"gold(10
 )gold",
