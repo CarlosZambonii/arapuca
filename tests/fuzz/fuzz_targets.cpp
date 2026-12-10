@@ -461,15 +461,18 @@ namespace {
             service_ = std::make_unique<arapuca::http::HttpService>(deps);
             service_->start();
         }
+
         [[nodiscard]] std::uint16_t port() const {
             return service_->port();
         }
+
         arapuca::core::Config config_;
         arapuca::core::EventBus bus_{4096};
         arapuca::enrich::MitreMapper mitre_;
         arapuca::enrich::GeoIp geo_;
         std::unique_ptr<arapuca::http::HttpService> service_;
     };
+
     static Honeypot honeypot;
     send_raw_bytes(honeypot.port(), input);
 }
@@ -505,14 +508,17 @@ namespace {
             service_ = std::make_unique<arapuca::ssh::SshService>(std::move(deps));
             service_->start();
         }
+
         ~Honeypot() {
             service_->stop();
             std::error_code ec;
             std::filesystem::remove_all(key_dir_, ec);
         }
+
         [[nodiscard]] std::uint16_t port() const {
             return service_->port();
         }
+
         std::filesystem::path key_dir_;
         arapuca::core::Config config_;
         arapuca::core::EventBus bus_{4096};
@@ -523,6 +529,7 @@ namespace {
         arapuca::enrich::GeoIp geo_;
         std::unique_ptr<arapuca::ssh::SshService> service_;
     };
+
     static Honeypot honeypot;
     send_raw_bytes(honeypot.port(), input);
 }

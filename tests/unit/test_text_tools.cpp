@@ -172,8 +172,7 @@ TEST(TextTools, XargsLCountsLinesWhereNCountsArguments) {
     EXPECT_NE(std::string::npos,
               l_wins.error.find("options --max-args and -L are mutually exclusive"));
     // Blank lines are not lines, and the attached form works too.
-    EXPECT_EQ("a b c\nd e\n",
-              sh.execute("printf 'a b c\\n\\n\\nd e\\n' | xargs -L1 echo").output);
+    EXPECT_EQ("a b c\nd e\n", sh.execute("printf 'a b c\\n\\n\\nd e\\n' | xargs -L1 echo").output);
     EXPECT_EQ("a b c\nd e\n", sh.execute(std::string(input) + "-L 1 echo").output);
 }
 

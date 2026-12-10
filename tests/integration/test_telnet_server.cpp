@@ -387,8 +387,7 @@ TEST(TelnetServer, ThreeBadLoginsCloseTheConnection) {
         client.send("root\r\n");
         (void)client.read_until("Password: ");
         client.send("wrong-password\r\n");
-        EXPECT_NE(client.read_until("Login incorrect").find("Login incorrect"),
-                  std::string::npos);
+        EXPECT_NE(client.read_until("Login incorrect").find("Login incorrect"), std::string::npos);
     }
     // The fourth prompt never comes: the service closes the connection
     // instead of asking again.
@@ -415,8 +414,7 @@ TEST(TelnetServer, CommandEventsCarrySegmentsAndStderrBytes) {
     (void)client.read_until("# ");
     client.send("exit\r\n");
 
-    const auto commands =
-        TelnetHoneypot::of_type(honeypot.events(), EventType::TelnetCommand);
+    const auto commands = TelnetHoneypot::of_type(honeypot.events(), EventType::TelnetCommand);
     ASSERT_EQ(commands.size(), 3U);
     EXPECT_EQ(commands[0].detail.at("command").get<std::string>(), "echo hi | cat");
     EXPECT_EQ(commands[0].detail.at("segments").get<std::size_t>(), 2U);
@@ -453,8 +451,7 @@ TEST(TelnetServer, TwoLoginsRunAtOnce) {
     first.send("exit\r\n");
     second.send("exit\r\n");
 
-    const auto starts =
-        TelnetHoneypot::of_type(honeypot.events(), EventType::TelnetSessionStart);
+    const auto starts = TelnetHoneypot::of_type(honeypot.events(), EventType::TelnetSessionStart);
     EXPECT_EQ(starts.size(), 2U);
 }
 

@@ -4461,8 +4461,8 @@ struct XargsOptions {
     std::size_t per_line = 0;  ///< -L: input lines per call; 0 means not given
     /// -L superseded by a later -n, or the other way round: GNU warns.
     std::string superseded_warning;
-    std::string replace;       ///< -I
-    bool delimited = false;    ///< -0 or -d: split on `delimiter` only
+    std::string replace;     ///< -I
+    bool delimited = false;  ///< -0 or -d: split on `delimiter` only
     char delimiter = 0;
     bool no_run_if_empty = false;
     bool trace = false;

@@ -295,9 +295,9 @@ TEST(CommandRegistry, StandardHoldsTheShellAndItsPrograms) {
     const CommandRegistry registry = CommandRegistry::standard();
     // kill, jobs and wait are interpreter builtins, not registry commands,
     // so they are not here; everything else the shell runs is.
-    for (const char* name : {"ls", "cd", "pwd", "grep", "awk", "sed", "cut", "sort", "tr",
-                             "gcc", "git", "docker", "nc", "ssh", "scp", "passwd", "useradd",
-                             "iptables", "tar", "cp", "mv", "echo"}) {
+    for (const char* name : {"ls",      "cd",       "pwd", "grep",   "awk", "sed", "cut", "sort",
+                             "tr",      "gcc",      "git", "docker", "nc",  "ssh", "scp", "passwd",
+                             "useradd", "iptables", "tar", "cp",     "mv",  "echo"}) {
         EXPECT_NE(nullptr, registry.find(name)) << name;
     }
     EXPECT_EQ(nullptr, registry.find("no-such-command"));
@@ -386,8 +386,9 @@ TEST(HostPrograms, DockerVersionShowsTheClientAndNoDaemon) {
     auto sh = make();
     const auto version = sh.execute("docker version");
     EXPECT_NE(std::string::npos, version.output.find("Client:\n Version:           24.0.5\n"));
-    EXPECT_NE(std::string::npos,
-              version.error.find("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"));
+    EXPECT_NE(
+        std::string::npos,
+        version.error.find("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"));
     EXPECT_NE(0, version.status);
     const auto ps = sh.execute("docker ps");
     EXPECT_NE(std::string::npos,

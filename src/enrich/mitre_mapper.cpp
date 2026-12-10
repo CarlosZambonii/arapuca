@@ -290,8 +290,8 @@ MitreMapper MitreMapper::from_yaml(const std::string& yaml_text) {
         try {
             rule = parse_rule(rules[index], index);
         } catch (const YAML::Exception& error) {
-            throw MitreError("rule " + std::to_string(index) + " has a value of the wrong type: " +
-                             error.what());
+            throw MitreError("rule " + std::to_string(index) +
+                             " has a value of the wrong type: " + error.what());
         }
         // Rules are first match, so a second rule with the same id is either
         // dead or a copy edited in one place only.

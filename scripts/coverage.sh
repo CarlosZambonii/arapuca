@@ -22,6 +22,12 @@ cd "$ROOT"
 MIN_LINE="${MIN_LINE:-70}"
 MIN_BRANCH="${MIN_BRANCH:-55}"
 
+# Per-file floors live in scripts/coverage-floors.tsv, one line per .cpp
+# file, measured the same way (see the header of that file). gcovr has no
+# per-file fail-under, so scripts/check_coverage_floors.py reads the XML
+# below and fails on the first file under its floor — or on a file the
+# measurement stopped covering at all.
+
 if ! command -v gcovr >/dev/null 2>&1; then
     echo "gcovr is not installed: pip install gcovr" >&2
     exit 1
@@ -47,6 +53,8 @@ gcovr \
     --xml-pretty --output build/coverage/coverage.xml \
     --fail-under-line "$MIN_LINE" \
     --fail-under-branch "$MIN_BRANCH"
+
+python3 scripts/check_coverage_floors.py build/coverage/coverage.xml
 
 echo
 echo "report: build/coverage/report/index.html"

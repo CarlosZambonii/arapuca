@@ -333,8 +333,7 @@ TEST(ShellBuiltins, LsSortsByTimeAndSizeReversesAndRecurses) {
     EXPECT_EQ("sub\nsmall\nmid\nbig\n", run(sh, "ls -1r /tmp/ls"));
     EXPECT_EQ("small\nmid\nbig\nsub\n", run(sh, "ls -1Sr /tmp/ls"));
     EXPECT_EQ("sub\nsmall\nbig\nmid\n", run(sh, "ls -1tr /tmp/ls"));
-    EXPECT_EQ("/tmp/ls:\nbig\nmid\nsmall\nsub\n\n/tmp/ls/sub:\ninner\n",
-              run(sh, "ls -1R /tmp/ls"));
+    EXPECT_EQ("/tmp/ls:\nbig\nmid\nsmall\nsub\n\n/tmp/ls/sub:\ninner\n", run(sh, "ls -1R /tmp/ls"));
     const std::string human = run(sh, "ls -lh /tmp/ls");
     EXPECT_NE(std::string::npos, human.find("4.0K")) << human;
     EXPECT_NE(std::string::npos, human.find("sub\n")) << human;
@@ -354,8 +353,7 @@ TEST(ShellBuiltins, PwdLogicalAndPhysicalDifferOnALink) {
     const auto bad = sh.execute("pwd -x");
     EXPECT_EQ(1, bad.status);
     // Interactive shells merge stderr into the output.
-    EXPECT_EQ("pwd: invalid option -- 'x'\nTry 'pwd --help' for more information.\n",
-              bad.output);
+    EXPECT_EQ("pwd: invalid option -- 'x'\nTry 'pwd --help' for more information.\n", bad.output);
     EXPECT_EQ("", bad.error);
 }
 

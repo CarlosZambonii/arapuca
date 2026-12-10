@@ -268,7 +268,6 @@ std::vector<arapuca::core::Event> lookups_in(arapuca::core::EventBus& bus) {
     return all;
 }
 
-
 // A VirusTotal call can take its whole timeout. It ran on the download
 // worker, so every capture queued behind it waited too.
 TEST_F(QuarantineTest, ASlowLookupDoesNotHoldTheNextDownload) {

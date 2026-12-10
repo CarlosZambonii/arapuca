@@ -1,0 +1,65 @@
+# Per-file coverage floors, in percent (line, branch).
+#
+# Measured 2026-12-10 from a full coverage run (ctest --preset
+# coverage: 1609 unit + 63 integration + 18 fuzz-replay tests) at
+# 85.1% line / 74.9% branch overall. Each floor sits 5 points under
+# what the tree actually meets, rounded down to a multiple of 5:
+# enough slack that an ordinary change does not trip it, tight
+# enough that deleting a test suite does. Re-measure with
+# ./scripts/coverage.sh before moving a floor, and say so in the
+# commit. src/main.cpp has no floor: the daemon entry point is
+# never executed by the test suite, and a 0% floor would catch
+# nothing. Headers have no floors either: their inline code is
+# exercised through the .cpp files, and the global floors cover
+# them.
+
+src/capture/address_policy.cpp 85 75
+src/capture/capture_budget.cpp 95 90
+src/capture/capture_engine.cpp 60 50
+src/capture/downloader.cpp 55 55
+src/capture/hashing.cpp 80 65
+src/capture/quarantine.cpp 80 65
+src/capture/virustotal.cpp 55 50
+src/core/clock.cpp 90 75
+src/core/config.cpp 85 75
+src/core/event.cpp 85 80
+src/core/event_bus.cpp 95 90
+src/core/event_sink.cpp 80 65
+src/core/ids.cpp 90 95
+src/core/logging.cpp 85 80
+src/core/version.cpp 85 95
+src/enrich/geoip.cpp 30 20
+src/enrich/mitre_mapper.cpp 75 70
+src/enrich/session_classifier.cpp 90 85
+src/http/decoys.cpp 75 55
+src/http/http_service.cpp 85 70
+src/http/request_record.cpp 90 85
+src/ssh/arithmetic.cpp 85 75
+src/ssh/arrays.cpp 70 55
+src/ssh/auth_policy.cpp 85 80
+src/ssh/awk.cpp 70 60
+src/ssh/builtins.cpp 75 65
+src/ssh/command_line.cpp 90 85
+src/ssh/command_registry.cpp 80 70
+src/ssh/host_programs.cpp 80 65
+src/ssh/interpreter.cpp 80 70
+src/ssh/line_editor.cpp 90 85
+src/ssh/pattern.cpp 70 65
+src/ssh/pid_lease.cpp 85 75
+src/ssh/printf_format.cpp 80 70
+src/ssh/regex.cpp 80 75
+src/ssh/script_parser.cpp 85 75
+src/ssh/sed.cpp 75 60
+src/ssh/shell.cpp 80 75
+src/ssh/shell_memory.cpp 80 70
+src/ssh/shell_text.cpp 60 60
+src/ssh/ssh_service.cpp 75 60
+src/ssh/text_tools.cpp 80 70
+src/ssh/vfs.cpp 85 75
+src/telnet/busybox.cpp 90 80
+src/telnet/busybox_applets.cpp 85 80
+src/telnet/device.cpp 80 70
+src/telnet/device_applets.cpp 80 70
+src/telnet/protocol.cpp 90 80
+src/telnet/telnet_service.cpp 75 60
+src/util/redaction.cpp 85 75

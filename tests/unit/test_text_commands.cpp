@@ -180,8 +180,7 @@ TEST(TextCommands, GrepContextLines) {
     EXPECT_EQ(run(sh, std::string(input) + "-A1 -n four"), "4:four\n5-five\n");
     EXPECT_EQ(run(sh, std::string(input) + "-B1 -n four"), "3-three\n4:four\n");
     // Two matches with a gap between them: the groups stay separate.
-    EXPECT_EQ(run(sh, std::string(input) + "-A1 -e one -e six"),
-              "one\ntwo\n--\nsix\nseven\n");
+    EXPECT_EQ(run(sh, std::string(input) + "-A1 -e one -e six"), "one\ntwo\n--\nsix\nseven\n");
     // Overlapping context merges into one group, with no separator.
     EXPECT_EQ(run(sh, std::string(input) + "-A2 -B2 four"), "two\nthree\nfour\nfive\nsix\n");
     const auto bad = sh.execute("printf 'a\\n' | grep -A x a");
