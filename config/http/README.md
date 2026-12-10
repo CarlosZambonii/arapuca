@@ -25,6 +25,11 @@ with the content type of its extension (`text/plain` when there is none).
 An empty or unreadable file, a file over 1 MiB, and a symbolic link are not
 served; each is logged at startup. At most 64 files are loaded.
 
+A file whose name starts with `README` is never served, even though it
+would otherwise map to `/README...`. This directory is operator material:
+its README describes the server, so serving it would hand a scanner a page
+that says what the machine is. Keep the notes here and the decoys apart.
+
 ## Writing a decoy
 
 A scanner that asks for `/.env` and gets a 404 learns nothing and moves on.
