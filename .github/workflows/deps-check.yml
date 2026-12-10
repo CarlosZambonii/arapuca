@@ -7,6 +7,12 @@ name: Native dependency check
 # the list in the same commit. Bumps stay manual and
 # reviewed, which is the point: a C++ dependency bump has to pass CI on both
 # architectures before it lands.
+#
+# The same job also checks the apt side: every package in
+# scripts/build-deps.txt still exists in noble, and every pinned runtime
+# version in the Dockerfile is still installable. The Ubuntu base itself is
+# a platform decision, not a floating dependency: Dependabot watches the
+# Dockerfile weekly, with major and minor Ubuntu moves ignored.
 
 on:
   schedule:
@@ -59,6 +65,32 @@ jobs:
             echo "${outdated}"
             echo "OUTDATED_EOF"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Apt packages still available in noble
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # The build list carries no versions to compare: noble ships one
+          # version of each, and CI installs the current one on every run.
+          # What can break is a package being renamed or removed, which
+          # would fail every install with no signal until then.
+          while IFS= read -r package; do
+            case "$package" in
+              ''|'#'*) continue ;;
+            esac
+            if apt-cache policy "$package" | grep -q 'Candidate: (none)'; then
+              echo "::error::${package} has no candidate in noble"
+              exit 1
+            fi
+          done < scripts/build-deps.txt
+          # The runtime packages in the Dockerfile are pinned to exact
+          # versions. A security update supersedes a pinned version, and the
+          # next image build fails until the pin moves; fail here first,
+          # with the package named.
+          readarray -t pins < <(grep -oE '^[[:space:]]+[a-z0-9][a-z0-9.+_-]+=[^ \\]+' deploy/docker/Dockerfile | sed 's/^[[:space:]]*//')
+          if [ "${#pins[@]}" -gt 0 ]; then
+            sudo apt-get install --dry-run --no-install-recommends "${pins[@]}" > /dev/null
+          fi
 
       - name: Open or update the tracking issue
         if: steps.compare.outputs.outdated != ''
