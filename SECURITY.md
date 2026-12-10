@@ -62,12 +62,15 @@ an accidental double click. An operator who wants a private password sets
 `ARAPUCA_QUARANTINE_PASSWORD`, which overrides the file and keeps the value
 out of the image.
 
-The minizip dependency writes legacy PKWARE ZipCrypto, which is weak by
-modern standards and is chosen because every unzip tool reads it. It is not a
-confidentiality control. Treat the quarantine as sensitive storage and
-restrict access to the host and to the quarantine mount. Moving to AES-256
-waits on a minizip-ng build that writes it and on the analysis tools that
-read the samples.
+New samples are written with WinZip AES-256 (minizip-ng, fetched and pinned
+in `cmake/Dependencies.cmake`). The password is still the shared convention,
+not a per-sample secret: AES-256 raises the cost of recovering a sample from
+the archive alone, but anyone who knows the published password opens it, so
+it is still not a confidentiality control. Treat the quarantine as sensitive
+storage and restrict access to the host and to the quarantine mount. Samples
+stored before the switch use legacy PKWARE ZipCrypto and remain readable:
+minizip-ng decrypts both ciphers, and a ZipCrypto fixture is covered by a
+regression test.
 
 On startup, Arapuca removes legacy passwords from canonical quarantine
 sidecars and the historical password comment from canonical ZIP archives.

@@ -81,8 +81,9 @@ capture:
   quarantine_dir: /var/lib/arapuca/quarantine
   # Not a security boundary and not a secret: the public malware sharing
   # convention. It stops antivirus on an analyst's machine from deleting the
-  # sample on sight, and stops an accidental double click. The archive is
-  # ZipCrypto, see SECURITY.md. ARAPUCA_QUARANTINE_PASSWORD overrides it.
+  # sample on sight, and stops an accidental double click. New archives are
+  # AES-256 (WinZip AES), see SECURITY.md; older ZipCrypto samples remain
+  # readable. ARAPUCA_QUARANTINE_PASSWORD overrides it.
   zip_password: infected
   max_sample_bytes: 33554432
   # Retention is a safety control: an attacker downloading in a loop must not
