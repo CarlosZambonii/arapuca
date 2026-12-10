@@ -245,6 +245,17 @@ TEST(ShellBuiltins, CdFollowsCdpathAndResolvesLinksWithP) {
     EXPECT_EQ("/bin\n", run(sh, "cd -L /bin; pwd"));
 }
 
+// M77: cd "" is a no-op that succeeds in bash and dash, cd with two
+// arguments is an error in bash, and cd with HOME unset reports it. The
+// ash side is pinned in the parity corpus: ash tries the first argument
+// of `cd a b` and returns 0 silently with HOME unset.
+TEST(ShellBuiltins, CdEmptyAndMultiArgAndHomeless) {
+    auto sh = bash_shell();
+    EXPECT_EQ("0\n", run(sh, "cd \"\"; echo $?"));
+    EXPECT_EQ("bash: cd: too many arguments\n1\n", run(sh, "cd a b; echo $?"));
+    EXPECT_EQ("bash: cd: HOME not set\n1\n", run(sh, "unset HOME; cd; echo $?"));
+}
+
 TEST(ShellBuiltins, TypeAListsEveryWayANameRuns) {
     auto sh = bash_shell();
     EXPECT_EQ("echo is a shell builtin\necho is /usr/bin/echo\necho is /bin/echo\n",
