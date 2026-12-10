@@ -162,14 +162,18 @@ jobs:
       - name: Fetch the bill of materials
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           version="${{ needs.verify.outputs.version }}"
           head_sha=$(git rev-parse HEAD)
-          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?head_sha=${head_sha}&per_page=5" \
-            --jq '.workflow_runs[0].id')
+          # The same commit may also have a Container run from its push to
+          # main, which publishes :latest and not :v<version>; only the run
+          # the tag push started built the image this release names.
+          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?head_sha=${head_sha}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.head_branch == env.RELEASE_TAG)][0].id")
           [ -n "$run_id" ] && [ "$run_id" != "null" ] || {
-            echo "::error::no Container run found for ${head_sha}" >&2
+            echo "::error::no Container run found for tag ${RELEASE_TAG} at ${head_sha}" >&2
             exit 1
           }
           count=0
