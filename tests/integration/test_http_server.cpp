@@ -26,11 +26,16 @@ using namespace std::chrono_literals;
 
 class Honeypot {
 public:
-    Honeypot() {
+    /// A max_sessions of zero keeps the configured default; a test that
+    /// wants a low global cap passes one.
+    explicit Honeypot(std::size_t max_sessions = 0) {
         config_.sensor_name = "arapuca-itest";
         config_.http.port = 0;
         config_.http.max_body_recorded = 2048;
         config_.http.server_header = "Apache/2.4.52 (Ubuntu)";
+        if (max_sessions != 0) {
+            config_.http.max_sessions = max_sessions;
+        }
 
         mitre_ = arapuca::enrich::MitreMapper::from_file(std::string(ARAPUCA_CONFIG_DIR) +
                                                          "/mitre.yaml");
@@ -231,6 +236,26 @@ TEST(HttpServer, LimitsConcurrentConnectionsFromOneAddress) {
     auto refused = client_for(honeypot.port());
     EXPECT_FALSE(refused.Get("/"));
     EXPECT_EQ(1U, honeypot.rejections().refused_connections);
+}
+
+// The per address cap is eight, so two held connections from one address
+// are fine; the global cap is what refuses the third. It is counted
+// separately, so the lifecycle event can tell a botnet from one address.
+TEST(HttpServer, LimitsConcurrentSessionsGlobally) {
+    const Honeypot honeypot(2);
+    std::array<std::unique_ptr<httplib::Client>, 2> active;
+    for (auto& client : active) {
+        client = std::make_unique<httplib::Client>("127.0.0.1", honeypot.port());
+        client->set_keep_alive(true);
+        client->set_read_timeout(2, 0);
+        ASSERT_TRUE(client->Get("/"));
+        ASSERT_NE(0U, client->is_socket_open());
+    }
+
+    auto refused = client_for(honeypot.port());
+    EXPECT_FALSE(refused.Get("/"));
+    EXPECT_EQ(1U, honeypot.rejections().refused_sessions);
+    EXPECT_EQ(0U, honeypot.rejections().refused_connections);
 }
 
 TEST(HttpServer, LimitsRequestsFromOneAddress) {

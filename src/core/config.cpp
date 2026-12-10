@@ -222,15 +222,17 @@ Config Config::parse_checked(const std::string& yaml_text) {
     }
 
     if (const YAML::Node http = root["http"]) {
-        check_keys(http,
-                   "http",
-                   {"enabled", "port", "decoy_dir", "server_header", "max_body_recorded"},
-                   warnings);
+        check_keys(
+            http,
+            "http",
+            {"enabled", "port", "decoy_dir", "server_header", "max_body_recorded", "max_sessions"},
+            warnings);
         read(http, "enabled", config.http.enabled);
         read_port(http, "port", config.http.port);
         read_path(http, "decoy_dir", config.http.decoy_dir);
         read(http, "server_header", config.http.server_header);
         read(http, "max_body_recorded", config.http.max_body_recorded);
+        read(http, "max_sessions", config.http.max_sessions);
     }
 
     if (const YAML::Node capture = root["capture"]) {
@@ -415,6 +417,7 @@ std::vector<std::string> Config::validate_and_clamp() {
              clamped);
     clamp_to(
         http.max_body_recorded, limits::kMaxHttpBodyRecorded, "http.max_body_recorded", clamped);
+    clamp_to(http.max_sessions, limits::kMaxHttpSessions, "http.max_sessions", clamped);
     clamp_to(
         capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
     const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {

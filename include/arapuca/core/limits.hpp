@@ -267,6 +267,13 @@ inline constexpr std::size_t kHttpQueuedConnections = 64;
 /// a slow client needs eight addresses to fill the pool.
 inline constexpr std::size_t kMaxHttpConnectionsPerIp = 8;
 
+/// Concurrent HTTP connections, process wide. The per address cap alone does
+/// not stop a botnet spreading a slow connection hold across many addresses;
+/// past this a new connection is closed at once and counted, like the SSH
+/// and Telnet session caps. The worker pool below is smaller, so in practice
+/// the pool answers first and this is the backstop behind it.
+inline constexpr std::size_t kMaxHttpSessions = 256;
+
 /// Requests one source address may make per minute, refilled continuously.
 /// The rest get a 429, are not recorded, and are counted.
 inline constexpr double kHttpRequestsPerMinutePerIp = 60;

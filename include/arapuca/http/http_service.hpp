@@ -32,6 +32,10 @@ namespace arapuca::http {
 struct HttpRejections {
     std::uint64_t rate_limited = 0;
     std::uint64_t refused_connections = 0;
+    /// Connections refused by the global session cap, as opposed to the
+    /// per address one above. Reported separately so a flood from many
+    /// addresses does not read as one address misbehaving.
+    std::uint64_t refused_sessions = 0;
 };
 
 struct HttpDependencies {

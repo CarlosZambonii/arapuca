@@ -338,6 +338,9 @@ public:
             acquire_connection = [this](const std::string& address) {
                 auto release = [this, address](void*) {
                     const std::lock_guard lock(mutex_);
+                    if (total_connections_ > 0) {
+                        --total_connections_;
+                    }
                     const auto current = connections_.find(address);
                     if (current == connections_.end() || current->second == 0) {
                         return;
@@ -348,12 +351,24 @@ public:
                 };
                 {
                     const std::lock_guard lock(mutex_);
+                    // The global cap, behind the per address one: one address
+                    // holding eight connections is a scanner; every address
+                    // holding some is a botnet. A refusal is counted and
+                    // logged at debug, like the SSH service does it, so a
+                    // flood cannot fill the log with one line per connection.
+                    if (total_connections_ >= max_sessions_.load()) {
+                        ++refused_sessions_;
+                        core::log().debug("refusing HTTP connection from {}, session cap reached",
+                                          address);
+                        return std::shared_ptr<void>{};
+                    }
                     auto& active = connections_[address];
                     if (active >= limits::kMaxHttpConnectionsPerIp) {
                         ++refused_connections_;
                         return std::shared_ptr<void>{};
                     }
                     ++active;
+                    ++total_connections_;
                 }
                 return std::shared_ptr<void>(this, std::move(release));
             };
@@ -387,7 +402,13 @@ public:
         }
 
         [[nodiscard]] HttpRejections rejections() const {
-            return {rate_limited_.load(), refused_connections_.load()};
+            return {rate_limited_.load(), refused_connections_.load(), refused_sessions_.load()};
+        }
+
+        /// The configured global cap. The service sets it at start; the
+        /// compile time ceiling is the default until then.
+        void set_max_sessions(std::size_t max) {
+            max_sessions_.store(max);
         }
 
     private:
@@ -430,9 +451,14 @@ public:
 
         std::atomic<std::uint64_t> rate_limited_{0};
         std::atomic<std::uint64_t> refused_connections_{0};
+        std::atomic<std::uint64_t> refused_sessions_{0};
+        std::atomic<std::size_t> max_sessions_{limits::kMaxHttpSessions};
         std::mutex mutex_;
         std::unordered_map<std::string, Bucket> buckets_;
         std::unordered_map<std::string, std::size_t> connections_;
+        /// Live connections across all addresses, under mutex_. The per
+        /// address map above cannot say when the process as a whole is full.
+        std::size_t total_connections_ = 0;
     };
 
     LimitedServer server;
@@ -721,6 +747,7 @@ void HttpService::start() {
         throw HttpError("HttpService started without its dependencies");
     }
 
+    impl_->server.set_max_sessions(deps_.config->http.max_sessions);
     decoys_ = DecoyStore::from_directory(deps_.config->http.decoy_dir);
 
     auto& server = impl_->server;

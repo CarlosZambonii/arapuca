@@ -61,6 +61,7 @@ struct HttpConfig {
     std::filesystem::path decoy_dir = "config/http";
     std::string server_header = "Apache/2.4.52 (Ubuntu)";
     std::size_t max_body_recorded = 8192;
+    std::size_t max_sessions = 256;
 };
 
 struct CaptureConfig {

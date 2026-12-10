@@ -90,6 +90,7 @@ http:
   port: 8080
   server_header: "nginx/1.24.0"
   max_body_recorded: 4096
+  max_sessions: 32
 capture:
   quarantine_dir: /tmp/arapuca/quarantine
   max_sample_bytes: 1048576
@@ -113,6 +114,7 @@ logging:
     EXPECT_EQ("SSH-2.0-OpenSSH_9.6p1", config.ssh.banner);
     EXPECT_EQ(64U, config.ssh.max_sessions);
     EXPECT_EQ("nginx/1.24.0", config.http.server_header);
+    EXPECT_EQ(32U, config.http.max_sessions);
     EXPECT_EQ(1048576U, config.capture.max_sample_bytes);
     EXPECT_EQ(250U, config.capture.max_captures_per_hour);
     EXPECT_EQ("/tmp/GeoLite2-City.mmdb", config.geo.city_db);
@@ -211,10 +213,11 @@ TEST(ConfigClamp, StricterThanTheCeilingIsLeftAlone) {
 
 TEST(ConfigClamp, BodyAndSampleCeilingsAreEnforced) {
     Config config = Config::parse(
-        "http:\n  max_body_recorded: 99999999\ncapture:\n"
+        "http:\n  max_body_recorded: 99999999\n  max_sessions: 999999\ncapture:\n"
         "  max_sample_bytes: 999999999999\n");
     (void)config.validate_and_clamp();
     EXPECT_EQ(arapuca::limits::kMaxHttpBodyRecorded, config.http.max_body_recorded);
+    EXPECT_EQ(arapuca::limits::kMaxHttpSessions, config.http.max_sessions);
     EXPECT_EQ(arapuca::limits::kMaxSampleBytes, config.capture.max_sample_bytes);
 }
 

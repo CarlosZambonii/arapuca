@@ -75,6 +75,7 @@ http:
   decoy_dir: http
   server_header: "Apache/2.4.52 (Ubuntu)"
   max_body_recorded: 8192
+  max_sessions: 256
 
 capture:
   enabled: true
