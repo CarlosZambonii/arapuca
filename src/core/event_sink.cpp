@@ -155,4 +155,49 @@ std::uint64_t JsonlFileSink::write_failures() const {
     return write_failures_;
 }
 
+void FanOutSink::add(std::unique_ptr<EventSink> sink) {
+    if (sink != nullptr) {
+        sinks_.push_back(Attached{std::move(sink), 0});
+    }
+}
+
+void FanOutSink::for_each(const std::function<void(EventSink&)>& call, const char* action) {
+    for (std::size_t i = 0; i < sinks_.size(); ++i) {
+        try {
+            call(*sinks_[i].sink);
+        } catch (const std::exception& error) {
+            Attached& attached = sinks_[i];
+            ++attached.failures;
+            if (attached.failures == 1 || attached.failures % 1000 == 0) {
+                log().error("event sink {} failed to {} ({} failures so far): {}",
+                            i,
+                            action,
+                            attached.failures,
+                            error.what());
+            }
+        }
+    }
+}
+
+void FanOutSink::write(const Event& event) {
+    for_each([&event](EventSink& sink) { sink.write(event); }, "write an event");
+}
+
+void FanOutSink::flush() {
+    for_each([](EventSink& sink) { sink.flush(); }, "flush");
+}
+
+void FanOutSink::flush_if_due() {
+    for_each([](EventSink& sink) { sink.flush_if_due(); }, "flush");
+}
+
+std::vector<std::uint64_t> FanOutSink::write_failures() const {
+    std::vector<std::uint64_t> failures;
+    failures.reserve(sinks_.size());
+    for (const Attached& attached : sinks_) {
+        failures.push_back(attached.failures);
+    }
+    return failures;
+}
+
 }  // namespace arapuca::core

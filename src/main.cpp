@@ -81,7 +81,7 @@ void print_usage(std::ostream& out) {
 
 /// Drain the bus into the sink until stopped. Runs on its own thread so no
 /// session thread ever waits on a disk write.
-void writer_loop(arapuca::core::EventBus& bus, arapuca::core::JsonlFileSink& sink) {
+void writer_loop(arapuca::core::EventBus& bus, arapuca::core::EventSink& sink) {
     std::vector<arapuca::core::Event> batch;
     while (!bus.closed() || bus.size() > 0) {
         batch.clear();
@@ -270,8 +270,15 @@ int main(int argc, char** argv) {
 
         // --- the event pipeline ------------------------------------------
         arapuca::core::EventBus bus(config.events.bus_capacity);
-        arapuca::core::JsonlFileSink sink(
+        // The file sink is the only sink attached. The fan-out is the
+        // integration point for a second destination; nothing else is wired
+        // in, and the lifecycle counters below still read the file sink
+        // directly, because it is the record of truth.
+        auto file_sink = std::make_unique<arapuca::core::JsonlFileSink>(
             config.events.path, config.events.flush_every, config.events.flush_interval);
+        arapuca::core::JsonlFileSink* file_sink_ptr = file_sink.get();
+        arapuca::core::FanOutSink sink;
+        sink.add(std::move(file_sink));
         std::thread writer([&bus, &sink] { writer_loop(bus, sink); });
 
         // Closes the bus and joins the writer on every path out of this
@@ -416,7 +423,7 @@ int main(int argc, char** argv) {
         }
 
         // Waits for the shutdown signal; the handlers were installed first.
-        wait_for_shutdown(bus, config, sink, capture, http, ssh, telnet);
+        wait_for_shutdown(bus, config, *file_sink_ptr, capture, http, ssh, telnet);
 
         arapuca::core::log().info("shutting down");
 
@@ -465,13 +472,13 @@ int main(int argc, char** argv) {
         // The writer thread is joined, and JsonlFileSink::write takes its
         // own lock, so this is still the only writer.
         sink.write(make_lifecycle_event(
-            bus, config, "stop", &sink, capture.dropped(), &http, &ssh, &telnet));
+            bus, config, "stop", file_sink_ptr, capture.dropped(), &http, &ssh, &telnet));
         sink.flush();
 
         arapuca::core::log().info("wrote {} events, dropped {}, write failures {}",
-                                  sink.written(),
+                                  file_sink_ptr->written(),
                                   bus.dropped(),
-                                  sink.write_failures());
+                                  file_sink_ptr->write_failures());
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "arapuca failed to start: " << error.what() << "\n";
