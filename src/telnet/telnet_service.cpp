@@ -200,6 +200,9 @@ void TelnetService::Session::emit_auth(std::string_view user,
                                        bool accepted,
                                        std::string_view rule) {
     Event event = make_event(EventType::TelnetAuthAttempt);
+    // The password in clear text, as on the SSH side: it is the entire
+    // product of a honeypot, and the public page withholds it unless several
+    // addresses sent it (tools/live_export.py). Decided, not overlooked.
     event.detail = {{"username", safe(user, limits::kMaxUsername)},
                     {"password", safe(password, limits::kMaxPassword)},
                     {"auth_method", "password"},
