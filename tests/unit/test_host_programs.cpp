@@ -10,10 +10,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 namespace {
 
+using arapuca::ssh::CommandOutcome;
 using arapuca::ssh::CommandRegistry;
 using arapuca::ssh::Shell;
 using arapuca::ssh::ShellContext;
@@ -284,6 +287,112 @@ TEST(HostProgramsReview, SmallTells) {
     EXPECT_EQ("Cloning into 'x'...\n",
               run("git -c http.sslVerify=false clone https://example.com/x.git 2>&1 | head -1"));
     EXPECT_EQ(run("cat /root/.bashrc"), run("cat /etc/skel/.bashrc"));
+}
+
+// The registry itself: what standard() holds, what it does not, and that
+// adding and removing a command changes both the listing and the dispatch.
+TEST(CommandRegistry, StandardHoldsTheShellAndItsPrograms) {
+    const CommandRegistry registry = CommandRegistry::standard();
+    // kill, jobs and wait are interpreter builtins, not registry commands,
+    // so they are not here; everything else the shell runs is.
+    for (const char* name : {"ls", "cd", "pwd", "grep", "awk", "sed", "cut", "sort", "tr",
+                             "gcc", "git", "docker", "nc", "ssh", "scp", "passwd", "useradd",
+                             "iptables", "tar", "cp", "mv", "echo"}) {
+        EXPECT_NE(nullptr, registry.find(name)) << name;
+    }
+    EXPECT_EQ(nullptr, registry.find("no-such-command"));
+    EXPECT_EQ(nullptr, registry.find(""));
+    EXPECT_GT(registry.size(), 90U);
+    for (const auto& name : registry.names()) {
+        EXPECT_NE(nullptr, registry.find(name)) << name;
+    }
+}
+
+TEST(CommandRegistry, AddAndRemoveChangeListingAndDispatch) {
+    CommandRegistry registry;
+    EXPECT_EQ(nullptr, registry.find("hello"));
+    registry.add("hello", [](ShellContext&, const std::vector<std::string>&) {
+        CommandOutcome outcome;
+        outcome.output = "hello\n";
+        return outcome;
+    });
+    EXPECT_NE(nullptr, registry.find("hello"));
+    EXPECT_NE(registry.names().end(),
+              std::find(registry.names().begin(), registry.names().end(), "hello"));
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.username = "root";
+    context.cwd = "/root";
+    Shell sh(registry, std::move(context));
+    EXPECT_EQ("hello\n", sh.execute("hello").output);
+    registry.remove("hello");
+    EXPECT_EQ(nullptr, registry.find("hello"));
+    // The shell keeps its own reference to the registry, so a command
+    // removed after the shell was built no longer dispatches.
+    const auto gone = sh.execute("hello");
+    EXPECT_EQ(127, gone.status);
+    // The shell here is interactive, so stderr merges into the output.
+    EXPECT_NE(std::string::npos, gone.output.find("hello: command not found"));
+}
+
+TEST(CommandRegistry, HostProgramsAndTextToolsAreSeparateSets) {
+    CommandRegistry hosts;
+    hosts.add_host_programs();
+    EXPECT_NE(nullptr, hosts.find("gcc"));
+    EXPECT_NE(nullptr, hosts.find("docker"));
+    EXPECT_NE(nullptr, hosts.find("nc.openbsd"));
+    EXPECT_EQ(nullptr, hosts.find("awk"));
+    EXPECT_EQ(nullptr, hosts.find("ls"));
+    CommandRegistry texts;
+    texts.add_text_tools();
+    EXPECT_NE(nullptr, texts.find("awk"));
+    EXPECT_NE(nullptr, texts.find("sed"));
+    EXPECT_NE(nullptr, texts.find("sort"));
+    EXPECT_EQ(nullptr, texts.find("gcc"));
+    EXPECT_EQ(nullptr, texts.find("docker"));
+}
+
+// nc, ssh and scp never reach the network: every connection is refused,
+// and the refusal names the host and port the bot asked for.
+TEST(HostPrograms, NetcatSshAndScpRefuseEveryConnection) {
+    auto sh = make();
+    const auto nc = sh.execute("nc -v 10.0.0.1 4444");
+    EXPECT_NE(std::string::npos,
+              nc.error.find("nc: connect to 10.0.0.1 port 4444 (tcp) failed: Connection refused"));
+    EXPECT_EQ("", nc.output);
+    EXPECT_NE(0, nc.status);
+    EXPECT_EQ("", sh.execute("nc -l -p 4444").output);
+    EXPECT_EQ("nc: missing port with option -l\n", sh.execute("nc -l").error);
+    EXPECT_NE(std::string::npos, sh.execute("nc -h").error.find("usage: nc"));
+    const auto ssh = sh.execute("ssh deploy@10.0.0.1");
+    EXPECT_EQ(255, ssh.status);
+    EXPECT_NE(std::string::npos,
+              ssh.error.find("ssh: connect to host 10.0.0.1 port 22: Connection refused"));
+    const auto ssh_port = sh.execute("ssh -p 2222 10.0.0.1");
+    EXPECT_NE(std::string::npos,
+              ssh_port.error.find("ssh: connect to host 10.0.0.1 port 2222: Connection refused"));
+    EXPECT_EQ(255, sh.execute("ssh").status);
+    const auto scp = sh.execute("scp /etc/hostname remote.example:/tmp/hostname");
+    EXPECT_NE(std::string::npos,
+              scp.error.find("ssh: connect to host remote.example port 22: Connection refused"));
+    EXPECT_NE(std::string::npos, scp.error.find("lost connection"));
+    // Both ends local: scp copies as cp does.
+    (void)sh.execute("echo copied > /tmp/scp_src");
+    EXPECT_EQ("", sh.execute("scp /tmp/scp_src /tmp/scp_dst").output);
+    EXPECT_EQ("copied\n", sh.execute("cat /tmp/scp_dst").output);
+}
+
+TEST(HostPrograms, DockerVersionShowsTheClientAndNoDaemon) {
+    auto sh = make();
+    const auto version = sh.execute("docker version");
+    EXPECT_NE(std::string::npos, version.output.find("Client:\n Version:           24.0.5\n"));
+    EXPECT_NE(std::string::npos,
+              version.error.find("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"));
+    EXPECT_NE(0, version.status);
+    const auto ps = sh.execute("docker ps");
+    EXPECT_NE(std::string::npos,
+              ps.error.find("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"));
+    EXPECT_NE(std::string::npos, sh.execute("docker --help").output.find("Usage:  docker"));
 }
 
 }  // namespace

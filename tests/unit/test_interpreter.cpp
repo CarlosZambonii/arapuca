@@ -346,6 +346,54 @@ TEST(Interpreter, SessionsReturnTheirMemory) {
     EXPECT_EQ(before, MemoryLease::in_use());
 }
 
+// A copied lease starts empty: the bytes the original holds stay the
+// original's to give back, so a copy-assigned session cannot double-charge
+// or double-free them.
+TEST(Interpreter, ALeaseCopyAssignmentStartsEmpty) {
+    const std::size_t before = MemoryLease::in_use();
+    MemoryLease original;
+    ASSERT_TRUE(original.grow(1024));
+    EXPECT_EQ(before + 1024, MemoryLease::in_use());
+    MemoryLease copy(original);
+    EXPECT_EQ(0U, copy.held());
+    EXPECT_EQ(before + 1024, MemoryLease::in_use());
+    MemoryLease assigned;
+    ASSERT_TRUE(assigned.grow(512));
+    EXPECT_EQ(before + 1536, MemoryLease::in_use());
+    assigned = original;
+    EXPECT_EQ(0U, assigned.held());
+    EXPECT_EQ(before + 1024, MemoryLease::in_use());
+    EXPECT_EQ(1024U, original.held());
+    // Self-assignment keeps what is held.
+    assigned = assigned;
+    EXPECT_EQ(0U, assigned.held());
+    original = original;
+    EXPECT_EQ(1024U, original.held());
+    EXPECT_EQ(before + 1024, MemoryLease::in_use());
+}
+
+// The process-wide budget is 96 MiB: a lease may grow to exactly that, and
+// one byte more is refused with nothing charged.
+TEST(Interpreter, TheProcessMemoryBudgetIs96MiB) {
+    const std::size_t before = MemoryLease::in_use();
+    const std::size_t cap = arapuca::limits::kMaxShellMemoryProcess;
+    MemoryLease lease;
+    EXPECT_FALSE(lease.grow(cap + 1));
+    EXPECT_EQ(0U, lease.held());
+    EXPECT_EQ(before, MemoryLease::in_use());
+    ASSERT_TRUE(lease.grow(cap - before));
+    EXPECT_EQ(cap, MemoryLease::in_use());
+    EXPECT_FALSE(lease.grow(1));
+    EXPECT_EQ(cap, MemoryLease::in_use());
+    EXPECT_FALSE(lease.resize(cap + 1));
+    EXPECT_EQ(cap, MemoryLease::in_use());
+    // Giving bytes back makes room again.
+    ASSERT_TRUE(lease.resize(1024));
+    EXPECT_EQ(before + 1024, MemoryLease::in_use());
+    ASSERT_TRUE(lease.grow(cap - before - 1024));
+    EXPECT_EQ(cap, MemoryLease::in_use());
+}
+
 TEST(Interpreter, HostileInputsDoNotCrash) {
     auto sh = make();
     for (const char* script : {"${",
