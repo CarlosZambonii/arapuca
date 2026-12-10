@@ -815,13 +815,41 @@ TEST(TelnetDevice, MountReadsAndWritesProcMounts) {
     EXPECT_EQ(run(shell, "mount -t tmpfs"),
               "tmpfs on /dev type tmpfs (rw,relatime)\n"
               "tmpfs on /var type tmpfs (rw,relatime,size=8192k)\n");
-    // cramfs stays read only and says nothing.
-    EXPECT_EQ(run(shell, "mount -o remount,rw /; echo $?"), "0\n");
+    // cramfs cannot be remounted read-write: the kernel refuses it.
+    EXPECT_EQ(run(shell, "mount -o remount,rw /; echo $?"),
+              "mount: mounting /dev/root on / failed: Read-only file system\n255\n");
     EXPECT_EQ(run(shell, "mount -t tmpfs tmpfs /mnt; grep ' /mnt ' /proc/mounts"),
               "tmpfs /mnt tmpfs rw,relatime 0 0\n");
     EXPECT_EQ(run(shell, "mount /dev/mtdblock5 /mnt; echo $?"),
               "mount: mounting /dev/mtdblock5 on /mnt failed: Device or resource busy\n255\n");
     EXPECT_EQ(run(shell, "mount foo; echo $?"), "mount: can't find foo in /etc/fstab\n1\n");
+}
+
+// M20: a remount validates the device and type it names, and applies
+// the ro/rw it asks for instead of reporting success and changing nothing.
+TEST(TelnetDevice, RemountValidatesAndAppliesReadOnly) {
+    Shell shell = make_session();
+    // A device that is not the one mounted there is refused.
+    EXPECT_EQ(run(shell, "mount -o remount,rw /dev/mtdblock2 /mnt/mtd; echo $?"),
+              "mount: mounting /dev/mtdblock2 on /mnt/mtd failed: Invalid argument\n255\n");
+    // So is a type that is not the one mounted there.
+    EXPECT_EQ(run(shell, "mount -o remount,rw -t cramfs /dev/mtdblock5 /mnt/mtd; echo $?"),
+              "mount: mounting /dev/mtdblock5 on /mnt/mtd failed: Invalid argument\n255\n");
+    // Off a mount point it still fails.
+    EXPECT_EQ(run(shell, "mount -o remount,rw /dev/mtdblock5 /mnt; echo $?"),
+              "mount: mounting /dev/mtdblock5 on /mnt failed: Invalid argument\n255\n");
+    // ro applies to the jffs2 there, and a write then fails; rw puts it back.
+    EXPECT_EQ(run(shell, "mount -o remount,ro /mnt/mtd; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "grep ' /mnt/mtd ' /proc/mounts"),
+              "/dev/mtdblock5 /mnt/mtd jffs2 ro,relatime 0 0\n");
+    EXPECT_EQ(run(shell, "echo x > /mnt/mtd/x; echo $?"),
+              "-sh: can't create /mnt/mtd/x: Read-only file system\n1\n");
+    EXPECT_EQ(run(shell, "mount -o remount,rw /mnt/mtd; echo $?"), "0\n");
+    EXPECT_EQ(run(shell, "grep ' /mnt/mtd ' /proc/mounts"),
+              "/dev/mtdblock5 /mnt/mtd jffs2 rw,relatime 0 0\n");
+    // A tmpfs keeps its other options when only ro/rw changes.
+    EXPECT_EQ(run(shell, "mount -o remount,ro /var; grep ' /var ' /proc/mounts"),
+              "tmpfs /var tmpfs ro,relatime,size=8192k 0 0\n");
 }
 
 // telnetd in the foreground reports what the bind would report: a port
@@ -1107,6 +1135,7 @@ TEST(TelnetDevice, TheReadOnlyRootRefusesWritesEvenToRoot) {
     EXPECT_EQ(run(shell, "echo x > /etc/x; echo $?"),
               "-sh: can't create /etc/x: Read-only file system\n1\n");
     EXPECT_EQ(run(shell, "mount -o remount,rw /; echo x > /etc/x; echo $?"),
+              "mount: mounting /dev/root on / failed: Read-only file system\n"
               "-sh: can't create /etc/x: Read-only file system\n1\n");
     EXPECT_EQ(run(shell, "mkdir /new; echo $?"),
               "mkdir: can't create directory '/new': Read-only file system\n1\n");

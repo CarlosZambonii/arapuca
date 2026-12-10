@@ -1478,19 +1478,128 @@ std::string kernel_options(std::string_view given) {
     return std::string(read_only ? "ro" : "rw") + ",relatime" + extra;
 }
 
+/// The mount on `dir`, the last one: a later mount covers an earlier one
+/// on the same point, as /dev/root covers rootfs on /.
+std::optional<MountEntry> mounted_on(const ShellContext& context, const std::string& dir) {
+    std::optional<MountEntry> found;
+    for (const auto& entry : mount_table(context)) {
+        if (entry.dir == dir) {
+            found = entry;
+        }
+    }
+    return found;
+}
+
+/// The words of a comma separated option string, as -o gives them.
+std::vector<std::string> split_options(std::string_view options) {
+    std::vector<std::string> words;
+    std::size_t start = 0;
+    while (start <= options.size()) {
+        const auto comma = std::min(options.find(',', start), options.size());
+        words.emplace_back(options.substr(start, comma - start));
+        start = comma + 1;
+    }
+    return words;
+}
+
+/// Everything after the leading ro/rw word of a mount's options, the
+/// comma included, or empty when there is nothing after it.
+std::string options_tail(std::string_view options) {
+    const auto comma = options.find(',');
+    return comma == std::string_view::npos ? std::string() : std::string(options.substr(comma));
+}
+
+/// Remount the filesystem already on `dir`: the device and type, when
+/// named, must be the ones mounted there, and a filesystem that is
+/// read-only by design (cramfs) cannot be remounted read-write — the
+/// kernel refuses that with EROFS instead of reporting success and
+/// staying read-only. Otherwise the ro/rw in `options` is applied to
+/// the /proc/mounts line and the remount succeeds; with neither, the
+/// remount is a no-op success, as on real Linux.
+CommandOutcome remount(ShellContext& context,
+                       const MountOptions& options,
+                       const std::string& device,
+                       const std::string& dir) {
+    const std::string real = canonical(context, context.resolve(dir));
+    const std::optional<MountEntry> entry = mounted_on(context, real);
+    if (!entry) {
+        return outcome_of(
+            {},
+            std::format("mount: mounting {} on {} failed: Invalid argument\n", device, dir),
+            255);
+    }
+    // The device as the error names it: the one given, or the mounted
+    // one when the remount named only the point.
+    const std::string shown = device.empty() ? entry->device : device;
+    const auto fail = [&](std::string_view reason) {
+        return outcome_of(
+            {}, std::format("mount: mounting {} on {} failed: {}\n", shown, dir, reason), 255);
+    };
+    if (!device.empty()) {
+        const std::string given =
+            context.vfs.canonical(context.resolve(device), true).value_or(device);
+        if (given != entry->device) {
+            return fail("Invalid argument");
+        }
+    }
+    if (!options.type.empty() && options.type != entry->type) {
+        return fail("Invalid argument");
+    }
+    // The ro/rw word, if any: the last one wins, as mount reads them.
+    std::optional<bool> read_only;
+    for (const auto& word : split_options(options.options)) {
+        if (word == "ro") {
+            read_only = true;
+        } else if (word == "rw") {
+            read_only = false;
+        }
+    }
+    if (read_only.has_value() && !*read_only && entry->type == "cramfs") {
+        return fail("Read-only file system");
+    }
+    if (!read_only) {
+        return outcome_of({}, {}, 0);
+    }
+    // Apply it: the last /proc/mounts line for this point gets the new
+    // ro/rw word, keeping the rest of its options (a tmpfs keeps size=).
+    const std::string wanted = *read_only ? "ro" : "rw";
+    std::vector<std::string> lines;
+    // The text outlives the views lines_of returns: a temporary here
+    // would leave them dangling.
+    const std::string text = file_text(context, "/proc/mounts");
+    for (const auto& line : lines_of(text)) {
+        lines.emplace_back(line);
+    }
+    for (std::size_t i = lines.size(); i-- > 0;) {
+        const auto words = words_of(lines[i]);
+        if (words.size() < 4 || unescape_mount_name(words[1]) != real) {
+            continue;
+        }
+        std::string changed;
+        for (std::size_t at = 0; at < words.size(); ++at) {
+            if (at != 0) {
+                changed += ' ';
+            }
+            changed += at == 3 ? wanted + options_tail(entry->options) : std::string(words[at]);
+        }
+        lines[i] = std::move(changed);
+        break;
+    }
+    std::string mounts;
+    for (const auto& line : lines) {
+        mounts += line;
+        mounts += '\n';
+    }
+    context.vfs.set_generated("/proc/mounts", std::move(mounts));
+    return outcome_of({}, {}, 0);
+}
+
 CommandOutcome mount_two(ShellContext& context,
                          const MountOptions& options,
                          const std::string& device,
                          const std::string& dir) {
     if (options.options.find("remount") != std::string::npos) {
-        const std::string real = canonical(context, context.resolve(dir));
-        if (is_mount_point(context, real)) {
-            return outcome_of({}, {}, 0);  // cramfs stays read only, and says nothing
-        }
-        return outcome_of(
-            {},
-            std::format("mount: mounting {} on {} failed: Invalid argument\n", device, dir),
-            255);
+        return remount(context, options, device, dir);
     }
     if (const std::string reason = mount_failure(context, options, device, dir); !reason.empty()) {
         return outcome_of(
@@ -1518,9 +1627,26 @@ CommandOutcome mount_two(ShellContext& context,
 /// remount.
 CommandOutcome mount_one(ShellContext& context, const MountOptions& options) {
     const std::string& operand = options.operands[0];
-    const bool remount = options.options.find("remount") != std::string::npos;
-    const std::string table_name = remount ? "/proc/mounts" : "/etc/fstab";
+    const bool is_remount = options.options.find("remount") != std::string::npos;
+    const std::string table_name = is_remount ? "/proc/mounts" : "/etc/fstab";
     const std::string real = canonical(context, context.resolve(operand));
+    if (is_remount) {
+        // The mount the operand names, by device or by point, the last
+        // one winning: only it is validated and changed.
+        std::optional<MountEntry> entry;
+        for (const auto& candidate : mount_table(context)) {
+            if (candidate.dir == real || candidate.dir == operand || candidate.device == operand ||
+                candidate.device == real) {
+                entry = candidate;
+            }
+        }
+        if (!entry) {
+            return outcome_of(
+                {}, std::format("mount: can't find {} in {}\n", operand, table_name), 1);
+        }
+        const bool named_device = operand == entry->device || real == entry->device;
+        return remount(context, options, named_device ? operand : std::string(), entry->dir);
+    }
     const std::string text = file_text(context, table_name);
     for (const auto line : lines_of(text)) {
         const auto words = words_of(line);
@@ -1528,7 +1654,7 @@ CommandOutcome mount_one(ShellContext& context, const MountOptions& options) {
             continue;
         }
         if (words[0] == operand || words[1] == operand || words[1] == real) {
-            if (remount || words[2] == "proc" || words[2] == "sysfs") {
+            if (words[2] == "proc" || words[2] == "sysfs") {
                 return outcome_of({}, {}, 0);
             }
             return outcome_of({},
