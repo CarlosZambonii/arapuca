@@ -99,10 +99,11 @@ services:
         limits:
           memory: 400m
           cpus: "0.8"
-    # One thread per session, and the configured limits allow 256 SSH plus 256
-    # Telnet at once, plus the acceptors and the capture worker. The old 256
-    # was below that sum, so a full house of sessions failed to start threads.
-    pids_limit: 1024
+          # One thread per session, and the configured limits allow 256 SSH
+          # plus 256 Telnet at once, plus the acceptors and the capture
+          # worker. The old 256 was below that sum, so a full house of
+          # sessions failed to start threads.
+          pids: 1024
 
     # Writing to the event log is the honeypot's whole purpose, so a process
     # that cannot write is a dead process even if it still answers.

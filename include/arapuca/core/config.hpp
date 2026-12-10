@@ -89,8 +89,9 @@ struct CaptureConfig {
     /// URLs all source addresses together may hand to the capture engine in
     /// any hour. The per address limit alone does not stop a botnet that
     /// spreads a relay job across many addresses. Was a hardcoded 100 in
-    /// main.cpp; an operator with a busier sensor raises it here instead of
-    /// rebuilding.
+    /// main.cpp; it is now a configuration value, but the compiled bound in
+    /// limits.hpp is the ceiling, so an operator can only lower it, never
+    /// raise it past 100.
     std::size_t max_captures_per_hour = limits::kMaxCapturesPerHour;
     bool virustotal_enabled = true;
     /// Free tier allowances. Exceeding them gets the key throttled, so the
