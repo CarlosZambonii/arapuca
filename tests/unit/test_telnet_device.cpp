@@ -478,6 +478,20 @@ TEST(TelnetDevice, LoadavgCountsEveryThreadAndNamesTheLastPid) {
     EXPECT_NE(std::string::npos, run(shell, "cat /proc/418/status").find("Threads:\t23\n"));
 }
 
+// L12: stat prints the ignored-signal mask in decimal, status in hex,
+// so the two files agree on the same mask. A kernel thread ignores
+// every signal, as kthreadd does on real Linux.
+TEST(TelnetDevice, KernelThreadSigIgnAgreesBetweenStatAndStatus) {
+    Shell shell = make_session();
+    EXPECT_EQ("18446744073709551615\n", run(shell, "cut -d' ' -f33 /proc/2/stat"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/2/status").find("SigIgn:\tffffffffffffffff\n"));
+    // A user process ignores nothing in either file.
+    EXPECT_EQ("0\n", run(shell, "cut -d' ' -f33 /proc/418/stat"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "cat /proc/418/status").find("SigIgn:\t0000000000000000\n"));
+}
+
 TEST(TelnetDevice, LoadavgCountsTheDaemonsTheSessionStarted) {
     Shell shell = make_session();
     const auto tasks = [&shell] {

@@ -407,18 +407,20 @@ std::string stat_line(const Process& process) {
         "0",
         std::to_string(process.start),
         std::to_string(static_cast<std::uint64_t>(process.vsz) * 1024),
-        std::to_string(process.rss / 4),       // pages
-        kernel ? "0" : "4294967295",           // rsslim
-        kernel ? "0" : "32768",                // startcode
-        kernel ? "0" : "884484",               // endcode
-        kernel ? "0" : "3200253744",           // startstack
-        "0",                                   // kstkesp
-        "0",                                   // kstkeip
-        "0",                                   // signal
-        "0",                                   // blocked
-        kernel ? "2147483647" : "0",           // sigignore
-        kernel ? "0" : "16386",                // sigcatch
-        kernel ? "3221357320" : "3221357124",  // wchan
+        std::to_string(process.rss / 4),  // pages
+        kernel ? "0" : "4294967295",      // rsslim
+        kernel ? "0" : "32768",           // startcode
+        kernel ? "0" : "884484",          // endcode
+        kernel ? "0" : "3200253744",      // startstack
+        "0",                              // kstkesp
+        "0",                              // kstkeip
+        "0",                              // signal
+        "0",                              // blocked
+        // The same mask status prints in hex: a kernel thread ignores
+        // every signal, so stat's decimal is 2^64 - 1, not 2^31 - 1.
+        kernel ? "18446744073709551615" : "0",  // sigignore
+        kernel ? "0" : "16386",                 // sigcatch
+        kernel ? "3221357320" : "3221357124",   // wchan
         "0",
         "0",
         "17",                     // exit_signal
