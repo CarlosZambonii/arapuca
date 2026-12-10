@@ -96,10 +96,11 @@ capture:
     requests_per_day: 500
 
 geo:
-  # Not committed, and not redistributable. Downloaded at deploy time with a
-  # MaxMind account key. Absent, enrichment is skipped and nothing else breaks.
-  city_db: /var/lib/arapuca/geoip/GeoLite2-City.mmdb
-  asn_db: /var/lib/arapuca/geoip/GeoLite2-ASN.mmdb
+  # Downloaded at deploy time, never committed: DB-IP Lite by default,
+  # MaxMind GeoLite2 when an account is configured. Absent, enrichment is
+  # skipped and nothing else breaks.
+  city_db: /var/lib/arapuca/geoip/dbip-city.mmdb
+  asn_db: /var/lib/arapuca/geoip/dbip-asn.mmdb
 
 mitre:
   rules_file: mitre.yaml

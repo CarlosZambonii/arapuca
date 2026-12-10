@@ -79,8 +79,8 @@ struct CaptureConfig {
 };
 
 struct GeoConfig {
-    std::filesystem::path city_db = "/var/lib/arapuca/geoip/GeoLite2-City.mmdb";
-    std::filesystem::path asn_db = "/var/lib/arapuca/geoip/GeoLite2-ASN.mmdb";
+    std::filesystem::path city_db = "/var/lib/arapuca/geoip/dbip-city.mmdb";
+    std::filesystem::path asn_db = "/var/lib/arapuca/geoip/dbip-asn.mmdb";
 };
 
 struct MitreConfig {

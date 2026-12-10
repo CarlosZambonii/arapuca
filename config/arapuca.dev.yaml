@@ -48,8 +48,8 @@ capture:
 
 geo:
   # Absent on a development machine, and absence is a supported state.
-  city_db: ../var/geoip/GeoLite2-City.mmdb
-  asn_db: ../var/geoip/GeoLite2-ASN.mmdb
+  city_db: ../var/geoip/dbip-city.mmdb
+  asn_db: ../var/geoip/dbip-asn.mmdb
 
 mitre:
   rules_file: mitre.yaml

@@ -1,11 +1,13 @@
-// GeoIP enrichment from the MaxMind GeoLite2 databases.
+// GeoIP enrichment from MaxMind-format .mmdb databases: DB-IP Lite by
+// default, GeoLite2 when an account is configured.
 //
 // Absence is a normal state, not an error. The .mmdb files are not committed
-// (MaxMind's licence does not allow redistribution) and they are downloaded at
-// deploy time with an account key. A developer cloning this repository has no
-// account and must still be able to build, run and test the honeypot, so a
-// missing database disables enrichment and nothing else: the event is emitted
-// without a geo field rather than not emitted at all.
+// (GeoLite2's licence does not allow redistribution) and they are downloaded
+// at deploy time, DB-IP Lite without an account and GeoLite2 with one. A
+// developer cloning this repository has no account and must still be able to
+// build, run and test the honeypot, so a missing database disables
+// enrichment and nothing else: the event is emitted without a geo field
+// rather than not emitted at all.
 #pragma once
 
 #include <arapuca/core/event.hpp>

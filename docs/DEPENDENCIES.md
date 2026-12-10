@@ -26,7 +26,7 @@ sudo apt-get install -y --no-install-recommends clang clang-tidy clang-format
 |---------|---------------|----------|-----------------|
 | `libssl-dev` | 3.0.13 | SHA256 hashing, SSH host key generation | phase 0 |
 | `libcurl4-openssl-dev` | 8.5.0 | isolated sample download, VirusTotal API | phase 0 |
-| `libmaxminddb-dev` | 1.9.1 | GeoLite2 City and ASN lookups | phase 2 |
+| `libmaxminddb-dev` | 1.9.1 | City and ASN lookups from .mmdb databases (DB-IP Lite by default) | phase 2 |
 | `libssh-dev` | 0.10.6 | SSH server side protocol | phase 3 |
 | `libyaml-cpp-dev` | 0.8.0 | configuration files | phase 3 |
 | `libminizip-dev` | 1.3.dfsg | writing the password protected quarantine zip | phase 5 |
