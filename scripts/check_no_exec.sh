@@ -76,8 +76,10 @@ if [ -n "${ARAPUCA_BINARY:-}" ] && [ ! -f "$ARAPUCA_BINARY" ]; then
     echo "FAIL: daemon binary missing at $ARAPUCA_BINARY" >&2
     exit 1
 fi
+binary_checked=0
 for binary in "${ARAPUCA_BINARY:-}" build/release/src/arapucad build/dev/src/arapucad; do
     [ -n "$binary" ] && [ -f "$binary" ] || continue
+    binary_checked=1
     symbols=$(nm -D --undefined-only "$binary")
     imported=$(printf '%s\n' "$symbols" | awk '{print $NF}' | sed 's/@.*//' | grep -E "$FORBIDDEN_SYMBOLS" || true)
     if [ -n "$imported" ]; then
@@ -88,3 +90,11 @@ for binary in "${ARAPUCA_BINARY:-}" build/release/src/arapucad build/dev/src/ara
     echo "OK: $binary imports no process execution primitive"
     break
 done
+
+# With no binary at all the loop above runs zero times and used to say
+# nothing, which read as a passed check. It is a skip, and it says so:
+# the static-checks job runs this script before anything is built, while
+# the build job sets ARAPUCA_BINARY and the check must run there.
+if [ "${binary_checked:-0}" -eq 0 ]; then
+    echo "SKIP: no daemon binary found, binary import check not run"
+fi
