@@ -99,6 +99,7 @@
     </div>
 
     <div class="stats" id="stats"></div>
+    <p class="legend-note" id="samples-note" data-i18n-html="samplesNote" hidden>The samples themselves are never published. The <a href="https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv" target="_blank" rel="noopener">public hash feed</a> lists the SHA-256 of each captured sample.</p>
 
     <div class="invite">
       <h2 data-i18n="inviteTitle">Try to get in</h2>
@@ -268,6 +269,7 @@
       <span class="note" data-i18n="attackNote">mapped from rules in yaml</span>
     </div>
     <div class="tech-grid" id="techniques"></div>
+    <p class="legend-note" id="techniques-note" hidden></p>
   </section>
 
   <section id="feed-section">
@@ -314,6 +316,7 @@
   <div class="boot" id="boot" hidden>
     <pre class="boot-log" id="boot-log"></pre>
     <p class="boot-skip" data-i18n="bootSkip">press any key to skip</p>
+    <p><button type="button" class="replay-btn" id="boot-skip" data-i18n="bootSkipBtn">Skip</button></p>
   </div>
 
 <script src="vendor/d3-array.min.js"></script>

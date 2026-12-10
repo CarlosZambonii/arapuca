@@ -29,6 +29,7 @@ import pathlib
 import re
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
@@ -265,6 +266,12 @@ QUERIES = {
     "techniques": f"SELECT count(*) AS events FROM Log WHERE {SCOPE} AND "
     f"mitre.technique_id IS NOT NULL FACET mitre.technique_id, mitre.technique "
     f"LIMIT 10 SINCE 30 days ago",
+    # The classified total beside the list above. The techniques query is
+    # LIMIT 10, and the rest of the window is events with no technique at
+    # all (logins, session starts and ends), not a hole in the list: the
+    # page states the gap with this number instead of deriving it.
+    "classified": f"SELECT count(*) AS classified FROM Log WHERE {SCOPE} AND "
+    f"mitre.technique_id IS NOT NULL SINCE 30 days ago",
     # Two queries, logins and commands, so the feed shows both. One query
     # over all five types returned whatever came first, and under a brute
     # force burst that was forty logins and not one command.
@@ -321,25 +328,23 @@ QUERIES = {
 REPLAY_SESSIONS = 5
 
 
-# The sessions worth replaying, busiest first. Separate from QUERIES because
-# it depends on which sessions QUERIES['top_sessions'] found: there is nothing
-# to ask until the first query has answered.
+# The sessions worth replaying, busiest first, then reordered by start time.
+# Separate from QUERIES because it depends on which sessions
+# QUERIES['top_sessions'] found: there is nothing to ask until the first
+# query has answered.
 def collect_sessions(
     api: ApiSettings, results: dict[str, list[dict[str, Any]]]
 ) -> list[dict[str, Any]]:
-    sessions: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     seen: set[tuple[str, tuple[str, ...]]] = set()
-    for picked in results.get("top_sessions") or []:
-        if len(sessions) >= REPLAY_SESSIONS:
-            break
-
+    for row in results.get("top_sessions") or []:
         # A bot is worth replaying; a human's three commands are not, and a
         # single command is not a session. Skipped rather than ending the
         # list, so the picker does not depend on the facet's order.
-        if int(picked.get("commands") or 0) < 4:
+        if int(row.get("commands") or 0) < 4:
             continue
 
-        names = facet(picked)
+        names = facet(row)
         if not names or not names[0] or names[0] == "None":
             continue
 
@@ -356,8 +361,32 @@ def collect_sessions(
             if signature in seen:
                 continue
             seen.add(signature)
-            sessions.append(session)
-    return sessions
+            candidates.append(session)
+
+    # Different bots run the same 54-command script, so the busiest sessions
+    # alone are five copies of one attack. Take at most two per
+    # (country, service) first, then fill what is left with the busiest
+    # sessions still unpicked, whatever they are.
+    picked: list[dict[str, Any]] = []
+    per_place: dict[tuple[str, str], int] = {}
+    for session in candidates:
+        if len(picked) >= REPLAY_SESSIONS:
+            break
+        place = (str(session.get("country") or ""), str(session.get("service") or ""))
+        if per_place.get(place, 0) >= 2:
+            continue
+        per_place[place] = per_place.get(place, 0) + 1
+        picked.append(session)
+    if len(picked) < REPLAY_SESSIONS:
+        for session in candidates:
+            if len(picked) >= REPLAY_SESSIONS:
+                break
+            if session not in picked:
+                picked.append(session)
+    # The picker offers a story in the order the attacks happened, not in
+    # the order of how busy they were.
+    picked.sort(key=lambda item: str(item.get("started_at") or ""))
+    return picked
 
 
 # One session's commands, in order, for a replay on the page.
@@ -463,6 +492,30 @@ def iso_timestamp(value: Any) -> str:
         return ""
 
 
+def _aggregate(
+    rows: list[dict[str, Any]], key: Callable[[dict[str, Any]], Any], value_field: str
+) -> list[dict[str, Any]]:
+    """Sum rows that read identically on the page, keeping the total.
+
+    The facet queries split one public label across several rows (one per
+    hidden value behind it: a withheld username is a different facet row
+    for every real name), so the page showed the same line again and again
+    with no way to tell them apart. Rows that differ in a field the page
+    shows stay apart; only rows identical in every shown field merge, so
+    the summed totals do not change.
+    """
+    merged: dict[Any, dict[str, Any]] = {}
+    for row in rows:
+        group = key(row)
+        if group in merged:
+            merged[group][value_field] += int(row.get(value_field) or 0)
+        else:
+            merged[group] = dict(row)
+    out = list(merged.values())
+    out.sort(key=lambda item: int(item.get(value_field) or 0), reverse=True)
+    return out
+
+
 def build(
     results: dict[str, list[dict[str, Any]]],
     sensor: dict[str, Any] | None,
@@ -541,6 +594,8 @@ def build(
         elif label not in shown_passwords:
             label = "(withheld)"
         passwords.append({"label": label, "value": int(row.get("tries") or 0)})
+    # Several withheld passwords are one line on the page, not several.
+    passwords = _aggregate(passwords, lambda row: row["label"], "value")
 
     recent = []
     for row in [*results["recent"], *results.get("recent_commands", [])]:
@@ -582,6 +637,7 @@ def build(
     origins.sort(key=lambda item: item["attacks"], reverse=True)
 
     located = int((results["located"] or [{}])[0].get("located") or 0)
+    classified = int((results.get("classified") or [{}])[0].get("classified") or 0)
     first = (results["first_event"] or [{}])[0].get("first")
     collecting_since = iso_timestamp(first) if first else ""
 
@@ -602,7 +658,11 @@ def build(
             entry["technique_id"] = names[1]
             entry["technique"] = names[2] if names[2] != "None" else names[1]
         commands.append(entry)
-    commands.sort(key=lambda item: item["value"], reverse=True)
+    # A command no rule matched comes back once per hidden technique slot,
+    # so the same "[command withheld]" line repeated with nothing to tell
+    # the copies apart. Rows with no technique merge; rows with one stay
+    # split by it, because the technique is shown.
+    commands = _aggregate(commands, lambda row: (row["label"], row.get("technique_id")), "value")
 
     # A blank password in a pair meant two things, an empty password and one
     # that is withheld, and the page drew both as "(empty)". The withheld
@@ -622,7 +682,17 @@ def build(
         if sent and not shown:
             pair["password_withheld"] = True
         pairs.append(pair)
-    pairs.sort(key=lambda item: item["tries"], reverse=True)
+    # Pairs that differ only in a withheld username or password are the
+    # same line on the page; they merge, keeping the withheld flag.
+    pairs = _aggregate(
+        pairs,
+        lambda row: (
+            row["username"],
+            row["password"],
+            bool(row.get("password_withheld")),
+        ),
+        "tries",
+    )
 
     def series(key: str) -> list[dict[str, Any]]:
         return [
@@ -676,15 +746,27 @@ def build(
             "countries": len(countries),
             "countries_total": countries_total,
             "countries_truncated": len(countries) < countries_total,
+            # Events with no country at all, so the map cannot draw them:
+            # the gap between events and located_events, stated outright
+            # instead of left for the page to derive.
+            "unlocated_events": int(totals.get("events") or 0) - located,
+            # Events the classifier mapped to a MITRE technique. The rest
+            # are logins and session starts and ends, which carry none.
+            "classified_events": classified,
         },
         "countries": countries,
         "origins": origins,
         "located_events": located,
         "collecting_since": collecting_since,
         "passwords": passwords,
-        "usernames": [
-            {**row, "label": public_username(row["label"])} for row in simple("usernames", "tries")
-        ],
+        "usernames": _aggregate(
+            [
+                {**row, "label": public_username(row["label"])}
+                for row in simple("usernames", "tries")
+            ],
+            lambda row: row["label"],
+            "value",
+        ),
         "commands": commands,
         "pairs": pairs,
         "techniques": techniques,
@@ -715,6 +797,7 @@ REQUIRED_RESULTS = (
     "commands",
     "pairs",
     "techniques",
+    "classified",
     "recent",
     "daily",
     "hourly",
@@ -856,6 +939,13 @@ def main() -> int:
 
     path = pathlib.Path(arguments.output)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # The payload only ever carries passwords from the PUBLIC_PASSWORDS
+    # allowlist seen from at least MIN_SOURCES_FOR_PASSWORD sources;
+    # password_or_blank() blanks everything else before it reaches the
+    # payload, and the pairs merge keeps only that shown value. The file
+    # written here is the public live.json, so that allowlist gate is the
+    # whole point of the export.
+    # codeql[py/clear-text-storage-sensitive-data]: false positive by design, see above.
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     print(
