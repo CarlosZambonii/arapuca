@@ -279,7 +279,10 @@ struct ShellContext {
     /// Interpreter is built for every line, so the shell itself keeps
     /// them; a command's own redirects never touch them.
     struct ExecFd {
-        enum class Kind : std::uint8_t { Dup, InputFile, OutputFile };
+        /// Null: open, and what is written to it reaches no file anyone
+        /// can name: `exec 3>/dev/null`, or a file it wrote that was
+        /// removed while open, which on Linux keeps the descriptor.
+        enum class Kind : std::uint8_t { Dup, InputFile, OutputFile, Null };
         Kind kind = Kind::Dup;
         /// Dup: the descriptor it was duped from, 1 or 2.
         int target = 1;

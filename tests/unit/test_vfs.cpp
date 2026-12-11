@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -10,6 +11,7 @@ namespace {
 using arapuca::ssh::split_path;
 using arapuca::ssh::Vfs;
 using arapuca::ssh::VfsError;
+using arapuca::ssh::detail::parse_ls_mtime;
 
 Vfs small() {
     return Vfs::from_yaml(R"(
@@ -471,6 +473,29 @@ TEST(VfsRenameHost, SameNameAndEmptyNameAreNoOps) {
     vfs.rename_host("srv-web-03", "srv-web-03");
     vfs.rename_host("", "srv-au-01");
     EXPECT_EQ(before, vfs.find("/etc/passwd")->content);
+}
+
+}  // namespace
+
+namespace {
+
+// ls prints a time instead of a year only for the last six months, so a
+// date without a year is this year unless that puts it after today.
+TEST(VfsMtime, ADateWithoutAYearIsNeverInTheFuture) {
+    using Key = std::tuple<int, int, int, int, int>;
+    // On 10 December 2026: November is this year, and so is today.
+    EXPECT_EQ((Key{2026, 11, 2, 14, 30}), parse_ls_mtime("Nov  2 14:30", 2026, 12, 10));
+    EXPECT_EQ((Key{2026, 12, 10, 9, 0}), parse_ls_mtime("Dec 10 09:00", 2026, 12, 10));
+    // A later day this month, or a later month, was last year.
+    EXPECT_EQ((Key{2025, 12, 20, 14, 30}), parse_ls_mtime("Dec 20 14:30", 2026, 12, 10));
+    // On 5 January 2027 December is last year, and sorts before January.
+    EXPECT_EQ((Key{2026, 12, 28, 8, 0}), parse_ls_mtime("Dec 28 08:00", 2027, 1, 5));
+    EXPECT_LT(parse_ls_mtime("Dec 28 08:00", 2027, 1, 5),
+              parse_ls_mtime("Jan  3 08:00", 2027, 1, 5));
+    // A year is taken as written, and anything else is not a date.
+    EXPECT_EQ((Key{2022, 3, 23, 0, 0}), parse_ls_mtime("Mar 23  2022", 2026, 12, 10));
+    EXPECT_FALSE(parse_ls_mtime("Foo 23 2022", 2026, 12, 10).has_value());
+    EXPECT_FALSE(parse_ls_mtime("Mar 23 25:00", 2026, 12, 10).has_value());
 }
 
 }  // namespace

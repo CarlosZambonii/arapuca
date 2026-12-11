@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace arapuca::ssh {
@@ -252,5 +253,18 @@ private:
 /// Split an absolute path into components, dropping empties. Exposed because
 /// the shell needs it too, and because it is worth testing on its own.
 [[nodiscard]] std::vector<std::string_view> split_path(std::string_view path);
+
+namespace detail {
+
+/// A date as `ls -l` prints it, as (year, month, day, hour, minute), or
+/// nothing when it is not one. "Mar 23  2022" names its year. "Nov  2
+/// 14:30" names none, because ls only prints a time for dates in the last
+/// six months: it is this year, unless that would put it after today, in
+/// which case it was last year. Today is passed in so this can be tested
+/// on any date.
+[[nodiscard]] std::optional<std::tuple<int, int, int, int, int>> parse_ls_mtime(
+    std::string_view mtime, int today_year, int today_month, int today_day);
+
+}  // namespace detail
 
 }  // namespace arapuca::ssh

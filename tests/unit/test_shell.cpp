@@ -792,6 +792,26 @@ TEST(Shell, ExecDescriptorsSurviveToLaterLines) {
     EXPECT_EQ("bash: 3: Bad file descriptor\n1\n", run(sh, "echo hi >&3; echo $?"));
 }
 
+// A file removed while a descriptor holds it open stays removed, as on
+// Linux: writes through the descriptor go to the removed file, and the
+// path is not created again, on the same line or a later one. The
+// descriptor itself stays open, and so does one opened on /dev/null.
+TEST(Shell, ExecDescriptorOnARemovedFileDoesNotRecreateIt) {
+    Shell sh = shell();
+    (void)sh.execute("exec 3>/tmp/gone; echo first >&3");
+    EXPECT_EQ("first\n", run(sh, "cat /tmp/gone"));
+    EXPECT_EQ("0\n", run(sh, "rm /tmp/gone; echo second >&3; echo $?"));
+    EXPECT_EQ("0\nmissing\n",
+              run(sh, "echo third >&3; echo $?; test -e /tmp/gone || echo missing"));
+    // A new file of the same name is not the one fd 3 holds.
+    (void)sh.execute("echo new > /tmp/gone");
+    EXPECT_EQ("0\nnew\n", run(sh, "echo fourth >&3; echo $?; cat /tmp/gone"));
+    EXPECT_EQ("missing\n",
+              run(sh, "{ rm /tmp/gone; echo x; } > /tmp/gone; test -e /tmp/gone || echo missing"));
+    (void)sh.execute("exec 4>/dev/null");
+    EXPECT_EQ("0\n", run(sh, "echo quiet >&4; echo $?"));
+}
+
 TEST(Shell, NoclobberKeepsAnExistingFileUnlessForced) {
     Shell sh = shell();
     EXPECT_EQ("bash: /tmp/kept: cannot overwrite existing file\n1\na\n",
