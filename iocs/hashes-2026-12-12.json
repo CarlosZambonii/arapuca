@@ -1,0 +1,49 @@
+{
+  "count": 4,
+  "generated_at": "2026-12-12T20:55:36Z",
+  "hashes": [
+    {
+      "captures": 1,
+      "first_seen": "2026-12-12T20:43:53Z",
+      "md5": "72bc4eec59cb193550bd50ee3bbda8eb",
+      "sha256": "4cd524b8a5f1070446feb231b5051d18dd35c380cf81104deaf12b6ac3147ea4",
+      "size_bytes": 2826,
+      "vt_detections": 25,
+      "vt_label": "downloader.bash/miraia",
+      "vt_total_engines": 73
+    },
+    {
+      "captures": 2,
+      "first_seen": "2026-12-12T03:45:15Z",
+      "md5": "5294f25631d20b68ebf3a9acd4cc1f5d",
+      "sha256": "a505de0af54408dcde2f869608398a409908543a43fad15397a342b2200f8a52",
+      "size_bytes": 3716336,
+      "vt_detections": 0,
+      "vt_label": "trojan.malpack/usblie26",
+      "vt_total_engines": 0
+    },
+    {
+      "captures": 113,
+      "first_seen": "2026-12-11T21:17:49Z",
+      "md5": "f0ee1906a6117fbc68fc3d1603d6827d",
+      "sha256": "5719bf7113fb6d32a1d54a8b2acb325775e1b775acd7d122a4022bd71ce61394",
+      "size_bytes": 521,
+      "vt_detections": 0,
+      "vt_label": "",
+      "vt_total_engines": 0
+    },
+    {
+      "captures": 109,
+      "first_seen": "2026-12-11T21:17:49Z",
+      "md5": "0ee1ec11ce3f68a46907a973e9866cef",
+      "sha256": "f533f666179c215da97d8154ecb73df394eccc2a8edbb21b6f14d31b4fc75d77",
+      "size_bytes": 432,
+      "vt_detections": 0,
+      "vt_label": "",
+      "vt_total_engines": 0
+    }
+  ],
+  "sensor": "arapuca-sa-saopaulo-1",
+  "source": "arapuca honeypot, self observed",
+  "window": "1 day ago"
+}
