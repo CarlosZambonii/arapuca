@@ -1,0 +1,79 @@
+{
+  "count": 7,
+  "generated_at": "2026-12-13T20:08:22Z",
+  "hashes": [
+    {
+      "captures": 1,
+      "first_seen": "2026-12-13T17:47:39Z",
+      "md5": "812bf453c3257889ff8ca4628755a8ef",
+      "sha256": "cef2362df38c68f27aaff24271ed5fcc444795971d1b06fbfbc183a61cf6e1a1",
+      "size_bytes": 155596,
+      "vt_detections": 0,
+      "vt_label": "",
+      "vt_total_engines": 0
+    },
+    {
+      "captures": 1,
+      "first_seen": "2026-12-13T17:47:37Z",
+      "md5": "49a92214c2140e4a36985e2556048f66",
+      "sha256": "d08aaabc2c1aebbc13b5aac885c2ecaf5a6cb72c6561d523fce010d0df0cc9b9",
+      "size_bytes": 75560,
+      "vt_detections": 0,
+      "vt_label": "",
+      "vt_total_engines": 0
+    },
+    {
+      "captures": 3,
+      "first_seen": "2026-12-13T14:36:56Z",
+      "md5": "e4c09df0271890079b34b886107ab409",
+      "sha256": "d2b1ef99760e74cfd2b58110bd1ce31c086e3b5094154e90e7c2076efc32ad28",
+      "size_bytes": 5014,
+      "vt_detections": 0,
+      "vt_label": "",
+      "vt_total_engines": 0
+    },
+    {
+      "captures": 1,
+      "first_seen": "2026-12-13T04:27:16Z",
+      "md5": "c3f8095eb30398a59ed66f9492689e4c",
+      "sha256": "89041808317d8667003e6a93ec65f48e9e2256a8a281a3d9c7d820a15b5042f3",
+      "size_bytes": 4178,
+      "vt_detections": 10,
+      "vt_label": "trojan.shell/iotbotnetdropper",
+      "vt_total_engines": 73
+    },
+    {
+      "captures": 1,
+      "first_seen": "2026-12-12T20:43:53Z",
+      "md5": "72bc4eec59cb193550bd50ee3bbda8eb",
+      "sha256": "4cd524b8a5f1070446feb231b5051d18dd35c380cf81104deaf12b6ac3147ea4",
+      "size_bytes": 2826,
+      "vt_detections": 25,
+      "vt_label": "downloader.bash/miraia",
+      "vt_total_engines": 73
+    },
+    {
+      "captures": 115,
+      "first_seen": "2026-12-12T20:09:12Z",
+      "md5": "0ee1ec11ce3f68a46907a973e9866cef",
+      "sha256": "f533f666179c215da97d8154ecb73df394eccc2a8edbb21b6f14d31b4fc75d77",
+      "size_bytes": 432,
+      "vt_detections": 0,
+      "vt_label": "",
+      "vt_total_engines": 0
+    },
+    {
+      "captures": 117,
+      "first_seen": "2026-12-12T20:09:09Z",
+      "md5": "f0ee1906a6117fbc68fc3d1603d6827d",
+      "sha256": "5719bf7113fb6d32a1d54a8b2acb325775e1b775acd7d122a4022bd71ce61394",
+      "size_bytes": 521,
+      "vt_detections": 0,
+      "vt_label": "",
+      "vt_total_engines": 0
+    }
+  ],
+  "sensor": "arapuca-sa-saopaulo-1",
+  "source": "arapuca honeypot, self observed",
+  "window": "1 day ago"
+}
