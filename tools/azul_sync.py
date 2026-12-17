@@ -48,7 +48,7 @@ import urllib.parse
 import zlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, BinaryIO, NamedTuple
 
 import pyzipper  # type: ignore[import-untyped]
@@ -79,6 +79,12 @@ LOCK_FILE = ".azul-sync.lock"
 DEAD_LETTER_FILE = ".azul-dead-letter.json"
 DEAD_LETTER_VERSION = 1
 DEAD_AFTER_ATTEMPTS = 3
+# Samples prune has deleted here. pull leaves them on the VPS, where the
+# sensor's own budget evicts them in time; without this list rsync would copy
+# them straight back.
+PRUNED_FILE = ".azul-pruned.json"
+PRUNED_VERSION = 1
+DEFAULT_PRUNE_DAYS = 30
 # rsync gives up after this long with no data moving either way, and ssh after
 # this long without an answer to its keepalives: a VPS that stops answering
 # ends the pull instead of holding it, and the lock, forever. The whole pull
@@ -197,7 +203,13 @@ def clean_metadata(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
 
 def pull_command(
-    host: str, port: int, key: pathlib.Path, remote_dir: str, local_dir: pathlib.Path
+    host: str,
+    port: int,
+    key: pathlib.Path,
+    remote_dir: str,
+    local_dir: pathlib.Path,
+    *,
+    exclude_from_stdin: bool = False,
 ) -> list[str]:
     """The rsync that copies the quarantine down. Built apart from running it
     so the exact command can be tested and printed with --dry-run.
@@ -229,6 +241,9 @@ def pull_command(
         "--no-devices",
         "--no-specials",
         f"--max-size={MAX_ARCHIVE_BYTES}",
+        # What prune deleted, read from stdin. Before the includes: rsync
+        # takes the first rule that matches.
+        *(["--exclude-from=-"] if exclude_from_stdin else []),
         "--include=*.zip",
         "--include=*.zip.json",
         "--exclude=*",
@@ -244,12 +259,23 @@ def pull(args: argparse.Namespace) -> int:
         return 2
     local_dir: pathlib.Path = args.local_dir
     local_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    command = pull_command(host, args.port, args.key, args.remote_dir, local_dir)
+    pruned = load_pruned(local_dir / PRUNED_FILE)
+    command = pull_command(
+        host, args.port, args.key, args.remote_dir, local_dir, exclude_from_stdin=bool(pruned)
+    )
     if args.dry_run:
         print(" ".join(command))
+        if pruned:
+            print(f"(with {len(pruned)} pruned sample(s) excluded on stdin)")
         return 0
+    excluded = "".join(f"/{sha}.zip\n/{sha}.zip.json\n" for sha in sorted(pruned))
     try:
-        return subprocess.run(command, check=False, timeout=PULL_TOTAL_SECONDS).returncode
+        return subprocess.run(
+            command,
+            check=False,
+            timeout=PULL_TOTAL_SECONDS,
+            input=excluded.encode() if pruned else None,
+        ).returncode
     except subprocess.TimeoutExpired as error:
         raise SyncError(f"pull still running after {PULL_TOTAL_SECONDS} s, stopped") from error
 
@@ -587,6 +613,97 @@ def save_dead_letter(path: pathlib.Path, samples: dict[str, dict[str, Any]]) -> 
     staged.replace(path)
 
 
+def load_pruned(path: pathlib.Path) -> dict[str, str]:
+    """The samples prune deleted, and when. Missing is empty; a file that
+    does not parse stops the run, since taken as empty it would let pull
+    bring every pruned sample back."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise SyncError(f"cannot read the pruned list {path}: {error.strerror}") from error
+    fix = "move it aside to let pull bring those samples back"
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise SyncError(f"the pruned list {path} is not valid JSON; {fix}") from error
+    is_ours = isinstance(data, dict) and data.get("version") == PRUNED_VERSION
+    samples = data.get("samples") if is_ours else None
+    if not isinstance(samples, dict) or not all(
+        SHA256.fullmatch(sha) and isinstance(when, str) for sha, when in samples.items()
+    ):
+        raise SyncError(f"the pruned list {path} is not in a format this tool wrote; {fix}")
+    return samples
+
+
+def save_pruned(path: pathlib.Path, samples: dict[str, str]) -> None:
+    staged = path.with_name(path.name + ".tmp")
+    document = {"version": PRUNED_VERSION, "samples": dict(sorted(samples.items()))}
+    staged.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
+    staged.replace(path)
+
+
+def _captured_at(sample: Sample) -> datetime:
+    """When the sensor stored the sample, from the sidecar; the archive's
+    modification time when the sidecar does not say."""
+    stored_at = sample.metadata.get("stored_at")
+    if isinstance(stored_at, str):
+        return datetime.fromisoformat(stored_at)
+    return datetime.fromtimestamp(sample.archive.lstat().st_mtime, UTC)
+
+
+def prune_samples(
+    local_dir: pathlib.Path,
+    dispatcher: str,
+    older_than_days: int,
+    *,
+    dry_run: bool = False,
+    now: datetime | None = None,
+) -> tuple[int, int]:
+    """Delete the local copies of samples this dispatcher already has and
+    that were captured more than older_than_days ago. Returns (pruned,
+    kept). A sample not yet sent there, set aside, or turned away is never
+    deleted: this copy may be the only one outside the VPS. Each deletion is
+    recorded before the next, so pull does not bring it back."""
+    if not local_dir.is_dir():
+        raise SyncError(f"{local_dir} is not a directory; nothing to prune")
+    if older_than_days < 0:
+        raise SyncError("--older-than-days cannot be negative")
+    destination = destination_key(dispatcher)
+    sent = load_state(local_dir / STATE_FILE, destination).get(destination, set())
+    pruned_path = local_dir / PRUNED_FILE
+    pruned = load_pruned(pruned_path)
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=older_than_days)
+    samples, _ = find_samples(local_dir)
+    done = kept = 0
+    for sample in samples:
+        if sample.sha256 not in sent or _captured_at(sample) > cutoff:
+            kept += 1
+            continue
+        name = sample.metadata.get("original_name", "")
+        if dry_run:
+            print(f"would prune {sample.sha256[:12]} {name}")
+            done += 1
+            continue
+        pruned[sample.sha256] = now_rfc3339()
+        save_pruned(pruned_path, pruned)
+        sample.archive.unlink()
+        sample.archive.with_name(sample.archive.name + ".json").unlink(missing_ok=True)
+        print(f"pruned {sample.sha256[:12]} {name}")
+        done += 1
+    return done, kept
+
+
+def prune(args: argparse.Namespace) -> int:
+    done, kept = prune_samples(
+        args.local_dir, args.dispatcher, args.older_than_days, dry_run=args.dry_run
+    )
+    verb = "would be pruned" if args.dry_run else "pruned"
+    print(f"{done} {verb}, {kept} kept")
+    return 0
+
+
 class Counts(NamedTuple):
     sent: int = 0
     skipped: int = 0
@@ -772,6 +889,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             help="allow an http:// dispatcher that is not on this machine's loopback",
         )
 
+    trim = commands.add_parser(
+        "prune", help="delete local copies the dispatcher already has, past an age"
+    )
+    trim.add_argument("--dispatcher", default=DEFAULT_DISPATCHER)
+    trim.add_argument(
+        "--older-than-days",
+        type=int,
+        default=DEFAULT_PRUNE_DAYS,
+        help="only samples captured longer ago than this (default: %(default)s)",
+    )
+    trim.add_argument("--dry-run", action="store_true", help="list, delete nothing")
     add_pull_options(commands.add_parser("pull", help="copy the quarantine down"))
     add_push_options(commands.add_parser("push", help="send new samples to Azul"))
     both = commands.add_parser("sync", help="pull, then push")
@@ -783,15 +911,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        handler = {"pull": pull, "push": push, "sync": sync}[args.command]
+        handler = {"pull": pull, "push": push, "sync": sync, "prune": prune}[args.command]
         if args.command in ("push", "sync"):
             check_dispatcher(args.dispatcher, args.allow_plain_http)
         if getattr(args, "dry_run", False):
             return handler(args)
         local_dir: pathlib.Path = args.local_dir
-        if args.command == "push":
+        if args.command in ("push", "prune"):
             if not local_dir.is_dir():
-                raise SyncError(f"{local_dir} is not a directory; nothing to push (pull first?)")
+                raise SyncError(
+                    f"{local_dir} is not a directory; nothing to {args.command} (pull first?)"
+                )
         else:
             local_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Held for the whole command, so sync is one run: its pull and its
