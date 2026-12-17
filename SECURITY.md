@@ -20,7 +20,10 @@ outside its own sandbox. Concretely, any of these is a defect, not a feature:
 * Filling the disk, exhausting memory, or keeping the process down, from a
   single connection or a cheap sequence of them.
 * Uploading a captured sample anywhere, or any path that sends a file rather
-  than a hash to a third party.
+  than a hash to a third party. `tools/azul_sync.py` is not such a path: it
+  runs off the sensor, pulls the encrypted archives over SSH, and sends them
+  only to an Azul instance the operator runs. A way to make it send elsewhere,
+  or to make the sensor send at all, is in scope.
 * A secret reaching the repository, a log, the public page or a build log.
 
 ## What is not in scope

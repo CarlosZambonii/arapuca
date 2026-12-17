@@ -58,8 +58,9 @@
                   "endere\u00e7os s\u00e3o reaproveitados, e o CGNAT faz um endere\u00e7o " +
                   "representar milhares de pessoas. As senhas aparecem inteiras porque " +
                   "s\u00e3o o que est\u00e1 sendo jogado na internet, n\u00e3o segredo de " +
-                  "ningu\u00e9m. As amostras capturadas ficam cifradas e somente leitura, e " +
-                  "nunca s\u00e3o publicadas nem enviadas a lugar nenhum.",
+                  "ningu\u00e9m. As amostras capturadas ficam cifradas e somente leitura, " +
+                  "nunca s\u00e3o publicadas, e s\u00f3 s\u00e3o copiadas para o sistema " +
+                  "privado de an\u00e1lise do pr\u00f3prio projeto.",
 
       /* dynamic */
       statAttacks: "ataques registrados",
