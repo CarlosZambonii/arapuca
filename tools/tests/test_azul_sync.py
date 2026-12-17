@@ -638,3 +638,102 @@ def test_a_symlinked_lock_file_is_refused(tmp_path, capsys):
     assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 2
     assert "lock file" in capsys.readouterr().err
     assert not (tmp_path / "elsewhere").exists()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8111",
+        "http://127.8.0.1:8111/",
+        "http://localhost:8111",
+        "http://[::1]:8111",
+        "https://azul.example.org",
+    ],
+)
+def test_a_dispatcher_on_loopback_or_https_is_accepted(url):
+    azul_sync.check_dispatcher(url, allow_plain_http=False)
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("http://192.0.2.10:8111", "plain HTTP"),
+        ("http://azul.example.org", "plain HTTP"),
+        ("http://localhost.example.org", "plain HTTP"),
+        ("ftp://127.0.0.1/", "http:// or https://"),
+        ("127.0.0.1:8111", "http:// or https://"),
+        ("https://user:pass@azul.example.org", "credentials"),
+    ],
+)
+def test_a_dispatcher_that_would_expose_the_samples_is_refused(url, reason):
+    with pytest.raises(azul_sync.SyncError, match=reason):
+        azul_sync.check_dispatcher(url, allow_plain_http=False)
+
+
+def test_plain_http_off_loopback_needs_the_operator_to_say_so(tmp_path, capsys):
+    remote = ["--dispatcher", "http://192.0.2.10:8111"]
+    assert azul_sync.main(["--local-dir", str(tmp_path), "push", *remote]) == 2
+    assert "plain HTTP" in capsys.readouterr().err
+    assert not (tmp_path / azul_sync.LOCK_FILE).exists()
+    allowed = ["--local-dir", str(tmp_path), "push", *remote, "--allow-plain-http"]
+    assert azul_sync.main(allowed) == 0
+
+
+class _Answer:
+    def __init__(self, status, text="", headers=None):
+        self.status_code = status
+        self.text = text
+        self.headers = headers or {}
+
+    def json(self):
+        return json.loads(self.text)
+
+
+class _Scripted:
+    """A dispatcher that gives one fixed answer to every POST and records
+    what it was asked."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.calls = []
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return self.answer
+
+
+def test_a_redirect_is_not_followed(tmp_path, capsys):
+    _store(tmp_path, b"stay here")
+    http = _Scripted(_Answer(307, headers={"Location": "http://elsewhere/\x1b[2J"}))
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert len(http.calls) == 1
+    assert http.calls[0][1]["allow_redirects"] is False
+    err = capsys.readouterr().err
+    assert "redirect" in err and "\x1b" not in err
+
+
+@pytest.mark.parametrize("text", ["not json", "[1, 2]", '{"data": "no"}', '{"other": 1}'])
+def test_an_answer_of_the_wrong_shape_fails_the_sample_cleanly(tmp_path, capsys, text):
+    _store(tmp_path, b"odd answer")
+    http = _Scripted(_Answer(200, text))
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    err = capsys.readouterr().err
+    assert "upload refused" in err and "unexpected" not in err
+
+
+def test_push_takes_nothing_from_the_environment(tmp_path, monkeypatch):
+    sessions = []
+
+    class Session:
+        trust_env = True
+
+        def __enter__(self):
+            sessions.append(self)
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(azul_sync.requests, "Session", Session)
+    assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 0
+    assert [session.trust_env for session in sessions] == [False]
