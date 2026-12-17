@@ -354,7 +354,7 @@ def collect_sessions(
     api: ApiSettings, results: dict[str, list[dict[str, Any]]]
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
-    seen: set[tuple[str, tuple[str, ...]]] = set()
+    seen: set[frozenset[str]] = set()
     for row in results.get("top_sessions") or []:
         # A bot is worth replaying; a human's three commands are not, and a
         # single command is not a session. Skipped rather than ending the
@@ -368,14 +368,14 @@ def collect_sessions(
 
         session = collect_session(api, names[0])
         if session:
-            # One bot running the same dropper script five times is one
-            # replay, not five: the picker is for different attacks, so a
-            # session whose commands read exactly like one already picked
-            # is skipped and the next busiest session takes its place.
-            signature = (
-                session.get("ip", ""),
-                tuple(item.get("command", "") for item in session.get("commands", [])),
-            )
+            # One script run five times is one replay, not five: the picker
+            # is for different attacks, so a session that shows the same
+            # lines as one already picked is skipped and the next busiest
+            # takes its place. The lines as a set, from any address: on 17
+            # December 2026 three bots ran one telnet script, each looping
+            # it a different number of times, and filled three of the four
+            # replays with the same thing.
+            signature = frozenset(item.get("command", "") for item in session.get("commands", []))
             if signature in seen:
                 continue
             seen.add(signature)
