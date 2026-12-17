@@ -49,7 +49,7 @@ import zlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 import pyzipper  # type: ignore[import-untyped]
 import requests
@@ -74,6 +74,11 @@ MAX_ARCHIVE_BYTES = MAX_SAMPLE_BYTES + 1024 * 1024
 READ_CHUNK_BYTES = 1024 * 1024
 STATE_FILE = ".azul-sent.json"
 LOCK_FILE = ".azul-sync.lock"
+# Samples whose archive keeps failing: they no longer fail every run, and
+# wait there until --retry-dead.
+DEAD_LETTER_FILE = ".azul-dead-letter.json"
+DEAD_LETTER_VERSION = 1
+DEAD_AFTER_ATTEMPTS = 3
 # rsync gives up after this long with no data moving either way, and ssh after
 # this long without an answer to its keepalives: a VPS that stops answering
 # ends the pull instead of holding it, and the lock, forever. The whole pull
@@ -290,14 +295,14 @@ def open_regular(path: pathlib.Path, limit: int) -> BinaryIO:
         raise
 
 
-def find_samples(local_dir: pathlib.Path) -> tuple[list[Sample], int]:
+def find_samples(local_dir: pathlib.Path) -> tuple[list[Sample], list[tuple[str, str]]]:
     """Archives with a readable sidecar whose hash matches the file name, and
-    how many archives were turned away. One without such a sidecar is skipped
-    with a note: the sidecar is where the provenance lives, and a sample
-    without provenance is not worth a guess. It still counts against the run,
-    so a quarantine that cannot be read does not end in success."""
+    the archives turned away, with why. One without such a sidecar is not
+    sent: the sidecar is where the provenance lives, and a sample without
+    provenance is not worth a guess. It still counts against the run, so a
+    quarantine that cannot be read does not end in success."""
     samples = []
-    rejected = 0
+    rejected: list[tuple[str, str]] = []
     for archive in sorted(local_dir.glob("*.zip")):
         sha = archive.name.removesuffix(".zip")
         if not SHA256.fullmatch(sha):
@@ -311,12 +316,10 @@ def find_samples(local_dir: pathlib.Path) -> tuple[list[Sample], int]:
             metadata = json.loads(text.decode("utf-8"))
         except (OSError, ValueError, SyncError) as error:
             reason = printable(str(error))
-            print(f"skip {sha[:12]}: no readable sidecar ({reason})", file=sys.stderr)
-            rejected += 1
+            rejected.append((sha, f"no readable sidecar ({reason})"))
             continue
         if not isinstance(metadata, dict) or metadata.get("sha256") != sha:
-            print(f"skip {sha[:12]}: sidecar does not name this hash", file=sys.stderr)
-            rejected += 1
+            rejected.append((sha, "sidecar does not name this hash"))
             continue
         clean, dropped = clean_metadata(metadata)
         if dropped:
@@ -547,6 +550,50 @@ def save_state(path: pathlib.Path, state: dict[str, set[str]]) -> None:
     staged.replace(path)
 
 
+def load_dead_letter(path: pathlib.Path) -> dict[str, dict[str, Any]]:
+    """Archive failures per sample: attempts, the last error, when. Missing
+    is empty; a file that does not parse stops the run, like the state."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise SyncError(f"cannot read the dead-letter file {path}: {error.strerror}") from error
+    fix = "move it aside, or rerun with --retry-dead"
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise SyncError(f"the dead-letter file {path} is not valid JSON; {fix}") from error
+    is_ours = isinstance(data, dict) and data.get("version") == DEAD_LETTER_VERSION
+    samples = data.get("samples") if is_ours else None
+    if not isinstance(samples, dict):
+        raise SyncError(f"the dead-letter file {path} is not in a format this tool wrote; {fix}")
+    for sha, record in samples.items():
+        valid = (
+            SHA256.fullmatch(sha)
+            and isinstance(record, dict)
+            and isinstance(record.get("attempts"), int)
+            and isinstance(record.get("error"), str)
+        )
+        if not valid:
+            raise SyncError(f"the dead-letter file {path} has a malformed entry; {fix}")
+    return samples
+
+
+def save_dead_letter(path: pathlib.Path, samples: dict[str, dict[str, Any]]) -> None:
+    staged = path.with_name(path.name + ".tmp")
+    document = {"version": DEAD_LETTER_VERSION, "samples": dict(sorted(samples.items()))}
+    staged.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
+    staged.replace(path)
+
+
+class Counts(NamedTuple):
+    sent: int = 0
+    skipped: int = 0
+    failed: int = 0
+    set_aside: int = 0
+
+
 def push_samples(
     local_dir: pathlib.Path,
     dispatcher: str,
@@ -555,10 +602,19 @@ def push_samples(
     clock: Callable[[], str] = now_rfc3339,
     *,
     resend: bool = False,
-) -> tuple[int, int, int]:
-    """Send what has not been sent to this dispatcher. Returns (sent,
-    skipped, failed); an archive turned away for its sidecar counts as
-    failed. The state is written after every sample, so an interrupted run
+    retry_dead: bool = False,
+) -> Counts:
+    """Send what has not been sent to this dispatcher.
+
+    A failure in the archive itself (no readable sidecar, no password that
+    opens it, bytes that do not match the hash) will not fix itself on the
+    next run. After DEAD_AFTER_ATTEMPTS of them the sample is set aside: it
+    is counted as such and no longer fails the run, until retry_dead clears
+    the list. A failure to deliver (network, HTTP) never sets one aside; and
+    a dispatcher that cannot be reached ends the run at once, rather than
+    being tried once per sample.
+
+    The state is written after every sample, so an interrupted run
     resumes where it stopped instead of publishing a second event for the
     same file. It is kept per dispatcher: a new Azul gets everything. An Azul
     rebuilt at the same address cannot be told apart, so resend forgets what
@@ -571,18 +627,60 @@ def push_samples(
     if resend:
         state.pop(destination, None)
     sent = state.setdefault(destination, set())
+    dead_path = local_dir / DEAD_LETTER_FILE
+    dead = load_dead_letter(dead_path)
+    if retry_dead and dead:
+        dead.clear()
+        save_dead_letter(dead_path, dead)
+    counts = {"sent": 0, "skipped": 0, "failed": 0, "set_aside": 0}
+
+    def archive_failed(sha: str, reason: str) -> None:
+        reason = printable(reason)
+        record = dead.setdefault(sha, {"attempts": 0, "error": "", "first_at": clock()})
+        record["attempts"] += 1
+        record["error"] = reason
+        record["last_at"] = clock()
+        save_dead_letter(dead_path, dead)
+        attempts = f"attempt {record['attempts']} of {DEAD_AFTER_ATTEMPTS}"
+        print(f"fail {sha[:12]}: {reason} ({attempts})", file=sys.stderr)
+        counts["failed"] += 1
+
+    def set_aside(sha: str) -> bool:
+        if sha in dead and dead[sha]["attempts"] >= DEAD_AFTER_ATTEMPTS:
+            counts["set_aside"] += 1
+            return True
+        return False
+
     samples, rejected = find_samples(local_dir)
-    counts = [0, 0, rejected]
-    for sample in samples:
+    for sha, reason in rejected:
+        if sha not in sent and not set_aside(sha):
+            archive_failed(sha, reason)
+    for index, sample in enumerate(samples):
         if sample.sha256 in sent:
-            counts[1] += 1
+            counts["skipped"] += 1
+            continue
+        if set_aside(sample.sha256):
             continue
         try:
             data = read_sample(sample.archive, sample.sha256, passwords)
+        except Exception as error:
+            # The archive's own fault, whatever was raised; see the barrier
+            # below for why nothing here ends the run.
+            name = "" if isinstance(error, SyncError) else f"unexpected {type(error).__name__}: "
+            archive_failed(sample.sha256, f"{name}{error}")
+            continue
+        try:
             send(http, dispatcher, sample, data, clock())
+        except (requests.ConnectionError, requests.Timeout) as error:
+            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            detail = printable(str(error))
+            print(f"stop: the dispatcher cannot be reached ({detail})", file=sys.stderr)
+            print(f"stop: {remaining} sample(s) left for the next run", file=sys.stderr)
+            counts["failed"] += remaining
+            break
         except (SyncError, requests.RequestException, ValueError) as error:
             print(f"fail {sample.sha256[:12]}: {printable(str(error))}", file=sys.stderr)
-            counts[2] += 1
+            counts["failed"] += 1
             continue
         except Exception as error:
             # The barrier: whatever one archive does, it fails alone. Without
@@ -591,15 +689,17 @@ def push_samples(
             name = type(error).__name__
             detail = printable(str(error))
             print(f"fail {sample.sha256[:12]}: unexpected {name}: {detail}", file=sys.stderr)
-            counts[2] += 1
+            counts["failed"] += 1
             continue
         finally:
             data = b""
         sent.add(sample.sha256)
         save_state(state_path, state)
+        if dead.pop(sample.sha256, None) is not None:
+            save_dead_letter(dead_path, dead)
         print(f"sent {sample.sha256[:12]} {sample.metadata.get('original_name', '')}")
-        counts[0] += 1
-    return counts[0], counts[1], counts[2]
+        counts["sent"] += 1
+    return Counts(**counts)
 
 
 def passwords_from_environment() -> list[str]:
@@ -612,15 +712,19 @@ def push(args: argparse.Namespace) -> int:
         # Nothing from the environment: no HTTP(S)_PROXY to route the samples
         # through, no .netrc credentials sent along with them.
         http.trust_env = False
-        sent, skipped, failed = push_samples(
+        counts = push_samples(
             args.local_dir,
             args.dispatcher,
             passwords_from_environment(),
             http,
             resend=args.resend,
+            retry_dead=args.retry_dead,
         )
-    print(f"{sent} sent, {skipped} already there, {failed} failed")
-    return 1 if failed else 0
+    summary = f"{counts.sent} sent, {counts.skipped} already there, {counts.failed} failed"
+    if counts.set_aside:
+        summary += f", {counts.set_aside} set aside (see {DEAD_LETTER_FILE}; --retry-dead)"
+    print(summary)
+    return 1 if counts.failed else 0
 
 
 def sync(args: argparse.Namespace) -> int:
@@ -656,6 +760,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             action="store_true",
             help="forget what this dispatcher was sent and send everything again "
             "(after rebuilding Azul at the same address)",
+        )
+        command.add_argument(
+            "--retry-dead",
+            action="store_true",
+            help=f"try again the samples set aside after {DEAD_AFTER_ATTEMPTS} archive failures",
         )
         command.add_argument(
             "--allow-plain-http",

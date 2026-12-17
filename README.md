@@ -341,7 +341,11 @@ nothing twice and a different Azul gets everything. After rebuilding Azul at
 the same address, run `push --resend`. The dispatcher is reached without
 proxies or credentials from the environment and without following redirects,
 and plain `http://` is refused unless it points at this machine's loopback
-(`--allow-plain-http` overrides that for a network you trust). A state file that cannot be read stops
+(`--allow-plain-http` overrides that for a network you trust). An archive that
+fails on its own side (it will not open, its hash or sidecar is wrong) three
+runs in a row is set aside in `.azul-dead-letter.json` and no longer fails the
+run; `push --retry-dead` tries those again. A delivery failure is never set
+aside, and a dispatcher that cannot be reached ends the run at once. A state file that cannot be read stops
 the run instead of being taken as empty, and so does a missing local
 directory; an archive whose sidecar cannot be read makes the run exit 1. The
 dispatcher must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).

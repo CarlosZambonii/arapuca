@@ -155,6 +155,7 @@ def test_push_sends_the_decrypted_sample_and_a_sourced_event(tmp_path):
         1,
         0,
         0,
+        0,
     )
 
     url, data = http.uploads[0]
@@ -193,7 +194,12 @@ def test_a_second_run_sends_nothing_again(tmp_path):
     first = _Dispatcher()
     assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], first, _clock)[0] == 2
     second = _Dispatcher()
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], second, _clock) == (0, 2, 0)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], second, _clock) == (
+        0,
+        2,
+        0,
+        0,
+    )
     assert second.uploads == []
 
 
@@ -201,9 +207,10 @@ def test_a_failed_event_is_retried_on_the_next_run(tmp_path):
     _store(tmp_path, b"retry me")
     assert azul_sync.push_samples(
         tmp_path, "http://azul", [PASSWORD], _Dispatcher(event_status=500), _clock
-    ) == (0, 0, 1)
+    ) == (0, 0, 1, 0)
     assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (
         1,
+        0,
         0,
         0,
     )
@@ -214,7 +221,7 @@ def test_the_next_password_is_tried_when_the_first_is_wrong(tmp_path):
     http = _Dispatcher()
     assert azul_sync.push_samples(
         tmp_path, "http://azul", ["not it", "infected"], http, _clock
-    ) == (1, 0, 0)
+    ) == (1, 0, 0, 0)
 
 
 def test_no_right_password_is_a_failure_not_a_crash(tmp_path):
@@ -223,6 +230,7 @@ def test_no_right_password_is_a_failure_not_a_crash(tmp_path):
         0,
         0,
         1,
+        0,
     )
 
 
@@ -236,7 +244,12 @@ def test_an_unencrypted_legacy_archive_still_opens(tmp_path):
 def test_a_zipcrypto_archive_opens_with_its_password(tmp_path):
     _store(tmp_path, b"legacy sample " * 50, password="infected", zipcrypto=True)
     http = _Dispatcher()
-    assert azul_sync.push_samples(tmp_path, "http://azul", ["infected"], http, _clock) == (1, 0, 0)
+    assert azul_sync.push_samples(tmp_path, "http://azul", ["infected"], http, _clock) == (
+        1,
+        0,
+        0,
+        0,
+    )
     assert http.uploads[0][1] == b"legacy sample " * 50
 
 
@@ -263,7 +276,7 @@ def test_a_wrong_password_past_the_zipcrypto_check_tries_the_next_one(tmp_path):
     http = _Dispatcher()
     assert azul_sync.push_samples(
         tmp_path, "http://azul", [impostor, "infected"], http, _clock
-    ) == (1, 0, 0)
+    ) == (1, 0, 0, 0)
     assert http.uploads[0][1] == content
 
 
@@ -279,7 +292,7 @@ def test_an_unforeseen_error_fails_one_sample_and_the_run_goes_on(tmp_path, monk
 
     monkeypatch.setattr(azul_sync, "read_sample", read)
     http = _Dispatcher()
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (1, 0, 1)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (1, 0, 1, 0)
     assert [data for _, data in http.uploads] == [b"healthy"]
     state = azul_sync.load_state(tmp_path / azul_sync.STATE_FILE, "http://azul")
     assert state == {"http://azul": {healthy}}
@@ -294,14 +307,14 @@ def test_bytes_that_do_not_match_the_name_are_refused(tmp_path):
     sidecar = tmp_path / ("0" * 64 + ".zip.json")
     sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "sha256": "0" * 64}))
     http = _Dispatcher()
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
     assert http.uploads == []
 
 
 def test_a_dispatcher_that_stores_another_hash_is_a_failure(tmp_path):
     _store(tmp_path, b"sample")
     http = _Dispatcher(store_hash="f" * 64)
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
     assert http.events == []
 
 
@@ -426,7 +439,7 @@ def test_a_symlinked_archive_is_not_read_through(tmp_path):
     (tmp_path / f"{sha}.zip.json").rename(inbox / f"{sha}.zip.json")
     (inbox / f"{sha}.zip").symlink_to(tmp_path / f"{sha}.zip")
     http = _Dispatcher()
-    assert azul_sync.push_samples(inbox, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert azul_sync.push_samples(inbox, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
     assert http.uploads == []
 
 
@@ -463,7 +476,7 @@ def test_an_archive_past_the_size_cap_is_not_opened(tmp_path, monkeypatch):
     _store(tmp_path, os.urandom(4096))
     monkeypatch.setattr(azul_sync, "MAX_ARCHIVE_BYTES", 1024)
     http = _Dispatcher()
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
     assert http.uploads == []
 
 
@@ -512,9 +525,9 @@ def test_a_new_dispatcher_gets_everything_and_the_old_one_nothing(tmp_path):
     _store(tmp_path, b"one")
     _store(tmp_path, b"two")
     run = azul_sync.push_samples
-    assert run(tmp_path, "http://old:8111", [PASSWORD], _Dispatcher(), _clock) == (2, 0, 0)
-    assert run(tmp_path, "http://new:8111", [PASSWORD], _Dispatcher(), _clock) == (2, 0, 0)
-    assert run(tmp_path, "HTTP://OLD:8111/", [PASSWORD], _Dispatcher(), _clock) == (0, 2, 0)
+    assert run(tmp_path, "http://old:8111", [PASSWORD], _Dispatcher(), _clock) == (2, 0, 0, 0)
+    assert run(tmp_path, "http://new:8111", [PASSWORD], _Dispatcher(), _clock) == (2, 0, 0, 0)
+    assert run(tmp_path, "HTTP://OLD:8111/", [PASSWORD], _Dispatcher(), _clock) == (0, 2, 0, 0)
     assert set(_state(tmp_path)["destinations"]) == {"http://old:8111", "http://new:8111"}
 
 
@@ -523,15 +536,15 @@ def test_resend_forgets_only_this_dispatcher(tmp_path):
     run = azul_sync.push_samples
     run(tmp_path, "http://a", [PASSWORD], _Dispatcher(), _clock)
     run(tmp_path, "http://b", [PASSWORD], _Dispatcher(), _clock)
-    assert run(tmp_path, "http://a", [PASSWORD], _Dispatcher(), _clock, resend=True) == (1, 0, 0)
-    assert run(tmp_path, "http://b", [PASSWORD], _Dispatcher(), _clock) == (0, 1, 0)
+    assert run(tmp_path, "http://a", [PASSWORD], _Dispatcher(), _clock, resend=True) == (1, 0, 0, 0)
+    assert run(tmp_path, "http://b", [PASSWORD], _Dispatcher(), _clock) == (0, 1, 0, 0)
 
 
 def test_a_state_from_before_destinations_is_taken_as_this_dispatcher(tmp_path, capsys):
     sha = _store(tmp_path, b"old state")
     (tmp_path / azul_sync.STATE_FILE).write_text(json.dumps([sha]))
     http = _Dispatcher()
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 1, 0)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 1, 0, 0)
     assert "taken as http://azul" in capsys.readouterr().out
     other = _store(tmp_path, b"new sample")
     azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
@@ -575,6 +588,7 @@ def test_an_archive_turned_away_for_its_sidecar_fails_the_run(tmp_path):
         1,
         0,
         1,
+        0,
     )
 
 
@@ -705,7 +719,7 @@ class _Scripted:
 def test_a_redirect_is_not_followed(tmp_path, capsys):
     _store(tmp_path, b"stay here")
     http = _Scripted(_Answer(307, headers={"Location": "http://elsewhere/\x1b[2J"}))
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
     assert len(http.calls) == 1
     assert http.calls[0][1]["allow_redirects"] is False
     err = capsys.readouterr().err
@@ -716,7 +730,7 @@ def test_a_redirect_is_not_followed(tmp_path, capsys):
 def test_an_answer_of_the_wrong_shape_fails_the_sample_cleanly(tmp_path, capsys, text):
     _store(tmp_path, b"odd answer")
     http = _Scripted(_Answer(200, text))
-    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
     err = capsys.readouterr().err
     assert "upload refused" in err and "unexpected" not in err
 
@@ -737,3 +751,91 @@ def test_push_takes_nothing_from_the_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(azul_sync.requests, "Session", Session)
     assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 0
     assert [session.trust_env for session in sessions] == [False]
+
+
+def _dead(tmp_path):
+    path = tmp_path / azul_sync.DEAD_LETTER_FILE
+    return json.loads(path.read_text())["samples"] if path.exists() else {}
+
+
+def test_an_archive_that_keeps_failing_is_set_aside(tmp_path):
+    sha = _store(tmp_path, b"locked for good")
+    run = azul_sync.push_samples
+    for attempt in range(1, azul_sync.DEAD_AFTER_ATTEMPTS + 1):
+        assert run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock) == (0, 0, 1, 0)
+        assert _dead(tmp_path)[sha]["attempts"] == attempt
+    http = _Dispatcher()
+    assert run(tmp_path, "http://azul", ["wrong"], http, _clock) == (0, 0, 0, 1)
+    assert http.uploads == []
+    assert "cannot decrypt" in _dead(tmp_path)[sha]["error"]
+
+
+def test_retry_dead_tries_again_and_a_success_clears_the_record(tmp_path):
+    sha = _store(tmp_path, b"fixed later")
+    run = azul_sync.push_samples
+    for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS):
+        run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock)
+    assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 0, 0, 1)
+    counts = run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock, retry_dead=True)
+    assert counts == (1, 0, 0, 0)
+    assert sha not in _dead(tmp_path)
+
+
+def test_a_delivery_failure_is_never_set_aside(tmp_path):
+    _store(tmp_path, b"dispatcher says no")
+    for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS + 1):
+        http = _Dispatcher(event_status=500)
+        counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+        assert counts == (0, 0, 1, 0)
+    assert _dead(tmp_path) == {}
+
+
+def test_a_sidecar_that_stays_unreadable_is_set_aside_too(tmp_path):
+    sha = _store(tmp_path, b"no provenance")
+    (tmp_path / f"{sha}.zip.json").write_text("{broken")
+    run = azul_sync.push_samples
+    for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS):
+        assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 0, 1, 0)
+    assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 0, 0, 1)
+
+
+def test_an_unreachable_dispatcher_ends_the_run_at_once(tmp_path, capsys):
+    for content in (b"first", b"second", b"third"):
+        _store(tmp_path, content)
+
+    class Down:
+        calls = 0
+
+        def post(self, url, **kwargs):
+            Down.calls += 1
+            raise azul_sync.requests.ConnectionError("connection refused")
+
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], Down(), _clock)
+    assert counts == (0, 0, 3, 0)
+    assert Down.calls == 1
+    assert "3 sample(s) left" in capsys.readouterr().err
+    assert _dead(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["{nope", "[]", json.dumps({"version": 1, "samples": {"x": {"attempts": 1}}})],
+)
+def test_a_dead_letter_file_that_cannot_be_trusted_stops_the_run(tmp_path, content):
+    _store(tmp_path, b"waiting")
+    (tmp_path / azul_sync.DEAD_LETTER_FILE).write_text(content)
+    with pytest.raises(azul_sync.SyncError, match="--retry-dead"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+
+
+def test_samples_set_aside_are_named_in_the_summary_and_do_not_fail_the_run(
+    tmp_path, monkeypatch, capsys
+):
+    _store(tmp_path, b"never opens")
+    monkeypatch.setenv("ARAPUCA_QUARANTINE_PASSWORD", "wrong")
+    command = ["--local-dir", str(tmp_path), "push"]
+    for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS):
+        assert azul_sync.main(command) == 1
+    capsys.readouterr()
+    assert azul_sync.main(command) == 0
+    assert "1 set aside" in capsys.readouterr().out
