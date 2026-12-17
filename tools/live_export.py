@@ -305,11 +305,12 @@ QUERIES = {
     "first_event": f"SELECT min(timestamp) AS first FROM Log WHERE {SCOPE} SINCE 180 days ago",
     # The busiest sessions, for the replay picker. A facet is ordered by its
     # aggregate descending, so the first rows are the ones that typed the most.
-    # More are asked for than the page offers, because a session can still
-    # fall out below on its id or on blank commands.
+    # Many more are asked for than the page offers: the busiest are mostly
+    # bots looping one withheld command, and collect_sessions drops those, so
+    # it needs a deep enough pool to still find five that read as an attack.
     "top_sessions": f"SELECT count(*) AS commands FROM Log WHERE {SCOPE} AND "
     f"event_type IN ('ssh.command', 'telnet.command') AND since_prev_ms IS NOT NULL "
-    f"FACET session_id LIMIT 20 SINCE 30 days ago",
+    f"FACET session_id LIMIT 40 SINCE 30 days ago",
     # How the classifier's verdicts fall out, for sessions long enough to
     # carry one. The same query tools/weekly_report.py runs for the week, so
     # the page and the report agree about whether the classifier is deciding
@@ -326,6 +327,21 @@ QUERIES = {
 # to watch an attack, not to browse a list, so this is a handful rather than
 # everything the sensor holds.
 REPLAY_SESSIONS = 5
+
+# How many different readable lines a session needs before it is offered as a
+# replay. On 17 December 2026 every session the picker offered was a bot
+# looping one line 200 times ("[command withheld]", "busybox [arguments
+# withheld]"), so the terminal scrolled with nothing a visitor could read.
+MIN_READABLE_LINES = 3
+
+
+# The number of different lines in a session that say something: a fully
+# withheld command says nothing, and the same line repeated says it once.
+def readable_lines(session: dict[str, Any]) -> int:
+    lines = {item.get("command", "") for item in session.get("commands", [])}
+    lines.discard("[command withheld]")
+    lines.discard("")
+    return len(lines)
 
 
 # The sessions worth replaying, busiest first, then reordered by start time.
@@ -361,7 +377,16 @@ def collect_sessions(
             if signature in seen:
                 continue
             seen.add(signature)
+            # A loop of one withheld line is not shown at all: an empty
+            # picker hides the section, which reads better than a terminal
+            # full of "[command withheld]".
+            if readable_lines(session) < MIN_READABLE_LINES:
+                continue
             candidates.append(session)
+
+    # The most readable first, busiest breaking a tie (the sort is stable and
+    # the candidates arrived busiest first).
+    candidates.sort(key=readable_lines, reverse=True)
 
     # Different bots run the same 54-command script, so the busiest sessions
     # alone are five copies of one attack. Take at most two per
