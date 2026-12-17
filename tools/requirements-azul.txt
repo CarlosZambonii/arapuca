@@ -1,0 +1,4 @@
+# The Azul sync (azul_sync.py) runs by hand on the machine that hosts Azul,
+# not on a schedule, but it reads quarantined malware, so it is pinned too.
+requests==2.34.2
+pyzipper==0.4.0
