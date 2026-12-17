@@ -3,8 +3,12 @@ state that keeps a rerun from sending twice, and the rsync it builds. No
 network, no real dispatcher, and no malware: the samples are short strings."""
 
 import hashlib
+import io
 import json
+import os
+import signal
 import struct
+import tracemalloc
 import zipfile
 import zlib
 
@@ -403,3 +407,96 @@ def test_only_the_fields_the_tool_uses_are_carried(tmp_path):
         "session_id",
         "stored_at",
     }
+
+
+def test_pull_brings_regular_files_only_and_none_past_the_cap(tmp_path):
+    command = azul_sync.pull_command("h", 22, tmp_path / "key", "/q", tmp_path)
+    for flag in ("--no-links", "--no-devices", "--no-specials"):
+        assert flag in command
+    assert f"--max-size={azul_sync.MAX_ARCHIVE_BYTES}" in command
+    assert command.index("--no-links") > command.index("-a")
+
+
+def test_a_symlinked_archive_is_not_read_through(tmp_path):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    sha = _store(tmp_path, b"elsewhere")
+    (tmp_path / f"{sha}.zip.json").rename(inbox / f"{sha}.zip.json")
+    (inbox / f"{sha}.zip").symlink_to(tmp_path / f"{sha}.zip")
+    http = _Dispatcher()
+    assert azul_sync.push_samples(inbox, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert http.uploads == []
+
+
+def test_a_symlinked_sidecar_is_skipped(tmp_path):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    sha = _store(tmp_path, b"sidecar elsewhere")
+    (tmp_path / f"{sha}.zip").rename(inbox / f"{sha}.zip")
+    (inbox / f"{sha}.zip.json").symlink_to(tmp_path / f"{sha}.zip.json")
+    assert azul_sync.find_samples(inbox) == []
+
+
+def test_a_fifo_sidecar_is_skipped_without_blocking(tmp_path):
+    sha = _store(tmp_path, b"fifo")
+    sidecar = tmp_path / f"{sha}.zip.json"
+    sidecar.unlink()
+    os.mkfifo(sidecar)
+
+    def hung(signum, frame):
+        raise AssertionError("opening the FIFO blocked")
+
+    # Opening a FIFO with no writer blocks forever; a regression must fail
+    # the test, not hang the whole run.
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(5)
+    try:
+        assert azul_sync.find_samples(tmp_path) == []
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_an_archive_past_the_size_cap_is_not_opened(tmp_path, monkeypatch):
+    _store(tmp_path, os.urandom(4096))
+    monkeypatch.setattr(azul_sync, "MAX_ARCHIVE_BYTES", 1024)
+    http = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1)
+    assert http.uploads == []
+
+
+def _bomb(path, inflated, declared):
+    """A deflated entry that inflates to `inflated` bytes while its headers
+    declare `declared`: the archive's word against what comes out."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("x", b"\0" * inflated)
+    raw = bytearray(buffer.getvalue())
+    central = raw.rfind(b"PK\x01\x02")
+    struct.pack_into("<I", raw, 22, declared)
+    struct.pack_into("<I", raw, central + 24, declared)
+    path.write_bytes(raw)
+
+
+def test_a_zip_bomb_lying_about_its_size_stays_small_in_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr(azul_sync, "MAX_SAMPLE_BYTES", 1024 * 1024)
+    monkeypatch.setattr(azul_sync, "READ_CHUNK_BYTES", 64 * 1024)
+    archive = tmp_path / "bomb.zip"
+    _bomb(archive, inflated=32 * 1024 * 1024, declared=1000)
+    tracemalloc.start()
+    try:
+        with pytest.raises(azul_sync.SyncError):
+            azul_sync.read_sample(archive, "0" * 64, ["infected"])
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 4 * 1024 * 1024
+
+
+def test_the_cap_holds_on_what_comes_out_not_on_the_header():
+    class Bundle:
+        def open(self, entry):
+            return io.BytesIO(b"x" * (azul_sync.MAX_SAMPLE_BYTES + 1))
+
+    with pytest.raises(azul_sync.SyncError, match="inflates past"):
+        azul_sync.inflate(Bundle(), None)
