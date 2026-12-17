@@ -839,3 +839,94 @@ def test_samples_set_aside_are_named_in_the_summary_and_do_not_fail_the_run(
     capsys.readouterr()
     assert azul_sync.main(command) == 0
     assert "1 set aside" in capsys.readouterr().out
+
+
+_NOW = azul_sync.datetime(2027, 1, 30, tzinfo=azul_sync.UTC)
+
+
+def _pruned(tmp_path):
+    path = tmp_path / azul_sync.PRUNED_FILE
+    return json.loads(path.read_text())["samples"] if path.exists() else {}
+
+
+def test_prune_deletes_only_old_samples_the_dispatcher_already_has(tmp_path):
+    old_sent = _store(tmp_path, b"old and sent")  # stored 2026-12-05
+    new_sent = _store(tmp_path, b"new and sent", extra={"stored_at": "2027-01-20T00:00:00Z"})
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    old_unsent = _store(tmp_path, b"old, never sent")
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW) == (1, 2)
+    assert not (tmp_path / f"{old_sent}.zip").exists()
+    assert not (tmp_path / f"{old_sent}.zip.json").exists()
+    for kept in (new_sent, old_unsent):
+        assert (tmp_path / f"{kept}.zip").exists()
+    assert set(_pruned(tmp_path)) == {old_sent}
+
+
+def test_prune_is_relative_to_one_dispatcher(tmp_path):
+    sha = _store(tmp_path, b"sent elsewhere")
+    azul_sync.push_samples(tmp_path, "http://other", [PASSWORD], _Dispatcher(), _clock)
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW) == (0, 1)
+    assert (tmp_path / f"{sha}.zip").exists()
+
+
+def test_a_dry_run_prune_deletes_nothing(tmp_path, capsys):
+    sha = _store(tmp_path, b"listed only")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, dry_run=True, now=_NOW) == (1, 0)
+    assert (tmp_path / f"{sha}.zip").exists()
+    assert _pruned(tmp_path) == {}
+    assert "would prune" in capsys.readouterr().out
+
+
+def test_without_stored_at_the_archive_age_decides(tmp_path):
+    sha = _store(tmp_path, b"no date", extra={"stored_at": None})
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    archive = tmp_path / f"{sha}.zip"
+    recent = _NOW.timestamp() - 1 * 86400
+    os.utime(archive, (recent, recent))
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW) == (0, 1)
+    long_ago = _NOW.timestamp() - 40 * 86400
+    os.utime(archive, (long_ago, long_ago))
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW) == (1, 0)
+
+
+def test_pull_does_not_bring_pruned_samples_back(tmp_path, monkeypatch):
+    sha = _store(tmp_path, b"pruned")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
+    seen = {}
+
+    def rsync(command, **kwargs):
+        seen["command"], seen["input"] = command, kwargs["input"]
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 0
+    command = seen["command"]
+    assert command.index("--exclude-from=-") < command.index("--include=*.zip")
+    assert seen["input"].decode().split() == [f"/{sha}.zip", f"/{sha}.zip.json"]
+
+
+def test_pull_with_nothing_pruned_reads_no_exclusions(tmp_path, monkeypatch):
+    seen = {}
+
+    def rsync(command, **kwargs):
+        seen["command"], seen["input"] = command, kwargs["input"]
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 0
+    assert "--exclude-from=-" not in seen["command"]
+    assert seen["input"] is None
+
+
+def test_a_pruned_list_that_cannot_be_trusted_stops_pull_and_prune(tmp_path, capsys):
+    (tmp_path / azul_sync.PRUNED_FILE).write_text("{broken")
+    assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 2
+    assert azul_sync.main(["--local-dir", str(tmp_path), "prune"]) == 2
+    assert capsys.readouterr().err.count("pruned list") == 2
+
+
+def test_prune_through_main_needs_the_directory(tmp_path, capsys):
+    assert azul_sync.main(["--local-dir", str(tmp_path / "none"), "prune"]) == 2
+    assert "nothing to prune" in capsys.readouterr().err

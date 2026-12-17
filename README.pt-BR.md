@@ -321,7 +321,13 @@ desta máquina (`--allow-plain-http` libera isso numa rede de confiança). Um ar
 por conta própria (não abre, hash ou sidecar errado) em três rodadas seguidas
 vai para `.azul-dead-letter.json` e deixa de falhar a rodada; `push
 --retry-dead` tenta esses de novo. Uma falha de entrega nunca vai para lá, e um
-dispatcher inacessível encerra a rodada na hora. Um arquivo de estado ilegível interrompe a rodada em vez
+dispatcher inacessível encerra a rodada na hora.
+
+`prune` apaga as cópias locais das amostras que o dispatcher já tem e que foram
+capturadas há mais de `--older-than-days` dias (30 por padrão; `--dry-run` só
+lista). Amostras ainda não enviadas nunca são apagadas. O que ele apaga fica
+registrado em `.azul-pruned.json`, e o `pull` deixa essas na VPS em vez de
+copiá-las de volta. Um arquivo de estado ilegível interrompe a rodada em vez
 de ser tratado como vazio, e o mesmo vale para uma pasta local inexistente; um
 arquivo cujo sidecar não pode ser lido faz a rodada sair com código 1. O
 dispatcher precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).

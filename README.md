@@ -345,7 +345,13 @@ and plain `http://` is refused unless it points at this machine's loopback
 fails on its own side (it will not open, its hash or sidecar is wrong) three
 runs in a row is set aside in `.azul-dead-letter.json` and no longer fails the
 run; `push --retry-dead` tries those again. A delivery failure is never set
-aside, and a dispatcher that cannot be reached ends the run at once. A state file that cannot be read stops
+aside, and a dispatcher that cannot be reached ends the run at once.
+
+`prune` deletes the local copies of samples the dispatcher already has and that
+were captured more than `--older-than-days` ago (30 by default; `--dry-run`
+lists them). Samples not yet sent are never deleted. What it deletes is
+recorded in `.azul-pruned.json`, and `pull` leaves those on the VPS instead of
+copying them back. A state file that cannot be read stops
 the run instead of being taken as empty, and so does a missing local
 directory; an archive whose sidecar cannot be read makes the run exit 1. The
 dispatcher must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).
