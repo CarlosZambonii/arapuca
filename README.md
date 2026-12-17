@@ -64,7 +64,9 @@ FTP and TFTP requests. The capture worker downloads samples over HTTP and HTTPS.
 shell, the URL is fetched on a worker thread with hard timeouts, a size cap,
 and an address policy that refuses private ranges and the cloud metadata
 service. The sample is quarantined as `<sha256>.zip`, encrypted, read only,
-never executed, and only its hash is looked up on VirusTotal.
+never executed, and only its hash is looked up on VirusTotal. The sensor
+never sends the file anywhere; [`tools/azul_sync.py`](#azul) can copy it into
+a private Azul instance from the operator's own machine.
 
 **Enrichment.** GeoIP, MITRE ATT&CK mapping from rules in YAML, and a session
 classifier that calls a session bot or likely human from its typing rhythm.
@@ -125,7 +127,7 @@ tests, and several are enforced structurally rather than by review.
 | S1 | Attacker input is never executed | No `system`, `exec*`, `popen`, `fork` or `wordexp` anywhere in `src/` or `include/`, nor among the daemon's imported symbols. A CI check fails the build if one appears. The shell interpreter evaluates scripts only against fabricated handlers and the in memory filesystem |
 | S2 | Every attacker controlled buffer is bounded | All limits in one header, applied before allocation. The interpreter is bounded in work, wall clock time per line and per session, nesting depth and memory, with a process wide budget and a cap on runs at once. Fuzzed |
 | S3 | Samples are never executable | Written mode `0400`, and the quarantine mount is `noexec` |
-| S4 | Samples are never uploaded | The VirusTotal client has no upload function, and none can be added without changing its interface |
+| S4 | The sensor never uploads a sample | The VirusTotal client has no upload function, and none can be added without changing its interface. The optional Azul sync runs off the sensor: it pulls the encrypted archives over SSH and sends them only to a private instance |
 | S5 | The process is unprivileged | uid 10001, high ports, the host maps 22, 23 and 80 onto them |
 | S6 | The real sshd leaves port 22 before 22 is exposed | cloud-init moves it at first boot; Ansible refuses to run if it is still there; Terraform keeps 22 closed until the container is up |
 | S7 | Secrets never reach the repository | Environment variables only, with `.env.example` and a CI check for committed public addresses |
@@ -314,6 +316,28 @@ named.
 from the sensor's own telemetry. Read the caveats in
 [`iocs/README.md`](iocs/README.md) before using the addresses for anything:
 they are observations with timestamps, not a blocklist.
+
+### Azul
+
+[Azul](https://github.com/AustralianCyberSecurityCentre/azul-dispatcher) is
+the malware analysis platform of the Australian Cyber Security Centre.
+[`tools/azul_sync.py`](tools/azul_sync.py) feeds it the sensor's samples,
+from the machine that runs Azul, never from the sensor:
+
+```bash
+pip install --require-hashes -r tools/requirements-azul.lock
+export ARAPUCA_QUARANTINE_PASSWORD=...   # if the sensor was given one
+python tools/azul_sync.py sync --host ubuntu@<vps> --dispatcher http://127.0.0.1:8111
+```
+
+`pull` copies the encrypted archives and their sidecars off the VPS with
+rsync over SSH (`sudo` on the remote side, because the quarantine is root
+only). `push` opens each archive in memory, checks the bytes against the
+archive's hash, uploads them to the dispatcher as source `arapuca` and
+publishes a `sourced` binary event with the sensor, session, download URL
+and capture time. The attacker's address is not sent. A state file in the
+local directory keeps a rerun from sending a sample twice. The dispatcher
+must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).
 
 ## Project layout
 

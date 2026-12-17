@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Copy the samples the sensor quarantined into a private Azul instance.
+
+Azul is the malware analysis platform of the Australian Cyber Security Centre;
+its dispatcher takes a file over HTTP, stores it and publishes an event to
+Kafka for the analysis plugins. This tool feeds it the sensor's catch.
+
+It pulls; the sensor never pushes. Safety invariant S4 says the sensor has no
+upload path, and it still has none: this runs on the machine that hosts Azul,
+copies the encrypted archives off the VPS over SSH, and only then opens them.
+Two steps, each its own subcommand, so either can be run and checked alone:
+
+    pull   rsync the quarantine (archives and their .zip.json sidecars) from
+           the VPS into a local directory. The archives stay encrypted.
+    push   for every archive not yet sent, decrypt it in memory, upload the
+           bytes to the dispatcher and publish a "sourced" binary event.
+
+    sync   pull, then push.
+
+The plaintext of a sample is never written to disk here. It exists as bytes in
+this process, between the archive and the HTTP body, and nowhere else.
+
+The source address of the attacker is left out of the event. Azul gets what
+the analysis needs: the sample, the URL it was fetched from, the sensor, the
+session and the time.
+
+Environment:
+    ARAPUCA_QUARANTINE_PASSWORD   the archive password the sensor was given
+    ARAPUCA_SSH_HOST              the VPS address, for pull (never committed)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+import pyzipper  # type: ignore[import-untyped]
+import requests
+
+SOURCE = "arapuca"
+LABEL = "content"
+AUTHOR = {"name": "arapuca-sync", "version": "1.0.0", "category": "loader"}
+DEFAULT_DISPATCHER = "http://127.0.0.1:8111"
+DEFAULT_REMOTE_DIR = "/var/lib/arapuca/quarantine"
+# Samples stored before the quarantine password became configurable were
+# written with this one, and with the legacy ZipCrypto cipher.
+LEGACY_PASSWORD = "infected"
+# The sensor caps a download well below this; anything bigger is not one of
+# its archives and is not read into memory.
+MAX_SAMPLE_BYTES = 64 * 1024 * 1024
+STATE_FILE = ".azul-sent.json"
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+class SyncError(Exception):
+    """A sample that could not be sent. The run reports it and goes on."""
+
+
+@dataclass(frozen=True)
+class Sample:
+    sha256: str
+    archive: pathlib.Path
+    metadata: dict[str, Any]
+
+
+def now_rfc3339() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------- pull ----------
+
+
+def pull_command(
+    host: str, port: int, key: pathlib.Path, remote_dir: str, local_dir: pathlib.Path
+) -> list[str]:
+    """The rsync that copies the quarantine down. Built apart from running it
+    so the exact command can be tested and printed with --dry-run.
+
+    The quarantine is root only on the VPS, so rsync runs there under sudo.
+    Only archives and sidecars are copied: the budget file and anything else
+    the sensor keeps beside them stay where they are."""
+    # A leading dash would reach rsync as an option, not a host.
+    if not re.fullmatch(r"[A-Za-z0-9\[_][A-Za-z0-9.:\-\[\]@_]*", host):
+        raise SyncError(f"refusing an SSH host with unexpected characters: {host!r}")
+    ssh = f"ssh -i {key} -p {port} -o BatchMode=yes"
+    return [
+        "rsync",
+        "-a",
+        "--chmod=D700,F600",
+        "-e",
+        ssh,
+        "--rsync-path=sudo rsync",
+        "--include=*.zip",
+        "--include=*.zip.json",
+        "--exclude=*",
+        f"{host}:{remote_dir.rstrip('/')}/",
+        f"{local_dir}/",
+    ]
+
+
+def pull(args: argparse.Namespace) -> int:
+    host = args.host or os.environ.get("ARAPUCA_SSH_HOST", "")
+    if not host:
+        print("pull needs --host or ARAPUCA_SSH_HOST", file=sys.stderr)
+        return 2
+    local_dir: pathlib.Path = args.local_dir
+    local_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    command = pull_command(host, args.port, args.key, args.remote_dir, local_dir)
+    if args.dry_run:
+        print(" ".join(command))
+        return 0
+    return subprocess.run(command, check=False).returncode
+
+
+# ---------- push ----------
+
+
+def find_samples(local_dir: pathlib.Path) -> list[Sample]:
+    """Archives with a readable sidecar whose hash matches the file name. An
+    archive without one is skipped with a note: the sidecar is where the
+    provenance lives, and a sample without provenance is not worth a guess."""
+    samples = []
+    for archive in sorted(local_dir.glob("*.zip")):
+        sha = archive.name.removesuffix(".zip")
+        if not SHA256.fullmatch(sha):
+            continue
+        sidecar = archive.with_name(archive.name + ".json")
+        try:
+            metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            print(f"skip {sha[:12]}: no readable sidecar ({error})", file=sys.stderr)
+            continue
+        if not isinstance(metadata, dict) or metadata.get("sha256") != sha:
+            print(f"skip {sha[:12]}: sidecar does not name this hash", file=sys.stderr)
+            continue
+        samples.append(Sample(sha, archive, metadata))
+    return samples
+
+
+def read_sample(archive: pathlib.Path, sha256: str, passwords: Sequence[str]) -> bytes:
+    """The one entry of a quarantine archive, decrypted in memory and checked
+    against the hash it was stored under. AES and legacy ZipCrypto both open
+    through pyzipper."""
+    last_error: Exception | None = None
+    for password in passwords:
+        try:
+            with pyzipper.AESZipFile(archive) as bundle:
+                entries = [item for item in bundle.infolist() if not item.is_dir()]
+                if len(entries) != 1:
+                    raise SyncError(f"expected one entry, found {len(entries)}")
+                if entries[0].file_size > MAX_SAMPLE_BYTES:
+                    raise SyncError(f"entry is {entries[0].file_size} bytes, over the cap")
+                bundle.setpassword(password.encode())
+                data: bytes = bundle.read(entries[0])
+        except SyncError:
+            raise
+        except (RuntimeError, ValueError, pyzipper.BadZipFile) as error:
+            # A wrong password is a RuntimeError ("Bad password") or a failed
+            # MAC; try the next one before giving up.
+            last_error = error
+            continue
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise SyncError("decrypted bytes do not match the archive's hash")
+        return data
+    raise SyncError(f"cannot decrypt: {last_error}")
+
+
+def binary_event(sample: Sample, stream: dict[str, Any], timestamp: str) -> dict[str, Any]:
+    """A "sourced" binary event in the dispatcher's model version 6, the shape
+    its own loaders publish: who brought the file in, where from, and the
+    stream metadata the upload returned."""
+    meta = sample.metadata
+    references = {key: str(meta[key]) for key in ("sensor", "session_id", "url") if meta.get(key)}
+    captured = str(meta.get("stored_at") or timestamp)
+    filename = str(meta.get("original_name") or sample.sha256)
+    entity = {k: v for k, v in stream.items() if k not in ("label", "identify_version")}
+    entity["datastreams"] = [stream]
+    return {
+        "model_version": 6,
+        "kafka_key": sample.sha256[:32],
+        "timestamp": timestamp,
+        "author": AUTHOR,
+        "action": "sourced",
+        "flags": {},
+        "source": {
+            "name": SOURCE,
+            "references": references,
+            "path": [
+                {
+                    "author": AUTHOR,
+                    "action": "sourced",
+                    "sha256": sample.sha256,
+                    "filename": filename,
+                    "size": stream.get("size"),
+                    "file_format": stream.get("file_format"),
+                    "timestamp": captured,
+                }
+            ],
+            "timestamp": captured,
+        },
+        "entity": entity,
+    }
+
+
+def send(
+    http: requests.Session, dispatcher: str, sample: Sample, data: bytes, timestamp: str
+) -> None:
+    base = dispatcher.rstrip("/")
+    upload = http.post(f"{base}/api/v3/stream/{SOURCE}/{LABEL}", data=data, timeout=120)
+    if upload.status_code != 200:
+        raise SyncError(f"upload refused: HTTP {upload.status_code} {upload.text[:200]}")
+    stream = upload.json().get("data") or {}
+    if stream.get("sha256") != sample.sha256:
+        raise SyncError("the dispatcher stored a different hash than was sent")
+
+    event = binary_event(sample, stream, timestamp)
+    published = http.post(
+        f"{base}/api/v2/event",
+        params={"model": "binary", "sync": "true"},
+        json=[event],
+        timeout=60,
+    )
+    if published.status_code != 200:
+        raise SyncError(f"event refused: HTTP {published.status_code} {published.text[:200]}")
+    if published.json().get("total_ok") != 1:
+        raise SyncError(f"event not published: {published.text[:200]}")
+
+
+def load_state(path: pathlib.Path) -> set[str]:
+    try:
+        sent = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {item for item in sent if isinstance(item, str)} if isinstance(sent, list) else set()
+
+
+def save_state(path: pathlib.Path, sent: set[str]) -> None:
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text(json.dumps(sorted(sent), indent=1) + "\n", encoding="utf-8")
+    staged.replace(path)
+
+
+def push_samples(
+    local_dir: pathlib.Path,
+    dispatcher: str,
+    passwords: Sequence[str],
+    http: requests.Session,
+    clock: Callable[[], str] = now_rfc3339,
+) -> tuple[int, int, int]:
+    """Send what has not been sent. Returns (sent, skipped, failed). The state
+    is written after every sample, so an interrupted run resumes where it
+    stopped instead of publishing a second event for the same file."""
+    state_path = local_dir / STATE_FILE
+    sent = load_state(state_path)
+    counts = [0, 0, 0]
+    for sample in find_samples(local_dir):
+        if sample.sha256 in sent:
+            counts[1] += 1
+            continue
+        try:
+            data = read_sample(sample.archive, sample.sha256, passwords)
+            send(http, dispatcher, sample, data, clock())
+        except (SyncError, requests.RequestException, ValueError) as error:
+            print(f"fail {sample.sha256[:12]}: {error}", file=sys.stderr)
+            counts[2] += 1
+            continue
+        finally:
+            data = b""
+        sent.add(sample.sha256)
+        save_state(state_path, sent)
+        print(f"sent {sample.sha256[:12]} {sample.metadata.get('original_name', '')}")
+        counts[0] += 1
+    return counts[0], counts[1], counts[2]
+
+
+def passwords_from_environment() -> list[str]:
+    configured = os.environ.get("ARAPUCA_QUARANTINE_PASSWORD", "")
+    return [p for p in dict.fromkeys([configured, LEGACY_PASSWORD]) if p]
+
+
+def push(args: argparse.Namespace) -> int:
+    with requests.Session() as http:
+        sent, skipped, failed = push_samples(
+            args.local_dir, args.dispatcher, passwords_from_environment(), http
+        )
+    print(f"{sent} sent, {skipped} already there, {failed} failed")
+    return 1 if failed else 0
+
+
+def sync(args: argparse.Namespace) -> int:
+    status = pull(args)
+    if status != 0 or args.dry_run:
+        return status
+    return push(args)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else "")
+    parser.add_argument(
+        "--local-dir",
+        type=pathlib.Path,
+        default=pathlib.Path.home() / ".local/share/arapuca/quarantine",
+        help="where the archives are kept on this machine (default: %(default)s)",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def add_pull_options(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--host", help="user@address of the VPS (or ARAPUCA_SSH_HOST)")
+        command.add_argument("--port", type=int, default=49222)
+        command.add_argument(
+            "--key", type=pathlib.Path, default=pathlib.Path.home() / ".ssh/arapuca_oci_ed25519"
+        )
+        command.add_argument("--remote-dir", default=DEFAULT_REMOTE_DIR)
+        command.add_argument("--dry-run", action="store_true", help="print the rsync, run nothing")
+
+    def add_push_options(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--dispatcher", default=DEFAULT_DISPATCHER)
+
+    add_pull_options(commands.add_parser("pull", help="copy the quarantine down"))
+    add_push_options(commands.add_parser("push", help="send new samples to Azul"))
+    both = commands.add_parser("sync", help="pull, then push")
+    add_pull_options(both)
+    add_push_options(both)
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        handler = {"pull": pull, "push": push, "sync": sync}[args.command]
+        return handler(args)
+    except SyncError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

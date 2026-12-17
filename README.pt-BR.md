@@ -57,7 +57,9 @@ falso, a URL é buscada numa thread separada, com timeouts rígidos, limite de
 tamanho, e uma política de endereço que recusa faixas privadas e o serviço de
 metadados da nuvem. A amostra vai para quarentena como `<sha256>.zip`,
 cifrada, somente leitura, nunca executada, e só o hash dela é consultado no
-VirusTotal.
+VirusTotal. O sensor nunca envia o arquivo para lugar nenhum;
+[`tools/azul_sync.py`](#azul) pode copiá-lo para uma instância privada do Azul
+a partir da máquina do próprio operador.
 
 **Enriquecimento.** GeoIP, mapeamento MITRE ATT&CK a partir de regras em YAML,
 e um classificador que decide se a sessão é bot ou provável humano pelo ritmo
@@ -119,7 +121,7 @@ teste, e várias são garantidas pela estrutura do código, não por revisão.
 | S1 | Entrada do atacante nunca é executada | Nenhum `system`, `exec*`, `popen`, `fork` ou `wordexp` em `src/` ou `include/`, nem entre os símbolos importados pelo daemon. Uma checagem no CI quebra o build se aparecer. O interpretador do shell avalia scripts só contra handlers fabricados e o sistema de arquivos em memória |
 | S2 | Todo buffer controlado pelo atacante tem limite | Todos os limites num único cabeçalho, aplicados antes de alocar. O interpretador tem limite de trabalho, de tempo por linha e por sessão, de profundidade e de memória, com um orçamento para o processo inteiro e um teto de execuções simultâneas. Com fuzzing |
 | S3 | Amostras nunca são executáveis | Gravadas com modo `0400`, e o volume da quarentena é `noexec` |
-| S4 | Amostras nunca são enviadas | O cliente do VirusTotal não tem função de upload, e não dá para adicionar uma sem mudar a interface |
+| S4 | O sensor nunca envia uma amostra | O cliente do VirusTotal não tem função de upload, e não dá para adicionar uma sem mudar a interface. A sincronização opcional com o Azul roda fora do sensor: ela puxa os arquivos cifrados por SSH e manda só para uma instância privada |
 | S5 | O processo não é privilegiado | uid 10001, portas altas, e o host mapeia a 22, a 23 e a 80 nelas |
 | S6 | O sshd real sai da porta 22 antes dela ser exposta | O cloud-init move no primeiro boot, o Ansible se recusa a rodar se ainda estiver lá, e o Terraform mantém a 22 fechada até o container subir |
 | S7 | Segredos nunca chegam ao repositório | Só variáveis de ambiente, com `.env.example` e uma checagem no CI contra endereço público commitado |
@@ -290,6 +292,29 @@ A pasta [`iocs/`](iocs/) é regerada diariamente e a [`reports/`](reports/)
 semanalmente, ambas a partir da telemetria do próprio sensor. Leia as
 ressalvas em [`iocs/README.md`](iocs/README.md) antes de usar os endereços
 para qualquer coisa: são observações com data, não uma lista de bloqueio.
+
+
+### Azul
+
+O [Azul](https://github.com/AustralianCyberSecurityCentre/azul-dispatcher) é
+a plataforma de análise de malware do Australian Cyber Security Centre.
+[`tools/azul_sync.py`](tools/azul_sync.py) leva as amostras do sensor até
+ele, a partir da máquina que roda o Azul, nunca a partir do sensor:
+
+```bash
+pip install --require-hashes -r tools/requirements-azul.lock
+export ARAPUCA_QUARANTINE_PASSWORD=...   # se o sensor recebeu uma
+python tools/azul_sync.py sync --host ubuntu@<vps> --dispatcher http://127.0.0.1:8111
+```
+
+`pull` copia os arquivos cifrados e os sidecars da VPS com rsync por SSH
+(`sudo` do lado remoto, porque a quarentena é só do root). `push` abre cada
+arquivo na memória, confere os bytes com o hash do arquivo, envia ao
+dispatcher como fonte `arapuca` e publica um evento binário `sourced` com o
+sensor, a sessão, a URL do download e a hora da captura. O endereço do
+atacante não é enviado. Um arquivo de estado na pasta local impede que uma
+nova rodada mande a mesma amostra duas vezes. O dispatcher precisa ter a
+fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
 
 ## Organização do projeto
 
