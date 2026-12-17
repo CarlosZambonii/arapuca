@@ -64,6 +64,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 # moves; .github/workflows/deps-check.yml fails first, with the package
 # named. libcurl4 is the old name: noble ships it as libcurl4t64, which is
 # what the pin names.
+# login and passwd come with the base, not from this list, and are pinned
+# anyway: the build cache kept an upgrade layer from before the shadow-utils
+# fix (CVE-2026-150246, 17 December 2026), so the scan failed on a version the
+# upgrade line would have replaced. A pinned version is in the text of the
+# layer, and moving it rebuilds the layer.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
         ca-certificates=20261130ubuntu0.24.04.1 \
@@ -71,6 +76,8 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
         libmaxminddb0=1.9.1-1build1 \
         libssh-4=0.10.6-2ubuntu0.6 \
         libyaml-cpp0.8=0.8.0+dfsg-6build1 \
+        login=1:4.13+dfsg1-4ubuntu3.4 \
+        passwd=1:4.13+dfsg1-4ubuntu3.4 \
     && rm -rf /var/lib/apt/lists/*
 
 # A fixed, unprivileged uid. The honeypot listens on high ports inside the
