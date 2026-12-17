@@ -39,6 +39,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -164,9 +165,12 @@ def read_sample(archive: pathlib.Path, sha256: str, passwords: Sequence[str]) ->
                 data: bytes = bundle.read(entries[0])
         except SyncError:
             raise
-        except (RuntimeError, ValueError, pyzipper.BadZipFile) as error:
+        except (RuntimeError, ValueError, pyzipper.BadZipFile, zlib.error) as error:
             # A wrong password is a RuntimeError ("Bad password") or a failed
-            # MAC; try the next one before giving up.
+            # MAC; try the next one before giving up. ZipCrypto checks a
+            # password against one byte only, so about one wrong password in
+            # 256 gets past it and decrypts to garbage: the inflate then fails
+            # with zlib.error, which is a wrong password too.
             last_error = error
             continue
         if hashlib.sha256(data).hexdigest() != sha256:
@@ -272,6 +276,14 @@ def push_samples(
             send(http, dispatcher, sample, data, clock())
         except (SyncError, requests.RequestException, ValueError) as error:
             print(f"fail {sample.sha256[:12]}: {error}", file=sys.stderr)
+            counts[2] += 1
+            continue
+        except Exception as error:
+            # The barrier: whatever one archive does, it fails alone. Without
+            # this, an error nobody foresaw ends the run on the same sample
+            # every time, and nothing after it in the list is ever sent.
+            name = type(error).__name__
+            print(f"fail {sample.sha256[:12]}: unexpected {name}: {error}", file=sys.stderr)
             counts[2] += 1
             continue
         finally:

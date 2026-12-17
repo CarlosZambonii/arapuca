@@ -4,7 +4,9 @@ network, no real dispatcher, and no malware: the samples are short strings."""
 
 import hashlib
 import json
+import struct
 import zipfile
+import zlib
 
 import pytest
 import pyzipper
@@ -14,13 +16,65 @@ import azul_sync
 PASSWORD = "correct horse"
 
 
-def _store(tmp_path, content, *, password=PASSWORD, legacy=False, name="kla.sh", extra=None):
+def _zipcrypto_archive(path, name, content, password):
+    """One deflated entry under the legacy PKWARE cipher, the way the sensor
+    wrote samples before AES. Neither the standard library nor pyzipper can
+    write ZipCrypto, so the archive is built by hand. The 11 header bytes are
+    fixed, not random, so which wrong passwords get past the check byte is the
+    same on every run."""
+
+    def update(key, byte):
+        return zlib.crc32(bytes([byte]), key ^ 0xFFFFFFFF) ^ 0xFFFFFFFF
+
+    keys = [0x12345678, 0x23456789, 0x34567890]
+
+    def feed(byte):
+        keys[0] = update(keys[0], byte)
+        keys[1] = ((keys[1] + (keys[0] & 0xFF)) * 134775813 + 1) & 0xFFFFFFFF
+        keys[2] = update(keys[2], keys[1] >> 24)
+
+    for byte in password.encode():
+        feed(byte)
+
+    crc = zlib.crc32(content)
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    deflated = packer.compress(content) + packer.flush()
+    encrypted = bytearray()
+    for byte in bytes(range(11)) + bytes([crc >> 24]) + deflated:
+        temp = keys[2] | 2
+        encrypted.append(byte ^ (((temp * (temp ^ 1)) >> 8) & 0xFF))
+        feed(byte)
+
+    raw_name = name.encode()
+    sizes = (crc, len(encrypted), len(content), len(raw_name))
+    local = struct.pack("<4s5H3I2H", b"PK\x03\x04", 20, 1, 8, 0, 0x21, *sizes, 0) + raw_name
+    central = (
+        struct.pack("<4s6H3I5H2I", b"PK\x01\x02", 20, 20, 1, 8, 0, 0x21, *sizes, 0, 0, 0, 0, 0, 0)
+        + raw_name
+    )
+    end = struct.pack(
+        "<4s4H2IH", b"PK\x05\x06", 0, 0, 1, 1, len(central), len(local) + len(encrypted), 0
+    )
+    path.write_bytes(local + bytes(encrypted) + central + end)
+
+
+def _store(
+    tmp_path,
+    content,
+    *,
+    password=PASSWORD,
+    legacy=False,
+    zipcrypto=False,
+    name="kla.sh",
+    extra=None,
+):
     sha = hashlib.sha256(content).hexdigest()
     archive = tmp_path / f"{sha}.zip"
-    if legacy:
-        # The legacy cipher, as the sensor wrote it before AES. The standard
-        # library cannot write ZipCrypto, so this one is stored plain and only
-        # the AES path is exercised for encryption; pyzipper reads both.
+    if zipcrypto:
+        _zipcrypto_archive(archive, f"{sha}.sh.sample", content, password)
+    elif legacy:
+        # An archive with no cipher at all. The sensor never wrote one, but
+        # pyzipper opens it, and this pins down that it is accepted.
         with zipfile.ZipFile(archive, "w") as bundle:
             bundle.writestr(f"{sha}.sh.sample", content)
     else:
@@ -172,6 +226,57 @@ def test_an_unencrypted_legacy_archive_still_opens(tmp_path):
     assert (
         azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)[0] == 1
     )
+
+
+def test_a_zipcrypto_archive_opens_with_its_password(tmp_path):
+    _store(tmp_path, b"legacy sample " * 50, password="infected", zipcrypto=True)
+    http = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", ["infected"], http, _clock) == (1, 0, 0)
+    assert http.uploads[0][1] == b"legacy sample " * 50
+
+
+def _a_password_past_the_check_byte(archive):
+    """A wrong password that ZipCrypto lets through, so the archive decrypts
+    to garbage and the inflate fails. About one in 256 does."""
+    for attempt in range(5000):
+        candidate = f"configured-{attempt}"
+        with pyzipper.AESZipFile(archive) as bundle:
+            bundle.setpassword(candidate.encode())
+            try:
+                bundle.read(bundle.infolist()[0])
+            except zlib.error:
+                return candidate
+            except (RuntimeError, pyzipper.BadZipFile):
+                continue
+    raise AssertionError("no wrong password got past the check byte")
+
+
+def test_a_wrong_password_past_the_zipcrypto_check_tries_the_next_one(tmp_path):
+    content = b"legacy sample " * 50
+    sha = _store(tmp_path, content, password="infected", zipcrypto=True)
+    impostor = _a_password_past_the_check_byte(tmp_path / f"{sha}.zip")
+    http = _Dispatcher()
+    assert azul_sync.push_samples(
+        tmp_path, "http://azul", [impostor, "infected"], http, _clock
+    ) == (1, 0, 0)
+    assert http.uploads[0][1] == content
+
+
+def test_an_unforeseen_error_fails_one_sample_and_the_run_goes_on(tmp_path, monkeypatch):
+    poisoned = _store(tmp_path, b"poisoned")
+    healthy = _store(tmp_path, b"healthy")
+    real_read = azul_sync.read_sample
+
+    def read(archive, sha256, passwords):
+        if sha256 == poisoned:
+            raise LookupError("nobody saw this coming")
+        return real_read(archive, sha256, passwords)
+
+    monkeypatch.setattr(azul_sync, "read_sample", read)
+    http = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (1, 0, 1)
+    assert [data for _, data in http.uploads] == [b"healthy"]
+    assert azul_sync.load_state(tmp_path / azul_sync.STATE_FILE) == {healthy}
 
 
 def test_bytes_that_do_not_match_the_name_are_refused(tmp_path):
