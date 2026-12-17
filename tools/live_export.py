@@ -303,12 +303,14 @@ QUERIES = {
     # When the sensor first spoke. A wide window so a sensor up longer than
     # the map's 30 days is still dated from its real start, not clipped to it.
     "first_event": f"SELECT min(timestamp) AS first FROM Log WHERE {SCOPE} SINCE 180 days ago",
-    # The busiest sessions, for the replay picker. A facet is ordered by its
-    # aggregate descending, so the first rows are the ones that typed the most.
-    # Many more are asked for than the page offers: the busiest are mostly
-    # bots looping one withheld command, and collect_sessions drops those, so
-    # it needs a deep enough pool to still find five that read as an attack.
-    "top_sessions": f"SELECT count(*) AS commands FROM Log WHERE {SCOPE} AND "
+    # The candidates for the replay picker. A facet is ordered by its first
+    # aggregate, descending, so the first rows are the sessions that typed the
+    # most different commands. Ordering by volume instead found, on 17
+    # December 2026, forty bots each looping one withheld line, and the
+    # picker came out empty. collect_sessions still filters on readable lines
+    # and on the command count.
+    "top_sessions": f"SELECT uniqueCount(command) AS distinct_commands, count(*) AS commands "
+    f"FROM Log WHERE {SCOPE} AND "
     f"event_type IN ('ssh.command', 'telnet.command') AND since_prev_ms IS NOT NULL "
     f"FACET session_id LIMIT 40 SINCE 30 days ago",
     # How the classifier's verdicts fall out, for sessions long enough to
