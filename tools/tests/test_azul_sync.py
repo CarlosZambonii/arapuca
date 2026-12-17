@@ -280,7 +280,8 @@ def test_an_unforeseen_error_fails_one_sample_and_the_run_goes_on(tmp_path, monk
     http = _Dispatcher()
     assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (1, 0, 1)
     assert [data for _, data in http.uploads] == [b"healthy"]
-    assert azul_sync.load_state(tmp_path / azul_sync.STATE_FILE) == {healthy}
+    state = azul_sync.load_state(tmp_path / azul_sync.STATE_FILE, "http://azul")
+    assert state == {"http://azul": {healthy}}
 
 
 def test_bytes_that_do_not_match_the_name_are_refused(tmp_path):
@@ -307,7 +308,7 @@ def test_an_archive_without_a_sidecar_is_skipped(tmp_path):
     sha = _store(tmp_path, b"orphan")
     (tmp_path / f"{sha}.zip.json").unlink()
     (tmp_path / "notes.zip").write_bytes(b"not a sample")
-    assert azul_sync.find_samples(tmp_path) == []
+    assert azul_sync.find_samples(tmp_path)[0] == []
 
 
 def test_pull_copies_only_archives_and_sidecars_under_sudo(tmp_path):
@@ -393,12 +394,12 @@ def test_an_oversized_sidecar_is_not_parsed(tmp_path):
     sidecar = tmp_path / f"{sha}.zip.json"
     padded = {**json.loads(sidecar.read_text()), "pad": "x" * azul_sync.MAX_SIDECAR_BYTES}
     sidecar.write_text(json.dumps(padded))
-    assert azul_sync.find_samples(tmp_path) == []
+    assert azul_sync.find_samples(tmp_path)[0] == []
 
 
 def test_only_the_fields_the_tool_uses_are_carried(tmp_path):
     _store(tmp_path, b"carried", extra={"anything": "else"})
-    [sample] = azul_sync.find_samples(tmp_path)
+    [sample], _ = azul_sync.find_samples(tmp_path)
     assert set(sample.metadata) == {
         "sha256",
         "original_name",
@@ -434,7 +435,7 @@ def test_a_symlinked_sidecar_is_skipped(tmp_path):
     sha = _store(tmp_path, b"sidecar elsewhere")
     (tmp_path / f"{sha}.zip").rename(inbox / f"{sha}.zip")
     (inbox / f"{sha}.zip.json").symlink_to(tmp_path / f"{sha}.zip.json")
-    assert azul_sync.find_samples(inbox) == []
+    assert azul_sync.find_samples(inbox)[0] == []
 
 
 def test_a_fifo_sidecar_is_skipped_without_blocking(tmp_path):
@@ -451,7 +452,7 @@ def test_a_fifo_sidecar_is_skipped_without_blocking(tmp_path):
     previous = signal.signal(signal.SIGALRM, hung)
     signal.alarm(5)
     try:
-        assert azul_sync.find_samples(tmp_path) == []
+        assert azul_sync.find_samples(tmp_path)[0] == []
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
@@ -500,3 +501,77 @@ def test_the_cap_holds_on_what_comes_out_not_on_the_header():
 
     with pytest.raises(azul_sync.SyncError, match="inflates past"):
         azul_sync.inflate(Bundle(), None)
+
+
+def _state(tmp_path):
+    return json.loads((tmp_path / azul_sync.STATE_FILE).read_text())
+
+
+def test_a_new_dispatcher_gets_everything_and_the_old_one_nothing(tmp_path):
+    _store(tmp_path, b"one")
+    _store(tmp_path, b"two")
+    run = azul_sync.push_samples
+    assert run(tmp_path, "http://old:8111", [PASSWORD], _Dispatcher(), _clock) == (2, 0, 0)
+    assert run(tmp_path, "http://new:8111", [PASSWORD], _Dispatcher(), _clock) == (2, 0, 0)
+    assert run(tmp_path, "HTTP://OLD:8111/", [PASSWORD], _Dispatcher(), _clock) == (0, 2, 0)
+    assert set(_state(tmp_path)["destinations"]) == {"http://old:8111", "http://new:8111"}
+
+
+def test_resend_forgets_only_this_dispatcher(tmp_path):
+    _store(tmp_path, b"rebuilt")
+    run = azul_sync.push_samples
+    run(tmp_path, "http://a", [PASSWORD], _Dispatcher(), _clock)
+    run(tmp_path, "http://b", [PASSWORD], _Dispatcher(), _clock)
+    assert run(tmp_path, "http://a", [PASSWORD], _Dispatcher(), _clock, resend=True) == (1, 0, 0)
+    assert run(tmp_path, "http://b", [PASSWORD], _Dispatcher(), _clock) == (0, 1, 0)
+
+
+def test_a_state_from_before_destinations_is_taken_as_this_dispatcher(tmp_path, capsys):
+    sha = _store(tmp_path, b"old state")
+    (tmp_path / azul_sync.STATE_FILE).write_text(json.dumps([sha]))
+    http = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 1, 0)
+    assert "taken as http://azul" in capsys.readouterr().out
+    other = _store(tmp_path, b"new sample")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert _state(tmp_path) == {
+        "version": azul_sync.STATE_VERSION,
+        "destinations": {"http://azul": sorted([sha, other])},
+    }
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{not json",
+        json.dumps({"destinations": {}}),
+        json.dumps({"version": 2, "destinations": {"http://azul": ["not a hash"]}}),
+        json.dumps(["not a hash"]),
+    ],
+)
+def test_a_state_that_cannot_be_trusted_stops_the_run(tmp_path, content):
+    _store(tmp_path, b"would be resent")
+    (tmp_path / azul_sync.STATE_FILE).write_text(content)
+    http = _Dispatcher()
+    with pytest.raises(azul_sync.SyncError, match="--resend"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.uploads == []
+    assert (tmp_path / azul_sync.STATE_FILE).read_text() == content
+
+
+def test_push_with_no_local_directory_fails(tmp_path, capsys):
+    missing = tmp_path / "never-pulled"
+    assert azul_sync.main(["--local-dir", str(missing), "push"]) == 2
+    assert "is not a directory" in capsys.readouterr().err
+    assert not missing.exists()
+
+
+def test_an_archive_turned_away_for_its_sidecar_fails_the_run(tmp_path):
+    _store(tmp_path, b"fine")
+    orphan = _store(tmp_path, b"orphan")
+    (tmp_path / f"{orphan}.zip.json").unlink()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (
+        1,
+        0,
+        1,
+    )

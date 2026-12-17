@@ -70,6 +70,7 @@ MAX_ARCHIVE_BYTES = MAX_SAMPLE_BYTES + 1024 * 1024
 # decompressor build its full output before any cap could look at it.
 READ_CHUNK_BYTES = 1024 * 1024
 STATE_FILE = ".azul-sent.json"
+STATE_VERSION = 2
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # A sidecar the sensor writes is under half a kilobyte. Anything far past that
 # was not written by it, and is not parsed.
@@ -246,11 +247,14 @@ def open_regular(path: pathlib.Path, limit: int) -> BinaryIO:
         raise
 
 
-def find_samples(local_dir: pathlib.Path) -> list[Sample]:
-    """Archives with a readable sidecar whose hash matches the file name. An
-    archive without one is skipped with a note: the sidecar is where the
-    provenance lives, and a sample without provenance is not worth a guess."""
+def find_samples(local_dir: pathlib.Path) -> tuple[list[Sample], int]:
+    """Archives with a readable sidecar whose hash matches the file name, and
+    how many archives were turned away. One without such a sidecar is skipped
+    with a note: the sidecar is where the provenance lives, and a sample
+    without provenance is not worth a guess. It still counts against the run,
+    so a quarantine that cannot be read does not end in success."""
     samples = []
+    rejected = 0
     for archive in sorted(local_dir.glob("*.zip")):
         sha = archive.name.removesuffix(".zip")
         if not SHA256.fullmatch(sha):
@@ -265,15 +269,17 @@ def find_samples(local_dir: pathlib.Path) -> list[Sample]:
         except (OSError, ValueError, SyncError) as error:
             reason = printable(str(error))
             print(f"skip {sha[:12]}: no readable sidecar ({reason})", file=sys.stderr)
+            rejected += 1
             continue
         if not isinstance(metadata, dict) or metadata.get("sha256") != sha:
             print(f"skip {sha[:12]}: sidecar does not name this hash", file=sys.stderr)
+            rejected += 1
             continue
         clean, dropped = clean_metadata(metadata)
         if dropped:
             print(f"note {sha[:12]}: dropped malformed {', '.join(dropped)}", file=sys.stderr)
         samples.append(Sample(sha, archive, clean))
-    return samples
+    return samples, rejected
 
 
 def inflate(bundle: Any, entry: Any) -> bytes:
@@ -393,17 +399,60 @@ def send(
         raise SyncError(f"event not published: {published.text[:200]}")
 
 
-def load_state(path: pathlib.Path) -> set[str]:
+def destination_key(dispatcher: str) -> str:
+    """The dispatcher as the state records it: scheme and host in lower case,
+    no trailing slash, so one Azul is not taken for two."""
+    parts = urllib.parse.urlsplit(dispatcher.strip())
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
+
+
+def _hashes(value: object) -> set[str] | None:
+    if not isinstance(value, list):
+        return None
+    if not all(isinstance(item, str) and SHA256.fullmatch(item) for item in value):
+        return None
+    return set(value)
+
+
+def load_state(path: pathlib.Path, destination: str) -> dict[str, set[str]]:
+    """What has been sent, per dispatcher. A missing file is a first run. A
+    file that cannot be read or does not parse stops the run: taken as empty,
+    it would send everything again without a word.
+
+    The first format was a bare list of hashes with no destination. It is
+    taken as belonging to the dispatcher of the run that first reads it,
+    which is where those samples went, and said so."""
     try:
-        sent = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return set()
-    return {item for item in sent if isinstance(item, str)} if isinstance(sent, list) else set()
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise SyncError(f"cannot read the state file {path}: {error.strerror}") from error
+    fix = f"move it aside, or rerun with --resend to send everything to {destination} again"
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise SyncError(f"the state file {path} is not valid JSON; {fix}") from error
+    legacy = _hashes(data)
+    if legacy is not None:
+        print(f"note: state from before destinations were recorded, taken as {destination}")
+        return {destination: legacy}
+    if isinstance(data, dict) and data.get("version") == STATE_VERSION:
+        recorded = data.get("destinations")
+        if isinstance(recorded, dict):
+            state = {key: _hashes(value) for key, value in recorded.items()}
+            if all(isinstance(key, str) for key in state) and None not in state.values():
+                return {key: value for key, value in state.items() if value is not None}
+    raise SyncError(f"the state file {path} is not in a format this tool wrote; {fix}")
 
 
-def save_state(path: pathlib.Path, sent: set[str]) -> None:
+def save_state(path: pathlib.Path, state: dict[str, set[str]]) -> None:
     staged = path.with_name(path.name + ".tmp")
-    staged.write_text(json.dumps(sorted(sent), indent=1) + "\n", encoding="utf-8")
+    document = {
+        "version": STATE_VERSION,
+        "destinations": {key: sorted(value) for key, value in sorted(state.items())},
+    }
+    staged.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
     staged.replace(path)
 
 
@@ -413,14 +462,27 @@ def push_samples(
     passwords: Sequence[str],
     http: requests.Session,
     clock: Callable[[], str] = now_rfc3339,
+    *,
+    resend: bool = False,
 ) -> tuple[int, int, int]:
-    """Send what has not been sent. Returns (sent, skipped, failed). The state
-    is written after every sample, so an interrupted run resumes where it
-    stopped instead of publishing a second event for the same file."""
+    """Send what has not been sent to this dispatcher. Returns (sent,
+    skipped, failed); an archive turned away for its sidecar counts as
+    failed. The state is written after every sample, so an interrupted run
+    resumes where it stopped instead of publishing a second event for the
+    same file. It is kept per dispatcher: a new Azul gets everything. An Azul
+    rebuilt at the same address cannot be told apart, so resend forgets what
+    this one was sent and sends it all again."""
+    if not local_dir.is_dir():
+        raise SyncError(f"{local_dir} is not a directory; nothing to push (pull first?)")
+    destination = destination_key(dispatcher)
     state_path = local_dir / STATE_FILE
-    sent = load_state(state_path)
-    counts = [0, 0, 0]
-    for sample in find_samples(local_dir):
+    state = load_state(state_path, destination)
+    if resend:
+        state.pop(destination, None)
+    sent = state.setdefault(destination, set())
+    samples, rejected = find_samples(local_dir)
+    counts = [0, 0, rejected]
+    for sample in samples:
         if sample.sha256 in sent:
             counts[1] += 1
             continue
@@ -443,7 +505,7 @@ def push_samples(
         finally:
             data = b""
         sent.add(sample.sha256)
-        save_state(state_path, sent)
+        save_state(state_path, state)
         print(f"sent {sample.sha256[:12]} {sample.metadata.get('original_name', '')}")
         counts[0] += 1
     return counts[0], counts[1], counts[2]
@@ -457,7 +519,11 @@ def passwords_from_environment() -> list[str]:
 def push(args: argparse.Namespace) -> int:
     with requests.Session() as http:
         sent, skipped, failed = push_samples(
-            args.local_dir, args.dispatcher, passwords_from_environment(), http
+            args.local_dir,
+            args.dispatcher,
+            passwords_from_environment(),
+            http,
+            resend=args.resend,
         )
     print(f"{sent} sent, {skipped} already there, {failed} failed")
     return 1 if failed else 0
@@ -491,6 +557,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     def add_push_options(command: argparse.ArgumentParser) -> None:
         command.add_argument("--dispatcher", default=DEFAULT_DISPATCHER)
+        command.add_argument(
+            "--resend",
+            action="store_true",
+            help="forget what this dispatcher was sent and send everything again "
+            "(after rebuilding Azul at the same address)",
+        )
 
     add_pull_options(commands.add_parser("pull", help="copy the quarantine down"))
     add_push_options(commands.add_parser("push", help="send new samples to Azul"))
