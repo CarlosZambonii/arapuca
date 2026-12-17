@@ -534,6 +534,36 @@ def _hashes(value: object) -> set[str] | None:
     return set(value)
 
 
+def write_durably(path: pathlib.Path, text: str) -> None:
+    """Replace path with text so that a crash or a power cut leaves either
+    the old file or the new one, whole. The bytes are fsynced before the
+    rename and the directory after it; the file is 0600 whatever the umask
+    or an earlier copy said, and a symlink in the temporary's place is
+    refused rather than written through."""
+    staged = path.with_name(path.name + ".tmp")
+    try:
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as handle:
+                handle.write(text)
+                handle.flush()
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(staged, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            if staged.is_file() and not staged.is_symlink():
+                staged.unlink()
+        raise SyncError(f"cannot write {path}: {error.strerror or error}") from error
+
+
 def load_state(path: pathlib.Path, destination: str) -> dict[str, set[str]]:
     """What has been sent, per dispatcher. A missing file is a first run. A
     file that cannot be read or does not parse stops the run: taken as empty,
@@ -567,13 +597,11 @@ def load_state(path: pathlib.Path, destination: str) -> dict[str, set[str]]:
 
 
 def save_state(path: pathlib.Path, state: dict[str, set[str]]) -> None:
-    staged = path.with_name(path.name + ".tmp")
     document = {
         "version": STATE_VERSION,
         "destinations": {key: sorted(value) for key, value in sorted(state.items())},
     }
-    staged.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
-    staged.replace(path)
+    write_durably(path, json.dumps(document, indent=1) + "\n")
 
 
 def load_dead_letter(path: pathlib.Path) -> dict[str, dict[str, Any]]:
@@ -607,10 +635,8 @@ def load_dead_letter(path: pathlib.Path) -> dict[str, dict[str, Any]]:
 
 
 def save_dead_letter(path: pathlib.Path, samples: dict[str, dict[str, Any]]) -> None:
-    staged = path.with_name(path.name + ".tmp")
     document = {"version": DEAD_LETTER_VERSION, "samples": dict(sorted(samples.items()))}
-    staged.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
-    staged.replace(path)
+    write_durably(path, json.dumps(document, indent=1) + "\n")
 
 
 def load_pruned(path: pathlib.Path) -> dict[str, str]:
@@ -638,10 +664,8 @@ def load_pruned(path: pathlib.Path) -> dict[str, str]:
 
 
 def save_pruned(path: pathlib.Path, samples: dict[str, str]) -> None:
-    staged = path.with_name(path.name + ".tmp")
     document = {"version": PRUNED_VERSION, "samples": dict(sorted(samples.items()))}
-    staged.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
-    staged.replace(path)
+    write_durably(path, json.dumps(document, indent=1) + "\n")
 
 
 def _captured_at(sample: Sample) -> datetime:
@@ -811,7 +835,16 @@ def push_samples(
         finally:
             data = b""
         sent.add(sample.sha256)
-        save_state(state_path, state)
+        try:
+            save_state(state_path, state)
+        except SyncError as error:
+            # Going on would send more samples with nothing to remember them
+            # by. This one is in Azul already; the next run sends it again,
+            # which the dispatcher takes as the same file.
+            raise SyncError(
+                f"{sample.sha256[:12]} was sent but could not be recorded, so the run "
+                f"stops here: {error}"
+            ) from error
         if dead.pop(sample.sha256, None) is not None:
             save_dead_letter(dead_path, dead)
         print(f"sent {sample.sha256[:12]} {sample.metadata.get('original_name', '')}")

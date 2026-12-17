@@ -930,3 +930,56 @@ def test_a_pruned_list_that_cannot_be_trusted_stops_pull_and_prune(tmp_path, cap
 def test_prune_through_main_needs_the_directory(tmp_path, capsys):
     assert azul_sync.main(["--local-dir", str(tmp_path / "none"), "prune"]) == 2
     assert "nothing to prune" in capsys.readouterr().err
+
+
+def test_state_files_are_private_whatever_the_umask(tmp_path):
+    state = tmp_path / azul_sync.STATE_FILE
+    state.write_text("[]")
+    state.chmod(0o644)
+    previous = os.umask(0o002)
+    try:
+        _store(tmp_path, b"private")
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+        azul_sync.prune_samples(tmp_path, "http://azul", 0, now=_NOW)
+    finally:
+        os.umask(previous)
+    for name in (azul_sync.STATE_FILE, azul_sync.PRUNED_FILE):
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o600
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_write_reaches_the_disk_before_and_after_the_rename(tmp_path, monkeypatch):
+    synced = []
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        synced.append(os.path.basename(os.readlink(f"/proc/self/fd/{fd}")))
+        real_fsync(fd)
+
+    monkeypatch.setattr(azul_sync.os, "fsync", fsync)
+    azul_sync.write_durably(tmp_path / "file.json", "{}\n")
+    assert synced == ["file.json.tmp", tmp_path.name]
+    assert (tmp_path / "file.json").read_text() == "{}\n"
+
+
+def test_a_symlink_in_place_of_the_temporary_is_not_written_through(tmp_path):
+    target = tmp_path / "elsewhere"
+    (tmp_path / "file.json.tmp").symlink_to(target)
+    with pytest.raises(azul_sync.SyncError, match="cannot write"):
+        azul_sync.write_durably(tmp_path / "file.json", "{}\n")
+    assert not target.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only directory")
+def test_a_state_that_cannot_be_written_stops_the_run_after_one_send(tmp_path, capsys):
+    _store(tmp_path, b"first")
+    _store(tmp_path, b"second")
+    http = _Dispatcher()
+    tmp_path.chmod(0o500)
+    try:
+        with pytest.raises(azul_sync.SyncError, match="sent but could not be recorded"):
+            azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    finally:
+        tmp_path.chmod(0o700)
+    assert len(http.uploads) == 1
+    assert not list(tmp_path.glob("*.tmp"))
