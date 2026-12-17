@@ -317,7 +317,11 @@ cada dispatcher recebeu, então uma nova rodada não manda nada duas vezes e um
 Azul diferente recebe tudo. Depois de reconstruir o Azul no mesmo endereço,
 rode `push --resend`. O dispatcher é acessado sem proxy nem credenciais do
 ambiente e sem seguir redirects, e `http://` puro é recusado fora do loopback
-desta máquina (`--allow-plain-http` libera isso numa rede de confiança). Um arquivo de estado ilegível interrompe a rodada em vez
+desta máquina (`--allow-plain-http` libera isso numa rede de confiança). Um arquivo que falha
+por conta própria (não abre, hash ou sidecar errado) em três rodadas seguidas
+vai para `.azul-dead-letter.json` e deixa de falhar a rodada; `push
+--retry-dead` tenta esses de novo. Uma falha de entrega nunca vai para lá, e um
+dispatcher inacessível encerra a rodada na hora. Um arquivo de estado ilegível interrompe a rodada em vez
 de ser tratado como vazio, e o mesmo vale para uma pasta local inexistente; um
 arquivo cujo sidecar não pode ser lido faz a rodada sair com código 1. O
 dispatcher precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
