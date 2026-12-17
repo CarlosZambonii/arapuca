@@ -35,6 +35,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import pathlib
@@ -417,14 +418,63 @@ def binary_event(sample: Sample, stream: dict[str, Any], timestamp: str) -> dict
     }
 
 
+def check_dispatcher(dispatcher: str, allow_plain_http: bool) -> None:
+    """Refuse a dispatcher URL that would carry malware in the clear across a
+    network. Plain HTTP is fine to this machine's loopback, which is where
+    the dispatcher runs; anywhere else it takes HTTPS, or the operator saying
+    so with --allow-plain-http."""
+    parts = urllib.parse.urlsplit(dispatcher.strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise SyncError(f"the dispatcher must be an http:// or https:// URL, not {dispatcher!r}")
+    if parts.username or parts.password:
+        raise SyncError("the dispatcher URL must not carry credentials")
+    if parts.scheme == "https" or allow_plain_http:
+        return
+    host = parts.hostname
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
+    if not loopback:
+        raise SyncError(
+            f"refusing plain HTTP to {host}: the samples would cross the network in the "
+            "clear. Use https://, or pass --allow-plain-http if that network is yours"
+        )
+
+
+def _reply(response: requests.Response, what: str) -> dict[str, Any]:
+    """The dispatcher's JSON answer, or a SyncError that says what came back
+    instead. A redirect is not followed, so it lands here too: following one
+    would send the sample a second time, to wherever the redirect pointed."""
+    if 300 <= response.status_code < 400:
+        location = printable(response.headers.get("Location", ""), 200)
+        raise SyncError(
+            f"{what}: HTTP {response.status_code} redirect to {location!r} not followed"
+        )
+    if response.status_code != 200:
+        raise SyncError(f"{what}: HTTP {response.status_code} {printable(response.text, 200)}")
+    try:
+        body = response.json()
+    except ValueError as error:
+        raise SyncError(f"{what}: the answer is not JSON") from error
+    if not isinstance(body, dict):
+        raise SyncError(f"{what}: the answer is not a JSON object")
+    return body
+
+
 def send(
     http: requests.Session, dispatcher: str, sample: Sample, data: bytes, timestamp: str
 ) -> None:
     base = dispatcher.rstrip("/")
-    upload = http.post(f"{base}/api/v3/stream/{SOURCE}/{LABEL}", data=data, timeout=120)
-    if upload.status_code != 200:
-        raise SyncError(f"upload refused: HTTP {upload.status_code} {upload.text[:200]}")
-    stream = upload.json().get("data") or {}
+    upload = http.post(
+        f"{base}/api/v3/stream/{SOURCE}/{LABEL}",
+        data=data,
+        timeout=120,
+        allow_redirects=False,
+    )
+    stream = _reply(upload, "upload refused").get("data")
+    if not isinstance(stream, dict):
+        raise SyncError("upload refused: the answer has no stream metadata")
     if stream.get("sha256") != sample.sha256:
         raise SyncError("the dispatcher stored a different hash than was sent")
 
@@ -434,11 +484,10 @@ def send(
         params={"model": "binary", "sync": "true"},
         json=[event],
         timeout=60,
+        allow_redirects=False,
     )
-    if published.status_code != 200:
-        raise SyncError(f"event refused: HTTP {published.status_code} {published.text[:200]}")
-    if published.json().get("total_ok") != 1:
-        raise SyncError(f"event not published: {published.text[:200]}")
+    if _reply(published, "event refused").get("total_ok") != 1:
+        raise SyncError(f"event not published: {printable(published.text, 200)}")
 
 
 def destination_key(dispatcher: str) -> str:
@@ -560,6 +609,9 @@ def passwords_from_environment() -> list[str]:
 
 def push(args: argparse.Namespace) -> int:
     with requests.Session() as http:
+        # Nothing from the environment: no HTTP(S)_PROXY to route the samples
+        # through, no .netrc credentials sent along with them.
+        http.trust_env = False
         sent, skipped, failed = push_samples(
             args.local_dir,
             args.dispatcher,
@@ -605,6 +657,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             help="forget what this dispatcher was sent and send everything again "
             "(after rebuilding Azul at the same address)",
         )
+        command.add_argument(
+            "--allow-plain-http",
+            action="store_true",
+            help="allow an http:// dispatcher that is not on this machine's loopback",
+        )
 
     add_pull_options(commands.add_parser("pull", help="copy the quarantine down"))
     add_push_options(commands.add_parser("push", help="send new samples to Azul"))
@@ -618,6 +675,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         handler = {"pull": pull, "push": push, "sync": sync}[args.command]
+        if args.command in ("push", "sync"):
+            check_dispatcher(args.dispatcher, args.allow_plain_http)
         if getattr(args, "dry_run", False):
             return handler(args)
         local_dir: pathlib.Path = args.local_dir

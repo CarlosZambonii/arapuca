@@ -338,7 +338,10 @@ publishes a `sourced` binary event with the sensor, session, download URL
 and capture time. The attacker's address is not sent. A state file in the
 local directory records what each dispatcher was sent, so a rerun sends
 nothing twice and a different Azul gets everything. After rebuilding Azul at
-the same address, run `push --resend`. A state file that cannot be read stops
+the same address, run `push --resend`. The dispatcher is reached without
+proxies or credentials from the environment and without following redirects,
+and plain `http://` is refused unless it points at this machine's loopback
+(`--allow-plain-http` overrides that for a network you trust). A state file that cannot be read stops
 the run instead of being taken as empty, and so does a missing local
 directory; an archive whose sidecar cannot be read makes the run exit 1. The
 dispatcher must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).
