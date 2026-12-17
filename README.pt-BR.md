@@ -312,9 +312,13 @@ python tools/azul_sync.py sync --host ubuntu@<vps> --dispatcher http://127.0.0.1
 arquivo na memória, confere os bytes com o hash do arquivo, envia ao
 dispatcher como fonte `arapuca` e publica um evento binário `sourced` com o
 sensor, a sessão, a URL do download e a hora da captura. O endereço do
-atacante não é enviado. Um arquivo de estado na pasta local impede que uma
-nova rodada mande a mesma amostra duas vezes. O dispatcher precisa ter a
-fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
+atacante não é enviado. Um arquivo de estado na pasta local registra o que
+cada dispatcher recebeu, então uma nova rodada não manda nada duas vezes e um
+Azul diferente recebe tudo. Depois de reconstruir o Azul no mesmo endereço,
+rode `push --resend`. Um arquivo de estado ilegível interrompe a rodada em vez
+de ser tratado como vazio, e o mesmo vale para uma pasta local inexistente; um
+arquivo cujo sidecar não pode ser lido faz a rodada sair com código 1. O
+dispatcher precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
 
 ## Organização do projeto
 

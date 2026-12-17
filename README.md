@@ -336,8 +336,12 @@ only). `push` opens each archive in memory, checks the bytes against the
 archive's hash, uploads them to the dispatcher as source `arapuca` and
 publishes a `sourced` binary event with the sensor, session, download URL
 and capture time. The attacker's address is not sent. A state file in the
-local directory keeps a rerun from sending a sample twice. The dispatcher
-must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).
+local directory records what each dispatcher was sent, so a rerun sends
+nothing twice and a different Azul gets everything. After rebuilding Azul at
+the same address, run `push --resend`. A state file that cannot be read stops
+the run instead of being taken as empty, and so does a missing local
+directory; an archive whose sidecar cannot be read makes the run exit 1. The
+dispatcher must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).
 
 ## Project layout
 
