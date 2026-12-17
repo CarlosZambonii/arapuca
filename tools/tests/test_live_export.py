@@ -229,6 +229,26 @@ def test_collect_sessions_skips_a_repeated_script(monkeypatch):
     assert len(live_export.collect_sessions(_api(), results)) == 1
 
 
+def test_collect_sessions_skips_the_same_script_from_another_bot(monkeypatch):
+    # The telnet script of 17 December 2026: three bots, different addresses,
+    # each looping the same lines a different number of times.
+    def _rows_for(query, **_kwargs):
+        rows = _session_rows()
+        if "'01JBQ3GHJKMN'" in query:
+            rows = [{**row, "src_ip": "198.51.100.77"} for row in [*rows, *rows[:2]]]
+            rows.reverse()
+        return rows
+
+    monkeypatch.setattr(live_export, "run_nrql", _rows_for)
+    results = {
+        "top_sessions": [
+            {"facet": "01JBQ3ABCDEF", "commands": 54},
+            {"facet": "01JBQ3GHJKMN", "commands": 60},
+        ]
+    }
+    assert len(live_export.collect_sessions(_api(), results)) == 1
+
+
 def test_collect_sessions_stops_at_the_first_short_session(monkeypatch):
     # The facet comes back ordered by count, so everything after a session
     # under the floor is shorter still.
