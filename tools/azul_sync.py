@@ -39,6 +39,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import unicodedata
+import urllib.parse
 import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -61,6 +63,19 @@ LEGACY_PASSWORD = "infected"
 MAX_SAMPLE_BYTES = 64 * 1024 * 1024
 STATE_FILE = ".azul-sent.json"
 SHA256 = re.compile(r"[0-9a-f]{64}")
+# A sidecar the sensor writes is under half a kilobyte. Anything far past that
+# was not written by it, and is not parsed.
+MAX_SIDECAR_BYTES = 64 * 1024
+MAX_NAME_CHARS = 255
+MAX_URL_CHARS = 2048
+# The sensor's own name and the session's ULID: plain tokens, nothing else.
+TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+RFC3339_UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z")
+URL_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
+# Control, format (bidi overrides, zero width), surrogate, private use,
+# unassigned, and line or paragraph separators. None belongs in a file name
+# or a URL, and in a terminal some of them are commands.
+UNPRINTABLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
 class SyncError(Exception):
@@ -76,6 +91,79 @@ class Sample:
 
 def now_rfc3339() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def printable(text: str, limit: int = 300) -> str:
+    """Text safe to print and to hand to Azul: no control or format
+    characters, and no longer than limit. Applied to anything that came from
+    the VPS, because the attacker chose the file name and the URL, and a
+    compromised VPS chooses everything else."""
+    kept = "".join(c for c in text if unicodedata.category(c) not in UNPRINTABLE)
+    return kept[:limit]
+
+
+def _clean_name(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    # The last path component only: Azul shows it as a file name.
+    base = printable(value.replace("\\", "/").rsplit("/", 1)[-1], MAX_NAME_CHARS)
+    return None if base.strip() in ("", ".", "..") else base
+
+
+def _clean_url(value: object) -> str | None:
+    # Refused rather than cut down: a shortened or filtered URL would be a
+    # different indicator. The userinfo, if any, is kept: it is the
+    # attacker's, and part of the indicator.
+    if (
+        not isinstance(value, str)
+        or len(value) > MAX_URL_CHARS
+        or printable(value, MAX_URL_CHARS) != value
+    ):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        return None
+    return value if URL_SCHEME.fullmatch(parts.scheme) and parts.netloc else None
+
+
+def _clean_token(value: object) -> str | None:
+    return value if isinstance(value, str) and TOKEN.fullmatch(value) else None
+
+
+def _clean_timestamp(value: object) -> str | None:
+    if not isinstance(value, str) or not RFC3339_UTC.fullmatch(value):
+        return None
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def clean_metadata(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The sidecar fields this tool uses, each checked against the shape the
+    sensor writes. A field that does not fit is dropped, not repaired, and
+    named in the second value; the sample itself still goes. Fields the tool
+    does not use (src_ip among them) are not carried at all."""
+    cleaners: dict[str, Callable[[object], str | None]] = {
+        "original_name": _clean_name,
+        "url": _clean_url,
+        "sensor": _clean_token,
+        "session_id": _clean_token,
+        "stored_at": _clean_timestamp,
+    }
+    clean: dict[str, Any] = {"sha256": raw["sha256"]}
+    dropped: list[str] = []
+    for key, cleaner in cleaners.items():
+        if raw.get(key) is None:
+            continue
+        value = cleaner(raw[key])
+        if value is None:
+            dropped.append(key)
+        else:
+            clean[key] = value
+    return clean, dropped
 
 
 # ---------- pull ----------
@@ -137,14 +225,22 @@ def find_samples(local_dir: pathlib.Path) -> list[Sample]:
             continue
         sidecar = archive.with_name(archive.name + ".json")
         try:
-            metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+            with sidecar.open("rb") as handle:
+                text = handle.read(MAX_SIDECAR_BYTES + 1)
+            if len(text) > MAX_SIDECAR_BYTES:
+                raise ValueError(f"over {MAX_SIDECAR_BYTES} bytes")
+            metadata = json.loads(text.decode("utf-8"))
         except (OSError, ValueError) as error:
-            print(f"skip {sha[:12]}: no readable sidecar ({error})", file=sys.stderr)
+            reason = printable(str(error))
+            print(f"skip {sha[:12]}: no readable sidecar ({reason})", file=sys.stderr)
             continue
         if not isinstance(metadata, dict) or metadata.get("sha256") != sha:
             print(f"skip {sha[:12]}: sidecar does not name this hash", file=sys.stderr)
             continue
-        samples.append(Sample(sha, archive, metadata))
+        clean, dropped = clean_metadata(metadata)
+        if dropped:
+            print(f"note {sha[:12]}: dropped malformed {', '.join(dropped)}", file=sys.stderr)
+        samples.append(Sample(sha, archive, clean))
     return samples
 
 
@@ -275,7 +371,7 @@ def push_samples(
             data = read_sample(sample.archive, sample.sha256, passwords)
             send(http, dispatcher, sample, data, clock())
         except (SyncError, requests.RequestException, ValueError) as error:
-            print(f"fail {sample.sha256[:12]}: {error}", file=sys.stderr)
+            print(f"fail {sample.sha256[:12]}: {printable(str(error))}", file=sys.stderr)
             counts[2] += 1
             continue
         except Exception as error:
@@ -283,7 +379,8 @@ def push_samples(
             # this, an error nobody foresaw ends the run on the same sample
             # every time, and nothing after it in the list is ever sent.
             name = type(error).__name__
-            print(f"fail {sample.sha256[:12]}: unexpected {name}: {error}", file=sys.stderr)
+            detail = printable(str(error))
+            print(f"fail {sample.sha256[:12]}: unexpected {name}: {detail}", file=sys.stderr)
             counts[2] += 1
             continue
         finally:

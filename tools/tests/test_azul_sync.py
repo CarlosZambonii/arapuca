@@ -330,3 +330,76 @@ def test_the_configured_password_comes_first_then_the_legacy_one(monkeypatch):
     assert azul_sync.passwords_from_environment() == ["s3cret", "infected"]
     monkeypatch.delenv("ARAPUCA_QUARANTINE_PASSWORD")
     assert azul_sync.passwords_from_environment() == ["infected"]
+
+
+def test_an_attacker_file_name_reaches_neither_terminal_nor_azul_as_a_path(tmp_path, capsys):
+    hostile = "../../etc/\x1b]0;pwned\x07evil\u202egnp.sh\x1b[2J"
+    _store(tmp_path, b"named", name=hostile)
+    http = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)[0] == 1
+    filename = http.events[0][2][0]["source"]["path"][0]["filename"]
+    assert filename == "]0;pwnedevilgnp.sh[2J"
+    output = capsys.readouterr()
+    assert "\x1b" not in output.out + output.err
+    assert "\u202e" not in output.out + output.err
+
+
+def test_a_name_that_is_only_a_path_falls_back_to_the_hash(tmp_path):
+    sha = _store(tmp_path, b"dots", name="../..")
+    http = _Dispatcher()
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.events[0][2][0]["source"]["path"][0]["filename"] == sha
+
+
+def test_malformed_fields_are_dropped_and_the_sample_still_goes(tmp_path, capsys):
+    _store(
+        tmp_path,
+        b"odd sidecar",
+        extra={
+            "url": "http://198.51.100.9/a\x1b[31m.sh",
+            "sensor": "arapuca gru; rm",
+            "session_id": ["not", "a", "string"],
+            "stored_at": "yesterday",
+        },
+    )
+    http = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)[0] == 1
+    event = http.events[0][2][0]
+    assert event["source"]["references"] == {}
+    assert event["source"]["timestamp"] == "2026-12-17T16:00:00Z"
+    assert "dropped malformed url, sensor, session_id, stored_at" in capsys.readouterr().err
+
+
+def test_a_url_with_userinfo_is_kept_as_the_indicator(tmp_path):
+    _store(tmp_path, b"creds", extra={"url": "ftp://bot:hunter2@198.51.100.9/x"})
+    http = _Dispatcher()
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.events[0][2][0]["source"]["references"]["url"] == "ftp://bot:hunter2@198.51.100.9/x"
+
+
+def test_a_url_with_no_host_or_too_long_is_dropped():
+    raw = {"sha256": "0" * 64}
+    for url in ("javascript:alert(1)", "/relative/path", "http://h/" + "a" * 3000):
+        clean, dropped = azul_sync.clean_metadata({**raw, "url": url})
+        assert "url" not in clean and dropped == ["url"]
+
+
+def test_an_oversized_sidecar_is_not_parsed(tmp_path):
+    sha = _store(tmp_path, b"big sidecar")
+    sidecar = tmp_path / f"{sha}.zip.json"
+    padded = {**json.loads(sidecar.read_text()), "pad": "x" * azul_sync.MAX_SIDECAR_BYTES}
+    sidecar.write_text(json.dumps(padded))
+    assert azul_sync.find_samples(tmp_path) == []
+
+
+def test_only_the_fields_the_tool_uses_are_carried(tmp_path):
+    _store(tmp_path, b"carried", extra={"anything": "else"})
+    [sample] = azul_sync.find_samples(tmp_path)
+    assert set(sample.metadata) == {
+        "sha256",
+        "original_name",
+        "url",
+        "sensor",
+        "session_id",
+        "stored_at",
+    }
