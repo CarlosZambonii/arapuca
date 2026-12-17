@@ -37,6 +37,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -45,7 +46,7 @@ import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, BinaryIO
 
 import pyzipper  # type: ignore[import-untyped]
 import requests
@@ -61,6 +62,13 @@ LEGACY_PASSWORD = "infected"
 # The sensor caps a download well below this; anything bigger is not one of
 # its archives and is not read into memory.
 MAX_SAMPLE_BYTES = 64 * 1024 * 1024
+# An archive holds one sample, compressed or not, plus a few hundred bytes of
+# headers. Bigger than this, it is not one of the sensor's, and neither rsync
+# nor push touches it.
+MAX_ARCHIVE_BYTES = MAX_SAMPLE_BYTES + 1024 * 1024
+# How much is inflated at a time. Reading the entry whole would let the
+# decompressor build its full output before any cap could look at it.
+READ_CHUNK_BYTES = 1024 * 1024
 STATE_FILE = ".azul-sent.json"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # A sidecar the sensor writes is under half a kilobyte. Anything far past that
@@ -189,6 +197,13 @@ def pull_command(
         "-e",
         ssh,
         "--rsync-path=sudo rsync",
+        # -a would copy a symlink as a symlink, and push would then read
+        # through it to a file on this machine. Regular files only, and none
+        # past the size an archive can have.
+        "--no-links",
+        "--no-devices",
+        "--no-specials",
+        f"--max-size={MAX_ARCHIVE_BYTES}",
         "--include=*.zip",
         "--include=*.zip.json",
         "--exclude=*",
@@ -214,6 +229,23 @@ def pull(args: argparse.Namespace) -> int:
 # ---------- push ----------
 
 
+def open_regular(path: pathlib.Path, limit: int) -> BinaryIO:
+    """Open path for reading only if it is a regular file no bigger than
+    limit. A symlink is refused, not followed, whatever pulled it in; a FIFO
+    is refused without blocking on it."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SyncError(f"{path.name} is not a regular file")
+        if info.st_size > limit:
+            raise SyncError(f"{path.name} is {info.st_size} bytes, over {limit}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def find_samples(local_dir: pathlib.Path) -> list[Sample]:
     """Archives with a readable sidecar whose hash matches the file name. An
     archive without one is skipped with a note: the sidecar is where the
@@ -225,12 +257,12 @@ def find_samples(local_dir: pathlib.Path) -> list[Sample]:
             continue
         sidecar = archive.with_name(archive.name + ".json")
         try:
-            with sidecar.open("rb") as handle:
+            with open_regular(sidecar, MAX_SIDECAR_BYTES) as handle:
                 text = handle.read(MAX_SIDECAR_BYTES + 1)
             if len(text) > MAX_SIDECAR_BYTES:
                 raise ValueError(f"over {MAX_SIDECAR_BYTES} bytes")
             metadata = json.loads(text.decode("utf-8"))
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, SyncError) as error:
             reason = printable(str(error))
             print(f"skip {sha[:12]}: no readable sidecar ({reason})", file=sys.stderr)
             continue
@@ -244,21 +276,46 @@ def find_samples(local_dir: pathlib.Path) -> list[Sample]:
     return samples
 
 
+def inflate(bundle: Any, entry: Any) -> bytes:
+    """The entry's bytes, a chunk at a time, stopping at the cap. The header's
+    declared size is checked before this, but it is the archive's word only:
+    the cap holds on what actually comes out."""
+    chunks: list[bytes] = []
+    total = 0
+    with bundle.open(entry) as stream:
+        while chunk := stream.read(READ_CHUNK_BYTES):
+            total += len(chunk)
+            if total > MAX_SAMPLE_BYTES:
+                raise SyncError(f"entry inflates past {MAX_SAMPLE_BYTES} bytes")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def read_sample(archive: pathlib.Path, sha256: str, passwords: Sequence[str]) -> bytes:
     """The one entry of a quarantine archive, decrypted in memory and checked
     against the hash it was stored under. AES and legacy ZipCrypto both open
     through pyzipper."""
+    try:
+        handle = open_regular(archive, MAX_ARCHIVE_BYTES)
+    except OSError as error:
+        raise SyncError(f"cannot open the archive: {error.strerror}") from error
+    with handle:
+        return _read_entry(handle, sha256, passwords)
+
+
+def _read_entry(handle: BinaryIO, sha256: str, passwords: Sequence[str]) -> bytes:
     last_error: Exception | None = None
     for password in passwords:
         try:
-            with pyzipper.AESZipFile(archive) as bundle:
+            handle.seek(0)
+            with pyzipper.AESZipFile(handle) as bundle:
                 entries = [item for item in bundle.infolist() if not item.is_dir()]
                 if len(entries) != 1:
                     raise SyncError(f"expected one entry, found {len(entries)}")
                 if entries[0].file_size > MAX_SAMPLE_BYTES:
                     raise SyncError(f"entry is {entries[0].file_size} bytes, over the cap")
                 bundle.setpassword(password.encode())
-                data: bytes = bundle.read(entries[0])
+                data = inflate(bundle, entries[0])
         except SyncError:
             raise
         except (RuntimeError, ValueError, pyzipper.BadZipFile, zlib.error) as error:
