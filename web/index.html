@@ -68,7 +68,7 @@
     <div class="hero">
       <div class="hero-text">
         <canvas class="rain" id="rain" aria-hidden="true"></canvas>
-        <h1>Arapuca<span class="quiet" data-i18n="tagline">, a honeypot you are invited to attack</span></h1>
+        <h1>Arapuca<span class="quiet" data-i18n="tagline">a honeypot you are invited to attack</span></h1>
         <p class="lede" data-i18n-html="lede">
           A fake SSH, Telnet and HTTP server sitting on a public address, accepting
           weak passwords on purpose and recording everything that happens next.
@@ -104,11 +104,10 @@
     <div class="invite">
       <h2 data-i18n="inviteTitle">Try to get in</h2>
       <p data-i18n="inviteBody">
-        It answers on four doors: SSH on 22, Telnet on 23 as a BusyBox device,
-        and the same HTTP panel on 80 and on 8080. Guess a weak password, look
-        around, and watch your country light up on the map below once the next
-        export runs. The map masks part of your IP address. Older versions of the
-        public indicator files contained full IP addresses. Use only made-up credentials.
+        SSH on 22, Telnet on 23 as a BusyBox device, HTTP on 80 and 8080. Guess a
+        weak password, look around, and find your country on the map after the
+        next export. Use only made-up credentials. The map masks part of your IP
+        address; older versions of the public indicator files contained full ones.
       </p>
       <div class="cmd-list" id="commands"></div>
       <div class="finder">
@@ -118,12 +117,18 @@
         <button type="button" id="finder-go" data-i18n="finderGo">find me</button>
         <p class="finder-note" id="finder-note" aria-live="polite"></p>
       </div>
-      <p class="fineprint" data-i18n="fineprint">
-        Attacking this host is invited. Attacking anything else from it is not:
-        no channel reaches anything real, port forwarding and SFTP are refused,
-        and a download request aimed at a private range or at the cloud
-        metadata service is dropped before it connects.
-      </p>
+      <!-- The containment rules matter to the one visitor who wonders whether
+           the host can be turned on someone else, and to nobody else on a first
+           read, so they sit one click away instead of under every visitor's eye. -->
+      <details class="fineprint">
+        <summary data-i18n="containTitle">How it is contained</summary>
+        <p data-i18n="fineprint">
+          Attacking this host is invited. Attacking anything else from it is not:
+          no channel reaches anything real, port forwarding and SFTP are refused,
+          and a download request aimed at a private range or at the cloud
+          metadata service is dropped before it connects.
+        </p>
+      </details>
     </div>
   </header>
 
@@ -143,9 +148,8 @@
       </div>
     </div>
     <p class="legend-note" data-i18n="legendNote">
-      The colour on the globe is per country and covers the whole territory,
-      overseas departments included: France shaded there means Paris, not
-      Cayenne. The dots mark the city each attempt actually came from.
+      Globe colour is per country, overseas territories included. The dots are
+      the cities the attempts came from.
     </p>
   </section>
 
@@ -173,9 +177,8 @@
       </div>
     </div>
     <p class="replay-caveat" data-i18n="replayCaveat">
-      The sessions the sensor saw most of, played back at the gaps the
-      attacker actually left between commands. Nothing here ran: every command
-      was recorded and answered with a fabricated result.
+      Played back at the gaps the attacker left between commands. Nothing ran:
+      every answer was fabricated.
     </p>
   </section>
 
@@ -200,9 +203,8 @@
       </form>
     </div>
     <p class="replay-caveat" data-i18n="shellCaveat">
-      Nothing here reaches a machine. The filesystem under this prompt is
-      generated from the one the honeypot carries, so what you read is what an
-      attacker reads, and every credential in it is fabricated.
+      Nothing here reaches a machine. The filesystem is the honeypot's own, and
+      every credential in it is fabricated.
     </p>
   </section>
 
@@ -243,8 +245,7 @@
         <h3 data-i18n="passwords">Passwords</h3>
         <div class="treemap"><svg id="pwmap" role="img" aria-label="Passwords by how often they were tried"></svg></div>
         <p class="legend-note" data-i18n="treemapNote">
-          Area is how often each was tried. The biggest rectangle is what the
-          sensor hears most.
+          Area is how often each was tried. Click one to check it above.
         </p>
       </div>
     </div>
@@ -258,8 +259,7 @@
     </div>
     <ol class="playbook" id="playbook"></ol>
     <p class="legend-note" data-i18n="playbookNote">
-      Stage by stage, in the order the sensor saw it, from the sessions it
-      captured. Each stage is what the rules in yaml made of those commands.
+      Stage by stage, in the order the sensor saw it, as the yaml rules read it.
     </p>
   </section>
 
@@ -275,7 +275,7 @@
   <section id="feed-section">
     <div class="section-head">
       <h2 data-i18n="recentTitle">Recent attempts</h2>
-      <span class="note" data-i18n="recentNote">addresses masked</span>
+      <span class="note" data-i18n="recentNote">addresses masked, times in UTC</span>
     </div>
     <div class="chips" id="service-chips" role="group" aria-label="Filter by service"></div>
     <div class="feed" id="feed"></div>

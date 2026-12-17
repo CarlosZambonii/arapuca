@@ -17,19 +17,19 @@
   var STRINGS = {
     en: {},
     pt: {
-      tagline: ", um honeypot que convida voc\u00ea a atacar",
+      tagline: "um honeypot que convida voc\u00ea a atacar",
       lede: "Um servidor SSH, Telnet e HTTP falso num endere\u00e7o p\u00fablico, aceitando " +
             "senhas fracas de prop\u00f3sito e registrando tudo o que acontece depois. " +
             "<strong>Nada do que voc\u00ea enviar \u00e9 executado.</strong> O shell \u00e9 " +
             "fabricado, o sistema de arquivos vive em mem\u00f3ria, e as credenciais que " +
             "voc\u00ea encontrar nele n\u00e3o abrem nada.",
       inviteTitle: "Tente entrar",
-      inviteBody: "Ele responde em quatro portas: SSH na 22, Telnet na 23 como um " +
-                  "aparelho BusyBox, e o mesmo painel HTTP na 80 e na 8080. Chute uma " +
-                  "senha fraca, d\u00ea uma olhada, e veja seu pa\u00eds acender no mapa " +
-                  "abaixo na pr\u00f3xima atualiza\u00e7\u00e3o. O mapa mascara parte do seu " +
-                  "endere\u00e7o IP. Vers\u00f5es antigas dos arquivos p\u00fablicos de indicadores " +
-                  "continham IPs completos. Use apenas credenciais inventadas.",
+      inviteBody: "SSH na 22, Telnet na 23 como um aparelho BusyBox, HTTP na 80 e na " +
+                  "8080. Chute uma senha fraca, d\u00ea uma olhada e ache seu pa\u00eds no " +
+                  "mapa depois da pr\u00f3xima atualiza\u00e7\u00e3o. Use apenas credenciais " +
+                  "inventadas. O mapa mascara parte do seu endere\u00e7o IP; vers\u00f5es " +
+                  "antigas dos arquivos p\u00fablicos de indicadores continham IPs completos.",
+      containTitle: "Como ele \u00e9 contido",
       fineprint: "Atacar este host \u00e9 convidado. Atacar qualquer outra coisa a partir " +
                  "dele n\u00e3o \u00e9: nenhum canal alcan\u00e7a algo real, encaminhamento " +
                  "de porta e SFTP s\u00e3o recusados, e um download apontado para faixa " +
@@ -45,7 +45,7 @@
                   "login, in\u00edcios e fins de sess\u00e3o e outros eventos que nenhuma " +
                   "regra mapeia para uma t\u00e9cnica.",
       recentTitle: "Tentativas recentes",
-      recentNote: "endere\u00e7os mascarados",
+      recentNote: "endere\u00e7os mascarados, hor\u00e1rios em UTC",
       topCountries: "Pa\u00edses",
       passwords: "Senhas",
       usernames: "Usu\u00e1rios",
@@ -131,17 +131,14 @@
       guessAgainst: "enviada contra: ",
       pairsTitle: "Combina\u00e7\u00f5es tentadas",
       treemapNote: "A \u00e1rea \u00e9 quantas vezes cada uma foi tentada. Clique numa " +
-                   "para test\u00e1-la acima. A tentativa sem senha nenhuma fica de fora " +
-                   "daqui: ela est\u00e1 na lista de combina\u00e7\u00f5es, que \u00e9 onde " +
-                   "ela quer dizer alguma coisa.",
+                   "para test\u00e1-la acima.",
       triesSuffix: " tentativas",
       intentTitle: "Comandos, pelo que serviam",
       intentUnmapped: "Nenhuma regra bateu",
       playbookTitle: "O roteiro que eles rodam",
       playbookPlay: "tocar",
-      playbookNote: "Etapa por etapa, na ordem em que o sensor viu, a partir das " +
-                    "sess\u00f5es que ele capturou. Cada etapa \u00e9 o que as regras em " +
-                    "yaml fizeram daqueles comandos.",
+      playbookNote: "Etapa por etapa, na ordem em que o sensor viu, como as regras " +
+                    "em yaml leram.",
       tagDigits: "s\u00f3 d\u00edgitos",
       tagSequence: "sequ\u00eancia num\u00e9rica",
       tagKeyboard: "sequ\u00eancia de teclado",
@@ -163,10 +160,8 @@
                     "busca nada: ela n\u00e3o vai at\u00e9 a URL de um atacante pelo " +
                     "navegador de quem est\u00e1 lendo.",
       shellClosed: "sess\u00e3o encerrada. use reiniciar para abrir outra.",
-      shellCaveat: "Nada aqui alcan\u00e7a uma m\u00e1quina. O sistema de arquivos sob " +
-                   "este prompt \u00e9 gerado a partir do que o honeypot carrega, ent\u00e3o " +
-                   "o que voc\u00ea l\u00ea \u00e9 o que um atacante l\u00ea, e toda " +
-                   "credencial nele \u00e9 fabricada.",
+      shellCaveat: "Nada aqui alcan\u00e7a uma m\u00e1quina. O sistema de arquivos " +
+                   "\u00e9 o do pr\u00f3prio honeypot, e toda credencial nele \u00e9 fabricada.",
       themeLabel: "modo f\u00f3sforo verde",
       zoomIn: "Aproximar",
       zoomOut: "Afastar",
@@ -176,10 +171,8 @@
       replayPause: "pausar",
       replayPlay: "tocar",
       replayRestart: "recome\u00e7ar",
-      replayCaveat: "As sess\u00f5es de que o sensor mais viu, reproduzidas com os " +
-                    "intervalos que o atacante realmente deixou entre os comandos. " +
-                    "Nada aqui foi executado: cada comando foi registrado e " +
-                    "respondido com um resultado fabricado.",
+      replayCaveat: "Reproduzida com os intervalos que o atacante deixou entre os " +
+                    "comandos. Nada foi executado: toda resposta foi fabricada.",
       replayFrom: "sess\u00e3o de ",
       replayPick: "sess\u00f5es:",
       replayOf: " de ",
@@ -213,10 +206,11 @@
                   "GeoIP, ent\u00e3o as listas de pa\u00edses e cidades somam menos que " +
                   "o total.",
       geoCredit: "Dados de IP para localiza\u00e7\u00e3o por ",
-      legendNote: "A cor no globo \u00e9 por pa\u00eds e cobre o territ\u00f3rio " +
-                  "inteiro, inclusive departamentos ultramarinos: a Fran\u00e7a acesa " +
-                  "l\u00e1 quer dizer Paris, n\u00e3o Caiena. As bolinhas marcam a " +
-                  "cidade de onde cada tentativa realmente veio."
+      legendNote: "A cor do globo \u00e9 por pa\u00eds, territ\u00f3rios ultramarinos " +
+                  "inclusive. As bolinhas s\u00e3o as cidades de onde vieram as tentativas.",
+      showMore: "ver mais {n}",
+      showLess: "ver menos",
+      foldedTitle: "{n} linhas iguais seguidas"
     }
   };
 
@@ -285,9 +279,10 @@
                     "get to it.",
     guessAgainst: "sent against: ",
     pairsTitle: "Pairs tried",
-    treemapNote: "Area is how often each was tried. Click one to check it above. The " +
-                 "attempt with no password at all is left out of here: it is in the " +
-                 "pairs list, which is where it means something.",
+    treemapNote: "Area is how often each was tried. Click one to check it above.",
+    showMore: "show {n} more",
+    showLess: "show less",
+    foldedTitle: "{n} identical lines in a row",
     triesSuffix: " tries",
     intentTitle: "Commands, by what they were for",
     intentUnmapped: "No rule matched",
@@ -297,8 +292,7 @@
                   "The other {unclassified} are not commands: login attempts, " +
                   "session starts and ends, and other events no rule maps to " +
                   "a technique.",
-    playbookNote: "Stage by stage, in the order the sensor saw it, from the sessions it " +
-                  "captured. Each stage is what the rules in yaml made of those commands.",
+    playbookNote: "Stage by stage, in the order the sensor saw it, as the yaml rules read it.",
     tagDigits: "digits only",
     tagSequence: "a counting sequence",
     tagKeyboard: "a row of the keyboard",
@@ -319,9 +313,8 @@
                   "encrypted quarantine it never opens. This page fetches nothing: " +
                   "it will not go to an attacker's URL from a reader's browser.",
     shellClosed: "session closed. use reset to open another.",
-    shellCaveat: "Nothing here reaches a machine. The filesystem under this prompt is " +
-                 "generated from the one the honeypot carries, so what you read is what " +
-                 "an attacker reads, and every credential in it is fabricated.",
+    shellCaveat: "Nothing here reaches a machine. The filesystem is the honeypot's own, " +
+                 "and every credential in it is fabricated.",
     themeLabel: "phosphor mode",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",
@@ -331,9 +324,8 @@
     replayPause: "pause",
     replayPlay: "play",
     replayRestart: "restart",
-    replayCaveat: "The sessions the sensor saw most of, played back at the gaps " +
-                  "the attacker actually left between commands. Nothing here ran: " +
-                  "every command was recorded and answered with a fabricated result.",
+    replayCaveat: "Played back at the gaps the attacker left between commands. " +
+                  "Nothing ran: every answer was fabricated.",
     replayFrom: "session from ",
     replayPick: "sessions:",
     replayOf: " of ",
@@ -645,6 +637,9 @@
     return merged;
   }
 
+  // How many rows a ranked list shows on a phone before "show more".
+  var RANK_SHORT = 5;
+
   function renderRank(id, rows, cool, onPick) {
     var holder = el(id);
     holder.textContent = "";
@@ -660,7 +655,7 @@
     rows = mergeRows(rows);
     var top = rows.reduce(function (max, row) { return Math.max(max, row.value); }, 0) || 1;
 
-    rows.forEach(function (row) {
+    rows.forEach(function (row, index) {
       var line = document.createElement("div");
       line.className = "row" + (cool ? " cool" : "");
       if (row.key) { line.dataset.key = row.key; }
@@ -695,8 +690,30 @@
       value.textContent = num(row.value);
       line.appendChild(value);
 
+      if (index >= RANK_SHORT) { line.classList.add("extra"); }
       holder.appendChild(line);
     });
+
+    // On a phone the two place lists were 24 rows stacked; past the first
+    // few, a row waits behind a button. The stylesheet only hides them on a
+    // narrow screen, so the button does nothing visible on a desktop.
+    holder.classList.toggle("folds", rows.length > RANK_SHORT);
+    if (rows.length > RANK_SHORT) {
+      var more = document.createElement("button");
+      more.type = "button";
+      more.className = "rank-more";
+      var label = function () {
+        more.textContent = holder.classList.contains("open")
+          ? t("showLess")
+          : t("showMore").replace("{n}", rows.length - RANK_SHORT);
+      };
+      label();
+      more.addEventListener("click", function () {
+        holder.classList.toggle("open");
+        label();
+      });
+      holder.appendChild(more);
+    }
   }
 
   /* ---------- the map ---------- */
@@ -1522,17 +1539,19 @@
     line.dataset.service = serviceOf(event);
     line.dataset.ip = event.ip || "";
     line.dataset.country = event.country || "";
+    // What the row says, without when it said it: two rows with the same
+    // signature next to each other fold into one (see foldFeedRuns).
+    line.dataset.sig = [event.ip || "", event.kind || "", event.username || "",
+      event.password || "", event.command || ""].join("|");
 
     var when = document.createElement("span");
     when.className = "t";
-    /* The column is narrow, so the day goes on one line and the hour on the
-       next, with the full timestamp on hover: a bare HH:MM:SS never says
-       which day it was, or in which zone. */
+    /* Day and minute on one line, with the full timestamp on hover. The zone
+       is named once, in the section heading, rather than on every row. */
     var at = new Date(event.at || "");
     if (!isNaN(at.getTime())) {
-      when.appendChild(document.createTextNode(pad2(at.getUTCDate()) + " " + monthShort(at)));
-      when.appendChild(document.createElement("br"));
-      when.appendChild(document.createTextNode(pad2(at.getUTCHours()) + ":" + pad2(at.getUTCMinutes()) + " UTC"));
+      when.textContent = pad2(at.getUTCDate()) + " " + monthShort(at) + " " +
+        pad2(at.getUTCHours()) + ":" + pad2(at.getUTCMinutes());
       when.title = formatStamp(event.at);
     } else {
       when.textContent = event.at ? event.at.slice(11, 19) : "";
@@ -1545,6 +1564,10 @@
     line.appendChild(who);
 
     line.appendChild(describe(event));
+
+    var times = document.createElement("span");
+    times.className = "times";
+    line.appendChild(times);
     return line;
   }
 
@@ -1614,8 +1637,40 @@
       row.hidden = !visible;
       if (visible) { shown += 1; }
     });
+    foldFeedRuns();
     markFeedRepeats();
     return shown;
+  }
+
+  /* One bot sends the same line twenty times in a second, and the feed was
+     twenty identical rows. A run of rows that say the same thing folds into
+     its newest row with a count. It runs over what is on screen, so a filter
+     regroups the runs, and folded rows keep their place in the DOM for the
+     live refresh and the address search. */
+  function foldFeedRuns() {
+    var leader = null;
+    var count = 0;
+    function close() {
+      if (!leader) { return; }
+      var times = leader.querySelector(".times");
+      if (times) {
+        times.textContent = count > 1 ? "\u00d7 " + count : "";
+        times.title = count > 1 ? t("foldedTitle").replace("{n}", count) : "";
+      }
+    }
+    el("feed").querySelectorAll(".ev").forEach(function (row) {
+      if (row.hidden) { delete row.dataset.folded; return; }
+      if (leader && row.dataset.sig === leader.dataset.sig) {
+        row.dataset.folded = "1";
+        count += 1;
+        return;
+      }
+      close();
+      delete row.dataset.folded;
+      leader = row;
+      count = 1;
+    });
+    close();
   }
 
   // Runs over what is actually on screen, so filtering to one service
@@ -1623,7 +1678,7 @@
   function markFeedRepeats() {
     var previous = "";
     el("feed").querySelectorAll(".ev").forEach(function (row) {
-      if (row.hidden) {
+      if (row.hidden || row.dataset.folded === "1") {
         delete row.dataset.repeat;
         return;
       }
@@ -1646,7 +1701,36 @@
      person pauses to think. Clamped so a dropper that paused five minutes
      does not stall the panel, and floored so a burst still reads. */
 
-  var replay = { timer: null, playing: false, sessions: [], index: 0, session: null, step: 0, key: "" };
+  var replay = { timer: null, playing: false, sessions: [], index: 0, session: null, step: 0, key: "",
+                 lastLine: null, lastCommand: "", lastCount: 0 };
+
+  /* A bot loops one line hundreds of times, and a terminal full of the same
+     line says less than the line once with a count. A command equal to the
+     one before it bumps that line's counter instead of printing again. */
+  function replayFoldInto(command) {
+    if (!replay.lastLine || command !== replay.lastCommand) { return false; }
+    replay.lastCount += 1;
+    var times = replay.lastLine.querySelector(".rtimes");
+    if (!times) {
+      times = document.createElement("span");
+      times.className = "rtimes";
+      replay.lastLine.appendChild(times);
+    }
+    times.textContent = " \u00d7 " + replay.lastCount;
+    return true;
+  }
+
+  function replayRemember(line, command) {
+    replay.lastLine = line;
+    replay.lastCommand = command;
+    replay.lastCount = 1;
+  }
+
+  function replayForget() {
+    replay.lastLine = null;
+    replay.lastCommand = "";
+    replay.lastCount = 0;
+  }
 
   function replayClear() {
     if (replay.timer) { clearTimeout(replay.timer); replay.timer = null; }
@@ -1825,6 +1909,7 @@
     replay.index = index;
     replay.session = replay.sessions[index];
     replay.step = 0;
+    replayForget();
     el("replay-screen").textContent = "";
     renderReplayPicker();
     renderReplayLabels();
@@ -1842,7 +1927,9 @@
   function replayShowAll() {
     var screen = el("replay-screen");
     screen.textContent = "";
+    replayForget();
     replay.session.commands.forEach(function (entry) {
+      if (replayFoldInto(entry.command)) { return; }
       var line = document.createElement("div");
       line.className = "replay-line";
       line.appendChild(replayPrompt(replay.session));
@@ -1851,6 +1938,7 @@
       cmd.textContent = entry.command;
       line.appendChild(cmd);
       screen.appendChild(line);
+      replayRemember(line, entry.command);
     });
     replay.step = replay.session.commands.length;
     renderReplayLabels();
@@ -1861,6 +1949,7 @@
     replayClear();
     if (fromTop) {
       replay.step = 0;
+      replayForget();
       el("replay-screen").textContent = "";
       renderReplayLabels();
     }
@@ -1897,11 +1986,19 @@
     // The gap before this command. The first one gets a short fixed lead in
     // rather than the raw zero, so the session does not start mid-keystroke.
     var gap = replay.step === 0 ? 450 : Math.max(220, Math.min(2600, entry.since_prev_ms || 0));
+    // A repeat only ticks a counter, so it does not wait a typing gap.
+    if (entry.command === replay.lastCommand && replay.lastLine) { gap = 70; }
     replay.timer = setTimeout(function () { replayType(entry); }, gap);
   }
 
   function replayType(entry) {
     var screen = el("replay-screen");
+    if (replayFoldInto(entry.command)) {
+      replay.step += 1;
+      renderReplayLabels();
+      replayNext();
+      return;
+    }
     var line = document.createElement("div");
     line.className = "replay-line";
     line.appendChild(replayPrompt(replay.session));
@@ -1930,6 +2027,7 @@
         replay.timer = setTimeout(tick, 55 + Math.random() * 70);
       } else {
         line.removeChild(cursor);
+        replayRemember(line, entry.command);
         replay.step += 1;
         renderReplayLabels();
         replayNext();
@@ -2548,6 +2646,12 @@
       }
       byId[key].rows.push(row);
       byId[key].total += row.value || 0;
+    });
+    // A withheld command is one label for many different commands, so the
+    // same "[command withheld]" line showed up four times in one card. One
+    // line per label, counts added, biggest first.
+    groups.forEach(function (group) {
+      group.rows = mergeRows(group.rows).sort(function (a, b) { return b.value - a.value; });
     });
     groups.sort(function (a, b) { return b.total - a.total; });
     if (!groups.length) {
