@@ -32,6 +32,8 @@ Environment:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -43,7 +45,7 @@ import sys
 import unicodedata
 import urllib.parse
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, BinaryIO
@@ -70,6 +72,16 @@ MAX_ARCHIVE_BYTES = MAX_SAMPLE_BYTES + 1024 * 1024
 # decompressor build its full output before any cap could look at it.
 READ_CHUNK_BYTES = 1024 * 1024
 STATE_FILE = ".azul-sent.json"
+LOCK_FILE = ".azul-sync.lock"
+# rsync gives up after this long with no data moving either way, and ssh after
+# this long without an answer to its keepalives: a VPS that stops answering
+# ends the pull instead of holding it, and the lock, forever. The whole pull
+# is capped too, well above what the quarantine's budget takes to copy.
+RSYNC_IDLE_SECONDS = 120
+SSH_CONNECT_SECONDS = 15
+SSH_KEEPALIVE_SECONDS = 15
+SSH_KEEPALIVE_MISSES = 4
+PULL_TOTAL_SECONDS = 3600
 STATE_VERSION = 2
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # A sidecar the sensor writes is under half a kilobyte. Anything far past that
@@ -190,7 +202,12 @@ def pull_command(
     # A leading dash would reach rsync as an option, not a host.
     if not re.fullmatch(r"[A-Za-z0-9\[_][A-Za-z0-9.:\-\[\]@_]*", host):
         raise SyncError(f"refusing an SSH host with unexpected characters: {host!r}")
-    ssh = f"ssh -i {key} -p {port} -o BatchMode=yes"
+    ssh = (
+        f"ssh -i {key} -p {port} -o BatchMode=yes"
+        f" -o ConnectTimeout={SSH_CONNECT_SECONDS}"
+        f" -o ServerAliveInterval={SSH_KEEPALIVE_SECONDS}"
+        f" -o ServerAliveCountMax={SSH_KEEPALIVE_MISSES}"
+    )
     return [
         "rsync",
         "-a",
@@ -198,6 +215,7 @@ def pull_command(
         "-e",
         ssh,
         "--rsync-path=sudo rsync",
+        f"--timeout={RSYNC_IDLE_SECONDS}",
         # -a would copy a symlink as a symlink, and push would then read
         # through it to a file on this machine. Regular files only, and none
         # past the size an archive can have.
@@ -224,7 +242,31 @@ def pull(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(" ".join(command))
         return 0
-    return subprocess.run(command, check=False).returncode
+    try:
+        return subprocess.run(command, check=False, timeout=PULL_TOTAL_SECONDS).returncode
+    except subprocess.TimeoutExpired as error:
+        raise SyncError(f"pull still running after {PULL_TOTAL_SECONDS} s, stopped") from error
+
+
+@contextlib.contextmanager
+def run_lock(local_dir: pathlib.Path) -> Iterator[None]:
+    """One run at a time per local directory. Two at once would publish two
+    events for the same sample and race on the state file. The lock is the
+    kernel's (flock), so a run that dies, however it dies, releases it; the
+    file itself stays, since removing it would let a third run lock a new
+    file while the second still holds the old one."""
+    try:
+        fd = os.open(local_dir / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise SyncError(f"cannot open the lock file in {local_dir}: {error.strerror}") from error
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise SyncError(f"another run is using {local_dir}; try again when it ends") from error
+        yield
+    finally:
+        os.close(fd)
 
 
 # ---------- push ----------
@@ -576,7 +618,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         handler = {"pull": pull, "push": push, "sync": sync}[args.command]
-        return handler(args)
+        if getattr(args, "dry_run", False):
+            return handler(args)
+        local_dir: pathlib.Path = args.local_dir
+        if args.command == "push":
+            if not local_dir.is_dir():
+                raise SyncError(f"{local_dir} is not a directory; nothing to push (pull first?)")
+        else:
+            local_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Held for the whole command, so sync is one run: its pull and its
+        # push cannot be split by another run between them.
+        with run_lock(local_dir):
+            return handler(args)
     except SyncError as error:
         print(error, file=sys.stderr)
         return 2

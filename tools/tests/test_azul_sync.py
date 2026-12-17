@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import struct
+import subprocess
 import tracemalloc
 import zipfile
 import zlib
@@ -575,3 +576,65 @@ def test_an_archive_turned_away_for_its_sidecar_fails_the_run(tmp_path):
         0,
         1,
     )
+
+
+def test_pull_gives_up_on_a_silent_vps(tmp_path):
+    command = azul_sync.pull_command("h", 22, tmp_path / "key", "/q", tmp_path)
+    assert f"--timeout={azul_sync.RSYNC_IDLE_SECONDS}" in command
+    ssh = command[command.index("-e") + 1]
+    for option in ("ConnectTimeout=", "ServerAliveInterval=", "ServerAliveCountMax="):
+        assert f"-o {option}" in ssh
+
+
+def test_a_pull_past_its_total_time_is_stopped(tmp_path, monkeypatch, capsys):
+    def hang(command, **kwargs):
+        assert kwargs["timeout"] == azul_sync.PULL_TOTAL_SECONDS
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(azul_sync.subprocess, "run", hang)
+    assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 2
+    assert "stopped" in capsys.readouterr().err
+
+
+def test_a_second_run_on_the_same_directory_is_refused(tmp_path, capsys):
+    _store(tmp_path, b"not twice")
+    with azul_sync.run_lock(tmp_path):
+        assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 2
+    assert "another run" in capsys.readouterr().err
+    assert not (tmp_path / azul_sync.STATE_FILE).exists()
+
+
+def test_the_lock_is_released_however_the_run_ends(tmp_path):
+    with pytest.raises(RuntimeError), azul_sync.run_lock(tmp_path):
+        raise RuntimeError("run died")
+    with azul_sync.run_lock(tmp_path):
+        pass
+    assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 0
+    assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 0
+
+
+def test_sync_holds_one_lock_across_pull_and_push(tmp_path, monkeypatch):
+    calls = []
+
+    def rsync(command, **kwargs):
+        calls.append(command[0])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    assert azul_sync.main(["--local-dir", str(tmp_path), "sync", "--host", "h"]) == 0
+    assert calls == ["rsync"]
+
+
+def test_a_dry_run_needs_no_lock(tmp_path, capsys):
+    with azul_sync.run_lock(tmp_path):
+        assert (
+            azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h", "--dry-run"]) == 0
+        )
+    assert capsys.readouterr().out.startswith("rsync ")
+
+
+def test_a_symlinked_lock_file_is_refused(tmp_path, capsys):
+    (tmp_path / azul_sync.LOCK_FILE).symlink_to(tmp_path / "elsewhere")
+    assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 2
+    assert "lock file" in capsys.readouterr().err
+    assert not (tmp_path / "elsewhere").exists()
