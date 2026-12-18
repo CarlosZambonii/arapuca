@@ -213,6 +213,12 @@ public:
     /// names match or the old name is empty.
     void rename_host(const std::string& from, const std::string& to);
 
+    /// Replace one literal in every file content, as rename_host does for
+    /// the host name: the machine-id a sensor presents is configured per
+    /// sensor, while the shipped filesystem carries the showcase one. A
+    /// no-op when the values match or the old value is empty.
+    void replace_text(const std::string& from, const std::string& to);
+
     [[nodiscard]] std::size_t node_count() const;
 
     /// Bytes written by write_file in this session, against

@@ -2340,12 +2340,55 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
         "tcp6       0      0 :::22                   :::*                    LISTEN\n");
 }
 
-CommandOutcome cmd_ifconfig(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+/// The link local address a MAC address implies, modified EUI-64: the
+/// universal/local bit flips and ff:fe goes in the middle. Derived rather
+/// than written beside the MAC, so a sensor configured with its own
+/// address does not print the showcase sensor's IPv6 next to it.
+std::string link_local_of(const std::string& mac) {
+    std::array<unsigned, 6> octet{};
+    for (std::size_t i = 0; i < octet.size(); ++i) {
+        if (mac.size() != 17) {
+            return "fe80::17ff:fe09:9267";
+        }
+        const auto digit = [](char c) -> unsigned {
+            if (c >= '0' && c <= '9') {
+                return static_cast<unsigned>(c - '0');
+            }
+            if (c >= 'a' && c <= 'f') {
+                return static_cast<unsigned>(c - 'a' + 10);
+            }
+            if (c >= 'A' && c <= 'F') {
+                return static_cast<unsigned>(c - 'A' + 10);
+            }
+            return 16;
+        };
+        const unsigned high = digit(mac[i * 3]);
+        const unsigned low = digit(mac[(i * 3) + 1]);
+        if (high > 15 || low > 15) {
+            return "fe80::17ff:fe09:9267";
+        }
+        octet[i] = (high << 4U) | low;
+    }
+    const unsigned first = ((octet[0] ^ 2U) << 8U) | octet[1];
+    const unsigned second = (octet[2] << 8U) | 0xFFU;
+    const unsigned third = 0xFE00U | octet[3];
+    const unsigned fourth = (octet[4] << 8U) | octet[5];
+    if (first == 0) {
+        return std::format("fe80::{:x}:{:x}:{:x}", second, third, fourth);
+    }
+    return std::format("fe80::{:x}:{:x}:{:x}:{:x}", first, second, third, fourth);
+}
+
+CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string>& /*argv*/) {
     return ok(
         "ens3: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n"
         "        inet 10.0.3.14  netmask 255.255.255.0  broadcast 10.0.3.255\n"
-        "        inet6 fe80::17ff:fe09:9267  prefixlen 64  scopeid 0x20<link>\n"
-        "        ether 02:00:17:09:92:67  txqueuelen 1000  (Ethernet)\n"
+        "        inet6 " +
+        link_local_of(context.mac_address) +
+        "  prefixlen 64  scopeid 0x20<link>\n"
+        "        ether " +
+        (context.mac_address.empty() ? "02:00:17:09:92:67" : context.mac_address) +
+        "  txqueuelen 1000  (Ethernet)\n"
         "        RX packets 8824119  bytes 2914884012 (2.9 GB)\n"
         "        TX packets 7120043  bytes 1884221904 (1.8 GB)\n"
         "\n"
@@ -2354,7 +2397,7 @@ CommandOutcome cmd_ifconfig(ShellContext& /*context*/, const std::vector<std::st
         "        loop  txqueuelen 1000  (Local Loopback)\n");
 }
 
-CommandOutcome cmd_ip(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+CommandOutcome cmd_ip(ShellContext& context, const std::vector<std::string>& argv) {
     const bool route = std::any_of(argv.begin() + 1, argv.end(), [](const std::string& a) {
         return a == "r" || a == "route";
     });
@@ -2367,7 +2410,9 @@ CommandOutcome cmd_ip(ShellContext& /*context*/, const std::vector<std::string>&
         "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default\n"
         "    inet 127.0.0.1/8 scope host lo\n"
         "2: ens3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP\n"
-        "    link/ether 02:00:17:09:92:67 brd ff:ff:ff:ff:ff:ff\n"
+        "    link/ether " +
+        (context.mac_address.empty() ? "02:00:17:09:92:67" : context.mac_address) +
+        " brd ff:ff:ff:ff:ff:ff\n"
         "    inet 10.0.3.14/24 brd 10.0.3.255 scope global dynamic ens3\n");
 }
 

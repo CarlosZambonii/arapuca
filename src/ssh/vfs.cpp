@@ -956,7 +956,7 @@ std::size_t Vfs::node_count() const {
     return count;
 }
 
-void Vfs::rename_host(const std::string& from, const std::string& to) {
+void Vfs::replace_text(const std::string& from, const std::string& to) {
     if (from.empty() || from == to) {
         return;
     }
@@ -972,6 +972,10 @@ void Vfs::rename_host(const std::string& from, const std::string& to) {
         }
     };
     walk(root_, walk);
+}
+
+void Vfs::rename_host(const std::string& from, const std::string& to) {
+    replace_text(from, to);
 }
 
 std::optional<std::tuple<int, int, int, int, int>> detail::parse_ls_mtime(std::string_view mtime,

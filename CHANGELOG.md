@@ -12,6 +12,14 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Added
 
+* A per-sensor persona in the configuration (`persona.machine_id`, the
+  SSH and Telnet MAC addresses, the decoy secrets and the server-status
+  counters) and `http.external_port` for the port error pages announce.
+  The defaults are the public showcase sensor's face, so the shipped
+  configuration behaves as before; a collection sensor sets its own
+  values and keeps them out of the repository. The separation checklist
+  is `docs/SHOWCASE-AND-COLLECTION.md`, with
+  `config/arapuca.collection.example.yaml` as the template.
 - Telnet camera persona with BusyBox ash and simulated processes, `/proc`, and network state.
 
 * The public map zooms and pans: a wheel or a pinch over it magnifies the map
@@ -117,6 +125,20 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Fixed
 
+* The HTTP wire now reads as the Apache it impersonates: a Date header
+  first and Content-Type last on every response, Keep-Alive only when
+  the client asks and counting down from 100, errors that keep the
+  connection, OPTIONS answered 200 with Allow, an unknown method 501
+  where a known unrouted one is 405, HTTP/1.1 without Host a 400,
+  paths normalised as Apache maps them (//.env is the decoy), and
+  /index.html answering with the panel. The 429 carries the Apache
+  error page, Server and Retry-After instead of an empty body with
+  Connection: close twice. Decoys refuse write methods, the fabricated
+  bcrypt hashes and AWS pair have valid shapes (the AWS pair is no
+  longer the documentation example), /favicon.ico and /robots.txt
+  answer, the login page varies by path, and server-status counters
+  derive from the clock so they never go backwards across a restart.
+  Golden tests pin the raw response shape.
 * Second audit, 7 December 2026: connection rate and password caps per
   address, a hard session deadline, private host key permissions, bidi and C1
   controls escaped in recorded text, HTTP logins read from the fields real

@@ -49,6 +49,22 @@ TEST(HostPrograms, EveryProgramWhichListsRuns) {
               run("command -v " + names + " >/dev/null || echo missing").find("missing"));
 }
 
+// The host's Ethernet address is the sensor's own, and the link local
+// IPv6 address derives from it, so the two never name different machines.
+TEST(HostPrograms, NetworkCommandsFollowTheConfiguredMacAddress) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    context.mac_address = "02:00:4c:11:22:33";
+    Shell shell(kRegistry, std::move(context));
+    const auto ifconfig = shell.execute("ifconfig");
+    EXPECT_NE(std::string::npos, ifconfig.output.find("ether 02:00:4c:11:22:33"));
+    EXPECT_NE(std::string::npos, ifconfig.output.find("inet6 fe80::4cff:fe11:2233"));
+    const auto ip = shell.execute("ip addr");
+    EXPECT_NE(std::string::npos, ip.output.find("link/ether 02:00:4c:11:22:33"));
+}
+
 TEST(HostPrograms, VersionsMatchUbuntu2204) {
     EXPECT_EQ("cp (GNU coreutils) 8.32\n", run("cp --version | head -1"));
     EXPECT_EQ("tar (GNU tar) 1.34\n", run("tar --version | head -1"));

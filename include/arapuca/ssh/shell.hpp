@@ -53,6 +53,11 @@ struct ShellContext {
     /// commands and /proc files. The SSH persona leaves the default: its
     /// own address is the one in its fake /etc/hosts.
     std::string device_ip = "192.168.1.10";
+    /// The Ethernet address the network commands print. The service sets
+    /// it from the persona configuration, the SSH host's or the camera's,
+    /// so a sensor answers with its own address rather than the showcase
+    /// sensor's. Empty keeps the shipped address of the persona.
+    std::string mac_address;
     std::string cwd = "/root";
     Vfs vfs;
     /// A deque, because the cap drops from the front on every new line.
