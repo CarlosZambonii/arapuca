@@ -234,7 +234,10 @@ QUERIES = {
     f"FROM Log WHERE {SCOPE} SINCE 30 days ago",
     "captures": f"SELECT uniqueCount(sha256) AS samples FROM Log WHERE {SCOPE} "
     f"AND event_type = 'capture.download' AND quarantined IS TRUE SINCE 30 days ago",
-    "countries": f"SELECT count(*) AS attacks, uniqueCount(src_ip) AS attackers "
+    # count(*) is events, every auth attempt, command and request, not
+    # attacks: one session is many events. The field and the page say
+    # events, so the number is not read as a count of intrusions.
+    "countries": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers "
     f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL "
     f"FACET geo.country_iso, geo.country LIMIT MAX SINCE 30 days ago",
     # The total beside the list above. A FACET query is LIMIT MAX and says
@@ -292,7 +295,7 @@ QUERIES = {
     # The attack map needs a point, not a country: the city facet carries the
     # coordinates, and latest() is enough because every event from one city
     # resolves to the same place.
-    "origins": f"SELECT count(*) AS attacks, uniqueCount(src_ip) AS attackers, "
+    "origins": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
     f"latest(geo.latitude) AS lat, latest(geo.longitude) AS lon "
     f"FROM Log WHERE {SCOPE} AND geo.city IS NOT NULL AND geo.city != '' "
     f"FACET geo.city, geo.country_iso, geo.country LIMIT 60 SINCE 30 days ago",
@@ -563,11 +566,11 @@ def build(
                 "iso2": iso2,
                 "id": ISO_NUMERIC.get(iso2, ""),
                 "name": names[1] if len(names) > 1 else iso2,
-                "attacks": int(row.get("attacks") or 0),
+                "events": int(row.get("events") or 0),
                 "attackers": int(row.get("attackers") or 0),
             }
         )
-    countries.sort(key=lambda item: item["attacks"], reverse=True)
+    countries.sort(key=lambda item: item["events"], reverse=True)
 
     # How many countries there are in the window, beside how many rows the
     # LIMIT MAX query returned. The two agree while the list is whole; when
@@ -657,11 +660,11 @@ def build(
                 "country": names[2] if len(names) > 2 else names[1],
                 "lat": float(lat),
                 "lon": float(lon),
-                "attacks": int(row.get("attacks") or 0),
+                "events": int(row.get("events") or 0),
                 "attackers": int(row.get("attackers") or 0),
             }
         )
-    origins.sort(key=lambda item: item["attacks"], reverse=True)
+    origins.sort(key=lambda item: item["events"], reverse=True)
 
     located = int((results["located"] or [{}])[0].get("located") or 0)
     classified = int((results.get("classified") or [{}])[0].get("classified") or 0)

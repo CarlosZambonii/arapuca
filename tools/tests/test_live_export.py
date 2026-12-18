@@ -301,7 +301,7 @@ def _results_for_build():
     return {
         "totals": [{"events": 1380, "attackers": 15, "sessions": 334}],
         "captures": [{"samples": 0}],
-        "countries": [{"facet": ["FR", "France"], "attacks": 718, "attackers": 1}],
+        "countries": [{"facet": ["FR", "France"], "events": 718, "attackers": 1}],
         "countries_total": [{"total": 1}],
         "passwords": [
             {"facet": "123456", "tries": 40, "sources": 9},
@@ -337,7 +337,7 @@ def _results_for_build():
         "origins": [
             {
                 "facet": ["Paris", "FR", "France"],
-                "attacks": 718,
+                "events": 718,
                 "attackers": 1,
                 "lat": 48.85,
                 "lon": 2.35,
@@ -436,6 +436,10 @@ def test_build_shapes_the_payload():
     assert payload["totals"]["countries_total"] == 1
     assert payload["totals"]["countries_truncated"] is False
     assert payload["countries"][0]["iso2"] == "FR"
+    # count(*) is events, and the field says so.
+    assert payload["countries"][0]["events"] == 718
+    assert "attacks" not in payload["countries"][0]
+    assert payload["origins"][0]["events"] == 718
     assert payload["located_events"] == 756
     assert payload["collecting_since"] == "2023-11-03T08:26:40Z"
     assert payload["recent"][0]["ip"] == "203.0.113.x"  # masked
