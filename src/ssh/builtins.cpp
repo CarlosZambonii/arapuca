@@ -4408,91 +4408,99 @@ int Interpreter::wrapper_missing(const std::string& self, Io& io) {
     return 0;
 }
 
+int Interpreter::b_sudo(Args& argv, Io& io) {
+if (self == "sudo" && ctx_->username != "root") {
+    // The sudo group in /etc/group is the sudoers story: a member is
+    // asked for their password and the command runs as the target
+    // user, anyone else is told they are not in the sudoers file.
+    // The two used to contradict each other for deploy and mdias.
+    if (!identity_of(*ctx_).in_group("sudo")) {
+        if (const CommandHandler* handler = registry_->find("sudo")) {
+            return run_handler(*handler, argv, io, line_);
+        }
+        return 1;
+    }
+    bool list = false;
+    bool non_interactive = false;
+    bool stdin_password = false;
+    std::string target_user = "root";
+    std::size_t at = 1;
+    for (; at < argv.size() && argv[at].starts_with('-') && argv[at] != "-"; ++at) {
+        const std::string& option = argv[at];
+        if (option == "--") {
+            ++at;
+            break;
+        }
+        if (option == "-u" && at + 1 < argv.size()) {
+            target_user = argv[++at];
+            continue;
+        }
+        if (option.starts_with("-u") && option.size() > 2) {
+            target_user = option.substr(2);
+            continue;
+        }
+        list = list || option.find('l') != std::string::npos;
+        non_interactive = non_interactive || option.find('n') != std::string::npos;
+        stdin_password = stdin_password || option.find('S') != std::string::npos;
+    }
+    if (list) {
+        out(io,
+            "Matching Defaults entries for " + ctx_->username + " on " + ctx_->hostname +
+                ":\n    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/"
+                "bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty\n\n"
+                "User " +
+                ctx_->username + " may run the following commands on " + ctx_->hostname +
+                ":\n    (ALL : ALL) ALL\n");
+        return 0;
+    }
+    if (at >= argv.size()) {
+        err(io, "usage: sudo -h | -K | -k | -V\n");
+        return 1;
+    }
+    if (non_interactive) {
+        err(io, "sudo: a password is required\n");
+        return 1;
+    }
+    Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
+    if (stdin_password) {
+        std::string password;
+        if (io.input) {
+            const std::string_view rest_input = io.input->rest();
+            const std::size_t newline = rest_input.find('\n');
+            password = std::string(rest_input.substr(0, newline));
+            io.input->pos +=
+                newline == std::string_view::npos ? rest_input.size() : newline + 1;
+        }
+        if (password.empty()) {
+            err(io, "sudo: no password was provided\n");
+            return 1;
+        }
+        const std::string user = ctx_->username;
+        ctx_->username = target_user;
+        const int status = dispatch(std::move(rest), io, line_);
+        ctx_->username = user;
+        return status;
+    }
+    if (!ctx_->interactive) {
+        err(io,
+            "sudo: a terminal is required to read the password; either use the -S option "
+            "to read from standard input or configure an askpass helper\n");
+        return 1;
+    }
+    ctx_->pending_sudo = std::move(rest);
+    ctx_->pending_sudo_user = target_user;
+    ctx_->pending_sudo_tries = 0;
+    err(io, "[sudo] password for " + ctx_->username + ": ");
+    return 0;
+}
+
+    return 0;
+}
+
 int Interpreter::b_wrapper(Args& argv, Io& io) {
     const std::string self = argv.front();
     if (self == "sudo" && ctx_->username != "root") {
-        // The sudo group in /etc/group is the sudoers story: a member is
-        // asked for their password and the command runs as the target
-        // user, anyone else is told they are not in the sudoers file.
-        // The two used to contradict each other for deploy and mdias.
-        if (!identity_of(*ctx_).in_group("sudo")) {
-            if (const CommandHandler* handler = registry_->find("sudo")) {
-                return run_handler(*handler, argv, io, line_);
-            }
-            return 1;
-        }
-        bool list = false;
-        bool non_interactive = false;
-        bool stdin_password = false;
-        std::string target_user = "root";
-        std::size_t at = 1;
-        for (; at < argv.size() && argv[at].starts_with('-') && argv[at] != "-"; ++at) {
-            const std::string& option = argv[at];
-            if (option == "--") {
-                ++at;
-                break;
-            }
-            if (option == "-u" && at + 1 < argv.size()) {
-                target_user = argv[++at];
-                continue;
-            }
-            if (option.starts_with("-u") && option.size() > 2) {
-                target_user = option.substr(2);
-                continue;
-            }
-            list = list || option.find('l') != std::string::npos;
-            non_interactive = non_interactive || option.find('n') != std::string::npos;
-            stdin_password = stdin_password || option.find('S') != std::string::npos;
-        }
-        if (list) {
-            out(io,
-                "Matching Defaults entries for " + ctx_->username + " on " + ctx_->hostname +
-                    ":\n    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/"
-                    "bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty\n\n"
-                    "User " +
-                    ctx_->username + " may run the following commands on " + ctx_->hostname +
-                    ":\n    (ALL : ALL) ALL\n");
-            return 0;
-        }
-        if (at >= argv.size()) {
-            err(io, "usage: sudo -h | -K | -k | -V\n");
-            return 1;
-        }
-        if (non_interactive) {
-            err(io, "sudo: a password is required\n");
-            return 1;
-        }
-        Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
-        if (stdin_password) {
-            std::string password;
-            if (io.input) {
-                const std::string_view rest_input = io.input->rest();
-                const std::size_t newline = rest_input.find('\n');
-                password = std::string(rest_input.substr(0, newline));
-                io.input->pos +=
-                    newline == std::string_view::npos ? rest_input.size() : newline + 1;
-            }
-            if (password.empty()) {
-                err(io, "sudo: no password was provided\n");
-                return 1;
-            }
-            const std::string user = ctx_->username;
-            ctx_->username = target_user;
-            const int status = dispatch(std::move(rest), io, line_);
-            ctx_->username = user;
-            return status;
-        }
-        if (!ctx_->interactive) {
-            err(io,
-                "sudo: a terminal is required to read the password; either use the -S option "
-                "to read from standard input or configure an askpass helper\n");
-            return 1;
-        }
-        ctx_->pending_sudo = std::move(rest);
-        ctx_->pending_sudo_user = target_user;
-        ctx_->pending_sudo_tries = 0;
-        err(io, "[sudo] password for " + ctx_->username + ": ");
-        return 0;
+        return b_sudo(argv, io);
     }
 
     std::size_t i = wrapped_command(argv);

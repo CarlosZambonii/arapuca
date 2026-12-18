@@ -1488,7 +1488,6 @@ void HttpService::fix_error_response(const httplib::Request& request,
                                         hostname),
                              "text/html; charset=iso-8859-1");
     }
-    return;
 }
 
 void HttpService::register_catch_all(const std::string& server_header,

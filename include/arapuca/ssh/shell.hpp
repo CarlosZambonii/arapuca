@@ -409,10 +409,10 @@ void stamp_created_owner(ShellContext& context, std::string_view path);
 /// listening ports netstat shows, and a few kernel threads. ps, top and
 /// /proc/<pid> all read this one table, so they cannot disagree.
 struct SystemProcess {
-    const char* user;
-    int pid;
-    const char* command;  ///< as ps prints it
-    const char* comm;     ///< /proc/<pid>/comm
+    const char* user = "";
+    int pid = 0;
+    const char* command = "";  ///< as ps prints it
+    const char* comm = "";     ///< /proc/<pid>/comm
     std::uint64_t vsz = 0;
     std::uint64_t rss = 0;
     const char* state = "Ss";

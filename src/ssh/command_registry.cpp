@@ -1018,7 +1018,7 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
         }
     }
     const auto cpu_time = [uptime](double rate) {
-        const long long seconds = static_cast<long long>(uptime * rate);
+        const auto seconds = static_cast<long long>(uptime * rate);
         if (seconds >= 3600) {
             return std::format(
                 "{}:{:02d}:{:02d}", seconds / 3600, (seconds / 60) % 60, seconds % 60);
@@ -2450,6 +2450,7 @@ std::string link_local_of(const std::string& mac) {
         if (high > 15 || low > 15) {
             return "fe80::17ff:fe09:9267";
         }
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
         octet[i] = (high << 4U) | low;
     }
     const unsigned first = ((octet[0] ^ 2U) << 8U) | octet[1];
@@ -2905,8 +2906,10 @@ CommandOutcome cmd_head_tail(ShellContext& context,
                 continue;
             }
             if (!readable(context, file)) {
-                outcome.error +=
-                    name + ": cannot open '" + file + "' for reading: Permission denied\n";
+                outcome.error += name;
+                outcome.error += ": cannot open '";
+                outcome.error += file;
+                outcome.error += "' for reading: Permission denied\n";
                 outcome.status = 1;
                 continue;
             }
