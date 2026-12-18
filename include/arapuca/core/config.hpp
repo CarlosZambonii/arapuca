@@ -106,11 +106,11 @@ struct PersonaConfig {
     std::string decoy_app_key = "base64:7Qx2VrNkDpLmS9fTgHjYwZ4cAeB6uI8oK1nM3bV5xC0=";
     std::string decoy_aws_access_key_id = "AKIA7QX2VRNKDPLMS9T4";
     std::string decoy_aws_secret_access_key = "kX7mQ2vN9bR4tY6wZ1cD3eF5gH8jK0mN4pQ7rS2v";
-    /// When the impersonated Apache claims to have started, as Unix
-    /// seconds, and what it claims to have served by then. The
-    /// server-status counters derive from these and the clock, so they
-    /// move with time and never go backwards across a restart of the
-    /// honeypot, the way counters kept in memory did.
+    /// When this Apache build was made, as Unix seconds, for
+    /// server-status's Server Built line, and the base its counters
+    /// start from. The restart time and uptime come from the persona
+    /// boot epoch, not from here: a fixed start date put the restart
+    /// months before the boot the shell reported.
     std::int64_t server_status_started_at = 1788220800;  // 2026-09-01 UTC
     std::uint64_t server_status_base_accesses = 0;
     std::uint64_t server_status_base_kbytes = 0;

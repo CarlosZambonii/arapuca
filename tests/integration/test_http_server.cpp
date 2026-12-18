@@ -890,6 +890,7 @@ TEST(HttpWire, DecoysRefuseWriteMethods) {
 /// The 429 wears Apache's shape: Server, Date and Retry-After present, at
 /// most one Connection header, and the status named in the body.
 void expect_rate_limit_shape(const RawResponse& response) {
+    EXPECT_EQ("close", response.header("Connection"));
     EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
     EXPECT_FALSE(response.header("Date").empty());
     EXPECT_FALSE(response.header("Retry-After").empty());
@@ -925,7 +926,10 @@ TEST(HttpWire, ServerStatusArithmeticAgreesWithItself) {
     const double kbytes = status_field(first->body, "Total kBytes");
     const double uptime = status_field(first->body, "Uptime");
     ASSERT_GT(accesses, 0);
-    ASSERT_GT(uptime, 0);
+    // The host has been up about five days, as the shell reports,
+    // not since a fixed date months ago.
+    EXPECT_GT(uptime, 400000);
+    EXPECT_LT(uptime, 600000);
     EXPECT_NEAR(accesses / uptime, status_field(first->body, "ReqPerSec"), 0.001);
     EXPECT_NEAR(kbytes * 1024 / uptime, status_field(first->body, "BytesPerSec"), 1.0);
     EXPECT_NEAR(kbytes * 1024 / accesses, status_field(first->body, "BytesPerReq"), 1.0);
@@ -968,7 +972,9 @@ long long accesses_left_by_first_run(const std::shared_ptr<arapuca::core::Person
     const auto second = client.Get("/server-status");
     EXPECT_TRUE(second);
     const long long before = second ? total_accesses_of(second->body) : 0;
-    EXPECT_GT(before, 184221);
+    // Days of uptime at a quiet site's rate, not months of accesses.
+    EXPECT_GT(before, 9000);
+    EXPECT_LT(before, 20000);
     return before;
 }
 
@@ -997,3 +1003,24 @@ TEST(HttpServer, ServerStatusAccessesSurviveARestart) {
 }
 
 }  // namespace
+
+// Framing the library closes over is announced as closing: an invalid
+// Transfer-Encoding and a faulty one (chunked next to a Content-Length)
+// both end the connection, and the answer says so.
+TEST(HttpWire, FaultyFramingAnnouncesConnectionClose) {
+    const Honeypot honeypot;
+    {
+        RawClient client(honeypot.port());
+        const RawResponse response = client.request(
+            "POST /login HTTP/1.1\r\nHost: example.test\r\n"
+            "Transfer-Encoding: gzip\r\nContent-Length: 4\r\n\r\nbody");
+        EXPECT_EQ("close", response.header("Connection")) << response.status_line;
+    }
+    {
+        RawClient client(honeypot.port());
+        const RawResponse response = client.request(
+            "GET /nothing-here HTTP/1.1\r\nHost: example.test\r\n"
+            "Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n");
+        EXPECT_EQ("close", response.header("Connection")) << response.status_line;
+    }
+}

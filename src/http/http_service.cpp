@@ -641,16 +641,25 @@ struct StatusCounters {
     std::int64_t uptime = 0;
 };
 
+/// When Apache started on this host: shortly after the host booted, on
+/// the same persisted boot epoch the SSH persona's uptime answers
+/// from. A fixed calendar date here put the restart months before
+/// the boot the shell reported, two machines in one persona.
+std::int64_t apache_started_at(std::int64_t boot_epoch) {
+    return boot_epoch + 47;
+}
+
 StatusCounters status_counters(const core::PersonaConfig& persona,
                                std::uint64_t served,
-                               std::int64_t now) {
+                               std::int64_t now,
+                               std::int64_t boot_epoch) {
     // A quiet site: about eighteen hundred accesses a day, ten kilobytes
     // each. The served count rides on top, so the page moves by at least
     // one access for every request this process answers, its own included.
     constexpr double kAccessesPerSecond = 0.021;
     constexpr double kKbytesPerSecond = 0.2207;
     constexpr std::uint64_t kKbytesPerServed = 8;
-    const std::int64_t elapsed = std::max<std::int64_t>(0, now - persona.server_status_started_at);
+    const std::int64_t elapsed = std::max<std::int64_t>(0, now - apache_started_at(boot_epoch));
     StatusCounters counters;
     counters.uptime = elapsed;
     counters.accesses =
@@ -697,11 +706,18 @@ std::string server_status_page(const std::string& hostname,
                                const core::PersonaConfig& persona,
                                std::uint64_t served,
                                bool automatic,
+                               std::int64_t boot_epoch,
                                std::uint64_t accesses_floor = 0) {
     const std::int64_t now = std::time(nullptr);
-    StatusCounters counters = status_counters(persona, served, now);
+    StatusCounters counters = status_counters(persona, served, now, boot_epoch);
     // The persisted total wins over this run's arithmetic, so a restart
-    // never reports fewer accesses than the last visitor saw.
+    // never reports fewer accesses than the last visitor saw. A floor
+    // far beyond what this uptime could have served is a leftover of
+    // the old fixed start date, months of accesses against days of
+    // uptime; keeping it would print a request rate no quiet site has.
+    if (accesses_floor > counters.accesses + std::max<std::uint64_t>(1000, counters.accesses / 10)) {
+        accesses_floor = 0;
+    }
     if (counters.accesses < accesses_floor) {
         counters.kbytes += (accesses_floor - counters.accesses) * 8;
         counters.accesses = accesses_floor;
@@ -755,9 +771,10 @@ std::string server_status_page(const std::string& hostname,
         "</body></html>\n",
         hostname,
         server_header,
-        apache_time(static_cast<std::time_t>(persona.server_status_started_at) - 2592000),
+        apache_time(static_cast<std::time_t>(std::min(
+            persona.server_status_started_at, apache_started_at(boot_epoch) - 2592000))),
         apache_time(static_cast<std::time_t>(now)),
-        apache_time(static_cast<std::time_t>(persona.server_status_started_at)),
+        apache_time(apache_started_at(boot_epoch)),
         uptime_text(counters.uptime),
         counters.accesses,
         traffic_text(counters.kbytes),
@@ -1317,8 +1334,21 @@ void HttpService::finish_response(const httplib::Request& request,
     const bool malformed = response.status == 400 || response.status == 408 ||
                            response.status == 413 || response.status == 414 ||
                            response.status == 416 || response.status == 431;
+    // A 429 is answered before routing, its body unread: keeping the
+    // connection would let a rate-limited client go on flooding the
+    // same socket, and the unread body would be parsed as the next
+    // request. The same holds for a body the client is still
+    // withholding behind Expect: 100-continue, and for framing the
+    // library already decided to close over (an invalid or faulty
+    // Transfer-Encoding): erasing its Connection: close there left
+    // the client believing in a keep-alive the server then dropped.
+    const bool faulty_framing =
+        request.has_header("Transfer-Encoding") &&
+        (response.status == 400 || response.status == 501 ||
+         request.has_header("Content-Length") || request.version == "HTTP/1.0");
     const bool close =
-        malformed || count >= limits::kHttpKeepAliveMaxRequests ||
+        malformed || response.status == 429 || faulty_framing ||
+        count >= limits::kHttpKeepAliveMaxRequests ||
         has_connection_token(request, "close") ||
         (request.version == "HTTP/1.0" && !has_connection_token(request, "keep-alive"));
     response.headers.erase("Connection");
@@ -1404,12 +1434,18 @@ void HttpService::handle_catch_all(const httplib::Request& request,
             // reports fewer accesses than the last visitor saw, and
             // the persona clock keeps the uptime monotonic too.
             const std::uint64_t accesses_floor = clock_->state()->accesses("http") + 1;
+            const std::uint64_t computed =
+                status_counters(deps_.config->persona,
+                                impl_->served.load(),
+                                std::time(nullptr),
+                                clock_->boot_epoch())
+                    .accesses;
+            // A legacy floor from the fixed-date era is not recorded
+            // back, or it would outlive the fix in the state file.
+            const bool legacy_floor =
+                accesses_floor > computed + std::max<std::uint64_t>(1000, computed / 10);
             clock_->state()->record_accesses(
-                "http",
-                std::max(
-                    accesses_floor,
-                    status_counters(deps_.config->persona, impl_->served.load(), std::time(nullptr))
-                        .accesses));
+                "http", legacy_floor ? computed : std::max(accesses_floor, computed));
             clock_->note_uptime();
             const bool automatic = request.target.find("?auto") != std::string::npos ||
                                    request.target.find("&auto") != std::string::npos;
@@ -1419,6 +1455,7 @@ void HttpService::handle_catch_all(const httplib::Request& request,
                                    deps_.config->persona,
                                    impl_->served.load(),
                                    automatic,
+                                   clock_->boot_epoch(),
                                    accesses_floor),
                 automatic ? "text/plain; charset=iso-8859-1" : "text/html; charset=iso-8859-1");
         } else {
