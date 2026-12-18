@@ -41,6 +41,12 @@ substituting your values. For an existing local deployment, use
 Nothing here creates the Sydney infrastructure; this is what a second
 sensor needs from the code, which is ready for it.
 
+A sensor run to collect, rather than as the declared showcase, also
+needs its own persona: the defaults are the showcase sensor's published
+face. `docs/SHOWCASE-AND-COLLECTION.md` is the separation checklist, and
+`config/arapuca.collection.example.yaml` is the template to fill in and
+keep out of the repository.
+
 - **Name.** `sensor_name` (or `ARAPUCA_SENSOR_NAME`) must be a letter or
   digit followed by letters, digits, `-` or `_`, at most 128 characters.
   The daemon refuses anything else at startup, because the export tools
