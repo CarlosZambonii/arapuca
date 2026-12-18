@@ -368,7 +368,7 @@ CI uma vez porque o portão local só construía o preset de debug.
 Toda mudança passa por: GCC e Clang em x86_64 e arm64, AddressSanitizer e
 UndefinedBehaviorSanitizer com detecção de vazamento, ThreadSanitizer,
 clang-tidy com zero achados e perfil voltado a segurança, clang-format,
-CodeQL com as consultas de segurança estendidas, onze alvos libFuzzer por
+CodeQL com as consultas de segurança estendidas, dezoito alvos libFuzzer por
 sessenta segundos cada, cobertura contra um piso, `ruff` e `mypy --strict`
 no Python de `tools/`, um scan Trivy na imagem do contêiner, uma checagem de
 que nenhuma primitiva de criação de processo existe, e uma checagem de que

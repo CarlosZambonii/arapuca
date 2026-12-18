@@ -47,6 +47,12 @@ jobs:
       - name: Text conventions, no em dash and no committed public address
         run: ./scripts/check_text_rules.sh
 
+      # Pins against locks, inline workflow pins against requirements, and
+      # the fuzz target list against the nightly matrix: lists kept in two
+      # places, checked so they cannot drift apart in silence.
+      - name: CI lists agree with each other
+        run: python3 scripts/check_ci_consistency.py
+
       - name: Require an operator port placeholder in deployment examples
         run: |
           for example in deploy/terraform/oci/terraform.tfvars.example deploy/ansible/inventory/hosts.yml.example; do
@@ -306,7 +312,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install gcovr
-        run: pip install gcovr==8.8
+        run: pip install gcovr==8.9
 
       # The floors live in the script, so the same numbers apply locally.
       - name: Measure
