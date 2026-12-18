@@ -112,11 +112,11 @@ matched on its first 1024 characters (`kMaxSubject`).
 |-------|------|-------|
 | `username` | string | As sent, sanitized and capped |
 | `password` | string | Recorded as sent, not redacted: this is the product. Control bytes escaped and capped at `kMaxPassword` (512) bytes like every attacker string, so "in full" means unredacted, not unbounded |
-| `auth_method` | string | `password`, `publickey`, `keyboard-interactive` or `none`. Before 8 December 2026 keyboard interactive was recorded as `none` |
+| `auth_method` | string | `password`, `publickey`, `keyboard-interactive`, `hostbased`, `gssapi-with-mic` or `none`. Before 8 December 2026 keyboard interactive was recorded as `none` |
 | `key_type` | string | Present for `publickey`: the offered key's type, as `ssh-ed25519` |
 | `key_fingerprint` | string | Present for `publickey`: `SHA256:` and the base64 digest, as `ssh-keygen -l` prints it. The key identifies an operator across addresses |
 | `accepted` | boolean | Whether the session reached the fake shell |
-| `rule` | string | Which rule decided: `exact`, `any_password`, `any_username`, `after_failures`, `no_match`, `method_not_offered` |
+| `rule` | string | Which rule decided: `exact`, `any_password`, `any_username`, `after_failures`, `no_match`, `method_not_offered`, `publickey_query` (the unsigned key offer, answered "sign it" as OpenSSH does; not a failure), `publickey_not_authorized` (the signed attempt, always refused), `keyboard_interactive` (the answer to the PAM-style password prompt, always refused; libssh cannot read the answer back, so it is not recorded) |
 | `client_version` | string | The attacker's SSH client banner, a good fingerprint of their tooling |
 
 ### `ssh.session_start`
