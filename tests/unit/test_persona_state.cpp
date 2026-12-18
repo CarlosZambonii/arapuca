@@ -1,0 +1,251 @@
+// The persona state that survives a restart: boot epochs that never go
+// backwards, counters that only grow, and a curated memory with hard caps
+// an attacker cannot stretch.
+#include <arapuca/core/persona_state.hpp>
+#include <arapuca/core/timing.hpp>
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+
+namespace {
+
+using arapuca::core::PersonaClock;
+using arapuca::core::PersonaState;
+using arapuca::core::RememberedFile;
+
+std::filesystem::path temp_state(const std::string& name) {
+    const auto dir = std::filesystem::temp_directory_path() / ("arapuca-state-" + name);
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir / "persona-state.txt";
+}
+
+}  // namespace
+
+TEST(PersonaState, BootEpochSurvivesRestartAndUptimeNeverGoesBack) {
+    const auto path = temp_state("boot");
+    constexpr std::int64_t kNow = 1'800'000'000;
+    {
+        PersonaState state(path);
+        EXPECT_EQ(state.boot_epoch("ssh", 443642.0, kNow), kNow - 443642);
+        state.note_uptime("ssh", 443700.0, kNow + 58);
+    }
+    {
+        // A restart an hour later: the same boot, an hour more uptime.
+        PersonaState state(path);
+        EXPECT_EQ(state.boot_epoch("ssh", 443642.0, kNow + 3600), kNow - 443642);
+        // The wall clock was set back a day: uptime still does not shrink
+        // below what was recorded.
+        const std::int64_t boot = state.boot_epoch("ssh", 443642.0, kNow - 86400);
+        EXPECT_GE((kNow - 86400) - boot, 443700);
+    }
+    std::filesystem::remove_all(path.parent_path());
+}
+
+TEST(PersonaState, PersonasHaveSeparateBoots) {
+    PersonaState state;
+    constexpr std::int64_t kNow = 1'800'000'000;
+    EXPECT_EQ(state.boot_epoch("ssh", 100.0, kNow), kNow - 100);
+    EXPECT_EQ(state.boot_epoch("telnet", 200.0, kNow), kNow - 200);
+    EXPECT_EQ(state.boot_epoch("ssh", 999.0, kNow + 10), kNow - 100);
+}
+
+TEST(PersonaState, AccessesOnlyGrow) {
+    const auto path = temp_state("accesses");
+    {
+        PersonaState state(path);
+        EXPECT_EQ(state.accesses("http"), 0U);
+        state.record_accesses("http", 184300);
+        state.record_accesses("http", 12);
+        EXPECT_EQ(state.accesses("http"), 184300U);
+    }
+    {
+        PersonaState state(path);
+        EXPECT_EQ(state.accesses("http"), 184300U);
+    }
+    std::filesystem::remove_all(path.parent_path());
+}
+
+TEST(PersonaState, RememberedFilesAreCappedAgainstAFlood) {
+    PersonaState state;
+    std::vector<RememberedFile> flood;
+    for (int i = 0; i < 200; ++i) {
+        flood.push_back({"file" + std::to_string(i) + ".txt",
+                         std::string(100 * 1024, 'x'),
+                         "root",
+                         1'800'000'000 + i});
+    }
+    flood.push_back({"../../etc/passwd", "nope", "root", 1});
+    flood.push_back({"good.txt", "hello\n", "deploy", 1'800'000'100});
+    const auto kept = state.remember_files(flood);
+    EXPECT_LE(kept.size(), PersonaState::kMaxRememberedFiles);
+    std::size_t total = 0;
+    for (const auto& file : kept) {
+        EXPECT_LE(file.content.size(), PersonaState::kMaxRememberedFileBytes);
+        EXPECT_EQ(file.name.find('/'), std::string::npos);
+        total += file.content.size();
+    }
+    EXPECT_LE(total, PersonaState::kMaxRememberedTotalBytes);
+    // The newest mark survives the flood.
+    EXPECT_EQ(kept.back().name, "good.txt");
+    EXPECT_EQ(kept.back().content, "hello\n");
+}
+
+TEST(PersonaState, RememberedFilesAndLoginsRoundTrip) {
+    const auto path = temp_state("roundtrip");
+    {
+        PersonaState state(path);
+        (void)state.remember_files({{"mark.txt", "line one\nline\ttwo\x01\n", "mdias", 12345}});
+        state.append_auth_log({"Dec 18 01:00:00 srv sshd[1]: Accepted password for mdias",
+                               "bad\x1b[31mline\nwith newline"});
+        state.record_login("mdias", {1'800'000'000, "203.0.113.7", 40000});
+        state.record_login("bad user!", {1, "203.0.113.7", 1});
+    }
+    {
+        PersonaState state(path);
+        const auto files = state.remembered_files();
+        ASSERT_EQ(files.size(), 1U);
+        EXPECT_EQ(files[0].name, "mark.txt");
+        EXPECT_EQ(files[0].content, "line one\nline\ttwo\x01\n");
+        EXPECT_EQ(files[0].owner, "mdias");
+        const auto log = state.auth_log_lines();
+        ASSERT_EQ(log.size(), 2U);
+        EXPECT_EQ(log[1].find('\x1b'), std::string::npos);
+        EXPECT_EQ(log[1].find('\n'), std::string::npos);
+        const auto login = state.last_login("mdias");
+        ASSERT_TRUE(login.has_value());
+        EXPECT_EQ(login->address, "203.0.113.7");
+        EXPECT_EQ(login->port, 40000);
+        EXPECT_FALSE(state.last_login("bad user!").has_value());
+    }
+    // The state file is private: it holds attacker content and addresses.
+    const auto perms = std::filesystem::status(path).permissions();
+    EXPECT_EQ(perms & std::filesystem::perms::group_all, std::filesystem::perms::none);
+    EXPECT_EQ(perms & std::filesystem::perms::others_all, std::filesystem::perms::none);
+    std::filesystem::remove_all(path.parent_path());
+}
+
+TEST(PersonaState, ATamperedStateFileIsCappedOnLoad) {
+    const auto path = temp_state("tampered");
+    {
+        std::ofstream out(path);
+        for (int i = 0; i < 500; ++i) {
+            out << "authlog " << std::string(400, 'Q') << "\n";
+        }
+        out << "persona ssh notanumber -5 -9\n";
+        out << "tmpfile ssh ../escape 1 root aGVsbG8=\n";
+    }
+    PersonaState state(path);
+    EXPECT_LE(state.auth_log_lines().size(), PersonaState::kMaxAuthLogLines);
+    EXPECT_TRUE(state.remembered_files().empty());
+    std::filesystem::remove_all(path.parent_path());
+}
+
+TEST(PersonaClock, UptimeAdvancesWithBothClocks) {
+    constexpr std::int64_t kNow = 1'800'000'000;
+    auto clock = PersonaClock::fixed("ssh", 443642.0, kNow);
+    const auto steady = std::chrono::steady_clock::now();
+    EXPECT_NEAR(clock->uptime_seconds(kNow, steady), 443642.0, 0.01);
+    EXPECT_NEAR(clock->uptime_seconds(kNow + 90, steady), 443732.0, 0.01);
+    // Inside one line the wall clock has not ticked, the monotonic has.
+    EXPECT_GT(clock->uptime_seconds(kNow, steady + std::chrono::milliseconds(250)), 443642.0);
+    // A wall clock step backwards does not rewind the persona.
+    EXPECT_GE(clock->uptime_seconds(kNow - 3600, steady), 443642.0);
+}
+
+TEST(PersonaLoad, DriftsDeterministically) {
+    const auto first = arapuca::core::persona_load("ssh", 443642.0);
+    const auto again = arapuca::core::persona_load("ssh", 443642.0);
+    const auto later = arapuca::core::persona_load("ssh", 443642.0 + 3600.0);
+    EXPECT_EQ(first, again);
+    EXPECT_NE(first, later);
+    for (const double load : first) {
+        EXPECT_GT(load, 0.0);
+        EXPECT_LT(load, 0.5);
+    }
+    const auto camera = arapuca::core::persona_load("telnet", 445312.0);
+    for (const double load : camera) {
+        EXPECT_GT(load, 0.5);
+        EXPECT_LT(load, 1.5);
+    }
+}
+
+TEST(Timing, AuthFailureDelaysMatchTheRealPrograms) {
+    std::set<long> ssh_values;
+    std::set<long> telnet_values;
+    for (std::uint64_t entropy = 0; entropy < 500; ++entropy) {
+        const auto ssh = arapuca::core::auth_failure_delay("ssh", entropy).count();
+        EXPECT_GE(ssh, 200);
+        EXPECT_LE(ssh, 300);
+        ssh_values.insert(ssh);
+        const auto telnet = arapuca::core::auth_failure_delay("telnet", entropy).count();
+        EXPECT_GE(telnet, 900);
+        EXPECT_LE(telnet, 1400);
+        telnet_values.insert(telnet);
+    }
+    // Variation, not a fixed sleep an attacker can subtract.
+    EXPECT_GT(ssh_values.size(), 50U);
+    EXPECT_GT(telnet_values.size(), 100U);
+}
+
+TEST(Timing, CommandJitterDiffersByPersonaAndStaysBounded) {
+    long ssh_max = 0;
+    long telnet_max = 0;
+    std::set<long> ssh_values;
+    for (std::uint64_t entropy = 0; entropy < 1000; ++entropy) {
+        const auto ssh = arapuca::core::command_jitter("ssh", entropy).count();
+        EXPECT_GE(ssh, 1);
+        EXPECT_LE(ssh, 9);
+        ssh_max = std::max(ssh_max, ssh);
+        ssh_values.insert(ssh);
+        const auto telnet = arapuca::core::command_jitter("telnet", entropy).count();
+        EXPECT_GE(telnet, 4);
+        EXPECT_LE(telnet, 88);
+        telnet_max = std::max(telnet_max, telnet);
+    }
+    EXPECT_GT(ssh_values.size(), 5U);
+    EXPECT_GT(telnet_max, ssh_max);
+}
+
+TEST(PersonaState, UpdateRememberedMergesSessionsAndHonoursDeletions) {
+    PersonaState state;
+    (void)state.update_remembered({{"a.txt", "one", "deploy", 10}}, {});
+    // Another session leaves its own mark; the first is kept.
+    const auto merged = state.update_remembered({{"b.txt", "two", "mdias", 20}}, {});
+    ASSERT_EQ(merged.size(), 2U);
+    // The first session deletes its mark and edits nothing else.
+    const auto after = state.update_remembered({}, {"a.txt"});
+    ASSERT_EQ(after.size(), 1U);
+    EXPECT_EQ(after[0].name, "b.txt");
+    // A flood through the merge still respects every cap.
+    std::vector<RememberedFile> flood;
+    for (int i = 0; i < 100; ++i) {
+        flood.push_back(
+            {"flood" + std::to_string(i), std::string(100 * 1024, 'y'), "root", 30 + i});
+    }
+    const auto capped = state.update_remembered(flood, {});
+    EXPECT_LE(capped.size(), PersonaState::kMaxRememberedFiles);
+    std::size_t total = 0;
+    for (const auto& file : capped) {
+        total += file.content.size();
+    }
+    EXPECT_LE(total, PersonaState::kMaxRememberedTotalBytes);
+}
+
+TEST(PersonaState, RememberedFilesStayWithTheirPersona) {
+    PersonaState state;
+    (void)state.update_remembered({{"mark.txt", "camera", "root", 10}}, {}, "telnet");
+    EXPECT_TRUE(state.remembered_files("ssh").empty());
+    ASSERT_EQ(state.remembered_files("telnet").size(), 1U);
+    // The same name on the other persona is a different file, and
+    // deleting one leaves the other.
+    (void)state.update_remembered({{"mark.txt", "host", "deploy", 20}}, {}, "ssh");
+    (void)state.update_remembered({}, {"mark.txt"}, "telnet");
+    EXPECT_TRUE(state.remembered_files("telnet").empty());
+    ASSERT_EQ(state.remembered_files("ssh").size(), 1U);
+    EXPECT_EQ(state.remembered_files("ssh")[0].content, "host");
+}

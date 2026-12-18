@@ -48,10 +48,11 @@ inline constexpr std::size_t kMaxSshSessionsPerIp = 8;
 inline constexpr double kMaxConnectionsPerMinutePerIp = 30;
 inline constexpr std::size_t kMaxConnectionRateKeys = 4096;
 
-// Passwords one SSH connection may try before it is dropped, as OpenSSH's
-// MaxAuthTries does. Without it a client could try as fast as it can send
-// for the whole thirty second authentication window.
-inline constexpr std::size_t kMaxAuthAttemptsPerConnection = 10;
+// Failed authentications one SSH connection may make before it is
+// dropped: OpenSSH's default MaxAuthTries, which the persona's
+// sshd_config story implies. A publickey query is not a failure; a
+// signed key, a keyboard-interactive answer and a wrong password are.
+inline constexpr std::size_t kMaxAuthAttemptsPerConnection = 6;
 
 // Longest an SSH session may last, however active. The idle timeout in the
 // configuration slides with every byte, so on its own a client that types

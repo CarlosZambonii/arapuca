@@ -1,0 +1,533 @@
+#include <arapuca/core/logging.hpp>
+#include <arapuca/core/persona_state.hpp>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <system_error>
+
+namespace arapuca::core {
+
+namespace {
+
+std::vector<RememberedFile> cap_remembered(std::vector<RememberedFile> files);
+
+constexpr std::size_t kMaxStateFileBytes = 256 * 1024;
+constexpr std::size_t kMaxAuthLogLineBytes = 256;
+
+/// A name that can be stored on one line of the state file and shown back
+/// in the fake filesystem: no path separators, no whitespace, no controls.
+bool plain_name(std::string_view name, std::size_t limit) {
+    if (name.empty() || name.size() > limit || name == "." || name == "..") {
+        return false;
+    }
+    return std::ranges::all_of(name, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '.' || c == '_' || c == '-' || c == '+';
+    });
+}
+
+bool plain_address(std::string_view address) {
+    return !address.empty() && address.size() <= 64 && std::ranges::all_of(address, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '.' || c == ':' || c == '-';
+    });
+}
+
+/// One printable line, capped: an auth log line is shown to the next
+/// attacker, so nothing in it may break out of its line or carry terminal
+/// escapes.
+std::string one_line(std::string_view text, std::size_t limit) {
+    std::string out;
+    for (const char c : text) {
+        if (out.size() >= limit) {
+            break;
+        }
+        const auto byte = static_cast<unsigned char>(c);
+        out += (byte >= 0x20 && byte < 0x7f) ? c : ' ';
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    return out;
+}
+
+constexpr std::string_view kBase64 =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string base64_encode(std::string_view data) {
+    std::string out;
+    for (std::size_t i = 0; i < data.size(); i += 3) {
+        const std::size_t rest = std::min<std::size_t>(3, data.size() - i);
+        std::uint32_t value = 0;
+        for (std::size_t j = 0; j < 3; ++j) {
+            value = (value << 8U) |
+                    (j < rest ? static_cast<unsigned char>(data[i + j]) : std::uint32_t{0});
+        }
+        out += kBase64[(value >> 18U) & 63U];
+        out += kBase64[(value >> 12U) & 63U];
+        out += rest > 1 ? kBase64[(value >> 6U) & 63U] : '=';
+        out += rest > 2 ? kBase64[value & 63U] : '=';
+    }
+    return out;
+}
+
+/// Decode at most `limit` bytes; nothing when the text is not base64 or
+/// decodes past the limit, so a tampered state file cannot smuggle a
+/// larger remembered file than the caps allow.
+std::optional<std::string> base64_decode(std::string_view text, std::size_t limit) {
+    std::string out;
+    std::uint32_t value = 0;
+    int bits = 0;
+    for (const char c : text) {
+        if (c == '=') {
+            break;
+        }
+        const std::size_t digit = kBase64.find(c);
+        if (digit == std::string_view::npos) {
+            return std::nullopt;
+        }
+        value = (value << 6U) | static_cast<std::uint32_t>(digit);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out += static_cast<char>((value >> static_cast<unsigned>(bits)) & 0xffU);
+            if (out.size() > limit) {
+                return std::nullopt;
+            }
+        }
+    }
+    return out;
+}
+
+std::int64_t parse_i64(std::string_view text, std::int64_t fallback = 0) {
+    std::int64_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size() ? value : fallback;
+}
+
+std::uint64_t parse_u64(std::string_view text) {
+    std::uint64_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size() ? value : 0;
+}
+
+}  // namespace
+
+std::int64_t now_epoch_seconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+PersonaState::PersonaState(std::filesystem::path path) : path_(std::move(path)) {
+    if (!path_.empty()) {
+        load();
+        persistent_ = true;
+    }
+}
+
+void PersonaState::load() {
+    std::ifstream in(path_, std::ios::binary);
+    if (!in) {
+        return;  // first run, or unreadable: start fresh, save will tell
+    }
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (text.size() > kMaxStateFileBytes) {
+        text.resize(kMaxStateFileBytes);
+    }
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        std::istringstream fields(line);
+        std::string kind;
+        if (!(fields >> kind)) {
+            continue;
+        }
+        if (kind == "persona") {
+            std::string name;
+            std::string boot;
+            std::string accesses;
+            std::string last_uptime;
+            if (fields >> name >> boot >> accesses >> last_uptime && plain_name(name, 32)) {
+                Persona persona;
+                persona.boot_epoch = parse_i64(boot);
+                persona.accesses = parse_u64(accesses);
+                persona.last_uptime = std::max<std::int64_t>(0, parse_i64(last_uptime));
+                personas_[name] = persona;
+            }
+        } else if (kind == "tmpfile") {
+            std::string persona;
+            std::string name;
+            std::string mtime;
+            std::string owner;
+            std::string encoded;
+            if (fields >> persona >> name >> mtime >> owner >> encoded &&
+                (persona == "ssh" || persona == "telnet") && plain_name(name, 64) &&
+                plain_name(owner, 32)) {
+                if (auto content = base64_decode(encoded, kMaxRememberedFileBytes)) {
+                    remembered_.push_back(
+                        {name, std::move(*content), owner, parse_i64(mtime), persona});
+                }
+            }
+        } else if (kind == "authlog") {
+            std::string encoded;
+            if (fields >> encoded) {
+                if (auto decoded = base64_decode(encoded, kMaxAuthLogLineBytes)) {
+                    const std::string clean = one_line(*decoded, kMaxAuthLogLineBytes);
+                    if (!clean.empty()) {
+                        auth_log_.push_back(clean);
+                    }
+                }
+            }
+        } else if (kind == "login") {
+            std::string user;
+            std::string epoch;
+            std::string address;
+            std::string port;
+            if (fields >> user >> epoch >> address >> port && plain_name(user, 32) &&
+                plain_address(address)) {
+                last_logins_[user] = {parse_i64(epoch),
+                                      address,
+                                      static_cast<std::uint16_t>(parse_u64(port) & 0xffffU)};
+            }
+        }
+    }
+    // The caps hold on the way in too, whatever wrote the file.
+    remembered_ = cap_remembered(remembered_);
+    if (auth_log_.size() > kMaxAuthLogLines) {
+        auth_log_.erase(
+            auth_log_.begin(),
+            auth_log_.begin() + static_cast<std::ptrdiff_t>(auth_log_.size() - kMaxAuthLogLines));
+    }
+    while (last_logins_.size() > kMaxLastLogins) {
+        last_logins_.erase(last_logins_.begin());
+    }
+}
+
+void PersonaState::save_locked() {
+    if (path_.empty()) {
+        return;
+    }
+    std::ostringstream out;
+    out << "# arapuca persona state v1\n";
+    for (const auto& [name, persona] : personas_) {
+        out << "persona " << name << ' ' << persona.boot_epoch << ' ' << persona.accesses << ' '
+            << persona.last_uptime << '\n';
+    }
+    for (const auto& [user, login] : last_logins_) {
+        out << "login " << user << ' ' << login.epoch << ' ' << login.address << ' ' << login.port
+            << '\n';
+    }
+    for (const std::string& line : auth_log_) {
+        out << "authlog " << base64_encode(line) << '\n';
+    }
+    for (const RememberedFile& file : remembered_) {
+        out << "tmpfile " << file.persona << ' ' << file.name << ' ' << file.mtime_epoch << ' '
+            << file.owner << ' ' << base64_encode(file.content) << '\n';
+    }
+    const std::string text = out.str();
+
+    std::error_code ec;
+    const std::filesystem::path dir = path_.parent_path();
+    if (!dir.empty()) {
+        std::filesystem::create_directories(dir, ec);
+    }
+    // Write beside the target and rename over it, private from the first
+    // byte: the file holds attacker-chosen content and login addresses.
+    const std::filesystem::path temp = path_.string() + ".tmp";
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    bool ok = fd >= 0;
+    if (ok) {
+        std::size_t written = 0;
+        while (written < text.size()) {
+            const ssize_t count = ::write(fd, text.data() + written, text.size() - written);
+            if (count <= 0) {
+                ok = false;
+                break;
+            }
+            written += static_cast<std::size_t>(count);
+        }
+        ok = ok && ::fsync(fd) == 0;
+        ok = ::close(fd) == 0 && ok;
+    }
+    if (ok) {
+        std::filesystem::rename(temp, path_, ec);
+        ok = !ec;
+    }
+    if (!ok) {
+        std::filesystem::remove(temp, ec);
+        persistent_ = false;
+        if (!save_failed_) {
+            save_failed_ = true;
+            log().warn("cannot write persona state to {}; persona clocks will reset on restart",
+                       path_.string());
+        }
+        return;
+    }
+    persistent_ = true;
+}
+
+PersonaState::Persona& PersonaState::persona_locked(const std::string& name,
+                                                    double initial_uptime,
+                                                    std::int64_t now) {
+    Persona& persona = personas_[name];
+    if (persona.boot_epoch == 0) {
+        persona.boot_epoch = now - static_cast<std::int64_t>(initial_uptime);
+        save_locked();
+    } else if (persona.boot_epoch > now - persona.last_uptime) {
+        // The wall clock moved back past the recorded uptime. Keep the
+        // uptime: the fake machine did not reboot just because the real
+        // clock was set.
+        persona.boot_epoch = now - persona.last_uptime;
+        save_locked();
+    }
+    return persona;
+}
+
+std::int64_t PersonaState::boot_epoch(const std::string& persona,
+                                      double initial_uptime,
+                                      std::int64_t now_epoch) {
+    const std::lock_guard lock(mutex_);
+    return persona_locked(persona, initial_uptime, now_epoch).boot_epoch;
+}
+
+void PersonaState::note_uptime(const std::string& persona,
+                               double uptime_seconds,
+                               std::int64_t now_epoch) {
+    const std::lock_guard lock(mutex_);
+    Persona& entry = personas_[persona];
+    const auto uptime = static_cast<std::int64_t>(uptime_seconds);
+    if (uptime > entry.last_uptime) {
+        entry.last_uptime = uptime;
+        if (now_epoch - entry.last_noted_epoch >= 60) {
+            entry.last_noted_epoch = now_epoch;
+            save_locked();
+        }
+    }
+}
+
+std::uint64_t PersonaState::accesses(const std::string& persona) {
+    const std::lock_guard lock(mutex_);
+    return personas_[persona].accesses;
+}
+
+void PersonaState::record_accesses(const std::string& persona, std::uint64_t total) {
+    const std::lock_guard lock(mutex_);
+    Persona& entry = personas_[persona];
+    if (total > entry.accesses) {
+        entry.accesses = total;
+        save_locked();
+    }
+}
+
+std::vector<RememberedFile> PersonaState::remembered_files(const std::string& persona) {
+    const std::lock_guard lock(mutex_);
+    std::vector<RememberedFile> out;
+    for (const RememberedFile& file : remembered_) {
+        if (file.persona == persona) {
+            out.push_back(file);
+        }
+    }
+    return out;
+}
+
+namespace {
+
+std::vector<RememberedFile> cap_remembered(std::vector<RememberedFile> files) {
+    std::vector<RememberedFile> kept;
+    std::size_t total = 0;
+    // Newest first while the caps are applied, so a flood of new files
+    // evicts the oldest marks rather than the one just left.
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+        RememberedFile file = *it;
+        if (!plain_name(file.name, 64)) {
+            continue;
+        }
+        if (!plain_name(file.owner, 32)) {
+            file.owner = "root";
+        }
+        if (file.persona != "ssh" && file.persona != "telnet") {
+            file.persona = "ssh";
+        }
+        if (file.content.size() > PersonaState::kMaxRememberedFileBytes) {
+            file.content.resize(PersonaState::kMaxRememberedFileBytes);
+        }
+        if (kept.size() >= PersonaState::kMaxRememberedFiles ||
+            total + file.content.size() > PersonaState::kMaxRememberedTotalBytes) {
+            continue;
+        }
+        if (std::ranges::any_of(kept, [&](const RememberedFile& other) {
+                return other.name == file.name && other.persona == file.persona;
+            })) {
+            continue;
+        }
+        total += file.content.size();
+        kept.push_back(std::move(file));
+    }
+    std::ranges::reverse(kept);
+    return kept;
+}
+
+}  // namespace
+
+std::vector<RememberedFile> PersonaState::remember_files(std::vector<RememberedFile> files) {
+    std::vector<RememberedFile> kept = cap_remembered(std::move(files));
+    const std::lock_guard lock(mutex_);
+    remembered_ = kept;
+    save_locked();
+    return kept;
+}
+
+std::vector<RememberedFile> PersonaState::update_remembered(std::vector<RememberedFile> upserts,
+                                                            const std::set<std::string>& removals,
+                                                            const std::string& persona) {
+    const std::lock_guard lock(mutex_);
+    for (RememberedFile& up : upserts) {
+        up.persona = persona;
+    }
+    std::vector<RememberedFile> merged;
+    for (const RememberedFile& file : remembered_) {
+        const bool mine = file.persona == persona;
+        const bool replaced = mine && std::ranges::any_of(upserts, [&](const RememberedFile& up) {
+                                  return up.name == file.name;
+                              });
+        if (!replaced && !(mine && removals.contains(file.name))) {
+            merged.push_back(file);
+        }
+    }
+    merged.insert(merged.end(),
+                  std::make_move_iterator(upserts.begin()),
+                  std::make_move_iterator(upserts.end()));
+    std::vector<RememberedFile> kept = cap_remembered(std::move(merged));
+    const auto same = [](const RememberedFile& a, const RememberedFile& b) {
+        return a.name == b.name && a.content == b.content && a.owner == b.owner &&
+               a.mtime_epoch == b.mtime_epoch && a.persona == b.persona;
+    };
+    if (!std::ranges::equal(kept, remembered_, same)) {
+        remembered_ = kept;
+        save_locked();
+    }
+    std::vector<RememberedFile> mine;
+    for (const RememberedFile& file : kept) {
+        if (file.persona == persona) {
+            mine.push_back(file);
+        }
+    }
+    return mine;
+}
+
+std::vector<std::string> PersonaState::auth_log_lines() {
+    const std::lock_guard lock(mutex_);
+    return auth_log_;
+}
+
+void PersonaState::append_auth_log(std::vector<std::string> lines) {
+    const std::lock_guard lock(mutex_);
+    for (const std::string& line : lines) {
+        const std::string clean = one_line(line, kMaxAuthLogLineBytes);
+        if (!clean.empty()) {
+            auth_log_.push_back(clean);
+        }
+    }
+    if (auth_log_.size() > kMaxAuthLogLines) {
+        auth_log_.erase(
+            auth_log_.begin(),
+            auth_log_.begin() + static_cast<std::ptrdiff_t>(auth_log_.size() - kMaxAuthLogLines));
+    }
+    save_locked();
+}
+
+std::optional<LastLogin> PersonaState::last_login(const std::string& user) {
+    const std::lock_guard lock(mutex_);
+    const auto found = last_logins_.find(user);
+    return found == last_logins_.end() ? std::nullopt : std::optional(found->second);
+}
+
+void PersonaState::record_login(const std::string& user, LastLogin login) {
+    if (!plain_name(user, 32) || !plain_address(login.address)) {
+        return;
+    }
+    const std::lock_guard lock(mutex_);
+    last_logins_[user] = std::move(login);
+    while (last_logins_.size() > kMaxLastLogins) {
+        // Drop the oldest login, not an arbitrary one.
+        const auto oldest = std::ranges::min_element(
+            last_logins_, {}, [](const auto& entry) { return entry.second.epoch; });
+        last_logins_.erase(oldest);
+    }
+    save_locked();
+}
+
+PersonaClock::PersonaClock(std::shared_ptr<PersonaState> state,
+                           std::string persona,
+                           double initial_uptime)
+    : state_(std::move(state)), persona_(std::move(persona)) {
+    const std::int64_t now = now_epoch_seconds();
+    boot_epoch_ = state_ == nullptr ? now - static_cast<std::int64_t>(initial_uptime)
+                                    : state_->boot_epoch(persona_, initial_uptime, now);
+    base_uptime_ = std::max(initial_uptime, static_cast<double>(now - boot_epoch_));
+}
+
+PersonaClock::PersonaClock(std::shared_ptr<PersonaState> state,
+                           std::string persona,
+                           double initial_uptime,
+                           std::int64_t boot_epoch)
+    : state_(std::move(state)),
+      persona_(std::move(persona)),
+      boot_epoch_(boot_epoch),
+      base_uptime_(initial_uptime) {}
+
+std::shared_ptr<PersonaClock> PersonaClock::fixed(std::string persona,
+                                                  double initial_uptime,
+                                                  std::int64_t now_epoch) {
+    return std::shared_ptr<PersonaClock>(
+        new PersonaClock(nullptr,
+                         std::move(persona),
+                         initial_uptime,
+                         now_epoch - static_cast<std::int64_t>(initial_uptime)));
+}
+
+double PersonaClock::uptime_seconds(std::int64_t now_epoch,
+                                    std::chrono::steady_clock::time_point steady_now) const {
+    const double wall = static_cast<double>(now_epoch - boot_epoch_);
+    const double monotonic =
+        base_uptime_ + std::chrono::duration<double>(steady_now - steady_start_).count();
+    // Whichever clock has advanced further: the wall clock keeps the
+    // persona honest across restarts, the monotonic clock keeps it moving
+    // inside a line and through a wall clock step backwards.
+    return std::max({wall, monotonic, 0.0});
+}
+
+double PersonaClock::uptime_seconds() const {
+    return uptime_seconds(now_epoch_seconds(), std::chrono::steady_clock::now());
+}
+
+void PersonaClock::note_uptime() const {
+    if (state_ != nullptr) {
+        state_->note_uptime(persona_, uptime_seconds(), now_epoch_seconds());
+    }
+}
+
+std::array<double, 3> persona_load(const std::string& persona, double uptime_seconds) {
+    // Slow deterministic drift: sums of sines with unrelated periods, so
+    // the triple wanders without repeating on any short cycle and two
+    // sessions at the same uptime read the same load.
+    const double t = uptime_seconds;
+    if (persona == "telnet") {
+        return {
+            std::max(0.05, 1.02 + 0.11 * std::sin(t / 613.0) + 0.05 * std::sin(t / 173.0 + 1.7)),
+            std::max(0.05, 1.04 + 0.07 * std::sin(t / 1499.0 + 0.6)),
+            std::max(0.05, 1.05 + 0.05 * std::sin(t / 3607.0 + 2.9))};
+    }
+    return {std::max(0.01, 0.08 + 0.045 * std::sin(t / 541.0 + 0.4) + 0.02 * std::sin(t / 149.0)),
+            std::max(0.01, 0.12 + 0.035 * std::sin(t / 1327.0 + 2.1)),
+            std::max(0.01, 0.09 + 0.025 * std::sin(t / 3313.0 + 4.0))};
+}
+
+}  // namespace arapuca::core
