@@ -1401,7 +1401,7 @@ Shell::Result run_sudo_frames(Shell& shell, const CommandRegistry& registry, int
     Interpreter::Streams streams;
     Interpreter interpreter(registry, context, streams);
     while (!context.pending_sudo_frames.empty() && context.pending_sudo.empty()) {
-        ShellContext::SudoFrame frame = context.pending_sudo_frames.front();
+        const ShellContext::SudoFrame frame = context.pending_sudo_frames.front();
         context.pending_sudo_frames.erase(context.pending_sudo_frames.begin());
         const std::size_t waiting = context.pending_sudo_frames.size();
         status = interpreter.run_frame(*frame.rest, frame.and_or, status);
@@ -1440,7 +1440,7 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
             result.output = "sudo: 3 incorrect password attempts\n";
             result.status = 1;
             context.last_status = 1;
-            Shell::Result rest = run_sudo_frames(shell, registry, 1);
+            const Shell::Result rest = run_sudo_frames(shell, registry, 1);
             result.output += rest.output;
             result.error += rest.error;
             result.status = rest.status;

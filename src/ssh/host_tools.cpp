@@ -19,8 +19,10 @@
 #include <cmath>
 #include <ctime>
 #include <format>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -369,31 +371,38 @@ FindExprPtr find_node(FindExpr::Kind kind, std::string arg = {}) {
 
 bool find_has_action(const FindExpr& expr) {
     using Kind = FindExpr::Kind;
-    if (expr.kind == Kind::Print || expr.kind == Kind::Print0 || expr.kind == Kind::Ls ||
-        expr.kind == Kind::Exec || expr.kind == Kind::Delete) {
-        return true;
+    std::vector<const FindExpr*> stack{&expr};
+    while (!stack.empty()) {
+        const FindExpr* node = stack.back();
+        stack.pop_back();
+        if (node->kind == Kind::Print || node->kind == Kind::Print0 || node->kind == Kind::Ls ||
+            node->kind == Kind::Exec || node->kind == Kind::Delete) {
+            return true;
+        }
+        for (const FindExprPtr& kid : node->kids) {
+            stack.push_back(kid.get());
+        }
     }
-    return std::ranges::any_of(expr.kids,
-                               [](const FindExprPtr& kid) { return find_has_action(*kid); });
+    return false;
 }
 
 struct FindParser {
-    const std::vector<std::string>& argv;
+    const std::vector<std::string>* argv;
     std::size_t at = 0;
-    FindOptions& options;
+    FindOptions* options;
     std::string error;
 
     [[nodiscard]] bool done() const {
-        return at >= argv.size();
+        return at >= argv->size();
     }
 
     [[nodiscard]] const std::string& peek() const {
         static const std::string kEmpty;
-        return done() ? kEmpty : argv[at];
+        return done() ? kEmpty : (*argv)[at];
     }
 
     std::string take() {
-        return done() ? std::string() : argv[at++];
+        return done() ? std::string() : (*argv)[at++];
     }
 
     std::string value(const std::string& word) {
@@ -404,6 +413,7 @@ struct FindParser {
         return take();
     }
 
+    // NOLINTBEGIN(misc-no-recursion): descent bounded by argv length
     FindExprPtr parse_or() {
         FindExprPtr left = parse_and();
         while (peek() == "-o" || peek() == "-or") {
@@ -450,114 +460,103 @@ struct FindParser {
         return parse_primary();
     }
 
+    FindExprPtr parse_exec(const std::string& word) {
+        auto node = find_node(FindExpr::Kind::Exec);
+        node->exec_dir = word.ends_with("dir");
+        while (!done() && peek() != ";" && peek() != "+") {
+            node->exec_argv.push_back(take());
+        }
+        if (done()) {
+            error = "find: missing argument to `" + word + "'\n";
+        } else {
+            node->exec_plus = take() == "+";
+        }
+        return node;
+    }
+
     FindExprPtr parse_primary() {
         using Kind = FindExpr::Kind;
         const std::string word = take();
-        if (word == "-name" || word == "-iname") {
-            auto node = find_node(Kind::Name, value(word));
-            node->iname = word == "-iname";
+        // Predicates that take a value, and the kind each builds.
+        static const std::map<std::string, Kind, std::less<>> kValued = {
+            {"-name", Kind::Name},
+            {"-iname", Kind::Name},
+            {"-path", Kind::Path},
+            {"-wholename", Kind::Path},
+            {"-ipath", Kind::Path},
+            {"-type", Kind::Type},
+            {"-perm", Kind::Perm},
+            {"-user", Kind::User},
+            {"-group", Kind::Group},
+            {"-uid", Kind::Uid},
+            {"-gid", Kind::Gid},
+            {"-size", Kind::Size},
+        };
+        static const std::map<std::string, Kind, std::less<>> kPlain = {
+            {"-nouser", Kind::Nouser},
+            {"-nogroup", Kind::Nogroup},
+            {"-empty", Kind::Empty},
+            {"-readable", Kind::Readable},
+            {"-writable", Kind::Writable},
+            {"-executable", Kind::Executable},
+            {"-print", Kind::Print},
+            {"-print0", Kind::Print0},
+            {"-ls", Kind::Ls},
+            {"-prune", Kind::Prune},
+            {"-delete", Kind::Delete},
+            {"-true", Kind::True},
+            {"-false", Kind::False},
+        };
+        if (const auto found = kValued.find(word); found != kValued.end()) {
+            auto node = find_node(found->second, value(word));
+            node->iname = word == "-iname" || word == "-ipath";
             return node;
         }
-        if (word == "-path" || word == "-wholename" || word == "-ipath") {
-            auto node = find_node(Kind::Path, value(word));
-            node->iname = word == "-ipath";
-            return node;
-        }
-        if (word == "-type") {
-            return find_node(Kind::Type, value(word));
-        }
-        if (word == "-perm") {
-            return find_node(Kind::Perm, value(word));
-        }
-        if (word == "-user") {
-            return find_node(Kind::User, value(word));
-        }
-        if (word == "-group") {
-            return find_node(Kind::Group, value(word));
-        }
-        if (word == "-uid") {
-            return find_node(Kind::Uid, value(word));
-        }
-        if (word == "-gid") {
-            return find_node(Kind::Gid, value(word));
-        }
-        if (word == "-nouser") {
-            return find_node(Kind::Nouser);
-        }
-        if (word == "-nogroup") {
-            return find_node(Kind::Nogroup);
-        }
-        if (word == "-size") {
-            return find_node(Kind::Size, value(word));
-        }
-        if (word == "-empty") {
-            return find_node(Kind::Empty);
-        }
-        if (word == "-readable") {
-            return find_node(Kind::Readable);
-        }
-        if (word == "-writable") {
-            return find_node(Kind::Writable);
-        }
-        if (word == "-executable") {
-            return find_node(Kind::Executable);
-        }
-        if (word == "-print") {
-            return find_node(Kind::Print);
-        }
-        if (word == "-print0") {
-            return find_node(Kind::Print0);
-        }
-        if (word == "-ls") {
-            return find_node(Kind::Ls);
-        }
-        if (word == "-prune") {
-            return find_node(Kind::Prune);
-        }
-        if (word == "-delete") {
-            return find_node(Kind::Delete);
-        }
-        if (word == "-true") {
-            return find_node(Kind::True);
-        }
-        if (word == "-false") {
-            return find_node(Kind::False);
+        if (const auto found = kPlain.find(word); found != kPlain.end()) {
+            return find_node(found->second);
         }
         if (word == "-exec" || word == "-execdir" || word == "-ok" || word == "-okdir") {
-            auto node = find_node(Kind::Exec);
-            node->exec_dir = word.ends_with("dir");
-            while (!done() && peek() != ";" && peek() != "+") {
-                node->exec_argv.push_back(take());
-            }
-            if (done()) {
-                error = "find: missing argument to `" + word + "'\n";
-            } else {
-                node->exec_plus = take() == "+";
-            }
-            return node;
+            return parse_exec(word);
         }
         if (word == "-maxdepth" || word == "-mindepth") {
             const std::string given = value(word);
             if (word == "-maxdepth") {
-                options.max_depth = std::strtol(given.c_str(), nullptr, 10);
+                options->max_depth = std::strtol(given.c_str(), nullptr, 10);
             } else {
-                options.min_depth = std::strtol(given.c_str(), nullptr, 10);
+                options->min_depth = std::strtol(given.c_str(), nullptr, 10);
             }
             return find_node(Kind::True);
         }
-        if (word == "-depth" || word == "-xdev" || word == "-mount" || word == "-follow" ||
-            word == "-L" || word == "-H" || word == "-P" || word == "-ignore_readdir_race" ||
-            word == "-noignore_readdir_race" || word == "-regextype") {
-            if (word == "-regextype") {
-                (void)value(word);
-            }
+        static const std::set<std::string, std::less<>> kAccepted = {"-depth",
+                                                                     "-xdev",
+                                                                     "-mount",
+                                                                     "-follow",
+                                                                     "-L",
+                                                                     "-H",
+                                                                     "-P",
+                                                                     "-ignore_readdir_race",
+                                                                     "-noignore_readdir_race"};
+        if (kAccepted.contains(word)) {
             // Accepted; the walk already behaves this way.
             return find_node(Kind::True);
         }
-        if (word == "-mtime" || word == "-mmin" || word == "-atime" || word == "-amin" ||
-            word == "-ctime" || word == "-cmin" || word == "-newer" || word == "-links" ||
-            word == "-regex" || word == "-iregex" || word == "-printf" || word == "-fprintf" ||
-            word == "-fprint" || word == "-fprint0" || word == "-fls") {
+        static const std::set<std::string, std::less<>> kValuedAccepted = {"-regextype",
+                                                                           "-mtime",
+                                                                           "-mmin",
+                                                                           "-atime",
+                                                                           "-amin",
+                                                                           "-ctime",
+                                                                           "-cmin",
+                                                                           "-newer",
+                                                                           "-links",
+                                                                           "-regex",
+                                                                           "-iregex",
+                                                                           "-printf",
+                                                                           "-fprintf",
+                                                                           "-fprint",
+                                                                           "-fprint0",
+                                                                           "-fls"};
+        if (kValuedAccepted.contains(word)) {
             // Time and format predicates the fake tree cannot answer
             // honestly are accepted and match, rather than killing the
             // whole probe with an unknown-predicate error.
@@ -572,6 +571,8 @@ struct FindParser {
         }
         return find_node(Kind::False);
     }
+
+    // NOLINTEND(misc-no-recursion)
 };
 
 /// Returns the failure outcome for a bad expression, if any.
@@ -594,7 +595,7 @@ std::optional<CommandOutcome> parse_find_args(const std::vector<std::string>& ar
         options.has_action = true;
         return std::nullopt;
     }
-    FindParser parser{argv, at, options, {}};
+    FindParser parser{&argv, at, &options, {}};
     options.expr = parser.parse_or();
     if (!parser.error.empty()) {
         return fail(parser.error, 1);
@@ -635,6 +636,66 @@ int find_mode_bits(const VfsNode& node) {
     return value;
 }
 
+int find_rwx_bits(char perm, const std::string& who, bool all) {
+    int bit = 1;
+    if (perm == 'r') {
+        bit = 4;
+    } else if (perm == 'w') {
+        bit = 2;
+    }
+    int wanted = 0;
+    if (all || who.find('u') != std::string::npos) {
+        wanted |= bit << 6;
+    }
+    if (all || who.find('g') != std::string::npos) {
+        wanted |= bit << 3;
+    }
+    if (all || who.find('o') != std::string::npos) {
+        wanted |= bit;
+    }
+    return wanted;
+}
+
+int find_symbolic_clause(const std::string& clause) {
+    const std::size_t op = clause.find_first_of("+-=");
+    if (op == std::string::npos || op + 1 >= clause.size()) {
+        return 0;
+    }
+    const std::string who = clause.substr(0, op);
+    const bool all = who.empty() || who.find('a') != std::string::npos;
+    int wanted = 0;
+    for (const char perm : clause.substr(op + 1)) {
+        if (perm == 's') {
+            if (all || who.find('u') != std::string::npos) {
+                wanted |= 04000;
+            }
+            if (all || who.find('g') != std::string::npos) {
+                wanted |= 02000;
+            }
+        } else if (perm == 't') {
+            wanted |= 01000;
+        } else if (perm == 'r' || perm == 'w' || perm == 'x') {
+            wanted |= find_rwx_bits(perm, who, all);
+        }
+    }
+    return wanted;
+}
+
+/// Symbolic -perm, the common shapes: u+s, g+s, a+x, +x, u+x.
+int find_symbolic_perm(const std::string& given) {
+    int wanted = 0;
+    std::size_t start = 0;
+    while (start <= given.size()) {
+        const std::size_t comma = given.find(',', start);
+        wanted |= find_symbolic_clause(given.substr(start, comma - start));
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return wanted;
+}
+
 bool find_perm_matches(const std::string& given, int bits) {
     if (given.empty()) {
         return true;
@@ -652,52 +713,7 @@ bool find_perm_matches(const std::string& given, int bits) {
     if (given.find_first_not_of("01234567") == std::string::npos) {
         return bits == static_cast<int>(std::strtol(given.c_str(), nullptr, 8));
     }
-    // Symbolic, the common shapes: u+s, g+s, a+x, +x, u+x.
-    int wanted = 0;
-    for (const std::string& clause : [&] {
-             std::vector<std::string> out;
-             std::size_t start = 0;
-             while (start <= given.size()) {
-                 const std::size_t comma = given.find(',', start);
-                 out.push_back(given.substr(start, comma - start));
-                 if (comma == std::string::npos) {
-                     break;
-                 }
-                 start = comma + 1;
-             }
-             return out;
-         }()) {
-        const std::size_t op = clause.find_first_of("+-=");
-        if (op == std::string::npos || op + 1 >= clause.size()) {
-            continue;
-        }
-        const std::string who = clause.substr(0, op);
-        const std::string what = clause.substr(op + 1);
-        const bool all = who.empty() || who.find('a') != std::string::npos;
-        for (const char perm : what) {
-            if (perm == 's') {
-                if (all || who.find('u') != std::string::npos) {
-                    wanted |= 04000;
-                }
-                if (all || who.find('g') != std::string::npos) {
-                    wanted |= 02000;
-                }
-            } else if (perm == 't') {
-                wanted |= 01000;
-            } else if (perm == 'r' || perm == 'w' || perm == 'x') {
-                const int bit = perm == 'r' ? 4 : perm == 'w' ? 2 : 1;
-                if (all || who.find('u') != std::string::npos) {
-                    wanted |= bit << 6;
-                }
-                if (all || who.find('g') != std::string::npos) {
-                    wanted |= bit << 3;
-                }
-                if (all || who.find('o') != std::string::npos) {
-                    wanted |= bit;
-                }
-            }
-        }
-    }
+    const int wanted = find_symbolic_perm(given);
     return wanted == 0 || (bits & wanted) == wanted;
 }
 
@@ -745,8 +761,10 @@ bool find_pattern_matches(std::string pattern, std::string subject, bool iname) 
 }
 
 std::string find_ls_line(const FindItem& item, const VfsNode& node) {
-    std::string mode =
-        node.mode.size() >= 10 ? node.mode : (node.is_directory ? "drwxr-xr-x" : "-rw-r--r--");
+    std::string mode = node.mode;
+    if (mode.size() < 10) {
+        mode = node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
+    }
     return std::format("{:7} {:5} {} {:2} {} {} {:8} {} {}\n",
                        node.inode == 0 ? 1000 : node.inode,
                        4,
@@ -757,6 +775,98 @@ std::string find_ls_line(const FindItem& item, const VfsNode& node) {
                        node.size(),
                        node.mtime,
                        item.shown);
+}
+
+bool find_exec_echo(const std::vector<std::string>& rest, CommandOutcome& outcome) {
+    bool newline = true;
+    std::size_t first = 0;
+    if (!rest.empty() && rest[0] == "-n") {
+        newline = false;
+        first = 1;
+    }
+    for (std::size_t i = first; i < rest.size(); ++i) {
+        outcome.output += (i > first ? " " : "") + rest[i];
+    }
+    if (newline) {
+        outcome.output += '\n';
+    }
+    return true;
+}
+
+bool find_exec_printf(const std::vector<std::string>& rest, CommandOutcome& outcome) {
+    if (rest.empty()) {
+        return true;
+    }
+    std::string text = rest[0];
+    std::size_t arg = 1;
+    std::size_t at = 0;
+    while ((at = text.find("%s", at)) != std::string::npos && arg < rest.size()) {
+        text.replace(at, 2, rest[arg++]);
+        at += rest[arg - 1].size();
+    }
+    std::size_t esc = 0;
+    while ((esc = text.find("\\n", esc)) != std::string::npos) {
+        text.replace(esc, 2, "\n");
+        ++esc;
+    }
+    outcome.output += text;
+    return true;
+}
+
+bool find_exec_test(const std::vector<std::string>& rest, const VfsNode& node) {
+    for (std::size_t i = 0; i + 1 < rest.size(); ++i) {
+        if (rest[i] == "-f") {
+            return !node.is_directory && !node.is_link();
+        }
+        if (rest[i] == "-d") {
+            return node.is_directory;
+        }
+        if (rest[i] == "-e") {
+            return true;
+        }
+        if (rest[i] == "-x") {
+            return (find_mode_bits(node) & 0111) != 0;
+        }
+        if (rest[i] == "-s") {
+            return node.size() > 0;
+        }
+    }
+    return true;
+}
+
+bool find_exec_grep(const std::vector<std::string>& rest,
+                    const FindItem& item,
+                    const VfsNode& node,
+                    CommandOutcome& outcome) {
+    std::string pattern;
+    bool list_only = false;
+    for (const std::string& word : rest) {
+        if (word.starts_with('-')) {
+            list_only = list_only || word.find('l') != std::string::npos;
+        } else if (pattern.empty()) {
+            pattern = word;
+        }
+    }
+    if (pattern.empty() || node.content.find(pattern) == std::string::npos) {
+        return false;
+    }
+    if (list_only) {
+        outcome.output += item.shown + "\n";
+        return true;
+    }
+    std::size_t start = 0;
+    while (start < node.content.size()) {
+        const std::size_t end = node.content.find('\n', start);
+        const std::string line = node.content.substr(start, end - start);
+        if (line.find(pattern) != std::string::npos) {
+            outcome.output += line + "\n";
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return true;
 }
 
 /// One staged -exec invocation over the fake tree. Nothing real runs:
@@ -789,35 +899,10 @@ bool find_exec_one(ShellContext& context,
     const std::string program = args[0].substr(args[0].find_last_of('/') + 1);
     const std::vector<std::string> rest(args.begin() + 1, args.end());
     if (program == "echo") {
-        bool newline = true;
-        std::size_t first = 0;
-        if (!rest.empty() && rest[0] == "-n") {
-            newline = false;
-            first = 1;
-        }
-        for (std::size_t i = first; i < rest.size(); ++i) {
-            outcome.output += (i > first ? " " : "") + rest[i];
-        }
-        if (newline) {
-            outcome.output += '\n';
-        }
-        return true;
+        return find_exec_echo(rest, outcome);
     }
-    if (program == "printf" && !rest.empty()) {
-        std::string text = rest[0];
-        std::size_t arg = 1;
-        std::size_t at = 0;
-        while ((at = text.find("%s", at)) != std::string::npos && arg < rest.size()) {
-            text.replace(at, 2, rest[arg++]);
-            at += rest[arg - 1].size();
-        }
-        std::size_t esc = 0;
-        while ((esc = text.find("\\n", esc)) != std::string::npos) {
-            text.replace(esc, 2, "\n");
-            ++esc;
-        }
-        outcome.output += text;
-        return true;
+    if (program == "printf") {
+        return find_exec_printf(rest, outcome);
     }
     if (program == "ls") {
         const bool long_form = std::ranges::any_of(rest, [](const std::string& word) {
@@ -837,58 +922,13 @@ bool find_exec_one(ShellContext& context,
         return false;
     }
     if (program == "test" || program == "[") {
-        for (std::size_t i = 0; i + 1 < rest.size(); ++i) {
-            if (rest[i] == "-f") {
-                return !node.is_directory && !node.is_link();
-            }
-            if (rest[i] == "-d") {
-                return node.is_directory;
-            }
-            if (rest[i] == "-e") {
-                return true;
-            }
-            if (rest[i] == "-x") {
-                return (find_mode_bits(node) & 0111) != 0;
-            }
-            if (rest[i] == "-s") {
-                return node.size() > 0;
-            }
-        }
-        return true;
+        return find_exec_test(rest, node);
     }
     if (program == "rm") {
         return context.vfs.remove(context.resolve(item.shown)) == Vfs::RemoveResult::Ok;
     }
     if (program == "grep") {
-        std::string pattern;
-        bool list_only = false;
-        for (const std::string& word : rest) {
-            if (word.starts_with('-')) {
-                list_only = list_only || word.find('l') != std::string::npos;
-            } else if (pattern.empty()) {
-                pattern = word;
-            }
-        }
-        if (pattern.empty() || node.content.find(pattern) == std::string::npos) {
-            return false;
-        }
-        if (list_only) {
-            outcome.output += item.shown + "\n";
-        } else {
-            std::size_t start = 0;
-            while (start < node.content.size()) {
-                const std::size_t end = node.content.find('\n', start);
-                const std::string line = node.content.substr(start, end - start);
-                if (line.find(pattern) != std::string::npos) {
-                    outcome.output += line + "\n";
-                }
-                if (end == std::string::npos) {
-                    break;
-                }
-                start = end + 1;
-            }
-        }
-        return true;
+        return find_exec_grep(rest, item, node, outcome);
     }
     // chmod, chown, touch, cp, mv, sh -c and everything else: staged
     // success, no output, nothing executed.
@@ -896,15 +936,64 @@ bool find_exec_one(ShellContext& context,
 }
 
 struct FindEval {
-    ShellContext& context;
-    FindOptions& options;
-    const FindItem& item;
-    const VfsNode& node;
-    bool is_dir;
-    bool is_link;
-    CommandOutcome& outcome;
+    ShellContext* context = nullptr;
+    FindOptions* options = nullptr;
+    const FindItem* item = nullptr;
+    const VfsNode* node = nullptr;
+    bool is_dir = false;
+    bool is_link = false;
+    CommandOutcome* outcome = nullptr;
     bool prune = false;
 
+    static bool id_matches(int id, const std::string& arg) {
+        if (arg.starts_with('+')) {
+            return id > std::stoi(arg.substr(1));
+        }
+        if (arg.starts_with('-')) {
+            return id < std::stoi(arg.substr(1));
+        }
+        return id == std::stoi(arg);
+    }
+
+    bool run_action(const FindExpr& expr) {
+        using Kind = FindExpr::Kind;
+        switch (expr.kind) {
+            case Kind::Print:
+                outcome->output += item->shown + "\n";
+                return true;
+            case Kind::Print0:
+                outcome->output += item->shown;
+                outcome->output += '\0';
+                return true;
+            case Kind::Ls:
+                outcome->output += find_ls_line(*item, *node);
+                return true;
+            case Kind::Prune:
+                prune = true;
+                return true;
+            case Kind::Delete:
+                if (is_dir && !node->children.empty()) {
+                    return false;
+                }
+                return context->vfs.remove(context->resolve(item->shown)) == Vfs::RemoveResult::Ok;
+            case Kind::Exec:
+                if (expr.exec_plus) {
+                    for (auto& [queued, paths] : options->exec_plus_queue) {
+                        if (queued == &expr) {
+                            paths.push_back(item->shown);
+                            return true;
+                        }
+                    }
+                    options->exec_plus_queue.push_back({&expr, {item->shown}});
+                    return true;
+                }
+                return find_exec_one(*context, expr.exec_argv, *item, *node, *outcome);
+            default:
+                return true;
+        }
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): bounded by the expression tree
     bool run(const FindExpr& expr) {
         using Kind = FindExpr::Kind;
         switch (expr.kind) {
@@ -919,11 +1008,12 @@ struct FindEval {
             case Kind::Or:
                 return run(*expr.kids[0]) || run(*expr.kids[1]);
             case Kind::Name: {
-                const std::string name = item.shown.substr(item.shown.find_last_of('/') + 1);
-                return find_pattern_matches(expr.arg, name.empty() ? item.shown : name, expr.iname);
+                const std::string name = item->shown.substr(item->shown.find_last_of('/') + 1);
+                return find_pattern_matches(
+                    expr.arg, name.empty() ? item->shown : name, expr.iname);
             }
             case Kind::Path:
-                return find_pattern_matches(expr.arg, item.shown, expr.iname);
+                return find_pattern_matches(expr.arg, item->shown, expr.iname);
             case Kind::Type:
                 if (expr.arg == "f") {
                     return !is_dir && !is_link;
@@ -936,76 +1026,45 @@ struct FindEval {
                 }
                 return false;
             case Kind::Perm:
-                return find_perm_matches(expr.arg, find_mode_bits(node));
+                return find_perm_matches(expr.arg, find_mode_bits(*node));
             case Kind::User:
-                return node.owner == expr.arg ||
-                       std::to_string(identity_for(node.owner, context.vfs).uid) == expr.arg;
+                return node->owner == expr.arg ||
+                       std::to_string(identity_for(node->owner, context->vfs).uid) == expr.arg;
             case Kind::Group:
-                return node.group == expr.arg;
-            case Kind::Uid: {
-                const int uid = identity_for(node.owner, context.vfs).uid;
-                return expr.arg.starts_with('+')   ? uid > std::stoi(expr.arg.substr(1))
-                       : expr.arg.starts_with('-') ? uid < std::stoi(expr.arg.substr(1))
-                                                   : uid == std::stoi(expr.arg);
-            }
-            case Kind::Gid: {
-                const int gid = identity_for(node.owner, context.vfs).gid;
-                return expr.arg.starts_with('+')   ? gid > std::stoi(expr.arg.substr(1))
-                       : expr.arg.starts_with('-') ? gid < std::stoi(expr.arg.substr(1))
-                                                   : gid == std::stoi(expr.arg);
-            }
+                return node->group == expr.arg;
+            case Kind::Uid:
+                return id_matches(identity_for(node->owner, context->vfs).uid, expr.arg);
+            case Kind::Gid:
+                return id_matches(identity_for(node->owner, context->vfs).gid, expr.arg);
             case Kind::Nouser: {
-                const VfsNode* passwd = context.vfs.find("/etc/passwd");
+                const VfsNode* passwd = context->vfs.find("/etc/passwd");
                 return passwd == nullptr ||
-                       (passwd->content.find("\n" + node.owner + ":") == std::string::npos &&
-                        !passwd->content.starts_with(node.owner + ":"));
+                       (passwd->content.find("\n" + node->owner + ":") == std::string::npos &&
+                        !passwd->content.starts_with(node->owner + ":"));
             }
             case Kind::Nogroup: {
-                const VfsNode* group = context.vfs.find("/etc/group");
+                const VfsNode* group = context->vfs.find("/etc/group");
                 return group == nullptr ||
-                       (group->content.find("\n" + node.group + ":") == std::string::npos &&
-                        !group->content.starts_with(node.group + ":"));
+                       (group->content.find("\n" + node->group + ":") == std::string::npos &&
+                        !group->content.starts_with(node->group + ":"));
             }
             case Kind::Size:
-                return find_size_matches(expr.arg, node, is_dir);
+                return find_size_matches(expr.arg, *node, is_dir);
             case Kind::Empty:
-                return is_dir ? node.children.empty() : node.size() == 0;
+                return is_dir ? node->children.empty() : node->size() == 0;
             case Kind::Readable:
-                return may_read(context, context.resolve(item.shown));
+                return may_read(*context, context->resolve(item->shown));
             case Kind::Writable:
-                return may_write(context, context.resolve(item.shown));
+                return may_write(*context, context->resolve(item->shown));
             case Kind::Executable:
-                return (find_mode_bits(node) & 0111) != 0;
+                return (find_mode_bits(*node) & 0111) != 0;
             case Kind::Print:
-                outcome.output += item.shown + "\n";
-                return true;
             case Kind::Print0:
-                outcome.output += item.shown;
-                outcome.output += '\0';
-                return true;
             case Kind::Ls:
-                outcome.output += find_ls_line(item, node);
-                return true;
             case Kind::Prune:
-                prune = true;
-                return true;
             case Kind::Delete:
-                if (is_dir && !node.children.empty()) {
-                    return false;
-                }
-                return context.vfs.remove(context.resolve(item.shown)) == Vfs::RemoveResult::Ok;
             case Kind::Exec:
-                if (expr.exec_plus) {
-                    for (auto& [queued, paths] : options.exec_plus_queue) {
-                        if (queued == &expr) {
-                            paths.push_back(item.shown);
-                            return true;
-                        }
-                    }
-                    options.exec_plus_queue.push_back({&expr, {item.shown}});
-                    return true;
-                }
-                return find_exec_one(context, expr.exec_argv, item, node, outcome);
+                return run_action(expr);
         }
         return true;
     }
@@ -1055,7 +1114,7 @@ void find_walk_root(ShellContext& context,
         const bool is_dir = !is_link && link->is_directory;
         bool prune = false;
         if (item.depth >= options.min_depth) {
-            FindEval eval{context, options, item, *link, is_dir, is_link, outcome, false};
+            FindEval eval{&context, &options, &item, link, is_dir, is_link, &outcome, false};
             const bool matched = eval.run(*options.expr);
             prune = eval.prune;
             if (matched && !options.has_action) {
