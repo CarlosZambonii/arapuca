@@ -711,14 +711,7 @@ std::string server_status_page(const std::string& hostname,
     const std::int64_t now = std::time(nullptr);
     StatusCounters counters = status_counters(persona, served, now, boot_epoch);
     // The persisted total wins over this run's arithmetic, so a restart
-    // never reports fewer accesses than the last visitor saw. A floor
-    // far beyond what this uptime could have served is a leftover of
-    // the old fixed start date, months of accesses against days of
-    // uptime; keeping it would print a request rate no quiet site has.
-    if (accesses_floor >
-        counters.accesses + std::max<std::uint64_t>(1000, counters.accesses / 10)) {
-        accesses_floor = 0;
-    }
+    // never reports fewer accesses than the last visitor saw.
     if (counters.accesses < accesses_floor) {
         counters.kbytes += (accesses_floor - counters.accesses) * 8;
         counters.accesses = accesses_floor;
@@ -1433,18 +1426,15 @@ void HttpService::handle_catch_all(const httplib::Request& request,
             // The persisted counter only grows: a restart never
             // reports fewer accesses than the last visitor saw, and
             // the persona clock keeps the uptime monotonic too.
-            const std::uint64_t accesses_floor = clock_->state()->accesses("http") + 1;
+            const std::uint64_t accesses_floor =
+                clock_->state()->accesses(kServerStatusStateKey) + 1;
             const std::uint64_t computed = status_counters(deps_.config->persona,
                                                            impl_->served.load(),
                                                            std::time(nullptr),
                                                            clock_->boot_epoch())
                                                .accesses;
-            // A legacy floor from the fixed-date era is not recorded
-            // back, or it would outlive the fix in the state file.
-            const bool legacy_floor =
-                accesses_floor > computed + std::max<std::uint64_t>(1000, computed / 10);
-            clock_->state()->record_accesses(
-                "http", legacy_floor ? computed : std::max(accesses_floor, computed));
+            clock_->state()->record_accesses(kServerStatusStateKey,
+                                             std::max(accesses_floor, computed));
             clock_->note_uptime();
             const bool automatic = request.target.find("?auto") != std::string::npos ||
                                    request.target.find("&auto") != std::string::npos;

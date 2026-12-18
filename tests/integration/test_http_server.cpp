@@ -1002,6 +1002,26 @@ TEST(HttpServer, ServerStatusAccessesSurviveARestart) {
     expect_accesses_after_restart(state, before);
 }
 
+// A busy first run, thousands of scanner requests on top of the quiet
+// site's arithmetic, is not mistaken for an old fixed-date total: the
+// restarted process reports at least what was seen. The old "http" entry,
+// which held such totals, is not read at all.
+TEST(HttpServer, ServerStatusKeepsABusyRunsTotalAndIgnoresTheOldEntry) {
+    auto state = std::make_shared<arapuca::core::PersonaState>();
+    const long long before = accesses_left_by_first_run(state);
+    state->record_accesses(arapuca::http::kServerStatusStateKey,
+                           static_cast<std::uint64_t>(before) + 5000);
+    expect_accesses_after_restart(state, before + 5000);
+
+    auto legacy = std::make_shared<arapuca::core::PersonaState>();
+    legacy->record_accesses("http", 2'000'000);
+    const Honeypot honeypot(0, "", 0, legacy);
+    auto client = client_for(honeypot.port());
+    const auto status = client.Get("/server-status");
+    ASSERT_TRUE(status);
+    EXPECT_LT(total_accesses_of(status->body), 20000) << status->body;
+}
+
 }  // namespace
 
 // Framing the library closes over is announced as closing: an invalid

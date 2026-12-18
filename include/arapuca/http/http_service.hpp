@@ -55,6 +55,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// Where the persona state keeps the server-status access total. It is
+/// anchored to the persona's boot, so it only grows. The older "http"
+/// entry held a total counted from a fixed start date, months of accesses
+/// against days of uptime; it is left unread rather than guessed at.
+inline constexpr const char* kServerStatusStateKey = "http.status";
+
 class HttpService {
 public:
     explicit HttpService(HttpDependencies dependencies);
