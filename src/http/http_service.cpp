@@ -94,8 +94,8 @@ LoginWording login_wording(const std::string& path) {
     if (path == "/administrator" || path == "/administrator/") {
         return {"Admin Login", "Admin Login", "Log in"};
     }
-    if (path == "/admin" || path == "/admin/" || path == "/admin.php" ||
-        path == "/admin/login" || path == "/webadmin") {
+    if (path == "/admin" || path == "/admin/" || path == "/admin.php" || path == "/admin/login" ||
+        path == "/webadmin") {
         return {"Admin", "Admin", "Sign in"};
     }
     if (path == "/login" || path == "/login.php" || path == "/user/login") {
@@ -119,8 +119,7 @@ std::string login_page(const std::string& path, bool with_error) {
     // The path comes from the fixed login list, never from the request as
     // sent, so it needs no escaping here.
     fill("__ACTION__", path);
-    fill("__ERROR__",
-         with_error ? "<div class=\"err\">Invalid username or password.</div>" : "");
+    fill("__ERROR__", with_error ? "<div class=\"err\">Invalid username or password.</div>" : "");
     return page;
 }
 
@@ -217,14 +216,13 @@ std::string error_page(int status,
                        const std::string& server_header,
                        const std::string& hostname) {
     const std::string shown = host_without_port(printable_host(host));
-    const std::string title =
-        std::to_string(status) + " " + httplib::status_message(status);
+    const std::string title = std::to_string(status) + " " + httplib::status_message(status);
     return "<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n"
            "<html><head>\n<title>" +
            title + "</title>\n</head><body>\n<h1>" + title + "</h1>\n<p>" +
            std::string(error_detail(status)) + "</p>\n<hr>\n<address>" + server_header +
-           " Server at " + (shown.empty() ? hostname : shown) + " Port " +
-           std::to_string(port) + "</address>\n</body></html>\n";
+           " Server at " + (shown.empty() ? hostname : shown) + " Port " + std::to_string(port) +
+           "</address>\n</body></html>\n";
 }
 
 /// The methods the catch all answers, as Apache lists them for a resource
@@ -318,8 +316,7 @@ bool has_connection_token(const httplib::Request& request, std::string_view want
         }
         std::string lowered_name;
         for (const char c : name) {
-            lowered_name.push_back(
-                static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            lowered_name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
         }
         if (lowered_name != "connection") {
             continue;
@@ -375,13 +372,8 @@ std::string http_date(std::time_t when) {
 
 /// The time as mod_status prints it: "Friday, 18-Dec-2026 04:35:18 UTC".
 std::string apache_time(std::time_t when) {
-    constexpr std::array<std::string_view, 7> kDays = {"Sunday",
-                                                       "Monday",
-                                                       "Tuesday",
-                                                       "Wednesday",
-                                                       "Thursday",
-                                                       "Friday",
-                                                       "Saturday"};
+    constexpr std::array<std::string_view, 7> kDays = {
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
     constexpr std::array<std::string_view, 12> kMonths = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const std::tm parts = utc_parts(when);
@@ -439,15 +431,18 @@ ssize_t write_apache_headers(httplib::Stream& stream, httplib::Headers& headers)
         for (const char c : name) {
             lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
         }
-        const bool single = lowered == "date" || lowered == "server" ||
-                            lowered == "connection" || lowered == "keep-alive" ||
-                            lowered == "content-length" || lowered == "content-type";
+        const bool single = lowered == "date" || lowered == "server" || lowered == "connection" ||
+                            lowered == "keep-alive" || lowered == "content-length" ||
+                            lowered == "content-type";
         if (single &&
             std::find(seen_single.begin(), seen_single.end(), lowered) != seen_single.end()) {
             continue;
         }
         seen_single.push_back(lowered);
-        const std::string line = name + ": " + value + "\r\n";
+        std::string line = name;
+        line += ": ";
+        line += value;
+        line += "\r\n";
         const ssize_t sent = stream.write(line.data(), line.size());
         if (sent < 0) {
             return sent;
@@ -658,13 +653,11 @@ StatusCounters status_counters(const core::PersonaConfig& persona,
     const std::int64_t elapsed = std::max<std::int64_t>(0, now - persona.server_status_started_at);
     StatusCounters counters;
     counters.uptime = elapsed;
-    counters.accesses = persona.server_status_base_accesses +
-                        static_cast<std::uint64_t>(static_cast<double>(elapsed) *
-                                                   kAccessesPerSecond) +
-                        served;
+    counters.accesses =
+        persona.server_status_base_accesses +
+        static_cast<std::uint64_t>(static_cast<double>(elapsed) * kAccessesPerSecond) + served;
     counters.kbytes = persona.server_status_base_kbytes +
-                      static_cast<std::uint64_t>(static_cast<double>(elapsed) *
-                                                 kKbytesPerSecond) +
+                      static_cast<std::uint64_t>(static_cast<double>(elapsed) * kKbytesPerSecond) +
                       (served * kKbytesPerServed);
     return counters;
 }
@@ -703,9 +696,16 @@ std::string server_status_page(const std::string& hostname,
                                const std::string& server_header,
                                const core::PersonaConfig& persona,
                                std::uint64_t served,
-                               bool automatic) {
+                               bool automatic,
+                               std::uint64_t accesses_floor = 0) {
     const std::int64_t now = std::time(nullptr);
-    const StatusCounters counters = status_counters(persona, served, now);
+    StatusCounters counters = status_counters(persona, served, now);
+    // The persisted total wins over this run's arithmetic, so a restart
+    // never reports fewer accesses than the last visitor saw.
+    if (counters.accesses < accesses_floor) {
+        counters.kbytes += (accesses_floor - counters.accesses) * 8;
+        counters.accesses = accesses_floor;
+    }
     const double uptime = static_cast<double>(std::max<std::int64_t>(counters.uptime, 1));
     const double accesses = static_cast<double>(std::max<std::uint64_t>(counters.accesses, 1));
     const double bytes = static_cast<double>(counters.kbytes) * 1024.0;
@@ -847,8 +847,7 @@ public:
                 [this](const httplib::Request& request, httplib::Response& response) {
                     t_screened = true;
                     int retry_after = 0;
-                    if (allow_request(util::unmapped_address(request.remote_addr),
-                                      &retry_after)) {
+                    if (allow_request(util::unmapped_address(request.remote_addr), &retry_after)) {
                         return HandlerResponse::Unhandled;
                     }
                     ++rate_limited_;
@@ -1019,7 +1018,10 @@ public:
                     sessions_.erase(sessions_.begin());
                 }
             }
-            found = sessions_.insert_or_assign(key, Connection{core::new_id(), now, 0}).first;
+            Connection fresh;
+            fresh.id = core::new_id();
+            fresh.last_seen = now;
+            found = sessions_.insert_or_assign(key, std::move(fresh)).first;
         }
         found->second.last_seen = now;
         return ++found->second.responses;
@@ -1042,18 +1044,15 @@ private:
     };
 
     static bool is_tool_user_agent(const std::string& user_agent) {
-        for (const std::string_view tool : {"curl/",
-                                            "wget/",
-                                            "python-requests/",
-                                            "python-urllib/",
-                                            "Go-http-client/",
-                                            "okhttp/",
-                                            "libwww-perl/"}) {
-            if (user_agent.starts_with(tool)) {
-                return true;
-            }
-        }
-        return false;
+        constexpr std::string_view tools[] = {"curl/",
+                                              "wget/",
+                                              "python-requests/",
+                                              "python-urllib/",
+                                              "Go-http-client/",
+                                              "okhttp/",
+                                              "libwww-perl/"};
+        return std::ranges::any_of(
+            tools, [&user_agent](std::string_view tool) { return user_agent.starts_with(tool); });
     }
 
     /// The live connection for this peer, or a fresh one when the last
@@ -1112,7 +1111,7 @@ void apply_transport_limits(httplib::Server& server) {
 }  // namespace
 
 HttpService::HttpService(HttpDependencies dependencies)
-    : deps_(dependencies),
+    : deps_(std::move(dependencies)),
       // The Apache on the Ubuntu host: its uptime is that host's, from
       // the same persisted boot epoch the SSH persona answers with.
       clock_(std::make_shared<core::PersonaClock>(deps_.persona_state != nullptr
@@ -1259,8 +1258,7 @@ void HttpService::serve_login(const httplib::Request& request,
     // Always a failure. Letting an attacker through would mean building a
     // second fake application behind the form.
     response.status = 200;
-    response.set_content(login_page(path, request.method == "POST"),
-                         "text/html; charset=UTF-8");
+    response.set_content(login_page(path, request.method == "POST"), "text/html; charset=UTF-8");
 }
 
 void HttpService::register_login_routes(const std::string& server_header) {
@@ -1283,6 +1281,62 @@ void HttpService::register_login_routes(const std::string& server_header) {
     }
 }
 
+/// The last word on the wire shape, after the library has set its own
+/// headers and before they are written.
+void HttpService::finish_response(const httplib::Request& request,
+                                  httplib::Response& response,
+                                  const std::string& server_header) {
+    // The last word on the wire shape, after the library has set
+    // its own headers and before they are written. Apache sends
+    // Date and Server on every response, errors included; the
+    // library sent neither Date nor, on the answers it makes
+    // itself, Server.
+    if (!response.has_header("Date")) {
+        response.set_header("Date", http_date(std::time(nullptr)));
+    }
+    if (!response.has_header("Server")) {
+        response.set_header("Server", server_header);
+    }
+    // The library adds Accept-Ranges to a HEAD answer that the
+    // GET of the same resource does not carry. A dynamic page
+    // has no ranges to accept, so neither answer names them,
+    // except a partial one, which is the proof they work.
+    if (response.status != 206) {
+        response.headers.erase("Accept-Ranges");
+    }
+    const std::size_t count =
+        impl_->note_response(util::unmapped_address(request.remote_addr), request.remote_port);
+    // The library closes the connection after every error and
+    // announces Keep-Alive on every success. Apache does neither:
+    // an error keeps the connection, and the Keep-Alive header
+    // appears only when the client asked for one, counting down
+    // from MaxKeepAliveRequests. What still closes is what
+    // Apache closes: the client asked, HTTP/1.0 without a
+    // keep-alive request, the last answer the count allows, and
+    // a request too malformed to reuse the connection after.
+    const bool malformed = response.status == 400 || response.status == 408 ||
+                           response.status == 413 || response.status == 414 ||
+                           response.status == 416 || response.status == 431;
+    const bool close =
+        malformed || count >= limits::kHttpKeepAliveMaxRequests ||
+        has_connection_token(request, "close") ||
+        (request.version == "HTTP/1.0" && !has_connection_token(request, "keep-alive"));
+    response.headers.erase("Connection");
+    response.headers.erase("Keep-Alive");
+    if (close) {
+        response.set_header("Connection", "close");
+    } else if (has_connection_token(request, "keep-alive")) {
+        response.set_header("Keep-Alive",
+                            std::format("timeout={}, max={}",
+                                        limits::kHttpKeepAliveTimeoutSeconds,
+                                        limits::kHttpKeepAliveMaxRequests - count + 1));
+        response.set_header("Connection", "Keep-Alive");
+    }
+    t_recorded = false;
+    t_screened = false;
+    t_retry_after = 0;
+}
+
 void HttpService::register_catch_all(const std::string& server_header,
                                      const std::string& hostname) {
     auto& server = impl_->server;
@@ -1298,23 +1352,21 @@ void HttpService::register_catch_all(const std::string& server_header,
         // is part of the signal.
         const std::string path = normalize_path(request.path);
         const auto& logins = login_paths();
-        const bool login =
-            std::find(logins.begin(), logins.end(), path) != logins.end();
+        const bool login = std::find(logins.begin(), logins.end(), path) != logins.end();
         const Decoy* decoy = decoys_.find(path);
 
-        const auto refuse = [this, &request, &response, &server_header, &hostname](
-                                const std::string& label) {
-            (void)record_request(request, response, label, 405, server_header);
-            response.status = 405;
-            response.set_header("Allow", std::string(kAllow));
-            response.set_content(
-                error_page(405,
-                           request.get_header_value("Host"),
-                           announced_port(),
-                           server_header,
-                           hostname),
-                "text/html; charset=iso-8859-1");
-        };
+        const auto refuse =
+            [this, &request, &response, &server_header, &hostname](const std::string& label) {
+                (void)record_request(request, response, label, 405, server_header);
+                response.status = 405;
+                response.set_header("Allow", std::string(kAllow));
+                response.set_content(error_page(405,
+                                                request.get_header_value("Host"),
+                                                announced_port(),
+                                                server_header,
+                                                hostname),
+                                     "text/html; charset=iso-8859-1");
+            };
 
         if (request.method == "OPTIONS") {
             // Apache answers OPTIONS for the server and for a resource
@@ -1327,8 +1379,7 @@ void HttpService::register_catch_all(const std::string& server_header,
             return;
         }
         if (login || path == "/manager/html") {
-            if (request.method == "GET" || request.method == "HEAD" ||
-                request.method == "POST") {
+            if (request.method == "GET" || request.method == "HEAD" || request.method == "POST") {
                 // Reached through a spelling the exact routes do not
                 // match, such as //admin, which Apache normalises onto
                 // the same resource.
@@ -1360,28 +1411,30 @@ void HttpService::register_catch_all(const std::string& server_header,
                 // The persisted counter only grows: a restart never
                 // reports fewer accesses than the last visitor saw, and
                 // the persona clock keeps the uptime monotonic too.
-                const std::uint64_t accesses = std::max(
-                    clock_->state()->accesses("http"),
-                    deps_.config->persona.server_status_base_accesses + impl_->served.load());
-                clock_->state()->record_accesses("http", accesses);
+                const std::uint64_t accesses_floor = clock_->state()->accesses("http") + 1;
+                clock_->state()->record_accesses(
+                    "http",
+                    std::max(accesses_floor,
+                             status_counters(
+                                 deps_.config->persona, impl_->served.load(), std::time(nullptr))
+                                 .accesses));
                 clock_->note_uptime();
-                const bool automatic =
-                    request.target.find("?auto") != std::string::npos ||
-                    request.target.find("&auto") != std::string::npos;
-                response.set_content(server_status_page(hostname,
-                                                        server_header,
-                                                        deps_.config->persona,
-                                                        impl_->served.load(),
-                                                        automatic),
-                                     automatic ? "text/plain; charset=iso-8859-1"
-                                               : "text/html; charset=iso-8859-1");
+                const bool automatic = request.target.find("?auto") != std::string::npos ||
+                                       request.target.find("&auto") != std::string::npos;
+                response.set_content(
+                    server_status_page(hostname,
+                                       server_header,
+                                       deps_.config->persona,
+                                       impl_->served.load(),
+                                       automatic,
+                                       accesses_floor),
+                    automatic ? "text/plain; charset=iso-8859-1" : "text/html; charset=iso-8859-1");
             } else {
                 response.set_content(decoy->body, decoy->content_type);
             }
             return;
         }
-        if (request.method == "PUT" || request.method == "PATCH" ||
-            request.method == "DELETE") {
+        if (request.method == "PUT" || request.method == "PATCH" || request.method == "DELETE") {
             // A write method on a resource that does not exist is still
             // a method this server does not allow there, as Apache
             // answers it, rather than a 404.
@@ -1414,13 +1467,12 @@ void HttpService::register_catch_all(const std::string& server_header,
         if (response.status == 429) {
             response.set_header("Retry-After",
                                 std::to_string(t_retry_after > 0 ? t_retry_after : 1));
-            response.set_content(
-                error_page(429,
-                           request.get_header_value("Host"),
-                           announced_port(),
-                           server_header,
-                           hostname),
-                "text/html; charset=iso-8859-1");
+            response.set_content(error_page(429,
+                                            request.get_header_value("Host"),
+                                            announced_port(),
+                                            server_header,
+                                            hostname),
+                                 "text/html; charset=iso-8859-1");
             return httplib::Server::HandlerResponse::Handled;
         }
         const bool admitted = t_screened || impl_->server.admit_unscreened(
@@ -1432,8 +1484,7 @@ void HttpService::register_catch_all(const std::string& server_header,
             // request it cannot understand, such as HTTP/1.1 with no
             // Host, stays a 400. Converting every 400 with a method
             // token to 405 is how a missing Host used to be answered.
-            const bool missing_host =
-                request.version == "HTTP/1.1" && !request.has_header("Host");
+            const bool missing_host = request.version == "HTTP/1.1" && !request.has_header("Host");
             if (!missing_host && is_alpha_method(request.method) &&
                 !is_routed_method(request.method) && !is_known_unrouted_method(request.method)) {
                 response.status = 501;
@@ -1446,69 +1497,18 @@ void HttpService::register_catch_all(const std::string& server_header,
             (void)record_request(request, response, "", response.status, server_header);
         }
         if (response.status >= 400 && response.body.empty()) {
-            response.set_content(
-                error_page(response.status,
-                           request.get_header_value("Host"),
-                           announced_port(),
-                           server_header,
-                           hostname),
-                "text/html; charset=iso-8859-1");
+            response.set_content(error_page(response.status,
+                                            request.get_header_value("Host"),
+                                            announced_port(),
+                                            server_header,
+                                            hostname),
+                                 "text/html; charset=iso-8859-1");
         }
         return httplib::Server::HandlerResponse::Handled;
     });
     server.set_post_routing_handler(
         [this, server_header](const httplib::Request& request, httplib::Response& response) {
-            // The last word on the wire shape, after the library has set
-            // its own headers and before they are written. Apache sends
-            // Date and Server on every response, errors included; the
-            // library sent neither Date nor, on the answers it makes
-            // itself, Server.
-            if (!response.has_header("Date")) {
-                response.set_header("Date", http_date(std::time(nullptr)));
-            }
-            if (!response.has_header("Server")) {
-                response.set_header("Server", server_header);
-            }
-            // The library adds Accept-Ranges to a HEAD answer that the
-            // GET of the same resource does not carry. A dynamic page
-            // has no ranges to accept, so neither answer names them,
-            // except a partial one, which is the proof they work.
-            if (response.status != 206) {
-                response.headers.erase("Accept-Ranges");
-            }
-            const std::size_t count =
-                impl_->note_response(util::unmapped_address(request.remote_addr),
-                                     request.remote_port);
-            // The library closes the connection after every error and
-            // announces Keep-Alive on every success. Apache does neither:
-            // an error keeps the connection, and the Keep-Alive header
-            // appears only when the client asked for one, counting down
-            // from MaxKeepAliveRequests. What still closes is what
-            // Apache closes: the client asked, HTTP/1.0 without a
-            // keep-alive request, the last answer the count allows, and
-            // a request too malformed to reuse the connection after.
-            const bool malformed = response.status == 400 || response.status == 408 ||
-                                   response.status == 413 || response.status == 414 ||
-                                   response.status == 416 || response.status == 431;
-            const bool close = malformed || count >= limits::kHttpKeepAliveMaxRequests ||
-                               has_connection_token(request, "close") ||
-                               (request.version == "HTTP/1.0" &&
-                                !has_connection_token(request, "keep-alive"));
-            response.headers.erase("Connection");
-            response.headers.erase("Keep-Alive");
-            if (close) {
-                response.set_header("Connection", "close");
-            } else if (has_connection_token(request, "keep-alive")) {
-                response.set_header(
-                    "Keep-Alive",
-                    std::format("timeout={}, max={}",
-                                limits::kHttpKeepAliveTimeoutSeconds,
-                                limits::kHttpKeepAliveMaxRequests - count + 1));
-                response.set_header("Connection", "Keep-Alive");
-            }
-            t_recorded = false;
-            t_screened = false;
-            t_retry_after = 0;
+            finish_response(request, response, server_header);
         });
 }
 

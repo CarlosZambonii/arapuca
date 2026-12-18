@@ -137,10 +137,9 @@ void PersonaState::load() {
     if (!in) {
         return;  // first run, or unreadable: start fresh, save will tell
     }
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (text.size() > kMaxStateFileBytes) {
-        text.resize(kMaxStateFileBytes);
-    }
+    std::string text(kMaxStateFileBytes, '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<std::size_t>(in.gcount()));
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {

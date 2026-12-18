@@ -264,7 +264,6 @@ bool refused(Config config) {
     return false;
 }
 
-
 // The persona defaults are the showcase sensor's face. A file that says
 // nothing about the persona keeps them, which is what keeps the shipped
 // configuration behaving as it always has.
@@ -312,8 +311,9 @@ TEST(ConfigValidate, PersonaIsValidated) {
                              "persona:\n  server_status_started_at: 12345\n"}) {
         EXPECT_TRUE(refused(Config::parse(yaml))) << yaml;
     }
-    EXPECT_FALSE(refused(Config::parse("persona:\n  machine_id: "
-                                       "\"0123456789abcdef0123456789abcdef\"\n")));
+    EXPECT_FALSE(
+        refused(Config::parse("persona:\n  machine_id: "
+                              "\"0123456789abcdef0123456789abcdef\"\n")));
 }
 
 // The name reaches NRQL in the export tools and a file name in the
@@ -389,7 +389,8 @@ TEST(ConfigKeys, ASectionThatIsNotAMappingIsAnError) {
 // The files that ship are read by the real parser, so a key renamed in the
 // code and not in the file shows up here instead of on the sensor.
 TEST(ConfigKeys, TheShippedFilesHaveNoUnknownKey) {
-    for (const char* name : {"/arapuca.yaml", "/arapuca.dev.yaml", "/arapuca.collection.example.yaml"}) {
+    for (const char* name :
+         {"/arapuca.yaml", "/arapuca.dev.yaml", "/arapuca.collection.example.yaml"}) {
         const Config config = Config::load(std::string(ARAPUCA_CONFIG_DIR) + name);
         for (const auto& warning : config.warnings) {
             EXPECT_EQ(std::string::npos, warning.find("unknown key")) << name << ": " << warning;

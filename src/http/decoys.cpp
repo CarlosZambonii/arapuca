@@ -105,15 +105,15 @@ std::string favicon_body() {
             body.push_back(static_cast<char>((value >> shift) & 0xFFU));
         }
     };
-    put16(0);   // reserved
-    put16(1);   // an icon, not a cursor
-    put16(1);   // one image
-    body.push_back(16);  // width
-    body.push_back(16);  // height
-    body.push_back(0);   // palette colours
-    body.push_back(0);   // reserved
-    put16(1);            // colour planes
-    put16(32);           // bits per pixel
+    put16(0);                              // reserved
+    put16(1);                              // an icon, not a cursor
+    put16(1);                              // one image
+    body.push_back(16);                    // width
+    body.push_back(16);                    // height
+    body.push_back(0);                     // palette colours
+    body.push_back(0);                     // reserved
+    put16(1);                              // colour planes
+    put16(32);                             // bits per pixel
     put32(40 + (16 * 16 * 4) + (16 * 4));  // image bytes: header, pixels, mask
     put32(6 + 16);                         // image offset
     put32(40);                             // BITMAPINFOHEADER size
@@ -263,11 +263,11 @@ DecoyStore default_decoys(const std::string& hostname, const core::PersonaConfig
         "define('DB_PASSWORD', '" +
             persona.decoy_db_password +
             "');\n"
-        "define('DB_HOST', '10.0.3.22');\n"
-        "define('AUTH_KEY', 'q2ZnR8vT5xB1cE4gJ7mP0sV3yA6dG9jL');\n"
-        "define('SECURE_AUTH_KEY', 'w5yB8eH1kN4qT7wZ0cF3iL6oR9uX2aD5');\n"
-        "$table_prefix = 'wp_';\n"
-        "define('WP_DEBUG', false);\n",
+            "define('DB_HOST', '10.0.3.22');\n"
+            "define('AUTH_KEY', 'q2ZnR8vT5xB1cE4gJ7mP0sV3yA6dG9jL');\n"
+            "define('SECURE_AUTH_KEY', 'w5yB8eH1kN4qT7wZ0cF3iL6oR9uX2aD5');\n"
+            "$table_prefix = 'wp_';\n"
+            "define('WP_DEBUG', false);\n",
         "text/x-php",
         "config-php"};
     for (const auto* path : {"/config.php", "/wp-config.php", "/configuration.php"}) {
@@ -320,21 +320,19 @@ DecoyStore default_decoys(const std::string& hostname, const core::PersonaConfig
         "      - DB_PASSWORD=" +
             persona.decoy_db_password +
             "\n"
-        "    ports:\n"
-        "      - \"8000:8000\"\n",
+            "    ports:\n"
+            "      - \"8000:8000\"\n",
         "text/yaml",
         "docker-compose"};
     store.add("/docker-compose.yml", compose);
     store.add("/docker-compose.yaml", compose);
 
-    store.add("/server-status",
-              // Only the heading. The server version, the clock, the uptime
-              // and the counters are added per request by the HTTP service,
-              // so they move the way a live server's do.
-              Decoy{"Apache Server Status for " + hostname + "\n",
-                    "text/plain",
-                    "server-status",
-                    true});
+    store.add(
+        "/server-status",
+        // Only the heading. The server version, the clock, the uptime
+        // and the counters are added per request by the HTTP service,
+        // so they move the way a live server's do.
+        Decoy{"Apache Server Status for " + hostname + "\n", "text/plain", "server-status", true});
 
     // The two files every browser and crawler asks for before anything
     // else. A 404 for both is what a bare Apache gives, and a site with

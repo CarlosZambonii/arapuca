@@ -53,7 +53,7 @@ public:
     /// attacker recognises on return; it is not a storage service.
     static constexpr std::size_t kMaxRememberedFiles = 16;
     static constexpr std::size_t kMaxRememberedFileBytes = 4096;
-    static constexpr std::size_t kMaxRememberedTotalBytes = 32 * 1024;
+    static constexpr std::size_t kMaxRememberedTotalBytes = 32U * 1024U;
     static constexpr std::size_t kMaxAuthLogLines = 32;
     static constexpr std::size_t kMaxLastLogins = 16;
 

@@ -146,20 +146,19 @@ Config Config::parse_checked(const std::string& yaml_text) {
     }
 
     auto& warnings = config.warnings;
-    check_keys(
-        root,
-        "",
-        {"sensor_name",
-         "events",
-         "ssh",
-         "telnet",
-         "http",
-         "persona",
-         "capture",
-         "geo",
-         "mitre",
-         "logging"},
-        warnings);
+    check_keys(root,
+               "",
+               {"sensor_name",
+                "events",
+                "ssh",
+                "telnet",
+                "http",
+                "persona",
+                "capture",
+                "geo",
+                "mitre",
+                "logging"},
+               warnings);
     read(root, "sensor_name", config.sensor_name);
 
     if (const YAML::Node events = root["events"]) {
@@ -235,17 +234,16 @@ Config Config::parse_checked(const std::string& yaml_text) {
     }
 
     if (const YAML::Node http = root["http"]) {
-        check_keys(
-            http,
-            "http",
-            {"enabled",
-             "port",
-             "external_port",
-             "decoy_dir",
-             "server_header",
-             "max_body_recorded",
-             "max_sessions"},
-            warnings);
+        check_keys(http,
+                   "http",
+                   {"enabled",
+                    "port",
+                    "external_port",
+                    "decoy_dir",
+                    "server_header",
+                    "max_body_recorded",
+                    "max_sessions"},
+                   warnings);
         read(http, "enabled", config.http.enabled);
         read_port(http, "port", config.http.port);
         read_port(http, "external_port", config.http.external_port);
@@ -422,9 +420,7 @@ bool valid_ipv4(const std::string& address) {
 
 /// Thirty two lowercase hex digits, the shape systemd writes.
 bool valid_machine_id(const std::string& id) {
-    const auto hex = [](char c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    };
+    const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
     return id.size() == 32 && std::all_of(id.begin(), id.end(), hex);
 }
 
@@ -440,8 +436,7 @@ bool valid_mac_address(const std::string& mac) {
             if (c != ':') {
                 return false;
             }
-        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-                     (c >= 'A' && c <= 'F'))) {
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
             return false;
         }
     }
@@ -471,8 +466,8 @@ bool valid_aws_access_key_id(const std::string& id) {
 
 bool valid_aws_secret(const std::string& secret) {
     return secret.size() == 40 && std::all_of(secret.begin(), secret.end(), [](char c) {
-               return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                      (c >= '0' && c <= '9') || c == '/' || c == '+' || c == '=';
+               return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                      c == '/' || c == '+' || c == '=';
            });
 }
 

@@ -260,7 +260,6 @@ TEST(Decoys, AFileKeepsTheBuiltInLabelAndContentType) {
     EXPECT_EQ("extra", extra->label);
 }
 
-
 // The fabricated credentials are shaped like the real thing, down to the
 // lengths a scanner validates: a bcrypt hash is 53 characters after the
 // $2y$10$ prefix, and the AWS pair is not the pair from the AWS
@@ -289,10 +288,10 @@ TEST(Decoys, FabricatedCredentialsHaveValidShapes) {
         EXPECT_EQ(std::string::npos, decoy->body.find("EXAMPLE")) << path;
         const std::size_t key = decoy->body.find("AKIA");
         ASSERT_NE(std::string::npos, key) << path;
-        EXPECT_TRUE(std::all_of(
-            decoy->body.begin() + static_cast<std::ptrdiff_t>(key),
-            decoy->body.begin() + static_cast<std::ptrdiff_t>(key + 20),
-            [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }))
+        EXPECT_TRUE(
+            std::all_of(decoy->body.begin() + static_cast<std::ptrdiff_t>(key),
+                        decoy->body.begin() + static_cast<std::ptrdiff_t>(key + 20),
+                        [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }))
             << path;
     }
 }
@@ -308,7 +307,6 @@ TEST(Decoys, FaviconAndRobotsAreServed) {
     ASSERT_NE(nullptr, robots);
     EXPECT_NE(std::string::npos, robots->body.find("User-agent:"));
 }
-
 
 TEST(Decoys, PersonaSecretsFillTheBuiltInSet) {
     arapuca::core::PersonaConfig persona;

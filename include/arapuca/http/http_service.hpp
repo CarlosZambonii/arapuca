@@ -117,6 +117,9 @@ private:
                        const std::string& server_header) const;
     void register_login_routes(const std::string& server_header);
     void register_catch_all(const std::string& server_header, const std::string& hostname);
+    void finish_response(const httplib::Request& request,
+                         httplib::Response& response,
+                         const std::string& server_header);
 
     /// The port the listener bound, or the configured port before listen.
     /// Events report the bound port, never a literal.

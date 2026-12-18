@@ -66,8 +66,7 @@ private:
 /// the host this sensor impersonates out of the box. `persona` fills the
 /// fabricated secrets, so a collection sensor leaks its own invented
 /// credentials rather than the showcase sensor's published ones.
-[[nodiscard]] DecoyStore default_decoys(
-    const std::string& hostname = "srv-web-03",
-    const core::PersonaConfig& persona = core::PersonaConfig{});
+[[nodiscard]] DecoyStore default_decoys(const std::string& hostname = "srv-web-03",
+                                        const core::PersonaConfig& persona = core::PersonaConfig{});
 
 }  // namespace arapuca::http

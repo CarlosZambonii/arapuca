@@ -479,8 +479,7 @@ etc:
       type: file
       content: "5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e\n"
 )");
-    vfs.replace_text("5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e",
-                     "0123456789abcdef0123456789abcdef");
+    vfs.replace_text("5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e", "0123456789abcdef0123456789abcdef");
     EXPECT_EQ("0123456789abcdef0123456789abcdef\n", vfs.find("/etc/machine-id")->content);
     vfs.replace_text("", "anything");
     EXPECT_EQ("0123456789abcdef0123456789abcdef\n", vfs.find("/etc/machine-id")->content);
