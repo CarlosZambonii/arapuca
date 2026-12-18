@@ -233,13 +233,37 @@ private:
             std::move(url), id_, source_ip_, source_port_, service_.deps_.config->ssh.port, geo_};
     }
 
+    /// What one authentication message decided: keep waiting for the next
+    /// attempt, the client is in, or its attempts are spent and the
+    /// connection closes.
+    enum class AuthOutcome : std::uint8_t { Continue, Authenticated, Spent };
+
     bool authenticate();
+    /// One failed authentication: the OpenSSH-style delay, the refusal,
+    /// and at MaxAuthTries the disconnect message sshd sends. Returns
+    /// true when the connection is spent. Frees the message.
+    bool refuse_auth(ssh_message message, std::size_t& failures);
+    AuthOutcome handle_password_auth(ssh_message message,
+                                     const std::string& user,
+                                     std::size_t& failures);
+    AuthOutcome handle_publickey_auth(ssh_message message,
+                                      const std::string& user,
+                                      std::size_t& failures);
+    AuthOutcome handle_interactive_auth(ssh_message message,
+                                        const std::string& user,
+                                        std::size_t& failures);
+    AuthOutcome handle_unoffered_auth(ssh_message message,
+                                      const std::string& user,
+                                      int subtype,
+                                      std::size_t& failures);
     bool open_channel();
     bool accept_session_channel();
     bool wait_for_shell_or_exec();
     void refuse_request(ssh_message message, int type, int subtype);
     void accept_pty(ssh_message message);
     void interactive();
+    /// Run one editor step. Returns false when the session should end.
+    bool handle_editor_step(const EditorStep& step, std::chrono::steady_clock::time_point received);
     bool handle_line(const std::string& line, std::chrono::steady_clock::time_point received);
     void run_once(const std::string& command);
     std::string read_exec_stdin();
@@ -487,6 +511,115 @@ void SshService::Session::run() {
     emit_session_end();
 }
 
+bool SshService::Session::refuse_auth(ssh_message message, std::size_t& failures) {
+    core::sleep_auth_failure("ssh");
+    ssh_message_reply_default(message);
+    ssh_message_free(message);
+    if (++failures >= limits::kMaxAuthAttemptsPerConnection) {
+        (void)ssh_session_set_disconnect_message(session_, "Too many authentication failures");
+        core::log().debug("{} spent its authentication attempts", source_ip_);
+        return true;
+    }
+    return false;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_password_auth(ssh_message message,
+                                                                           const std::string& user,
+                                                                           std::size_t& failures) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    // Deprecated in libssh 0.10 in favour of the server callbacks API.
+    // The message API is kept here on purpose: it hands over the
+    // password in clear text, which is the entire product of a
+    // honeypot, and the callback form offers no equivalent that is
+    // simpler. Revisit if a future libssh removes it outright.
+    const char* raw_password = ssh_message_auth_password(message);
+#pragma GCC diagnostic pop
+    const std::string password = raw_password == nullptr ? std::string() : raw_password;
+
+    AuthDecision decision = service_.deps_.auth->evaluate(user, password);
+    if (!decision.accepted && service_.attempts().record_failure_and_check(source_ip_)) {
+        // The persistent brute forcer is let through, which is where
+        // the interesting sessions come from.
+        decision = {true, "after_failures"};
+    }
+
+    emit_auth(user, password, "password", decision.accepted, decision.rule);
+
+    if (decision.accepted) {
+        username_ = safe(user, limits::kMaxUsername);
+        service_.attempts().forget(source_ip_);
+        ssh_message_auth_reply_success(message, 0);
+        ssh_message_free(message);
+        return AuthOutcome::Authenticated;
+    }
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_publickey_auth(ssh_message message,
+                                                                            const std::string& user,
+                                                                            std::size_t& failures) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    const enum ssh_publickey_state_e state = ssh_message_auth_publickey_state(message);
+#pragma GCC diagnostic pop
+    if (state == SSH_PUBLICKEY_STATE_NONE) {
+        // A query: sshd says the key would be acceptable and the
+        // client signs. No key is authorised here, so the signed
+        // attempt that follows is refused; the query itself is
+        // recorded for its fingerprint and is not a failure.
+        emit_auth(user, "", "publickey", false, "publickey_query", public_key_of(message));
+        (void)ssh_message_auth_reply_pk_ok_simple(message);
+        ssh_message_free(message);
+        return AuthOutcome::Continue;
+    }
+    emit_auth(user, "", "publickey", false, "publickey_not_authorized", public_key_of(message));
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_interactive_auth(
+    ssh_message message, const std::string& user, std::size_t& failures) {
+    if (ssh_message_auth_kbdint_is_response(message) == 0) {
+        // PAM's password prompt. libssh 0.10's message API can
+        // send the prompt but exposes no way to read the answer
+        // back (there is no kbdint response getter, and the
+        // server callbacks have no kbdint function), so the
+        // answer cannot be checked against the credential list
+        // or recorded. It is refused after the usual delay, as
+        // a wrong PAM password is; the password method remains
+        // the way in.
+        std::array<const char*, 1> prompts{{"Password: "}};
+        std::array<char, 1> echo{{0}};
+        (void)ssh_message_auth_interactive_request(message, "", "", 1, prompts.data(), echo.data());
+        ssh_message_free(message);
+        return AuthOutcome::Continue;
+    }
+    emit_auth(user, "", "keyboard-interactive", false, "keyboard_interactive");
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_unoffered_auth(ssh_message message,
+                                                                            const std::string& user,
+                                                                            int subtype,
+                                                                            std::size_t& failures) {
+    // None, hostbased, gssapi: recorded and refused, as a sshd that
+    // does not offer them does. The none probe that asks which
+    // methods exist is not a failure.
+    std::string method = "none";
+    if (subtype == SSH_AUTH_METHOD_HOSTBASED) {
+        method = "hostbased";
+    } else if (subtype == SSH_AUTH_METHOD_GSSAPI_MIC) {
+        method = "gssapi-with-mic";
+    }
+    emit_auth(user, "", method, false, "method_not_offered", public_key_of(message));
+    if (subtype == SSH_AUTH_METHOD_NONE) {
+        ssh_message_reply_default(message);
+        ssh_message_free(message);
+        return AuthOutcome::Continue;
+    }
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
 bool SshService::Session::authenticate() {
     // What Ubuntu's sshd offers with UsePAM yes. Publickey and
     // keyboard-interactive are answered the way sshd answers a key it
@@ -505,21 +638,6 @@ bool SshService::Session::authenticate() {
         std::min<std::chrono::seconds>(kPreAuthTimeout, service_.deps_.config->ssh.session_timeout);
     std::size_t failures = 0;
 
-    // One failed authentication: the OpenSSH-style delay, the refusal,
-    // and at MaxAuthTries the disconnect message sshd sends. Returns
-    // true when the connection is spent.
-    const auto refuse = [this, &failures](ssh_message message) {
-        core::sleep_auth_failure("ssh");
-        ssh_message_reply_default(message);
-        ssh_message_free(message);
-        if (++failures >= limits::kMaxAuthAttemptsPerConnection) {
-            (void)ssh_session_set_disconnect_message(session_, "Too many authentication failures");
-            core::log().debug("{} spent its authentication attempts", source_ip_);
-            return true;
-        }
-        return false;
-    };
-
     while (core::Clock::now() < deadline) {
         ssh_message message = ssh_message_get(session_);
         if (message == nullptr) {
@@ -537,102 +655,20 @@ bool SshService::Session::authenticate() {
         const char* raw_user = ssh_message_auth_user(message);
         const std::string user = raw_user == nullptr ? std::string() : raw_user;
 
+        AuthOutcome outcome = AuthOutcome::Continue;
         if (subtype == SSH_AUTH_METHOD_PASSWORD) {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-            // Deprecated in libssh 0.10 in favour of the server callbacks API.
-            // The message API is kept here on purpose: it hands over the
-            // password in clear text, which is the entire product of a
-            // honeypot, and the callback form offers no equivalent that is
-            // simpler. Revisit if a future libssh removes it outright.
-            const char* raw_password = ssh_message_auth_password(message);
-#pragma GCC diagnostic pop
-            const std::string password = raw_password == nullptr ? std::string() : raw_password;
-
-            AuthDecision decision = service_.deps_.auth->evaluate(user, password);
-            if (!decision.accepted && service_.attempts().record_failure_and_check(source_ip_)) {
-                // The persistent brute forcer is let through, which is where
-                // the interesting sessions come from.
-                decision = {true, "after_failures"};
-            }
-
-            emit_auth(user, password, "password", decision.accepted, decision.rule);
-
-            if (decision.accepted) {
-                username_ = safe(user, limits::kMaxUsername);
-                service_.attempts().forget(source_ip_);
-                ssh_message_auth_reply_success(message, 0);
-                ssh_message_free(message);
-                return true;
-            }
-            if (refuse(message)) {
-                return false;
-            }
-            continue;
+            outcome = handle_password_auth(message, user, failures);
+        } else if (subtype == SSH_AUTH_METHOD_PUBLICKEY) {
+            outcome = handle_publickey_auth(message, user, failures);
+        } else if (subtype == SSH_AUTH_METHOD_INTERACTIVE) {
+            outcome = handle_interactive_auth(message, user, failures);
+        } else {
+            outcome = handle_unoffered_auth(message, user, subtype, failures);
         }
-
-        if (subtype == SSH_AUTH_METHOD_PUBLICKEY) {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-            const enum ssh_publickey_state_e state = ssh_message_auth_publickey_state(message);
-#pragma GCC diagnostic pop
-            if (state == SSH_PUBLICKEY_STATE_NONE) {
-                // A query: sshd says the key would be acceptable and the
-                // client signs. No key is authorised here, so the signed
-                // attempt that follows is refused; the query itself is
-                // recorded for its fingerprint and is not a failure.
-                emit_auth(user, "", "publickey", false, "publickey_query", public_key_of(message));
-                (void)ssh_message_auth_reply_pk_ok_simple(message);
-                ssh_message_free(message);
-                continue;
-            }
-            emit_auth(
-                user, "", "publickey", false, "publickey_not_authorized", public_key_of(message));
-            if (refuse(message)) {
-                return false;
-            }
-            continue;
+        if (outcome == AuthOutcome::Authenticated) {
+            return true;
         }
-
-        if (subtype == SSH_AUTH_METHOD_INTERACTIVE) {
-            if (ssh_message_auth_kbdint_is_response(message) == 0) {
-                // PAM's password prompt. libssh 0.10's message API can
-                // send the prompt but exposes no way to read the answer
-                // back (there is no kbdint response getter, and the
-                // server callbacks have no kbdint function), so the
-                // answer cannot be checked against the credential list
-                // or recorded. It is refused after the usual delay, as
-                // a wrong PAM password is; the password method remains
-                // the way in.
-                const char* prompts[] = {"Password: "};
-                char echo[] = {0};
-                (void)ssh_message_auth_interactive_request(message, "", "", 1, prompts, echo);
-                ssh_message_free(message);
-                continue;
-            }
-            emit_auth(user, "", "keyboard-interactive", false, "keyboard_interactive");
-            if (refuse(message)) {
-                return false;
-            }
-            continue;
-        }
-
-        // None, hostbased, gssapi: recorded and refused, as a sshd that
-        // does not offer them does. The none probe that asks which
-        // methods exist is not a failure.
-        std::string method = "none";
-        if (subtype == SSH_AUTH_METHOD_HOSTBASED) {
-            method = "hostbased";
-        } else if (subtype == SSH_AUTH_METHOD_GSSAPI_MIC) {
-            method = "gssapi-with-mic";
-        }
-        emit_auth(user, "", method, false, "method_not_offered", public_key_of(message));
-        if (subtype == SSH_AUTH_METHOD_NONE) {
-            ssh_message_reply_default(message);
-            ssh_message_free(message);
-            continue;
-        }
-        if (refuse(message)) {
+        if (outcome == AuthOutcome::Spent) {
             return false;
         }
     }
@@ -958,6 +994,31 @@ bool SshService::Session::handle_line(const std::string& line,
     return true;
 }
 
+bool SshService::Session::handle_editor_step(const EditorStep& step,
+                                             std::chrono::steady_clock::time_point received) {
+    // While sudo waits for its password the terminal echo is
+    // off, as sudo leaves it.
+    if (shell_->context().pending_sudo.empty()) {
+        send(step.echo);
+    }
+
+    if (step.event == LineEvent::EndOfFile) {
+        end_reason_ = "shell_exit";
+        send("logout\r\n");
+        return false;
+    }
+    if (step.event == LineEvent::Interrupt) {
+        shell_->context().pending_sudo.clear();
+        shell_->context().pending_sudo_tries = 0;
+        send(shell_->prompt());
+        return true;
+    }
+    if (step.event != LineEvent::Line) {
+        return true;
+    }
+    return handle_line(step.line, received);
+}
+
 void SshService::Session::interactive() {
     // Read before the shell is built: building it records this login,
     // and the MOTD names the one before it.
@@ -977,7 +1038,7 @@ void SshService::Session::interactive() {
     // the persisted last login is named, the same one auth.log gained.
     std::string last_login = "Last login: Mon Nov  2 03:11:07 2026 from 10.0.3.9\r\n";
     if (previous_login) {
-        const std::time_t when = static_cast<std::time_t>(previous_login->epoch);
+        const auto when = static_cast<std::time_t>(previous_login->epoch);
         std::tm parts{};
         std::array<char, 40> stamp{};
         if (::gmtime_r(&when, &parts) != nullptr &&
@@ -1034,27 +1095,7 @@ void SshService::Session::interactive() {
         const auto steps =
             editor_.feed(std::string_view(buffer.data(), static_cast<std::size_t>(read)));
         for (const auto& step : steps) {
-            // While sudo waits for its password the terminal echo is
-            // off, as sudo leaves it.
-            if (shell_->context().pending_sudo.empty()) {
-                send(step.echo);
-            }
-
-            if (step.event == LineEvent::EndOfFile) {
-                end_reason_ = "shell_exit";
-                send("logout\r\n");
-                return;
-            }
-            if (step.event == LineEvent::Interrupt) {
-                shell_->context().pending_sudo.clear();
-                shell_->context().pending_sudo_tries = 0;
-                send(shell_->prompt());
-                continue;
-            }
-            if (step.event != LineEvent::Line) {
-                continue;
-            }
-            if (!handle_line(step.line, received)) {
+            if (!handle_editor_step(step, received)) {
                 return;
             }
         }
@@ -1175,7 +1216,11 @@ void SshService::start() {
             }
             // The bind owns the keys already imported into it.
             ssh_bind_free(bind);
-            throw SshError("cannot load the SSH host key " + key_text + ": " + message);
+            std::string error = "cannot load the SSH host key ";
+            error += key_text;
+            error += ": ";
+            error += message;
+            throw SshError(error);
         }
         // The bind takes ownership of the imported key; freeing it
         // here as well is a double free when the bind is freed.
