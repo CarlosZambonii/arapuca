@@ -672,3 +672,22 @@ TEST(PeerAddress, AnIpv4MappedAddressIsWrittenAsIpv4) {
     EXPECT_EQ(unmapped_address("::ffff:2001"), "::ffff:2001");  // not a mapped IPv4
     EXPECT_EQ(unmapped_address(""), "");
 }
+
+// A failed Telnet login is delayed like a real telnetd's, not answered
+// in the 0.3 ms the service used to take.
+TEST(TelnetServer, FailedLoginIsDelayed) {
+    const TelnetHoneypot honeypot;
+    const RawClient client(honeypot.port());
+    ASSERT_TRUE(client.connected());
+    (void)client.read_until("login: ");
+    client.send("admin\r\n");
+    (void)client.read_until("Password: ");
+    const auto start = std::chrono::steady_clock::now();
+    client.send("not-the-password\r\n");
+    const std::string again = client.read_until("login: ");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    EXPECT_NE(again.find("Login incorrect"), std::string::npos);
+    EXPECT_GE(elapsed.count(), 800) << elapsed.count();
+    EXPECT_LE(elapsed.count(), 3000) << elapsed.count();
+}

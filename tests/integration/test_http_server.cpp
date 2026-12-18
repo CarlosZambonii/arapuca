@@ -3,6 +3,7 @@
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
 #include <arapuca/core/limits.hpp>
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/http/http_service.hpp>
@@ -30,7 +31,9 @@ public:
     /// wants a low global cap passes one. `ssh_hostname` names the host the
     /// sensor impersonates, for the error pages and the decoys; empty keeps
     /// the shipped one.
-    explicit Honeypot(std::size_t max_sessions = 0, const std::string& ssh_hostname = "") {
+    explicit Honeypot(std::size_t max_sessions = 0,
+                      const std::string& ssh_hostname = "",
+                      std::shared_ptr<arapuca::core::PersonaState> persona_state = nullptr) {
         config_.sensor_name = "arapuca-itest";
         config_.http.port = 0;
         config_.http.max_body_recorded = 2048;
@@ -50,6 +53,7 @@ public:
         deps.bus = &bus_;
         deps.mitre = &mitre_;
         deps.geo = &geo_;
+        deps.persona_state = std::move(persona_state);
 
         service_ = std::make_unique<arapuca::http::HttpService>(deps);
         service_->start();
@@ -595,6 +599,33 @@ TEST(HttpServer, ServerStatusCountsTheRequestsItServed) {
     EXPECT_NE(first->body, second->body);
     EXPECT_NE(std::string::npos, second->body.find("Server Version: Apache/2.4.52 (Ubuntu)"));
     EXPECT_NE(std::string::npos, second->body.find("Total accesses: 184223"));
+}
+
+// Across a restart the access count does not go backwards: the second
+// process serves its first request and the total is still the one the
+// first process left, not the shipped base plus one.
+TEST(HttpServer, ServerStatusAccessesSurviveARestart) {
+    auto state = std::make_shared<arapuca::core::PersonaState>();
+    {
+        const Honeypot honeypot(0, "", state);
+        auto client = client_for(honeypot.port());
+        ASSERT_TRUE(client.Get("/server-status"));
+        const auto second = client.Get("/server-status");
+        ASSERT_TRUE(second);
+        EXPECT_NE(std::string::npos, second->body.find("Total accesses: 184223"));
+    }
+    {
+        const Honeypot honeypot(0, "", state);
+        auto client = client_for(honeypot.port());
+        const auto first = client.Get("/server-status");
+        ASSERT_TRUE(first);
+        EXPECT_EQ(std::string::npos, first->body.find("Total accesses: 184222")) << first->body;
+        EXPECT_NE(std::string::npos, first->body.find("Total accesses: 18422")) << first->body;
+        // The host has been up days, not since this process started.
+        const auto at = first->body.find("Server uptime: ");
+        ASSERT_NE(std::string::npos, at) << first->body;
+        EXPECT_GE(std::stoll(first->body.substr(at + 15)), 443642);
+    }
 }
 
 }  // namespace

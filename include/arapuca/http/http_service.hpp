@@ -9,6 +9,7 @@
 
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/http/decoys.hpp>
@@ -43,6 +44,10 @@ struct HttpDependencies {
     core::EventBus* bus = nullptr;
     const enrich::MitreMapper* mitre = nullptr;
     const enrich::GeoIp* geo = nullptr;
+    /// The persona's persistent state: server-status reads the Ubuntu
+    /// host's boot epoch and the access counter from it, so neither
+    /// goes backwards across a restart. Optional.
+    std::shared_ptr<core::PersonaState> persona_state;
 };
 
 class HttpError : public std::runtime_error {
@@ -107,6 +112,7 @@ private:
     [[nodiscard]] std::uint16_t effective_port() const;
 
     HttpDependencies deps_;
+    std::shared_ptr<core::PersonaClock> clock_;
     DecoyStore decoys_;
     std::unique_ptr<Impl> impl_;
     std::thread server_;

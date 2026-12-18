@@ -580,7 +580,15 @@ void apply_transport_limits(httplib::Server& server) {
 }  // namespace
 
 HttpService::HttpService(HttpDependencies dependencies)
-    : deps_(dependencies), impl_(std::make_unique<Impl>()) {}
+    : deps_(dependencies),
+      // The Apache on the Ubuntu host: its uptime is that host's, from
+      // the same persisted boot epoch the SSH persona answers with.
+      clock_(std::make_shared<core::PersonaClock>(deps_.persona_state != nullptr
+                                                      ? deps_.persona_state
+                                                      : std::make_shared<core::PersonaState>(),
+                                                  "ssh",
+                                                  443642.71)),
+      impl_(std::make_unique<Impl>()) {}
 
 HttpService::~HttpService() {
     stop();
@@ -745,10 +753,15 @@ void HttpService::register_catch_all(const std::string& server_header,
             (void)record_request(request, response, decoy->label, 200, server_header);
             response.status = 200;
             if (decoy->label == "server-status") {
-                const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
-                                        std::chrono::steady_clock::now() - impl_->started)
-                                        .count();
-                const std::uint64_t accesses = 184221 + impl_->served.load();
+                const auto uptime = static_cast<std::int64_t>(clock_->uptime_seconds());
+                // The counter only grows: the persisted total wins over
+                // this run's count, so a restart never reports fewer
+                // accesses than the last visitor saw.
+                const std::uint64_t accesses =
+                    std::max(clock_->state()->accesses("http"),
+                             std::uint64_t{184221} + impl_->served.load());
+                clock_->state()->record_accesses("http", accesses);
+                clock_->note_uptime();
                 response.set_content(
                     decoy->body + "Server Version: " + server_header + "\nCurrent Time: " +
                         core::to_rfc3339_millis(std::chrono::system_clock::now()) +

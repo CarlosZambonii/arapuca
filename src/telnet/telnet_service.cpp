@@ -3,6 +3,7 @@
 #include <arapuca/core/ids.hpp>
 #include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/core/timing.hpp>
 #include <arapuca/enrich/session_classifier.hpp>
 #include <arapuca/telnet/busybox.hpp>
 #include <arapuca/telnet/device.hpp>
@@ -461,6 +462,9 @@ bool TelnetService::Session::authenticate(core::TimePoint deadline) {
             username_ = safe(user, limits::kMaxUsername);
             return true;
         }
+        // BusyBox login waits about a second before refusing; answering
+        // in a fraction of a millisecond fingerprinted the camera.
+        core::sleep_auth_failure("telnet");
         send("\r\nLogin incorrect\r\n");
     }
     return false;
@@ -482,6 +486,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     // container's 2323, so bound_port_ is the wrong answer here: a device
     // reporting 2323 in netstat would be lying about its own telnetd.
     context.local_port = 23;
+    context.clock = service_.clock_;
     start_device_session(context);
     // One more login in the shared utmp, gone when the session ends: the
     // host is address:port as telnetd wrote it, or nothing when the peer
@@ -526,6 +531,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
             }
         }
 
+        core::sleep_command_jitter("telnet");
         if (!result.output.empty()) {
             send(result.output);
         }
@@ -598,6 +604,11 @@ void TelnetService::Session::run() {
 
 TelnetService::TelnetService(TelnetDependencies dependencies)
     : deps_(std::move(dependencies)),
+      clock_(std::make_shared<core::PersonaClock>(deps_.persona_state != nullptr
+                                                      ? deps_.persona_state
+                                                      : std::make_shared<core::PersonaState>(),
+                                                  "telnet",
+                                                  445312.54)),
       tracker_(deps_.auth == nullptr ? 0 : deps_.auth->accept_after_failures(),
                ssh::AttemptTracker::kDefaultMaxTracked) {}
 

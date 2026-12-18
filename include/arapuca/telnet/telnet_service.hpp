@@ -8,6 +8,7 @@
 
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/ssh/auth_policy.hpp>
@@ -19,6 +20,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -42,6 +44,9 @@ struct TelnetDependencies {
     const enrich::MitreMapper* mitre = nullptr;
     const enrich::GeoIp* geo = nullptr;
     std::function<void(ssh::CaptureRequest)> on_capture;
+    /// The persona's persistent state, shared with SSH and HTTP.
+    /// Optional: without it the service keeps an ephemeral one.
+    std::shared_ptr<core::PersonaState> persona_state;
 };
 
 class TelnetError : public std::runtime_error {
@@ -91,6 +96,7 @@ private:
     void finish_worker(int descriptor);
 
     TelnetDependencies deps_;
+    std::shared_ptr<core::PersonaClock> clock_;
     ssh::AttemptTracker tracker_;
 
     /// The shared tracker when one was supplied, this service's own otherwise.

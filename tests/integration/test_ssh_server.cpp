@@ -45,9 +45,13 @@ public:
     /// `ssh_hostname` names the host the shell answers as; empty keeps the
     /// shipped one.
     explicit Honeypot(const std::string& ssh_hostname = "") {
-        key_dir_ =
+        // One host key set for the whole process: generating the RSA
+        // key per honeypot would add seconds to every test. The keys
+        // are not what these tests vary.
+        static const std::filesystem::path kSharedKeys =
             std::filesystem::temp_directory_path() /
-            ("arapuca-itest-" + std::to_string(::getpid()) + "-" + std::to_string(next_instance()));
+            ("arapuca-itest-keys-" + std::to_string(::getpid()));
+        key_dir_ = kSharedKeys;
         std::filesystem::create_directories(key_dir_);
 
         config_.sensor_name = "arapuca-itest";
@@ -93,8 +97,6 @@ credentials:
 
     ~Honeypot() {
         service_->stop();
-        std::error_code ec;
-        std::filesystem::remove_all(key_dir_, ec);
     }
 
     [[nodiscard]] std::uint16_t port() const {
@@ -134,11 +136,6 @@ credentials:
     }
 
 private:
-    static int next_instance() {
-        static int counter = 0;
-        return ++counter;
-    }
-
     std::filesystem::path key_dir_;
     arapuca::core::Config config_;
     EventBus bus_{4096};
@@ -186,7 +183,9 @@ public:
         return ssh_connect(session_) == SSH_OK;
     }
 
-    /// Offer a fresh Ed25519 key, as a bot with a stolen key would.
+    /// Offer a fresh Ed25519 key, as a bot with a stolen key would: the
+    /// query first (the server says sign it, as OpenSSH does for any key
+    /// type it accepts), then the signed attempt, which is refused.
     int offer_key(const std::string& user) {
         ssh_options_set(session_, SSH_OPTIONS_USER, user.c_str());
         ssh_key key = nullptr;
@@ -195,10 +194,53 @@ public:
         }
         ssh_key pub = nullptr;
         (void)ssh_pki_export_privkey_to_pubkey(key, &pub);
-        const int result = ssh_userauth_try_publickey(session_, nullptr, pub);
+        const int query = ssh_userauth_try_publickey(session_, nullptr, pub);
+        const int result =
+            query == SSH_AUTH_SUCCESS ? ssh_userauth_publickey(session_, nullptr, key) : query;
         ssh_key_free(pub);
         ssh_key_free(key);
         return result;
+    }
+
+    /// The methods the server offers, as `ssh -v` would list them.
+    int auth_methods(const std::string& user) {
+        ssh_options_set(session_, SSH_OPTIONS_USER, user.c_str());
+        (void)ssh_userauth_none(session_, nullptr);
+        return ssh_userauth_list(session_, nullptr);
+    }
+
+    /// Keyboard-interactive: take the prompt, answer it, be refused.
+    /// Returns the prompt text, or empty if none was offered.
+    std::string keyboard_interactive(const std::string& user, const std::string& answer) {
+        ssh_options_set(session_, SSH_OPTIONS_USER, user.c_str());
+        if (ssh_userauth_kbdint(session_, nullptr, nullptr) != SSH_AUTH_INFO) {
+            return {};
+        }
+        if (ssh_userauth_kbdint_getnprompts(session_) < 1) {
+            return {};
+        }
+        char echo = 1;
+        const char* prompt = ssh_userauth_kbdint_getprompt(session_, 0, &echo);
+        std::string text = prompt == nullptr ? "" : prompt;
+        if (echo != 0) {
+            text += " (echo on!)";
+        }
+        ssh_userauth_kbdint_setanswer(session_, 0, answer.c_str());
+        if (ssh_userauth_kbdint(session_, nullptr, nullptr) == SSH_AUTH_SUCCESS) {
+            return "accepted!";
+        }
+        return text;
+    }
+
+    [[nodiscard]] std::string negotiated() const {
+        std::string out = ssh_get_serverbanner(session_);
+        out += " kex=";
+        out += ssh_get_kex_algo(session_);
+        out += " cipher=";
+        out += ssh_get_cipher_in(session_);
+        out += " mac=";
+        out += ssh_get_hmac_in(session_);
+        return out;
     }
 
     int authenticate(const std::string& user, const std::string& password) {
@@ -328,12 +370,49 @@ TEST(SshServer, OneConnectionGetsALimitedNumberOfPasswords) {
         }
     }
     const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
-    EXPECT_LE(attempts.size(), arapuca::limits::kMaxAuthAttemptsPerConnection);
-    EXPECT_GE(attempts.size(), 3U);
+    // OpenSSH's MaxAuthTries default, exactly: the seventh password is
+    // never recorded because the connection is already gone.
+    EXPECT_EQ(attempts.size(), arapuca::limits::kMaxAuthAttemptsPerConnection);
+    EXPECT_EQ(6U, arapuca::limits::kMaxAuthAttemptsPerConnection);
     // The configured port is 0 in the tests; the events name the bound one.
     for (const auto& attempt : attempts) {
         EXPECT_EQ(honeypot.port(), attempt.dst_port);
     }
+}
+
+// The wire offers the methods an OpenSSH server offers, and the
+// negotiated algorithms are from its lists, not libssh's defaults.
+TEST(SshServer, AuthMethodsAndAlgorithmsLookLikeOpenSsh) {
+    Honeypot honeypot;
+    Client client(honeypot.port());
+    ASSERT_TRUE(client.connect());
+    const unsigned methods = static_cast<unsigned>(client.auth_methods("root"));
+    EXPECT_TRUE(methods & SSH_AUTH_METHOD_PASSWORD) << methods;
+    EXPECT_TRUE(methods & SSH_AUTH_METHOD_PUBLICKEY) << methods;
+    EXPECT_TRUE(methods & SSH_AUTH_METHOD_INTERACTIVE) << methods;
+    const std::string negotiated = client.negotiated();
+    EXPECT_NE(std::string::npos, negotiated.find("OpenSSH_8.9p1")) << negotiated;
+    EXPECT_NE(std::string::npos, negotiated.find("kex=curve25519-sha256")) << negotiated;
+    EXPECT_NE(std::string::npos, negotiated.find("cipher=chacha20-poly1305@openssh.com"))
+        << negotiated;
+}
+
+// Keyboard-interactive prompts for a password with echo off and refuses
+// the answer, as a PAM password prompt on a real server would.
+TEST(SshServer, KeyboardInteractivePromptsAndRefuses) {
+    Honeypot honeypot;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        EXPECT_EQ("Password: ", client.keyboard_interactive("root", "123456"));
+    }
+    const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
+    const auto kbd = std::ranges::find_if(attempts, [](const auto& attempt) {
+        return attempt.detail.at("auth_method").template get<std::string>() ==
+               "keyboard-interactive";
+    });
+    ASSERT_NE(attempts.end(), kbd);
+    EXPECT_FALSE(kbd->detail.at("accepted").get<bool>());
 }
 
 // A refused public key is still recorded with its type and fingerprint:
@@ -373,6 +452,20 @@ TEST(SshServer, RefusedLoginIsRecorded) {
     // A brute force attempt is tagged whether it succeeded or not.
     ASSERT_TRUE(attempt.mitre.has_value());
     EXPECT_EQ("T1110", attempt.mitre.value_or(arapuca::core::Mitre{}).technique_id);
+}
+
+// A failed password takes OpenSSH's failure delay, not the ~100 ms the
+// service used to answer in: the refusal is timed, with variation.
+TEST(SshServer, FailedPasswordIsDelayed) {
+    Honeypot honeypot;
+    Client client(honeypot.port());
+    ASSERT_TRUE(client.connect());
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_NE(SSH_AUTH_SUCCESS, client.authenticate("root", "wrong-password"));
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    EXPECT_GE(elapsed.count(), 180) << elapsed.count();
+    EXPECT_LE(elapsed.count(), 2000) << elapsed.count();
 }
 
 TEST(SshServer, AcceptedLoginReachesAShell) {
