@@ -164,6 +164,12 @@ probing for a SOCKS proxy is telling you what they wanted the machine for.
 | `classification` | string | `bot`, `likely_human` or `unknown` |
 | `classification_score` | number | Negative leans bot, positive leans human, clamped to [-1, 1] |
 | `classification_reason` | string | Which signals fired, in words |
+| `agent_compatible` | boolean | From 18 December 2026. The session's shape (deliberate pauses, narrating or long commands, no line editing) is compatible with an LLM agent driving the shell. Compatible, not detected: a person pasting long commands at a deliberate pace can earn it, and an agent that leaks none of these signals does not. A triage hint for reading the transcript, beside the classification, never instead of it |
+| `agent_score` | number | The compatibility score behind the label, 0 to 1. Not a probability |
+| `agent_reason` | string | Which agent compatible signals fired, in words, including a cap that held the label off |
+| `channel_mode` | string | From 18 December 2026. `shell` for an interactive shell, `exec` for a one shot exec request, `none` when no shell or exec request arrived |
+| `pty_requested` | boolean | From 18 December 2026. The client asked for a pty before the shell or exec request |
+| `session_end_reason` | string | From 18 December 2026. `shell_exit`, `exec_complete`, `auth_failed`, `no_channel`, `idle_timeout`, `session_timeout`, `command_limit` or `disconnect` |
 | `command_limit_reached` | boolean | Present, `true`, when the session was ended at the 2000 command cap. Until 8 December 2026 an SSH session went on answering past the cap with nothing recorded |
 
 `username` is `""` when no login succeeded.
@@ -183,7 +189,11 @@ differences:
   8 December 2026), `status`, `unknown`, `segments` and `output_truncated`.
   There is no `stdin`.
 * `telnet.session_end` has `duration_ms`, `command_count`, `username`, the
-  classification fields and `command_limit_reached`.
+  classification fields, the agent compatible fields, `channel_mode`
+  (`shell` once a login reached the device shell, `none` before that),
+  `session_end_reason` (the SSH values without `exec_complete` and
+  `no_channel`) and `command_limit_reached`. There is no `pty_requested`:
+  Telnet has no pty request to record.
 
 The MITRE mapping asks with the Telnet event types. A rule that lists an
 `ssh.*` type also covers its `telnet.*` counterpart, since a technique like
@@ -211,6 +221,12 @@ share it. Before 8 December 2026 every request had a new id, so an HTTP
 | `body_bytes` | integer | Full size, even when the stored copy was cut |
 | `body` | string | Present when the request had a body. Up to `http.max_body_recorded` bytes of it, except that a JSON, multipart or XML body is stored as `[redacted]` as a whole: those carry credentials and tokens in places the redaction cannot find reliably |
 | `body_truncated` | boolean | Present with `body` |
+| `session_request_count` | integer | From 18 December 2026. Requests on this connection so far, this one included |
+| `session_distinct_user_agents` | integer | From 18 December 2026. Distinct user agents on this connection so far, counted by hash and capped at 16 |
+| `session_distinct_paths` | integer | From 18 December 2026. Distinct paths on this connection so far, counted by hash and capped at 64 |
+| `agent_compatible` | boolean | From 18 December 2026. The connection so far (user agents switched mid connection, enumeration across paths, a deliberate pace) is compatible with an agent. The same honesty rule as the shell label: compatible, not detected, and a person changing tools mid hunt can earn it. HTTP has no session end, so the connection's final word is its last request event |
+| `agent_score` | number | The compatibility score behind the label, 0 to 1 |
+| `agent_reason` | string | Which signals fired, in words |
 | `decoy` | string | Present when a decoy answered: `env`, `git-config`, `config-php`, `backup-sql`, `aws-credentials`, `docker-compose`, `server-status`, `login-form`, `tomcat-manager`. A file in `http.decoy_dir` with no built in counterpart adds its own name up to the first dot |
 
 ### `http.login_attempt`

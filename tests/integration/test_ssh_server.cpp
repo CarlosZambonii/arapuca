@@ -625,9 +625,19 @@ TEST(SshServer, ExecRequestIsAnsweredAndRecorded) {
     }
 
     EXPECT_NE(std::string::npos, output.find("GNU/Linux"));
-    const auto commands = Honeypot::of_type(honeypot.events(), EventType::SshCommand);
+    const auto all = honeypot.events();
+    const auto commands = Honeypot::of_type(all, EventType::SshCommand);
     ASSERT_FALSE(commands.empty());
     EXPECT_EQ("uname -a", commands.front().detail.at("command").get<std::string>());
+
+    // An exec one shot says so at session end, with no pty behind it.
+    const auto ends = Honeypot::of_type(all, EventType::SshSessionEnd);
+    ASSERT_FALSE(ends.empty());
+    EXPECT_EQ("exec", ends.front().detail.at("channel_mode").get<std::string>());
+    EXPECT_EQ("exec_complete", ends.front().detail.at("session_end_reason").get<std::string>());
+    EXPECT_FALSE(ends.front().detail.at("pty_requested").get<bool>());
+    EXPECT_TRUE(ends.front().detail.contains("agent_compatible"));
+    EXPECT_TRUE(ends.front().detail.contains("agent_reason"));
 }
 
 TEST(SshServer, SessionEndCarriesAClassification) {
@@ -653,6 +663,9 @@ TEST(SshServer, SessionEndCarriesAClassification) {
     EXPECT_GE(end.detail.at("command_count").get<int>(), 4);
     EXPECT_EQ("bot", end.detail.at("classification").get<std::string>());
     EXPECT_LT(end.detail.at("classification_score").get<double>(), 0.0);
+    EXPECT_EQ("shell", end.detail.at("channel_mode").get<std::string>());
+    EXPECT_EQ("shell_exit", end.detail.at("session_end_reason").get<std::string>());
+    EXPECT_FALSE(end.detail.at("agent_compatible").get<bool>());
 }
 
 TEST(SshServer, SeveralSessionsAtOnce) {

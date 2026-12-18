@@ -175,6 +175,11 @@ private:
     std::size_t command_count_ = 0;
     /// Set when the session ended at the per session command cap.
     bool command_limit_reached_ = false;
+    /// "shell" once a login reached the device shell, "none" before that.
+    /// The same field the SSH session end carries.
+    std::string channel_mode_ = "none";
+    /// Why the session ended, in the schema's words.
+    std::string end_reason_;
 };
 
 Event TelnetService::Session::make_event(EventType type) {
@@ -226,6 +231,7 @@ void TelnetService::Session::emit_command(const std::string& line,
     ++command_count_;
     signals_.command_count = command_count_;
     signals_.unknown_commands += result.unknown_commands.size();
+    signals_.note_command(line, result.segments.size());
 
     Event event = make_event(EventType::TelnetCommand);
     event.detail = {{"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
@@ -262,12 +268,18 @@ void TelnetService::Session::emit_session_end() {
     const auto classification = enrich::classify_session(signals_);
 
     Event event = make_event(EventType::TelnetSessionEnd);
-    event.detail = {{"duration_ms", signals_.duration_ms},
-                    {"command_count", command_count_},
-                    {"username", username_},
-                    {"classification", std::string(enrich::to_string(classification.verdict))},
-                    {"classification_score", classification.score},
-                    {"classification_reason", classification.reason}};
+    event.detail = {
+        {"duration_ms", signals_.duration_ms},
+        {"command_count", command_count_},
+        {"username", username_},
+        {"classification", std::string(enrich::to_string(classification.verdict))},
+        {"classification_score", classification.score},
+        {"classification_reason", classification.reason},
+        {"agent_compatible", classification.agent_compatible},
+        {"agent_score", classification.agent_score},
+        {"agent_reason", classification.agent_reason},
+        {"channel_mode", channel_mode_},
+        {"session_end_reason", end_reason_.empty() ? std::string("disconnect") : end_reason_}};
     if (command_limit_reached_) {
         event.detail["command_limit_reached"] = true;
     }
@@ -393,11 +405,16 @@ bool TelnetService::Session::read_line(std::string& line, core::TimePoint deadli
         // with every byte the peer sends. A session used to end at
         // session_timeout after it started however active it was.
         const auto now = core::Clock::now();
-        if (now >= deadline ||
-            now >= last_activity_ + service_.deps_.config->telnet.session_timeout) {
+        if (now >= deadline) {
+            end_reason_ = "session_timeout";
+            return false;
+        }
+        if (now >= last_activity_ + service_.deps_.config->telnet.session_timeout) {
+            end_reason_ = "idle_timeout";
             return false;
         }
         if (!receive_chunk()) {
+            end_reason_ = "disconnect";
             return false;
         }
     }
@@ -467,6 +484,7 @@ bool TelnetService::Session::authenticate(core::TimePoint deadline) {
 }
 
 void TelnetService::Session::interactive(core::TimePoint deadline) {
+    channel_mode_ = "shell";
     ssh::ShellContext context;
     context.username = username_.empty() ? "root" : username_;
     context.hostname = service_.deps_.config->telnet.hostname;
@@ -506,6 +524,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     while (read_line(line, deadline)) {
         if (command_count_ >= limits::kMaxCommandsPerSession) {
             command_limit_reached_ = true;
+            end_reason_ = "command_limit";
             break;
         }
         if (line.empty()) {
@@ -530,6 +549,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
             send(result.output);
         }
         if (result.exit_requested) {
+            end_reason_ = "shell_exit";
             break;
         }
         send(shell_->prompt());
@@ -587,6 +607,8 @@ void TelnetService::Session::run() {
 
     if (authenticate(deadline)) {
         interactive(deadline);
+    } else if (end_reason_.empty()) {
+        end_reason_ = "auth_failed";
     }
 
     emit_session_end();

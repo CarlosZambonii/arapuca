@@ -176,6 +176,12 @@ TEST(HttpServer, DecoyFilesAreServedAndFlagged) {
     ASSERT_FALSE(requests.empty());
     EXPECT_EQ("env", requests.front().detail.at("decoy").get<std::string>());
     EXPECT_EQ(200, requests.front().detail.at("status").get<int>());
+    // The connection's running totals ride on the request; one request is
+    // not an agent compatible enumeration.
+    EXPECT_EQ(1U, requests.front().detail.at("session_request_count").get<std::size_t>());
+    EXPECT_EQ(1U, requests.front().detail.at("session_distinct_paths").get<std::size_t>());
+    EXPECT_FALSE(requests.front().detail.at("agent_compatible").get<bool>());
+    EXPECT_TRUE(requests.front().detail.contains("agent_reason"));
     // Reading credentials out of a file is exactly T1552.001.
     ASSERT_TRUE(requests.front().mitre.has_value());
     EXPECT_EQ("T1552.001", requests.front().mitre.value_or(arapuca::core::Mitre{}).technique_id);

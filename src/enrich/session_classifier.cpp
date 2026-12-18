@@ -45,6 +45,56 @@ constexpr double kDeliberateMs = 1200.0;
 constexpr double kMetronomeCv = 0.20;
 constexpr double kIrregularCv = 0.60;
 
+// Agent compatibility weights, read against kAgentCompatibleThreshold
+// (0.50). No family decides alone: narration is the strongest single
+// signal and still needs a second family beside it.
+constexpr double kVerboseWeight = 0.35;
+constexpr double kVerboseOnceWeight = 0.20;
+constexpr double kLongCommandsWeight = 0.25;
+constexpr double kDeliberatePaceWeight = 0.20;
+constexpr double kNoEditingWeight = 0.10;
+// A median gap under this leaves no room for a model to have read the
+// output and answered, whatever the commands look like; and a session
+// corrected with the line editor or completed with tab is a person at a
+// terminal until proven otherwise. Either caps the score below the label.
+constexpr double kAgentScoreCap = 0.40;
+constexpr double kAgentPaceMinMs = 1200.0;
+constexpr double kAgentPaceMaxMs = 10000.0;
+
+std::string_view trimmed(std::string_view line) {
+    const std::size_t first = line.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) {
+        return {};
+    }
+    const std::size_t last = line.find_last_not_of(" \t\r\n");
+    return line.substr(first, last - first + 1);
+}
+
+// An echo or printf of a quoted phrase with spaces in it: narration, not
+// the echo of a marker a script checks for, which is one word.
+bool narrates(std::string_view line) {
+    if (line.starts_with("#")) {
+        return true;
+    }
+    for (const std::string_view verb : {"echo ", "printf "}) {
+        if (!line.starts_with(verb)) {
+            continue;
+        }
+        const std::size_t quote = line.find_first_of("\"'", verb.size());
+        if (quote == std::string_view::npos) {
+            return false;
+        }
+        const std::size_t close = line.find(line[quote], quote + 1);
+        if (close == std::string_view::npos) {
+            return false;
+        }
+        const std::string_view phrase = line.substr(quote + 1, close - quote - 1);
+        return phrase.find(' ') != std::string_view::npos &&
+               phrase.find(' ', phrase.find(' ') + 1) != std::string_view::npos;
+    }
+    return false;
+}
+
 void note(std::ostringstream& reason, bool& first, const std::string& text) {
     if (!first) {
         reason << ", ";
@@ -102,8 +152,90 @@ double coefficient_of_variation(const std::vector<std::int64_t>& values) {
     return std::sqrt(variance) / mean;
 }
 
+void SessionSignals::note_command(std::string_view line, std::size_t segments) {
+    total_segments += segments;
+    const std::string_view text = trimmed(line);
+    if (text.size() > kLongCommandChars) {
+        ++long_commands;
+    }
+    if (narrates(text)) {
+        ++verbose_commands;
+    }
+}
+
+namespace {
+
+// The agent compatible axis. Kept apart from the verdict scoring so the
+// two questions, scripted or human and agent compatible or not, cannot
+// borrow each other's evidence.
+void score_agent_compatibility(const SessionSignals& signals, Classification& result) {
+    std::ostringstream reason;
+    bool first = true;
+    double score = 0.0;
+    int families = 0;
+
+    if (signals.verbose_commands >= 2) {
+        score += kVerboseWeight;
+        ++families;
+        note(reason, first, std::to_string(signals.verbose_commands) + " narrating commands");
+    } else if (signals.verbose_commands == 1) {
+        score += kVerboseOnceWeight;
+        ++families;
+        note(reason, first, "a narrating command");
+    }
+
+    const std::size_t commands = std::max(signals.command_count, std::size_t{1});
+    if (signals.long_commands >= 3 && signals.long_commands * 4 >= commands) {
+        score += kLongCommandsWeight;
+        ++families;
+        note(reason, first, std::to_string(signals.long_commands) + " long commands");
+    }
+
+    const double gap = median(signals.inter_command_gaps_ms);
+    bool deliberate = false;
+    if (signals.inter_command_gaps_ms.size() >= 2 && gap >= kAgentPaceMinMs &&
+        gap <= kAgentPaceMaxMs) {
+        const double variation = coefficient_of_variation(signals.inter_command_gaps_ms);
+        // Near constant is a sleep in a script; wildly irregular is a
+        // person away from the keyboard. Inference pauses in the
+        // simulations sat between, at a variation of about 0.28.
+        deliberate = signals.inter_command_gaps_ms.size() < kMinimumGapsForRhythm ||
+                     (variation >= 0.10 && variation <= 0.65);
+    }
+    if (deliberate) {
+        score += kDeliberatePaceWeight;
+        ++families;
+        note(reason,
+             first,
+             "median gap " + std::to_string(static_cast<long>(gap)) + "ms is a deliberate pace");
+    }
+
+    if (signals.command_count >= kMinimumCommandsForVerdict && !signals.used_line_editing &&
+        !signals.used_tab_completion) {
+        score += kNoEditingWeight;
+        note(reason, first, "no line editing or tab completion");
+    }
+
+    if (signals.used_line_editing || signals.used_tab_completion) {
+        score = std::min(score, kAgentScoreCap);
+        note(reason, first, "line editing or tab completion caps this");
+    }
+    if (signals.inter_command_gaps_ms.size() >= 2 && gap < kFastMs) {
+        score = std::min(score, kAgentScoreCap);
+        note(reason, first, "median gap leaves no room to read output");
+    }
+
+    result.agent_score = std::clamp(score, 0.0, 1.0);
+    result.agent_compatible = result.agent_score >= kAgentCompatibleThreshold && families >= 2 &&
+                              signals.command_count >= kMinimumCommandsForVerdict;
+    result.agent_reason = first ? "no agent compatible signals" : reason.str();
+}
+
+}  // namespace
+
 Classification classify_session(const SessionSignals& signals) {
     Classification result;
+    score_agent_compatibility(signals, result);
 
     if (signals.command_count < kMinimumCommandsForVerdict) {
         result.verdict = SessionClass::Unknown;
@@ -179,6 +311,63 @@ Classification classify_session(const SessionSignals& signals) {
     }
 
     result.reason = first ? "no distinguishing signals" : reason.str();
+    return result;
+}
+
+}  // namespace arapuca::enrich
+
+namespace arapuca::enrich {
+namespace {
+
+// HTTP weights, read against the same threshold. Switching user agents
+// mid connection is the strongest single signal and still needs a second
+// family: enumeration across paths, or a deliberate pace.
+constexpr double kUserAgentSwitchWeight = 0.35;
+constexpr double kEnumerationWeight = 0.20;
+constexpr double kHttpPaceWeight = 0.20;
+constexpr std::size_t kMinimumRequestsForAgentLabel = 4;
+constexpr std::size_t kEnumerationPaths = 4;
+
+}  // namespace
+
+AgentCompatibility http_agent_compatibility(const HttpSignals& signals) {
+    AgentCompatibility result;
+    std::ostringstream reason;
+    bool first = true;
+    double score = 0.0;
+    int families = 0;
+
+    if (signals.distinct_user_agents >= 2) {
+        score += kUserAgentSwitchWeight;
+        ++families;
+        note(reason,
+             first,
+             std::to_string(signals.distinct_user_agents) + " user agents on one connection" +
+                 (signals.tool_and_browser_user_agent ? ", tool and browser" : ""));
+    }
+    if (signals.distinct_paths >= kEnumerationPaths) {
+        score += kEnumerationWeight;
+        ++families;
+        note(reason, first, std::to_string(signals.distinct_paths) + " distinct paths");
+    }
+    const double gap = median(signals.inter_request_gaps_ms);
+    if (signals.inter_request_gaps_ms.size() >= 2 && gap >= kAgentPaceMinMs &&
+        gap <= kAgentPaceMaxMs) {
+        score += kHttpPaceWeight;
+        ++families;
+        note(reason,
+             first,
+             "median gap " + std::to_string(static_cast<long>(gap)) + "ms is a deliberate pace");
+    }
+    if (signals.inter_request_gaps_ms.size() >= 2 && gap < kFastMs) {
+        score = std::min(score, kAgentScoreCap);
+        note(reason, first, "median gap leaves no room to read output");
+    }
+
+    result.score = std::clamp(score, 0.0, 1.0);
+    result.compatible = result.score >= kAgentCompatibleThreshold && families >= 2 &&
+                        signals.requests >= kMinimumRequestsForAgentLabel;
+    result.reason = first ? "no agent compatible signals" : reason.str();
     return result;
 }
 
