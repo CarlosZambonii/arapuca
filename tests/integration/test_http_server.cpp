@@ -11,10 +11,19 @@
 
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstring>
+#include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -30,11 +39,14 @@ public:
     /// wants a low global cap passes one. `ssh_hostname` names the host the
     /// sensor impersonates, for the error pages and the decoys; empty keeps
     /// the shipped one.
-    explicit Honeypot(std::size_t max_sessions = 0, const std::string& ssh_hostname = "") {
+    explicit Honeypot(std::size_t max_sessions = 0,
+                      const std::string& ssh_hostname = "",
+                      std::uint16_t external_port = 0) {
         config_.sensor_name = "arapuca-itest";
         config_.http.port = 0;
         config_.http.max_body_recorded = 2048;
         config_.http.server_header = "Apache/2.4.52 (Ubuntu)";
+        config_.http.external_port = external_port;
         if (!ssh_hostname.empty()) {
             config_.ssh.hostname = ssh_hostname;
         }
@@ -118,7 +130,7 @@ TEST(HttpServer, AdminPanelServesALoginForm) {
         const auto response = client.Get(path);
         ASSERT_TRUE(response) << path;
         EXPECT_EQ(200, response->status) << path;
-        EXPECT_NE(std::string::npos, response->body.find("<form method=\"post\">")) << path;
+        EXPECT_NE(std::string::npos, response->body.find("method=\"post\"")) << path;
         EXPECT_NE(std::string::npos, response->body.find("password")) << path;
     }
 }
@@ -594,7 +606,346 @@ TEST(HttpServer, ServerStatusCountsTheRequestsItServed) {
     ASSERT_TRUE(second);
     EXPECT_NE(first->body, second->body);
     EXPECT_NE(std::string::npos, second->body.find("Server Version: Apache/2.4.52 (Ubuntu)"));
-    EXPECT_NE(std::string::npos, second->body.find("Total accesses: 184223"));
+    EXPECT_NE(std::string::npos, second->body.find("Total accesses: "));
+    EXPECT_NE(std::string::npos, second->body.find("Restart Time: "));
+}
+
+
+// --- golden wire tests -----------------------------------------------------
+//
+// The client library above hides exactly what a scanner reads first: the
+// status line, the header order and which headers exist at all. These tests
+// speak raw HTTP over a socket and pin that shape, the way Apache prints it:
+// Date first, Server second, Content-Type last, and no Keep-Alive header
+// unless the client asked for one.
+
+struct RawResponse {
+    std::string status_line;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+
+    [[nodiscard]] std::vector<std::string> names() const {
+        std::vector<std::string> out;
+        for (const auto& [name, value] : headers) {
+            (void)value;
+            out.push_back(name);
+        }
+        return out;
+    }
+
+    [[nodiscard]] std::string header(const std::string& name) const {
+        for (const auto& [key, value] : headers) {
+            if (key == name) {
+                return value;
+            }
+        }
+        return {};
+    }
+
+    [[nodiscard]] std::size_t count(const std::string& name) const {
+        return static_cast<std::size_t>(std::count_if(
+            headers.begin(), headers.end(), [&name](const auto& entry) {
+                return entry.first == name;
+            }));
+    }
+};
+
+class RawClient {
+public:
+    explicit RawClient(std::uint16_t port) {
+        fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        EXPECT_GE(fd_, 0);
+        timeval timeout{};
+        timeout.tv_sec = 3;
+        ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(port);
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        EXPECT_EQ(0, ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+    }
+
+    RawClient(const RawClient&) = delete;
+    RawClient& operator=(const RawClient&) = delete;
+    RawClient(RawClient&&) = delete;
+    RawClient& operator=(RawClient&&) = delete;
+
+    ~RawClient() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+    }
+
+    RawResponse request(const std::string& raw, bool head = false) {
+        EXPECT_EQ(static_cast<ssize_t>(raw.size()), ::send(fd_, raw.data(), raw.size(), 0));
+        std::size_t split = std::string::npos;
+        while ((split = buffer_.find("\r\n\r\n")) == std::string::npos) {
+            if (!fill()) {
+                break;
+            }
+        }
+        RawResponse response;
+        if (split == std::string::npos) {
+            response.status_line = buffer_;
+            buffer_.clear();
+            return response;
+        }
+        const std::string head_block = buffer_.substr(0, split);
+        std::size_t length = 0;
+        std::size_t at = 0;
+        bool first = true;
+        while (at <= head_block.size()) {
+            const std::size_t end = head_block.find("\r\n", at);
+            const std::string line =
+                head_block.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            if (first) {
+                response.status_line = line;
+                first = false;
+            } else if (const std::size_t colon = line.find(": "); colon != std::string::npos) {
+                response.headers.emplace_back(line.substr(0, colon), line.substr(colon + 2));
+                if (line.starts_with("Content-Length: ")) {
+                    length = std::stoul(line.substr(colon + 2));
+                }
+            }
+            if (end == std::string::npos) {
+                break;
+            }
+            at = end + 2;
+        }
+        const std::size_t body_at = split + 4;
+        const std::size_t wanted = head ? 0 : length;
+        while (buffer_.size() < body_at + wanted) {
+            if (!fill()) {
+                break;
+            }
+        }
+        response.body = buffer_.substr(body_at, wanted);
+        buffer_.erase(0, body_at + wanted);
+        return response;
+    }
+
+private:
+    bool fill() {
+        std::array<char, 8192> chunk{};
+        const ssize_t got = ::recv(fd_, chunk.data(), chunk.size(), 0);
+        if (got <= 0) {
+            return false;
+        }
+        buffer_.append(chunk.data(), static_cast<std::size_t>(got));
+        return true;
+    }
+
+    int fd_ = -1;
+    std::string buffer_;
+};
+
+std::string raw_get(const std::string& path, const std::string& extra = "") {
+    return "GET " + path + " HTTP/1.1\r\nHost: example.test\r\n" + extra + "\r\n";
+}
+
+TEST(HttpWire, RootResponseHasApacheHeaderShape) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse response = client.request(raw_get("/"));
+    EXPECT_EQ("HTTP/1.1 200 OK", response.status_line);
+    EXPECT_EQ((std::vector<std::string>{"Date", "Server", "Content-Length", "Content-Type"}),
+              response.names());
+    EXPECT_TRUE(std::regex_match(
+        response.header("Date"),
+        std::regex(R"([A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT)")))
+        << response.header("Date");
+    EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
+    EXPECT_EQ(std::to_string(response.body.size()), response.header("Content-Length"));
+}
+
+TEST(HttpWire, HeadAnswersWithTheGetHeaders) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse get = client.request(raw_get("/"));
+    const RawResponse head =
+        client.request("HEAD / HTTP/1.1\r\nHost: example.test\r\n\r\n", true);
+    EXPECT_EQ("HTTP/1.1 200 OK", head.status_line);
+    EXPECT_EQ(get.names(), head.names());
+    EXPECT_EQ(get.header("Content-Length"), head.header("Content-Length"));
+    EXPECT_TRUE(head.body.empty());
+}
+
+TEST(HttpWire, KeepAliveOnlyWhenAskedAndMaxDecrements) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const std::string ask = "Connection: keep-alive\r\n";
+    const RawResponse first = client.request(raw_get("/", ask));
+    EXPECT_EQ("timeout=5, max=100", first.header("Keep-Alive"));
+    EXPECT_EQ("Keep-Alive", first.header("Connection"));
+    EXPECT_EQ((std::vector<std::string>{"Date",
+                                         "Server",
+                                         "Content-Length",
+                                         "Keep-Alive",
+                                         "Connection",
+                                         "Content-Type"}),
+              first.names());
+    const RawResponse second = client.request(raw_get("/", ask));
+    EXPECT_EQ("timeout=5, max=99", second.header("Keep-Alive"));
+    // An error keeps the connection, as Apache does.
+    const RawResponse missing = client.request(raw_get("/nothing-here", ask));
+    EXPECT_EQ("HTTP/1.1 404 Not Found", missing.status_line);
+    const RawResponse after = client.request(raw_get("/", ask));
+    EXPECT_EQ("HTTP/1.1 200 OK", after.status_line);
+}
+
+TEST(HttpWire, OptionsAnswers200WithAllow) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    for (const char* target : {"/", "*", "/wp-login.php"}) {
+        const RawResponse response = client.request(
+            std::string("OPTIONS ") + target + " HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        EXPECT_EQ("HTTP/1.1 200 OK", response.status_line) << target;
+        EXPECT_NE(std::string::npos, response.header("Allow").find("OPTIONS")) << target;
+        EXPECT_FALSE(response.header("Date").empty()) << target;
+    }
+}
+
+TEST(HttpWire, UnknownMethodIs501KnownUnroutedIs405) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse unknown =
+        client.request("FOO / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    EXPECT_EQ("HTTP/1.1 501 Not Implemented", unknown.status_line);
+    EXPECT_NE(std::string::npos, unknown.body.find("501 Not Implemented"));
+    const RawResponse lowercase =
+        client.request("get / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    EXPECT_EQ("HTTP/1.1 501 Not Implemented", lowercase.status_line);
+    const RawResponse dav =
+        client.request("PROPFIND / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    EXPECT_EQ("HTTP/1.1 405 Method Not Allowed", dav.status_line);
+    EXPECT_FALSE(dav.header("Allow").empty());
+}
+
+TEST(HttpWire, MissingHostInHttp11Is400) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse response = client.request("GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
+    EXPECT_EQ("HTTP/1.1 400 Bad Request", response.status_line);
+    EXPECT_NE(std::string::npos, response.body.find("400 Bad Request"));
+    EXPECT_FALSE(response.header("Date").empty());
+    EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
+}
+
+TEST(HttpWire, PathsAreNormalizedLikeApache) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    for (const char* path : {"//.env", "/./.env", "/admin/../.env"}) {
+        const RawResponse response = client.request(raw_get(path));
+        EXPECT_EQ("HTTP/1.1 200 OK", response.status_line) << path;
+        EXPECT_NE(std::string::npos, response.body.find("DB_PASSWORD")) << path;
+    }
+    const RawResponse index = client.request(raw_get("/index.html"));
+    EXPECT_EQ("HTTP/1.1 200 OK", index.status_line);
+    EXPECT_NE(std::string::npos, index.body.find("<form"));
+}
+
+TEST(HttpWire, FaviconAndRobotsAnswer) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse favicon = client.request(raw_get("/favicon.ico"));
+    EXPECT_EQ("HTTP/1.1 200 OK", favicon.status_line);
+    EXPECT_EQ("image/x-icon", favicon.header("Content-Type"));
+    ASSERT_GE(favicon.body.size(), 4U);
+    EXPECT_EQ(std::string("\x00\x00\x01\x00", 4), favicon.body.substr(0, 4));
+    const RawResponse robots = client.request(raw_get("/robots.txt"));
+    EXPECT_EQ("HTTP/1.1 200 OK", robots.status_line);
+    EXPECT_NE(std::string::npos, robots.body.find("User-agent:"));
+}
+
+TEST(HttpWire, LoginPagesVaryByPath) {
+    const Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    const auto root = client.Get("/");
+    const auto wp = client.Get("/wp-login.php");
+    const auto pma = client.Get("/phpmyadmin/");
+    ASSERT_TRUE(root);
+    ASSERT_TRUE(wp);
+    ASSERT_TRUE(pma);
+    EXPECT_NE(root->body, wp->body);
+    EXPECT_NE(root->body, pma->body);
+    EXPECT_NE(wp->body, pma->body);
+    for (const auto& body : {root->body, wp->body, pma->body}) {
+        EXPECT_NE(std::string::npos, body.find("<form"));
+        EXPECT_NE(std::string::npos, body.find("password"));
+    }
+}
+
+TEST(HttpWire, DecoysRefuseWriteMethods) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse deleted =
+        client.request("DELETE /.env HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    EXPECT_EQ("HTTP/1.1 405 Method Not Allowed", deleted.status_line);
+    EXPECT_EQ(std::string::npos, deleted.body.find("DB_PASSWORD"));
+    const RawResponse put = client.request(
+        "PUT /backup.sql HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n");
+    EXPECT_EQ("HTTP/1.1 405 Method Not Allowed", put.status_line);
+}
+
+TEST(HttpWire, RateLimit429HasApacheShapeAndOneConnection) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    RawResponse response;
+    for (int i = 0; i < 90 && response.status_line != "HTTP/1.1 429 Too Many Requests"; ++i) {
+        response = client.request(raw_get("/nothing-here", "Connection: keep-alive\r\n"));
+        ASSERT_FALSE(response.status_line.empty());
+    }
+    ASSERT_EQ("HTTP/1.1 429 Too Many Requests", response.status_line);
+    EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
+    EXPECT_FALSE(response.header("Date").empty());
+    EXPECT_FALSE(response.header("Retry-After").empty());
+    EXPECT_LE(response.count("Connection"), 1U);
+    EXPECT_NE(std::string::npos, response.body.find("429 Too Many Requests"));
+}
+
+double status_field(const std::string& body, const std::string& name) {
+    const std::size_t at = body.find(name + ": ");
+    EXPECT_NE(std::string::npos, at) << name << " in " << body;
+    return at == std::string::npos ? 0 : std::stod(body.substr(at + name.size() + 2));
+}
+
+TEST(HttpWire, ServerStatusArithmeticAgreesWithItself) {
+    const Honeypot honeypot;
+    auto client = client_for(honeypot.port());
+    const auto first = client.Get("/server-status?auto");
+    ASSERT_TRUE(first);
+    EXPECT_EQ(200, first->status);
+    const double accesses = status_field(first->body, "Total Accesses");
+    const double kbytes = status_field(first->body, "Total kBytes");
+    const double uptime = status_field(first->body, "Uptime");
+    ASSERT_GT(accesses, 0);
+    ASSERT_GT(uptime, 0);
+    EXPECT_NEAR(accesses / uptime, status_field(first->body, "ReqPerSec"), 0.001);
+    EXPECT_NEAR(kbytes * 1024 / uptime, status_field(first->body, "BytesPerSec"), 1.0);
+    EXPECT_NEAR(kbytes * 1024 / accesses, status_field(first->body, "BytesPerReq"), 1.0);
+
+    const auto second = client.Get("/server-status?auto");
+    ASSERT_TRUE(second);
+    EXPECT_GT(status_field(second->body, "Total Accesses"), accesses);
+    EXPECT_GE(status_field(second->body, "Total kBytes"), kbytes);
+
+    const auto html = client.Get("/server-status");
+    ASSERT_TRUE(html);
+    EXPECT_NE(std::string::npos, html->body.find("Apache Server Status for srv-web-03"));
+    EXPECT_NE(std::string::npos, html->body.find("Restart Time:"));
+    EXPECT_NE(std::string::npos, html->body.find("Current Time:"));
+    EXPECT_NE(html->body, first->body);
+}
+
+
+TEST(HttpWire, ErrorPagesAnnounceTheExternalPort) {
+    const Honeypot honeypot(0, "", 80);
+    RawClient client(honeypot.port());
+    const RawResponse response = client.request(raw_get("/nothing-here"));
+    EXPECT_EQ("HTTP/1.1 404 Not Found", response.status_line);
+    EXPECT_NE(std::string::npos, response.body.find("Port 80</address>"));
+    EXPECT_EQ(std::string::npos,
+              response.body.find("Port " + std::to_string(honeypot.port())));
 }
 
 }  // namespace

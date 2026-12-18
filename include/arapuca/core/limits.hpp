@@ -274,6 +274,14 @@ inline constexpr std::size_t kMaxHttpConnectionsPerIp = 8;
 /// the pool answers first and this is the backstop behind it.
 inline constexpr std::size_t kMaxHttpSessions = 256;
 
+/// Requests one HTTP connection may carry before the server closes it, and
+/// how long it may sit idle between them. Apache's defaults for
+/// MaxKeepAliveRequests and KeepAliveTimeout: the impersonated server
+/// announces the first counting down in its Keep-Alive header, so the
+/// bound and the announcement are the same number.
+inline constexpr std::size_t kHttpKeepAliveMaxRequests = 100;
+inline constexpr std::size_t kHttpKeepAliveTimeoutSeconds = 5;
+
 /// Requests one source address may make per minute, refilled continuously.
 /// The rest get a 429, are not recorded, and are counted.
 inline constexpr double kHttpRequestsPerMinutePerIp = 60;
