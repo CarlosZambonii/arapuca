@@ -313,10 +313,18 @@ void copy_node(CopyJob& job,
         // cp -r copies a link as a link, the one named on the command line too.
         if (!context.vfs.create_link(target, source.link_target)) {
             copy_error(job, "cannot create symbolic link '" + target_name + "': File exists");
+        } else {
+            stamp_created_owner(context, target);
         }
         return;
     }
     if (!source.is_directory) {
+        if (!may_read(context,
+                      context.vfs.canonical(context.resolve(source_name), true)
+                          .value_or(context.resolve(source_name)))) {
+            copy_error(job, "cannot open '" + source_name + "' for reading: Permission denied");
+            return;
+        }
         copy_file(job, source, target, target_name, existing);
         return;
     }
@@ -334,6 +342,7 @@ void copy_node(CopyJob& job,
             return;
         }
         (void)context.vfs.set_mode(target, source.mode);
+        stamp_created_owner(context, target);
     }
     for (const auto& [name, child] : source.children) {
         copy_node(job, child, join(source_name, name), join(target_name, name));
@@ -604,9 +613,13 @@ CommandOutcome tar_read(const ShellContext& context, const Options& options, boo
         archive = context.input;
     } else {
         const VfsNode* node = context.find(*file);
-        if (node == nullptr || node->is_directory) {
-            const std::string reason =
-                node == nullptr ? context.missing_reason(*file) : std::string("Is a directory");
+        const bool denied =
+            node != nullptr && !node->is_directory &&
+            !may_read(context, context.vfs.canonical(context.resolve(*file), true).value_or(*file));
+        if (node == nullptr || node->is_directory || denied) {
+            const std::string reason = denied            ? std::string("Permission denied")
+                                       : node == nullptr ? context.missing_reason(*file)
+                                                         : std::string("Is a directory");
             if (gzip) {
                 return fail("tar (child): " + *file + ": Cannot open: " + reason +
                                 "\ntar (child): Error is not recoverable: exiting now\n"
@@ -679,6 +692,13 @@ CommandOutcome tar_create(const ShellContext& context, const Options& options, b
         if (node == nullptr) {
             outcome.error +=
                 "tar: " + name + ": Cannot stat: " + context.missing_reason(name) + "\n";
+            outcome.status = 2;
+            continue;
+        }
+        const std::string canonical =
+            context.vfs.canonical(context.resolve(name), true).value_or(name);
+        if (node->is_directory ? !may_list(context, canonical) : !may_read(context, canonical)) {
+            outcome.error += "tar: " + name + ": Cannot open: Permission denied\n";
             outcome.status = 2;
             continue;
         }

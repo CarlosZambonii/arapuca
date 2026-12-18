@@ -1,10 +1,12 @@
 #include <arapuca/core/limits.hpp>
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/ssh/shell.hpp>
 
 #include "command_lookup_probe.hpp"
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,7 +55,11 @@ TEST(ShellContext, ASessionShowsItsOwnPids) {
     EXPECT_NE(run(sh, "ps aux").find("root       52310  0.0"), std::string::npos);
     EXPECT_EQ(run(sh, "kill -0 52310 52312; echo $?; kill -0 41124; echo $?"),
               "0\nbash: kill: (41124) - No such process\n1\n");
-    EXPECT_EQ(run(sh, "cat /proc/loadavg"), "0.08 0.12 0.09 1/187 52378\n");
+    // The load drifts with the host clock; the task count and the last
+    // pid are the session's own.
+    const std::string loadavg = run(sh, "cat /proc/loadavg");
+    EXPECT_TRUE(loadavg.starts_with("0.")) << loadavg;
+    EXPECT_TRUE(loadavg.ends_with(" 1/187 52380\n")) << loadavg;
 }
 
 // H11: a foreground program takes the next pid in bash too, not just in
@@ -86,7 +92,7 @@ TEST(ShellContext, BashBuiltinsTakeNoPidAndProcStaysUbuntu) {
 TEST(ShellContext, SshSessionReservesItsSshdPid) {
     ShellContext ctx = context();
     arapuca::ssh::assign_session_pids(ctx, 52310);
-    ASSERT_EQ(1U, ctx.reserved_pids.size());
+    ASSERT_GT(ctx.reserved_pids.size(), 1U);
     EXPECT_EQ(52310, ctx.reserved_pids.front());
     ctx.next_pid = 52310;
     EXPECT_EQ(52311, ctx.allocate_pid().value_or(-1));
@@ -569,9 +575,18 @@ TEST(Shell, RemovalWorksAndIsSessionLocal) {
 
 // --- privilege ------------------------------------------------------------
 
-TEST(Shell, SudoRefusesForANonRootUser) {
+// deploy is in the sudo group /etc/group names, so sudo asks for a
+// password and runs the command; a login outside the group is refused
+// the way sudoers refuses it. The two used to disagree: the group said
+// deploy could, sudo said nobody could.
+TEST(Shell, SudoFollowsTheSudoGroup) {
     auto sh = shell("deploy");
-    EXPECT_NE(std::string::npos, run(sh, "sudo su").find("not in the sudoers file"));
+    EXPECT_NE(std::string::npos, run(sh, "sudo -l").find("(ALL : ALL) ALL"));
+    EXPECT_EQ("[sudo] password for deploy: ", run(sh, "sudo id"));
+    EXPECT_NE(std::string::npos, run(sh, "deploy-password").find("uid=0(root)"));
+    auto guest = shell("guest");
+    const auto refused = guest.execute("sudo id");
+    EXPECT_NE(std::string::npos, (refused.output + refused.error).find("not in the sudoers file"));
 }
 
 TEST(Shell, AptNeedsRoot) {
@@ -917,4 +932,42 @@ TEST(Shell, LookupsFindWhatRunsAndNothingElse) {
               "/usr/bin/ls\n/usr/bin/ls is /usr/bin/ls\n");
     EXPECT_EQ(run(sh, "command -v /usr/bin/nope; echo $?"), "1\n");
     EXPECT_EQ(run(sh, "type /etc/passwd; echo $?"), "bash: type: /etc/passwd: not found\n1\n");
+}
+
+// The curated memory: a mark left in /tmp is there next login, auth.log
+// gains the login that reads it, and deleting the mark forgets it. The
+// state file is the only thing carried over, as across a restart.
+TEST(Shell, RememberedTmpAndAuthLogSurviveBetweenSessions) {
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-shell-memory";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "persona-state.txt";
+    const auto session = [&path] {
+        ShellContext ctx = context("deploy");
+        ctx.client_address = "203.0.113.7";
+        ctx.client_port = 40000;
+        ctx.clock = std::make_shared<arapuca::core::PersonaClock>(
+            std::make_shared<arapuca::core::PersonaState>(path), "ssh", 443642.71);
+        arapuca::ssh::assign_session_pids(ctx, 52310);
+        return Shell(registry(), std::move(ctx));
+    };
+    {
+        auto sh = session();
+        run(sh, "echo marca > /tmp/marca.txt");
+        const std::string log = run(sh, "cat /var/log/auth.log");
+        EXPECT_NE(std::string::npos,
+                  log.find("Accepted password for deploy from 203.0.113.7 port 40000"))
+            << log;
+    }
+    {
+        auto sh = session();
+        EXPECT_EQ("marca\n", run(sh, "cat /tmp/marca.txt"));
+        EXPECT_NE(std::string::npos, run(sh, "ls -l /tmp/marca.txt").find("deploy deploy"));
+        run(sh, "rm /tmp/marca.txt");
+    }
+    {
+        auto sh = session();
+        EXPECT_NE(std::string::npos, run(sh, "cat /tmp/marca.txt 2>&1").find("No such file"));
+    }
+    std::filesystem::remove_all(dir);
 }

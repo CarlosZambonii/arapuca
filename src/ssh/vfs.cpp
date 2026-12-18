@@ -748,6 +748,17 @@ bool Vfs::set_owner(std::string_view absolute_path, std::string owner, std::stri
     return true;
 }
 
+bool Vfs::set_link_owner(std::string_view absolute_path, std::string owner, std::string group) {
+    const auto path = canonical(absolute_path, false);
+    VfsNode* node = path ? walk_from(root_, *path) : nullptr;
+    if (node == nullptr) {
+        return false;
+    }
+    node->owner = std::move(owner);
+    node->group = std::move(group);
+    return true;
+}
+
 Vfs::RenameResult Vfs::rename(std::string_view from, std::string_view to) {
     const auto source_path = canonical(from, false);
     const auto target_path = canonical(to, false);

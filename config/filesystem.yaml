@@ -25,6 +25,23 @@ root:
         type: file
         mode: "crw-rw-rw-"
         mtime: "Nov  2 06:12"
+      zero: {type: file, mode: "crw-rw-rw-", mtime: "Nov  2 06:12"}
+      full: {type: file, mode: "crw-rw-rw-", mtime: "Nov  2 06:12"}
+      random: {type: file, mode: "crw-rw-rw-", mtime: "Nov  2 06:12"}
+      urandom: {type: file, mode: "crw-rw-rw-", mtime: "Nov  2 06:12"}
+      tty: {type: file, mode: "crw-rw-rw-", mtime: "Nov  2 06:12"}
+      pts:
+        type: dir
+        mode: "drwxr-xr-x"
+        children:
+          ptmx: {type: link, target: "../ptmx", mtime: "Nov  2 06:12"}
+      ptmx: {type: file, mode: "crw-rw-rw-", mtime: "Nov  2 06:12"}
+      shm:
+        type: dir
+        mode: "drwxrwxrwt"
+      stdin: {type: link, target: "/proc/self/fd/0", mtime: "Nov  2 06:12"}
+      stdout: {type: link, target: "/proc/self/fd/1", mtime: "Nov  2 06:12"}
+      stderr: {type: link, target: "/proc/self/fd/2", mtime: "Nov  2 06:12"}
   etc:
     type: dir
     children:
@@ -176,8 +193,8 @@ root:
           daemon:x:1:
           bin:x:2:
           sys:x:3:
-          adm:x:4:syslog
-          sudo:x:27:deploy,mdias
+          adm:x:4:syslog,deploy,mdias,ubuntu
+          sudo:x:27:deploy,mdias,ubuntu
           www-data:x:33:
           shadow:x:42:
           ssl-cert:x:112:postgres
@@ -185,13 +202,16 @@ root:
           docker:x:998:
           deploy:x:1000:
           mdias:x:1001:
+          ubuntu:x:1002:
           nogroup:x:65534:
       hosts:
         type: file
         content: |
           127.0.0.1 localhost
           127.0.1.1 srv-web-03
-          10.0.3.14 db-internal
+          10.0.3.14 srv-web-03
+          10.0.3.22 db-internal staging
+          10.0.3.23 redis-internal
           ::1 ip6-localhost ip6-loopback
       passwd:
         type: file
@@ -206,6 +226,7 @@ root:
           postgres:x:106:113:PostgreSQL administrator:/var/lib/postgresql:/bin/bash
           deploy:x:1000:1000:deploy,,,:/home/deploy:/bin/bash
           mdias:x:1001:1001:Marcos Dias,,,:/home/mdias:/bin/bash
+          ubuntu:x:1002:1002:Ubuntu,,,:/home/ubuntu:/bin/bash
       shadow:
         type: file
         mode: "-rw-r-----"
@@ -216,6 +237,7 @@ root:
           www-data:*:19845:0:99999:7:::
           deploy:$6$mN4pQ7rS$9yL2xK5vB8nC1dF4gH7jM0pR3tW6zA9cE2fI5kN8qT1uX4yB7eH0jL3mP6sV9w:19901:0:99999:7:::
           mdias:$6$tR8vW1yZ$3cF6iL9oR2uX5aD8gJ1mP4sV7yB0eH3kN6qT9wZ2cF5iL8oR1uX4aD7gJ0mP3s:19912:0:99999:7:::
+          ubuntu:$6$uB7nT2qW$8kP4mN6vR1xC9zL3sD5fG7hJ2kM4nP6qR8tV0wX2yZ4aB6cD8eF0gH2jK4mN6pQ8rS0tU2vW4xY6zA8bC0dE2f:19920:0:99999:7:::
       "os-release":
         type: file
         content: |
@@ -299,6 +321,31 @@ root:
                 group: mdias
                 mode: "-rw-------"
                 content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMHAwdZe7ihHlTT11t14WiQwQ5LujYceo/zLrtSvMpkJ mdias@laptop\n"
+      ubuntu:
+        type: dir
+        owner: ubuntu
+        group: ubuntu
+        children:
+          ".bashrc":
+            type: file
+            owner: ubuntu
+            group: ubuntu
+            content: |
+              # ~/.bashrc
+              HISTCONTROL=ignoredups:ignorespace
+              PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
+              alias ll='ls -alF'
+          ".profile":
+            type: file
+            owner: ubuntu
+            group: ubuntu
+            content: |
+              # ~/.profile
+              if [ "$BASH" ]; then
+                if [ -f ~/.bashrc ]; then
+                  . ~/.bashrc
+                fi
+              fi
   lib:
     type: link
     target: usr/lib
@@ -604,6 +651,45 @@ root:
     target: usr/sbin
   srv:
     type: dir
+  sys:
+    type: dir
+    mode: "drwxr-xr-x"
+    children:
+      class:
+        type: dir
+        children:
+          net:
+            type: dir
+            children:
+              lo:
+                type: dir
+                children:
+                  address: {type: file, content: "00:00:00:00:00:00\n"}
+                  operstate: {type: file, content: "unknown\n"}
+                  mtu: {type: file, content: "65536\n"}
+              ens3:
+                type: dir
+                children:
+                  address: {type: file, content: "02:00:17:09:92:67\n"}
+                  operstate: {type: file, content: "up\n"}
+                  mtu: {type: file, content: "1500\n"}
+                  speed: {type: file, content: "1000\n"}
+      devices:
+        type: dir
+        children:
+          system:
+            type: dir
+            children:
+              cpu:
+                type: dir
+                children:
+                  online: {type: file, content: "0-1\n"}
+                  present: {type: file, content: "0-1\n"}
+                  possible: {type: file, content: "0-1\n"}
+      kernel:
+        type: dir
+        children:
+          uevent_seqnum: {type: file, content: "4182\n"}
   tmp:
     type: dir
     mode: "drwxrwxrwt"
@@ -627,6 +713,7 @@ root:
           chattr: {type: file, mode: "-rwxr-xr-x", size: 14736, elf: true, mtime: "Mar 23  2022"}
           chmod: {type: file, mode: "-rwxr-xr-x", size: 64448, elf: true, mtime: "Mar 23  2022"}
           chown: {type: file, mode: "-rwxr-xr-x", size: 72672, elf: true, mtime: "Mar 23  2022"}
+          clear: {type: file, mode: "-rwxr-xr-x", size: 14648, elf: true, mtime: "Mar 23  2022"}
           cp: {type: file, mode: "-rwxr-xr-x", size: 141832, elf: true, mtime: "Mar 23  2022"}
           crontab: {type: file, mode: "-rwxr-sr-x", group: crontab, size: 47480, elf: true, mtime: "Mar 23  2022"}
           curl: {type: file, mode: "-rwxr-xr-x", size: 260328, elf: true, mtime: "Mar 23  2022"}
@@ -643,6 +730,8 @@ root:
           env: {type: file, mode: "-rwxr-xr-x", size: 48536, elf: true, mtime: "Mar 23  2022"}
           expr: {type: file, mode: "-rwxr-xr-x", size: 47360, elf: true, mtime: "Mar 23  2022"}
           fgrep: {type: file, mode: "-rwxr-xr-x", size: 28, content: "#!/bin/sh\nexec grep -F \"$@\"\n", mtime: "Mar 23  2022"}
+          file: {type: file, mode: "-rwxr-xr-x", size: 27208, elf: true, mtime: "Mar 23  2022"}
+          find: {type: file, mode: "-rwxr-xr-x", size: 224608, elf: true, mtime: "Mar 23  2022"}
           free: {type: file, mode: "-rwxr-xr-x", size: 22992, elf: true, mtime: "Mar 23  2022"}
           gcc: {type: link, target: "gcc-11", mtime: "Mar 23  2022"}
           "gcc-11": {type: file, mode: "-rwxr-xr-x", size: 928584, elf: true, mtime: "Mar 23  2022"}
@@ -668,6 +757,7 @@ root:
           nproc: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
           passwd: {type: file, mode: "-rwsr-xr-x", size: 59976, elf: true, mtime: "Mar 23  2022"}
           perl: {type: file, mode: "-rwxr-xr-x", size: 3807808, elf: true, mtime: "Mar 23  2022"}
+          ping: {type: file, mode: "-rwxr-xr-x", size: 77432, elf: true, mtime: "Mar 23  2022"}
           printenv: {type: file, mode: "-rwxr-xr-x", size: 35272, elf: true, mtime: "Mar 23  2022"}
           ps: {type: file, mode: "-rwxr-xr-x", size: 137688, elf: true, mtime: "Mar 23  2022"}
           pwd: {type: file, mode: "-rwxr-xr-x", size: 35320, elf: true, mtime: "Mar 23  2022"}
@@ -686,6 +776,7 @@ root:
           ssh: {type: file, mode: "-rwxr-xr-x", size: 841720, elf: true, mtime: "Mar 23  2022"}
           su: {type: file, mode: "-rwsr-xr-x", size: 55672, elf: true, mtime: "Mar 23  2022"}
           sudo: {type: file, mode: "-rwsr-xr-x", size: 232416, elf: true, mtime: "Mar 23  2022"}
+          stat: {type: file, mode: "-rwxr-xr-x", size: 80400, elf: true, mtime: "Mar 23  2022"}
           systemctl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
           tail: {type: file, mode: "-rwxr-xr-x", size: 55752, elf: true, mtime: "Mar 23  2022"}
           tar: {type: file, mode: "-rwxr-xr-x", size: 487144, elf: true, mtime: "Mar 23  2022"}
@@ -693,6 +784,7 @@ root:
           top: {type: file, mode: "-rwxr-xr-x", size: 133552, elf: true, mtime: "Mar 23  2022"}
           touch: {type: file, mode: "-rwxr-xr-x", size: 96720, elf: true, mtime: "Mar 23  2022"}
           tr: {type: file, mode: "-rwxr-xr-x", size: 47496, elf: true, mtime: "Mar 23  2022"}
+          tty: {type: file, mode: "-rwxr-xr-x", size: 31144, elf: true, mtime: "Mar 23  2022"}
           uname: {type: file, mode: "-rwxr-xr-x", size: 35208, elf: true, mtime: "Mar 23  2022"}
           uniq: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
           uptime: {type: file, mode: "-rwxr-xr-x", size: 14568, elf: true, mtime: "Mar 23  2022"}
@@ -746,6 +838,7 @@ root:
                   "chattr.1.gz": {type: file, size: 2644, gzip: true, mtime: "Mar 23  2022"}
                   "chmod.1.gz": {type: file, size: 4093, gzip: true, mtime: "Mar 23  2022"}
                   "chown.1.gz": {type: file, size: 4833, gzip: true, mtime: "Mar 23  2022"}
+                  "clear.1.gz": {type: file, size: 1532, gzip: true, mtime: "Mar 23  2022"}
                   "cp.1.gz": {type: file, size: 4549, gzip: true, mtime: "Mar 23  2022"}
                   "crontab.1.gz": {type: file, size: 6307, gzip: true, mtime: "Mar 23  2022"}
                   "curl.1.gz": {type: file, size: 6948, gzip: true, mtime: "Mar 23  2022"}
@@ -761,6 +854,8 @@ root:
                   "env.1.gz": {type: file, size: 2915, gzip: true, mtime: "Mar 23  2022"}
                   "expr.1.gz": {type: file, size: 1281, gzip: true, mtime: "Mar 23  2022"}
                   "fgrep.1.gz": {type: file, size: 4426, gzip: true, mtime: "Mar 23  2022"}
+                  "file.1.gz": {type: file, size: 6124, gzip: true, mtime: "Mar 23  2022"}
+                  "find.1.gz": {type: file, size: 11872, gzip: true, mtime: "Mar 23  2022"}
                   "free.1.gz": {type: file, size: 6208, gzip: true, mtime: "Mar 23  2022"}
                   "gcc-11.1.gz": {type: file, size: 7170, gzip: true, mtime: "Mar 23  2022"}
                   "gcc.1.gz": {type: file, size: 1879, gzip: true, mtime: "Mar 23  2022"}
@@ -801,6 +896,7 @@ root:
                   "sort.1.gz": {type: file, size: 1614, gzip: true, mtime: "Mar 23  2022"}
                   "ssh.1.gz": {type: file, size: 3100, gzip: true, mtime: "Mar 23  2022"}
                   "su.1.gz": {type: file, size: 5326, gzip: true, mtime: "Mar 23  2022"}
+                  "stat.1.gz": {type: file, size: 4386, gzip: true, mtime: "Mar 23  2022"}
                   "systemctl.1.gz": {type: file, size: 3742, gzip: true, mtime: "Mar 23  2022"}
                   "tail.1.gz": {type: file, size: 6504, gzip: true, mtime: "Mar 23  2022"}
                   "tar.1.gz": {type: file, size: 2841, gzip: true, mtime: "Mar 23  2022"}
@@ -808,6 +904,7 @@ root:
                   "top.1.gz": {type: file, size: 3285, gzip: true, mtime: "Mar 23  2022"}
                   "touch.1.gz": {type: file, size: 4981, gzip: true, mtime: "Mar 23  2022"}
                   "tr.1.gz": {type: file, size: 5252, gzip: true, mtime: "Mar 23  2022"}
+                  "tty.1.gz": {type: file, size: 1718, gzip: true, mtime: "Mar 23  2022"}
                   "uname.1.gz": {type: file, size: 4500, gzip: true, mtime: "Mar 23  2022"}
                   "uniq.1.gz": {type: file, size: 1207, gzip: true, mtime: "Mar 23  2022"}
                   "uptime.1.gz": {type: file, size: 3162, gzip: true, mtime: "Mar 23  2022"}
@@ -829,6 +926,7 @@ root:
                   "ip.8.gz": {type: file, size: 5030, gzip: true, mtime: "Mar 23  2022"}
                   "iptables.8.gz": {type: file, size: 4525, gzip: true, mtime: "Mar 23  2022"}
                   "netstat.8.gz": {type: file, size: 1528, gzip: true, mtime: "Mar 23  2022"}
+                  "ping.8.gz": {type: file, size: 6844, gzip: true, mtime: "Mar 23  2022"}
                   "service.8.gz": {type: file, size: 6862, gzip: true, mtime: "Mar 23  2022"}
                   "ss.8.gz": {type: file, size: 5511, gzip: true, mtime: "Mar 23  2022"}
                   "sudo.8.gz": {type: file, size: 1392, gzip: true, mtime: "Mar 23  2022"}
@@ -842,6 +940,7 @@ root:
           auth.log:
             type: file
             mode: "-rw-r-----"
+            group: adm
             content: |
               Nov  2 03:11:07 srv-web-03 sshd[41122]: Accepted publickey for deploy from 10.0.3.9 port 51234 ssh2
               Nov  2 06:25:01 srv-web-03 CRON[41880]: pam_unix(cron:session): session opened for user deploy

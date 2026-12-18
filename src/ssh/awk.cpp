@@ -13,6 +13,7 @@
 #include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/printf_format.hpp>
 #include <arapuca/ssh/regex.hpp>
+#include <arapuca/ssh/shell.hpp>
 #include <arapuca/ssh/shell_text.hpp>
 #include <arapuca/ssh/text_input.hpp>
 #include <arapuca/util/scoped_counter.hpp>
@@ -1642,7 +1643,9 @@ private:
         }
         const std::string name = to_text(evaluate(*expr.args[1]));
         const VfsNode* node = context_->vfs.find(context_->resolve(name));
-        if (node == nullptr || node->is_directory) {
+        if (node == nullptr || node->is_directory ||
+            !may_read(*context_,
+                      context_->vfs.canonical(context_->resolve(name), true).value_or(name))) {
             return number_value(-1);
         }
         std::size_t& cursor = cursors_[name];

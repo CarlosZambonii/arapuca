@@ -50,10 +50,10 @@ TEST(HostFiles, NoContainerInTheCgroups) {
     EXPECT_EQ("0\n1\n", run("grep -ci -e docker -e lxc -e kubepods /proc/self/cgroup; echo $?"));
 }
 
-// H24: ps, top, uptime and df read the session, not frozen strings: ps
-// lists the sshd, the shell and itself and no system process that is not
-// there, top counts those three, uptime starts at the session, and df
-// grows when a file is written to the fake filesystem.
+// ps, top, uptime and df read the live host, not frozen strings: ps
+// lists systemd and the daemons behind the listening ports beside the
+// session, top counts them, uptime is the host's five days (not the
+// session's zero minutes), and df grows when a file is written.
 TEST(HostFiles, LiveCommandsReadTheSession) {
     static const CommandRegistry kRegistry = CommandRegistry::standard();
     ShellContext context;
@@ -66,21 +66,23 @@ TEST(HostFiles, LiveCommandsReadTheSession) {
     EXPECT_NE(aux.find("sshd: root [priv]"), std::string::npos);
     EXPECT_NE(aux.find("-bash"), std::string::npos);
     EXPECT_NE(aux.find("ps aux"), std::string::npos);
-    EXPECT_EQ(aux.find("/sbin/init"), std::string::npos);
-    EXPECT_EQ(aux.find("nginx"), std::string::npos);
-    EXPECT_EQ(aux.find("postgres"), std::string::npos);
-    EXPECT_EQ(aux.find("sync.sh"), std::string::npos);
+    EXPECT_NE(aux.find("/sbin/init"), std::string::npos);
+    EXPECT_NE(aux.find("nginx: master process"), std::string::npos);
+    EXPECT_NE(aux.find("postgres: 14/main: checkpointer"), std::string::npos);
+    EXPECT_NE(aux.find("node /opt/app/server.js"), std::string::npos);
 
     const std::string top = sh.execute("top").output;
-    EXPECT_NE(top.find("Tasks: 3 total"), std::string::npos);
+    EXPECT_NE(top.find("Tasks: 31 total"), std::string::npos);
     EXPECT_NE(top.find("MiB Mem :   3935.9 total"), std::string::npos);
-    EXPECT_EQ(top.find("systemd"), std::string::npos);
-    EXPECT_EQ(top.find("postgres"), std::string::npos);
+    EXPECT_NE(top.find("systemd"), std::string::npos);
+    EXPECT_NE(top.find("postgres"), std::string::npos);
 
-    // A session that just started has been up 0 minutes.
+    // The host has been up five days, whoever just logged in, and the
+    // load averages drift around the persona's idle instead of sitting
+    // at one frozen triple.
     const std::string uptime = sh.execute("uptime").output;
-    EXPECT_NE(uptime.find(" up 0 min,  1 user,  load average: 0.08, 0.12, 0.09"),
-              std::string::npos);
+    EXPECT_NE(uptime.find(" up 5 days"), std::string::npos) << uptime;
+    EXPECT_NE(uptime.find("1 user,  load average: 0."), std::string::npos) << uptime;
 
     // df counts the fake filesystem: writing a file grows the used space.
     const std::string before = sh.execute("df | awk '/vda1/ {print $3}'").output;
@@ -116,9 +118,9 @@ TEST(HostFiles, FreeScalesLikeProcps) {
 }
 
 TEST(HostFiles, GroupsAgreeWithId) {
-    EXPECT_EQ("uid=1000(deploy) gid=1000(deploy) groups=1000(deploy),27(sudo)\n",
+    EXPECT_EQ("uid=1000(deploy) gid=1000(deploy) groups=1000(deploy),4(adm),27(sudo)\n",
               run("id", "deploy"));
-    EXPECT_EQ("sudo:x:27:deploy,mdias\n", run("grep ^sudo: /etc/group"));
+    EXPECT_EQ("sudo:x:27:deploy,mdias,ubuntu\n", run("grep ^sudo: /etc/group"));
     EXPECT_EQ("nogroup:x:65534:\n", run("grep 65534 /etc/group"));
 }
 
@@ -172,7 +174,9 @@ TEST(HostFiles, NetworkTablesMatchNetstat) {
     // The kernel pads every row of these tables to a fixed width.
     EXPECT_EQ("149\n", run("head -1 /proc/net/tcp | awk '{print length($0)}'"));
     EXPECT_EQ("127\n", run("tail -1 /proc/net/route | awk '{print length($0)}'"));
-    EXPECT_EQ("  ens3:2914884012 8824119\n", run("grep ens3 /proc/net/dev | cut -c1-25"));
+    // The counters grow with the host uptime; their shape is the table's.
+    const std::string dev = run("grep ens3 /proc/net/dev");
+    EXPECT_TRUE(dev.starts_with("  ens3:29")) << dev;
 }
 
 TEST(HostFiles, RootHasTheUsualDotfiles) {
@@ -254,7 +258,7 @@ TEST(HostFiles, MergedUsrIsMadeOfLinks) {
     EXPECT_EQ("lrwxrwxrwx 1 root root 4 Mar 23  2022 /usr/bin/sh -> dash\n",
               run("ls -l /usr/bin/sh"));
     EXPECT_EQ("yes\n", run("[ \"$(ls /bin)\" = \"$(ls /usr/bin/)\" ] && echo yes"));
-    EXPECT_EQ("89\n", run("ls /bin/ | wc -l"));
+    EXPECT_EQ("95\n", run("ls /bin/ | wc -l"));
     // A loader reads the ELF header of a common program to choose which
     // architecture to fetch: x86-64 here, as uname -m says.
     EXPECT_EQ("f0VMRgIBAQAAAAAAAAAAAAMAPgA=\n", run("head -c 20 /bin/echo | base64"));
@@ -265,9 +269,12 @@ TEST(HostFiles, MergedUsrIsMadeOfLinks) {
 }
 
 TEST(HostFiles, LnPointsHistoryAtDevNull) {
-    EXPECT_EQ("lrwxrwxrwx 1 root root 9 Nov  2 14:30 /root/.bash_history -> /dev/null\n",
+    // The link is made now, so it dates from now, not from the shipped
+    // tree's November.
+    EXPECT_EQ("lrwxrwxrwx 1 root root 9 /root/.bash_history -> /dev/null\n",
               run("ln -sf /dev/null /root/.bash_history; echo secret >> /root/.bash_history; "
-                  "cat /root/.bash_history; ls -l /root/.bash_history"));
+                  "cat /root/.bash_history; ls -l /root/.bash_history | "
+                  "awk '{print $1,$2,$3,$4,$5,$9,$10,$11}'"));
     EXPECT_EQ("ln: failed to create symbolic link '/root/.bashrc': File exists\n1\n",
               run("ln -s /dev/null /root/.bashrc 2>&1; echo $?"));
     // Into a directory the link takes the target's name; removing it leaves
@@ -286,8 +293,9 @@ TEST(HostFiles, LinkLoopsFailAsTheKernelDoes) {
         "ls: cannot access 'a/': Too many levels of symbolic links\n"
         "bash: line 1: a: Too many levels of symbolic links\n",
         run("cd /tmp && ln -s b a && ln -s a b && cat a; ls a/; echo x > a"));
-    EXPECT_EQ("lrwxrwxrwx 1 root root 1 Nov  2 14:30 a -> b\n",
-              run("cd /tmp && ln -s b a && ln -s a b && ls -l a"));
+    EXPECT_EQ("lrwxrwxrwx 1 root root 1 a -> b\n",
+              run("cd /tmp && ln -s b a && ln -s a b && ls -l a | "
+                  "awk '{print $1,$2,$3,$4,$5,$9,$10,$11}'"));
 }
 
 TEST(HostFiles, ChattrFlagsAreKeptAndEnforced) {
@@ -372,30 +380,32 @@ TEST(HostFiles, LsFillsTheTerminalAsGnuLsDoes) {
     // Each expected text is GNU ls 9.4's own output for the same names.
     auto sh = with_terminal(80);
     EXPECT_EQ(
-        "apt\t  date\t   grep      nc.openbsd  seq\t    tr\n"
-        "apt-get   dd\t   head      netstat\t sh\t    uname\n"
-        "awk\t  df\t   hostname  nohup\t sha256sum  uniq\n"
-        "base64\t  dir\t   htop      nproc\t sleep\t    uptime\n"
-        "basename  dirname  id\t     passwd\t sort\t    w\n"
-        "bash\t  docker   kill      perl\t ss\t    wc\n"
-        "cat\t  echo\t   ln\t     printenv\t ssh\t    wget\n"
-        "chattr\t  egrep    ls\t     ps\t\t su\t    whereis\n"
-        "chmod\t  env\t   lsattr    pwd\t sudo\t    which\n"
-        "chown\t  expr\t   lscpu     python3\t systemctl  which.debianutils\n"
-        "cp\t  fgrep    mawk      python3.10  tail\t    who\n"
-        "crontab   free\t   md5sum    rev\t tar\t    whoami\n"
-        "curl\t  gcc\t   mkdir     rm\t\t tee\t    xargs\n"
-        "cut\t  gcc-11   mv\t     scp\t top\t    yes\n"
-        "dash\t  git\t   nc\t     sed\t touch\n",
+        "apt\t  date\t   git\t     nc.openbsd  seq\t    tr\n"
+        "apt-get   dd\t   grep      netstat\t sh\t    tty\n"
+        "awk\t  df\t   head      nohup\t sha256sum  uname\n"
+        "base64\t  dir\t   hostname  nproc\t sleep\t    uniq\n"
+        "basename  dirname  htop      passwd\t sort\t    uptime\n"
+        "bash\t  docker   id\t     perl\t ss\t    w\n"
+        "cat\t  echo\t   kill      ping\t ssh\t    wc\n"
+        "chattr\t  egrep    ln\t     printenv\t stat\t    wget\n"
+        "chmod\t  env\t   ls\t     ps\t\t su\t    whereis\n"
+        "chown\t  expr\t   lsattr    pwd\t sudo\t    which\n"
+        "clear\t  fgrep    lscpu     python3\t systemctl  which.debianutils\n"
+        "cp\t  file\t   mawk      python3.10  tail\t    who\n"
+        "crontab   find\t   md5sum    rev\t tar\t    whoami\n"
+        "curl\t  free\t   mkdir     rm\t\t tee\t    xargs\n"
+        "cut\t  gcc\t   mv\t     scp\t top\t    yes\n"
+        "dash\t  gcc-11   nc\t     sed\t touch\n",
         sh.execute("ls /usr/bin").output);
     EXPECT_EQ("yes\n", sh.execute("[ -t 1 ] && echo yes").output);
     EXPECT_EQ("apt\n", sh.execute("ls /usr/bin | head -1").output);
 
     auto narrow = with_terminal(40);
     EXPECT_EQ(
-        "bin   etc   lib32   opt   run\ttmp\n"
-        "boot  home  lib64   proc  sbin\tusr\n"
-        "dev   lib   libx32  root  srv\tvar\n",
+        "bin   home   libx32  run   tmp\n"
+        "boot  lib    opt     sbin  usr\n"
+        "dev   lib32  proc    srv   var\n"
+        "etc   lib64  root    sys\n",
         narrow.execute("ls /").output);
     // $COLUMNS wins over the terminal, as it does for GNU ls.
     EXPECT_EQ(narrow.execute("ls /").output, with_terminal(200).execute("COLUMNS=40 ls /").output);
@@ -508,6 +518,103 @@ TEST(HostFilesReview, AnIpv6OrUnknownPeerIsNotReplaced) {
     // An address that could not be read: who shows no host at all.
     Shell unknown = shell_from("");
     EXPECT_EQ(unknown.execute("who").output, "root     pts/0        2026-11-02 06:30\n");
+}
+
+// Casa Viva front A: the identity a login gets is one identity, wherever
+// it is asked. mdias used to be uid 1001 to `id` and 1000 to $UID and
+// /proc/self/status; ubuntu logged in with deploy's uid and no home.
+TEST(HostFiles, IdentityAgreesEverywhere) {
+    EXPECT_EQ(
+        "uid=1001(mdias) gid=1001(mdias) groups=1001(mdias),4(adm),27(sudo)\n"
+        "1001 1001\n"
+        "Uid:\t1001\t1001\t1001\t1001\n",
+        run("id; echo $UID $EUID; grep ^Uid: /proc/self/status", "mdias"));
+    EXPECT_EQ(
+        "uid=1002(ubuntu) gid=1002(ubuntu) groups=1002(ubuntu),4(adm),27(sudo)\n"
+        "/home/ubuntu\n",
+        run("id; pwd", "ubuntu"));
+    EXPECT_NE(std::string::npos, run("ls -a /home/ubuntu", "ubuntu").find(".bashrc"));
+    // A login the passwd file does not name still gets one stable uid.
+    const std::string guest = run("id -u; echo $UID", "guest");
+    EXPECT_EQ(guest.substr(0, guest.find('\n')),
+              guest.substr(guest.find('\n') + 1, guest.size() - guest.find('\n') - 2));
+}
+
+// /etc/shadow and /root are closed to a non-root login, through every
+// tool that reads a file, not just cat.
+TEST(HostFiles, ShadowAndRootAreClosedToNonRoot) {
+    const std::string out =
+        run("cat /etc/shadow; head -1 /etc/shadow; grep root /etc/shadow; "
+            "wc -l /etc/shadow; cp /etc/shadow /tmp/s; ls /root; cat /root/.bashrc; "
+            "dd if=/etc/shadow 2>/dev/null; tar -cf - /etc/shadow 2>/dev/null | wc -c; "
+            "awk 'BEGIN{while((getline line < \"/etc/shadow\") > 0) print line}'; "
+            "echo $?",
+            "deploy");
+    EXPECT_EQ(std::string::npos, out.find("$6$")) << out;
+    EXPECT_NE(std::string::npos, out.find("Permission denied")) << out;
+    EXPECT_NE(std::string::npos, run("cat /etc/shadow").find("root:$6$"));
+    EXPECT_EQ("no\n", run("[ -r /etc/shadow ] && echo yes || echo no", "deploy"));
+}
+
+// A file a user makes is theirs in ls -l, and its mtime is now, not the
+// shipped tree's November date.
+TEST(HostFiles, CreatedFilesBelongToTheirMakerAndDateFromNow) {
+    auto sh = make("deploy");
+    const std::string out = sh.execute("touch /tmp/marca; ls -l /tmp/marca; date '+%b %e'").output;
+    EXPECT_NE(std::string::npos, out.find("deploy deploy")) << out;
+    const std::string today = out.substr(out.rfind('\n', out.size() - 2) + 1);
+    EXPECT_NE(std::string::npos, out.find(today.substr(0, today.size() - 1) + " ")) << out;
+}
+
+// /sys exists and names the same interface ifconfig does; /dev has the
+// usual devices; db-internal is the database host, not this one.
+TEST(HostFiles, SysDevAndHostsAgreeWithTheStory) {
+    EXPECT_EQ("02:00:17:09:92:67\n", run("cat /sys/class/net/ens3/address"));
+    EXPECT_EQ("up\n", run("cat /sys/class/net/ens3/operstate"));
+    EXPECT_EQ("0-1\n", run("cat /sys/devices/system/cpu/online"));
+    EXPECT_NE(std::string::npos, run("ls /dev").find("urandom"));
+    EXPECT_NE(std::string::npos, run("ls /dev").find("pts"));
+    EXPECT_EQ("10.0.3.22 db-internal staging\n", run("grep db-internal /etc/hosts"));
+    EXPECT_NE(std::string::npos, run("cat /etc/hosts").find("10.0.3.14 srv-web-03\n"));
+}
+
+// ping, find, stat, file, clear and tty answer plausibly; ping is
+// staged, so the neighbours in the story answer and the empty LAN does
+// not.
+TEST(HostFiles, SmallToolsAnswer) {
+    EXPECT_NE(std::string::npos,
+              run("ping -c2 db-internal").find("64 bytes from 10.0.3.22: icmp_seq=1"));
+    EXPECT_NE(std::string::npos, run("ping -c1 10.0.3.1").find("0% packet loss"));
+    EXPECT_NE(std::string::npos,
+              run("ping -c1 10.0.3.99; echo $?").find("Destination Host Unreachable"));
+    EXPECT_NE(std::string::npos,
+              run("ping -c1 no-such-host.invalid 2>&1; echo $?").find("Name or service not known"));
+    EXPECT_EQ("/etc/passwd\n", run("find /etc -maxdepth 1 -name passwd"));
+    EXPECT_NE(std::string::npos, run("find / -maxdepth 1 -type d").find("/sys"));
+    const std::string denied = run("find /root -maxdepth 1 2>&1; echo $?", "deploy");
+    EXPECT_NE(std::string::npos, denied.find("Permission denied")) << denied;
+    EXPECT_NE(std::string::npos, run("stat /etc/passwd").find("regular file"));
+    EXPECT_EQ("644 root /etc/passwd\n", run("stat -c '%a %U %n' /etc/passwd"));
+    EXPECT_EQ("/etc/passwd: ASCII text\n", run("file /etc/passwd"));
+    EXPECT_NE(std::string::npos, run("file /usr/bin/ls").find("ELF 64-bit"));
+    EXPECT_EQ("/tmp: directory\n", run("file /tmp"));
+    EXPECT_EQ("\x1b[H\x1b[2J\x1b[3J", run("clear"));
+    EXPECT_EQ("not a TTY\n1\n", run("tty 2>&1; echo $?"));
+    EXPECT_EQ("/usr/bin/ping\n/usr/bin/find\n/usr/bin/stat\n", run("which ping find stat"));
+}
+
+// systemctl status names the unit asked for, with the boot the host
+// clock gives, not ssh.service with an October date.
+TEST(HostFiles, SystemctlNamesTheUnitAskedFor) {
+    const std::string nginx = run("systemctl status nginx");
+    EXPECT_NE(std::string::npos, nginx.find("nginx.service")) << nginx;
+    EXPECT_NE(std::string::npos, nginx.find("Main PID: 735")) << nginx;
+    EXPECT_EQ(std::string::npos, nginx.find("ssh.service")) << nginx;
+    EXPECT_NE(std::string::npos,
+              run("systemctl status no-such-unit 2>&1; echo $?")
+                  .find("Unit no-such-unit.service could not be found."));
+    EXPECT_EQ("active\ninactive\n",
+              run("systemctl is-active nginx; systemctl is-active no-such-unit"));
 }
 
 }  // namespace

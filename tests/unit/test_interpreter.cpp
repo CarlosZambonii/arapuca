@@ -318,12 +318,13 @@ TEST(Interpreter, FilesAreBounded) {
     const auto* file = sh.context().vfs.find("/tmp/big");
     ASSERT_NE(nullptr, file);
     EXPECT_LE(file->content.size(), arapuca::limits::kMaxVfsFileBytes);
+    // The session's own persona nodes (the /proc process table) are
+    // already there; what the attacker creates is bounded from there.
+    const std::size_t before = sh.context().vfs.node_count();
     const auto many = sh.execute(
         "for i in $(seq 1 400) ; do :; done; i=0; while [ $i -lt 400 ]; do echo x > /tmp/f$i; "
         "i=$((i+1)); done");
-    EXPECT_LE(sh.context().vfs.node_count(),
-              Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml").node_count() +
-                  Vfs::kMaxCreatedNodes + 1);
+    EXPECT_LE(sh.context().vfs.node_count(), before + Vfs::kMaxCreatedNodes + 1);
 }
 
 TEST(Interpreter, FunctionDefinitionsAreBounded) {

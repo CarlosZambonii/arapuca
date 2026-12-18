@@ -130,9 +130,9 @@ TEST(HostPrograms, PasswdReadsItsAnswersFromStandardInput) {
 
 TEST(HostPrograms, UseraddWritesTheAccountFiles) {
     EXPECT_EQ(
-        "support:x:1002:1002::/home/support:/bin/bash\n"
-        "sudo:x:27:deploy,mdias,support\n"
-        "support:x:1002:\n"
+        "support:x:1003:1003::/home/support:/bin/bash\n"
+        "sudo:x:27:deploy,mdias,ubuntu,support\n"
+        "support:x:1003:\n"
         "drwxr-xr-x support support\n",
         run("useradd -m -G sudo -s /bin/bash support; grep support /etc/passwd /etc/group | "
             "cut -d: -f2-; ls -ld /home/support | awk '{print $1, $3, $4}'"));
@@ -250,7 +250,7 @@ TEST(HostProgramsReview, LnWithAnEmptyName) {
 }
 
 TEST(HostProgramsReview, UseraddResolvesGroupsAndCopiesTheSkeleton) {
-    EXPECT_EQ("carl:x:1002:27::/home/carl:/bin/sh\n",
+    EXPECT_EQ("carl:x:1003:27::/home/carl:/bin/sh\n",
               run("useradd -g sudo carl; grep ^carl: /etc/passwd"));
     EXPECT_EQ("useradd: group 'nosuch' does not exist\n6\n", run("useradd -g nosuch c; echo $?"));
     EXPECT_EQ("useradd: UID 0 is not unique\n4\n", run("useradd -u 0 x1; echo $?"));

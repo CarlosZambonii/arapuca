@@ -1166,8 +1166,12 @@ bool Interpreter::open_output(
     }
     // The file exists, empty unless appending, before the command writes
     // anything, as open(2) with O_CREAT leaves it.
+    const bool existed = ctx_->vfs.find(path) != nullptr;
     switch (ctx_->vfs.write_file(path, "", append)) {
         case Vfs::WriteResult::Ok:
+            if (!existed) {
+                stamp_created_owner(*ctx_, path);
+            }
             break;
         case Vfs::WriteResult::NoParent:
             return open_failure(scope, target, "No such file or directory", false);
@@ -1200,12 +1204,16 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         const std::string path = ctx_->resolve(target);
         const VfsNode* file = ctx_->vfs.find(path);
         if (file == nullptr && redirect.op == Redirect::Op::ReadWrite && can_write(path)) {
-            (void)ctx_->vfs.write_file(path, "", true);
+            if (ctx_->vfs.write_file(path, "", true) == Vfs::WriteResult::Ok) {
+                stamp_created_owner(*ctx_, ctx_->vfs.canonical(path, true).value_or(path));
+            }
             input->path = path;
         } else if (file == nullptr) {
             return open_failure(scope, target, "No such file or directory", true);
         } else if (file->is_directory) {
             return open_failure(scope, target, "Is a directory", true);
+        } else if (!may_read(*ctx_, ctx_->vfs.canonical(path, true).value_or(path))) {
+            return open_failure(scope, target, "Permission denied", true);
         } else {
             input->data = file->content.substr(0, limits::kMaxPipeBytes);
             input->path = path;
@@ -1684,17 +1692,23 @@ void Interpreter::refresh_proc_self(std::string_view program) {
         return;
     }
     const std::string pid_text = std::to_string(pid);
-    const std::string id = ctx_->username == "root" ? "0" : "1000";
+    const Identity identity = identity_of(*ctx_);
+    const std::string id = std::to_string(identity.uid);
+    const std::string gid = std::to_string(identity.gid);
+    std::string groups;
+    for (const auto& [group_id, group_name] : identity.groups) {
+        (void)group_name;
+        groups += std::to_string(group_id) + " ";
+    }
     ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
     ctx_->vfs.set_generated(
         "/proc/self/status",
         "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid_text +
             "\nNgid:\t0\nPid:\t" + pid_text + "\nPPid:\t" + std::to_string(ctx_->pid) +
-            "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + id +
-            "\t" + id + "\t" + id + "\t" + id + "\nFDSize:\t64\nGroups:\t" +
-            (id == "0" ? std::string() : std::string("4 24 27 30 46 110 ")) + "\nNStgid:\t" +
-            pid_text + "\nNSpid:\t" + pid_text + "\nNSpgid:\t" + pid_text + "\nNSsid:\t" +
-            std::to_string(ctx_->pid) +
+            "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + gid +
+            "\t" + gid + "\t" + gid + "\t" + gid + "\nFDSize:\t64\nGroups:\t" + groups +
+            "\nNStgid:\t" + pid_text + "\nNSpid:\t" + pid_text + "\nNSpgid:\t" + pid_text +
+            "\nNSsid:\t" + std::to_string(ctx_->pid) +
             "\nVmPeak:\t    5812 kB\nVmSize:\t    5812 kB\nVmLck:\t       0 kB\nVmPin:\t       0 "
             "kB\n"
             "VmHWM:\t    1024 kB\nVmRSS:\t    1024 kB\nRssAnon:\t      88 kB\nRssFile:\t     936 "
@@ -1800,8 +1814,12 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
         } else if (!account(write.content.size())) {
             problem = "No space left on device";
         } else {
+            const bool existed = ctx_->vfs.find(target) != nullptr;
             switch (ctx_->vfs.write_file(write.path, write.content, write.append)) {
                 case Vfs::WriteResult::Ok:
+                    if (!existed && write.hardlink_source.empty()) {
+                        stamp_created_owner(*ctx_, target);
+                    }
                     if (!write.mode.empty()) {
                         (void)ctx_->vfs.set_mode(target, write.mode);
                     }
@@ -2419,7 +2437,7 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
         return std::nullopt;  // dash sets none of bash's own variables
     }
     if (name == "UID" || name == "EUID") {
-        return ctx_->username == "root" ? "0" : "1000";
+        return std::to_string(identity_of(*ctx_).uid);
     }
     if (ctx_->persona != Persona::Bash) {
         return std::nullopt;

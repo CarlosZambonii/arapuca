@@ -64,6 +64,13 @@ CommandOutcome fail(std::string error, int status = 1) {
     return outcome;
 }
 
+/// Whether the session's user may read the file an operand names, links
+/// followed: /etc/shadow and /root stay closed to a non-root login.
+bool readable(const ShellContext& context, const std::string& operand) {
+    const auto canonical = context.vfs.canonical(context.resolve(operand), true);
+    return canonical && may_read(context, *canonical);
+}
+
 /// Split text into lines without their newlines. A last line with no
 /// newline still counts.
 std::vector<std::string> lines_of(std::string_view text) {
@@ -131,19 +138,6 @@ std::string basename_of(std::string_view path) {
         name.erase(query);
     }
     return name.empty() ? "index.html" : name;
-}
-
-std::string uid_for(const std::string& username) {
-    if (username == "root") {
-        return "0";
-    }
-    if (username == "deploy") {
-        return "1000";
-    }
-    if (username == "mdias") {
-        return "1001";
-    }
-    return "1000";
 }
 
 /// One entry of a listing: the name ls prints and the node behind it, which
@@ -435,6 +429,11 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
             continue;
         }
         if (node->is_directory && !directory_itself) {
+            if (!may_list(context, context.vfs.canonical(path, true).value_or(path))) {
+                outcome.error += "ls: cannot open directory '" + operand + "': Permission denied\n";
+                outcome.status = 2;
+                continue;
+            }
             directories.emplace_back(operand, node);
         } else {
             files.push_back({implicit ? path : operand, node});
@@ -502,7 +501,16 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
         if (recursive) {
             for (const auto& entry : entries | std::views::reverse) {
                 if (entry.node->is_directory && entry.name != "." && entry.name != "..") {
-                    directories.emplace_back(child_path(operand, entry.name), entry.node);
+                    const std::string child = child_path(operand, entry.name);
+                    if (!may_list(context,
+                                  context.vfs.canonical(context.resolve(child), true)
+                                      .value_or(context.resolve(child)))) {
+                        outcome.error +=
+                            "ls: cannot open directory '" + child + "': Permission denied\n";
+                        outcome.status = 2;
+                        continue;
+                    }
+                    directories.emplace_back(child, entry.node);
                 }
             }
         }
@@ -582,9 +590,10 @@ CommandOutcome cmd_whoami(ShellContext& context, const std::vector<std::string>&
 }
 
 CommandOutcome cmd_id(ShellContext& context, const std::vector<std::string>& argv) {
-    const std::string uid = uid_for(context.username);
+    // One identity for id, $UID and /proc/self/status: passwd and group
+    // decide, with a stable fallback for a login they do not name.
+    const Identity identity = identity_of(context);
     const std::string& user = context.username;
-    // -u, -g and -G print one field; -n prints names in place of numbers.
     std::string flags;
     for (std::size_t i = 1; i < argv.size() && argv[i].starts_with('-'); ++i) {
         flags += argv[i].substr(1);
@@ -592,18 +601,34 @@ CommandOutcome cmd_id(ShellContext& context, const std::vector<std::string>& arg
     const bool names = flags.find('n') != std::string::npos;
     if (flags.find_first_of("ugG") != std::string::npos) {
         if (flags.find('G') != std::string::npos) {
-            if (user == "root") {
-                return ok(names ? "root\n" : "0\n");
+            std::string out;
+            for (const auto& [gid, name] : identity.groups) {
+                if (!out.empty()) {
+                    out += ' ';
+                }
+                out += names ? name : std::to_string(gid);
             }
-            return ok(names ? user + " sudo\n" : uid + " 27\n");
+            return ok(out + "\n");
         }
-        return ok((names ? user : uid) + "\n");
+        if (flags.find('g') != std::string::npos) {
+            return ok((names ? identity.groups.front().second : std::to_string(identity.gid)) +
+                      "\n");
+        }
+        return ok((names ? user : std::to_string(identity.uid)) + "\n");
     }
-    if (user == "root") {
-        return ok("uid=0(root) gid=0(root) groups=0(root)\n");
+    std::string groups;
+    for (const auto& [gid, name] : identity.groups) {
+        if (!groups.empty()) {
+            groups += ',';
+        }
+        groups += std::to_string(gid) + "(" + name + ")";
     }
-    return ok("uid=" + uid + "(" + user + ") gid=" + uid + "(" + user + ") groups=" + uid + "(" +
-              user + "),27(sudo)\n");
+    return ok(std::format("uid={}({}) gid={}({}) groups={}\n",
+                          identity.uid,
+                          user,
+                          identity.gid,
+                          identity.groups.front().second,
+                          groups));
 }
 
 CommandOutcome cmd_uname(ShellContext& context, const std::vector<std::string>& argv) {
@@ -714,6 +739,11 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
             outcome.status = 1;
             continue;
         }
+        if (!readable(context, target)) {
+            outcome.error += "cat: " + shell_quote(target) + ": Permission denied\n";
+            outcome.status = 1;
+            continue;
+        }
         append(node->content);
     }
     if (has_flag(argv, 'n')) {
@@ -792,11 +822,11 @@ std::string clock_hm(std::chrono::system_clock::time_point when) {
     return out.str();
 }
 
-/// How long the session has been up, in procps' words.
+/// How long the host has been up, in procps' words: from the persisted
+/// boot epoch, not from the login. A session that just started on a host
+/// up for five days says five days, as /proc/uptime does.
 std::string uptime_words(const ShellContext& context) {
-    const long long seconds = std::chrono::duration_cast<std::chrono::seconds>(
-                                  std::chrono::system_clock::now() - context.login_time)
-                                  .count();
+    const long long seconds = static_cast<long long>(host_clock(context)->uptime_seconds());
     const long long days = seconds / 86400;
     const long long hours = (seconds % 86400) / 3600;
     const long long minutes = (seconds % 3600) / 60;
@@ -960,6 +990,7 @@ struct LiveProcess {
     std::string state = "S";
     std::string start;
     double mem_percent = 0.0;
+    std::string cpu_time = "0:00";
 };
 
 /// The processes that actually exist in this session: the sshd that owns
@@ -973,7 +1004,41 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
         return total == 0 ? 0.0 : static_cast<double>(rss) * 100.0 / static_cast<double>(total);
     };
     const std::string start = clock_hm(context.login_time);
+    const auto clock = host_clock(context);
+    const double uptime = clock->uptime_seconds();
+    // procps shows the start date once a process is a day old.
+    std::string boot_start = start;
+    {
+        const std::time_t boot = clock->boot_epoch();
+        std::tm utc{};
+        if (::gmtime_r(&boot, &utc) != nullptr) {
+            std::ostringstream out;
+            out << std::put_time(&utc, uptime >= 86400.0 ? "%b%d" : "%H:%M");
+            boot_start = out.str();
+        }
+    }
+    const auto cpu_time = [uptime](double rate) {
+        const long long seconds = static_cast<long long>(uptime * rate);
+        if (seconds >= 3600) {
+            return std::format(
+                "{}:{:02d}:{:02d}", seconds / 3600, (seconds / 60) % 60, seconds % 60);
+        }
+        return std::format("{}:{:02d}", seconds / 60, seconds % 60);
+    };
     std::vector<LiveProcess> processes;
+    for (const SystemProcess& process : host_system_processes()) {
+        processes.push_back({process.user,
+                             process.pid,
+                             process.command,
+                             process.vsz,
+                             process.rss,
+                             process.rss / 2,
+                             "?",
+                             process.state,
+                             boot_start,
+                             percent(process.rss),
+                             cpu_time(process.cpu_rate)});
+    }
     processes.push_back({"root",
                          context.parent_pid,
                          "sshd: " + context.username + " [priv]",
@@ -983,7 +1048,8 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          "?",
                          "Ss",
                          start,
-                         percent(6980)});
+                         percent(6980),
+                         "0:00"});
     processes.push_back({context.username,
                          context.pid,
                          "-bash",
@@ -993,7 +1059,8 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          "pts/0",
                          "Ss",
                          start,
-                         percent(3120)});
+                         percent(3120),
+                         "0:00"});
     for (const ShellContext::Daemon& daemon : context.daemons) {
         std::string command = daemon.cmdline;
         std::ranges::replace(command, '\0', ' ');
@@ -1012,7 +1079,8 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                              "?",
                              "S",
                              start,
-                             percent(2048)});
+                             percent(2048),
+                             "0:00"});
     }
     const int self_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
     processes.push_back({context.username,
@@ -1024,7 +1092,9 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          "pts/0",
                          self_state,
                          start,
-                         percent(3120)});
+                         percent(3120),
+                         "0:00"});
+    std::ranges::sort(processes, {}, &LiveProcess::pid);
     return processes;
 }
 
@@ -1033,7 +1103,7 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
         std::ostringstream out;
         out << "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n";
         for (const LiveProcess& process : live_processes(context, join_words(argv), "R+")) {
-            out << std::format("{:<11}{:>5}  0.0 {:>4.1f} {:>6} {:>6} {:<9}{:<5}{:>5}  0:00 {}\n",
+            out << std::format("{:<11}{:>5}  0.0 {:>4.1f} {:>6} {:>6} {:<9}{:<5}{:>5}  {:>4} {}\n",
                                process.user,
                                process.pid,
                                process.mem_percent,
@@ -1042,6 +1112,7 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                                process.tty,
                                process.state,
                                process.start,
+                               process.cpu_time,
                                process.command);
         }
         return ok(out.str());
@@ -1108,6 +1179,7 @@ CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& ar
             0.0,
             process.mem_percent,
             process.command);
+        (void)process.cpu_time;
     }
     return ok(out.str());
 }
@@ -1355,6 +1427,7 @@ const std::vector<KnownProgram>& known_programs() {
         {"chattr", "/usr/bin/chattr", "man1/chattr.1.gz"},
         {"chmod", "/usr/bin/chmod", "man1/chmod.1.gz"},
         {"chown", "/usr/bin/chown", "man1/chown.1.gz"},
+        {"clear", "/usr/bin/clear", "man1/clear.1.gz"},
         {"cp", "/usr/bin/cp", "man1/cp.1.gz"},
         {"crontab", "/usr/bin/crontab", "man1/crontab.1.gz"},
         {"curl", "/usr/bin/curl", "man1/curl.1.gz"},
@@ -1371,6 +1444,8 @@ const std::vector<KnownProgram>& known_programs() {
         {"env", "/usr/bin/env", "man1/env.1.gz"},
         {"expr", "/usr/bin/expr", "man1/expr.1.gz"},
         {"fgrep", "/usr/bin/fgrep", "man1/fgrep.1.gz"},
+        {"file", "/usr/bin/file", "man1/file.1.gz"},
+        {"find", "/usr/bin/find", "man1/find.1.gz"},
         {"free", "/usr/bin/free", "man1/free.1.gz"},
         {"gcc", "/usr/bin/gcc", "man1/gcc.1.gz"},
         {"gcc-11", "/usr/bin/gcc-11", "man1/gcc-11.1.gz"},
@@ -1401,6 +1476,7 @@ const std::vector<KnownProgram>& known_programs() {
         {"nproc", "/usr/bin/nproc", "man1/nproc.1.gz"},
         {"passwd", "/usr/bin/passwd", "man1/passwd.1.gz"},
         {"perl", "/usr/bin/perl", "man1/perl.1.gz"},
+        {"ping", "/usr/bin/ping", "man8/ping.8.gz"},
         {"printenv", "/usr/bin/printenv", "man1/printenv.1.gz"},
         {"ps", "/usr/bin/ps", "man1/ps.1.gz"},
         {"pwd", "/usr/bin/pwd", "man1/pwd.1.gz"},
@@ -1420,12 +1496,14 @@ const std::vector<KnownProgram>& known_programs() {
         {"ssh", "/usr/bin/ssh", "man1/ssh.1.gz"},
         {"su", "/usr/bin/su", "man1/su.1.gz"},
         {"sudo", "/usr/bin/sudo", "man8/sudo.8.gz"},
+        {"stat", "/usr/bin/stat", "man1/stat.1.gz"},
         {"systemctl", "/usr/bin/systemctl", "man1/systemctl.1.gz"},
         {"tail", "/usr/bin/tail", "man1/tail.1.gz"},
         {"tar", "/usr/bin/tar", "man1/tar.1.gz"},
         {"tee", "/usr/bin/tee", "man1/tee.1.gz"},
         {"top", "/usr/bin/top", "man1/top.1.gz"},
         {"touch", "/usr/bin/touch", "man1/touch.1.gz"},
+        {"tty", "/usr/bin/tty", "man1/tty.1.gz"},
         {"tr", "/usr/bin/tr", "man1/tr.1.gz"},
         {"uname", "/usr/bin/uname", "man1/uname.1.gz"},
         {"uniq", "/usr/bin/uniq", "man1/uniq.1.gz"},
@@ -2156,6 +2234,7 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
         return fail("ln: failed to create symbolic link '" + name +
                     "': " + creation_failure(context, path) + "\n");
     }
+    stamp_created_owner(context, path);
     return ok();
 }
 
@@ -2192,9 +2271,12 @@ std::string make_parents(ShellContext& context, const std::string& target) {
         std::string reason;
         if (node != nullptr) {
             reason = last ? "File exists" : "Not a directory";
-        } else if (reason = denied_reason(context, walked);
-                   reason.empty() && !context.vfs.create_directory(walked)) {
-            reason = creation_failure(context, walked);
+        } else if (reason = denied_reason(context, walked); reason.empty()) {
+            if (context.vfs.create_directory(walked)) {
+                stamp_created_owner(context, walked);
+            } else {
+                reason = creation_failure(context, walked);
+            }
         }
         if (!reason.empty()) {
             std::string shown = target;
@@ -2237,6 +2319,7 @@ CommandOutcome cmd_mkdir(ShellContext& context, const std::vector<std::string>& 
                                        ? std::string()
                                        : denied_reason(context, path);
         if (!target.empty() && denied.empty() && context.vfs.create_directory(path)) {
+            stamp_created_owner(context, path);
             continue;
         }
         std::string reason = "No such file or directory";  // an empty name is never there
@@ -2396,23 +2479,82 @@ CommandOutcome cmd_apt(ShellContext& context, const std::vector<std::string>& ar
     return ok("apt 2.4.11 (amd64)\n");
 }
 
-CommandOutcome cmd_systemctl(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string action = argv.size() > 1 ? argv[1] : std::string();
-    if (action == "status") {
-        return ok(
-            "* ssh.service - OpenBSD Secure Shell server\n"
-            "     Loaded: loaded (/lib/systemd/system/ssh.service; enabled; vendor preset: "
+
+    struct Unit {
+        const char* name;
+        const char* description;
+        int main_pid;
+        const char* comm;
+        int tasks;
+    };
+
+    static constexpr std::array<Unit, 5> kUnits = {{
+        {"ssh", "OpenBSD Secure Shell server", 655, "sshd", 1},
+        {"nginx", "A high performance web server and a reverse proxy server", 735, "nginx", 2},
+        {"postgresql", "PostgreSQL RDBMS", 748, "postgres", 7},
+        {"cron", "Regular background program processing daemon", 720, "cron", 1},
+        {"systemd-journald", "Journal Service", 612, "systemd-journal", 1},
+    }};
+    const auto find_unit = [](std::string name) -> const Unit* {
+        if (name.ends_with(".service")) {
+            name.resize(name.size() - 8);
+        }
+        for (const Unit& unit : kUnits) {
+            if (name == unit.name) {
+                return &unit;
+            }
+        }
+        return nullptr;
+    };
+    if (action == "status" && argv.size() > 2) {
+        const Unit* unit = find_unit(argv[2]);
+        if (unit == nullptr) {
+            return fail("Unit " + argv[2] + (argv[2].ends_with(".service") ? "" : ".service") +
+                            " could not be found.\n",
+                        4);
+        }
+        const auto clock = host_clock(context);
+        const std::time_t boot = clock->boot_epoch();
+        std::tm utc{};
+        std::string since;
+        if (::gmtime_r(&boot, &utc) != nullptr) {
+            std::ostringstream out;
+            out << std::put_time(&utc, "%a %Y-%m-%d %H:%M:%S UTC");
+            since = out.str();
+        }
+        const long long days = static_cast<long long>(clock->uptime_seconds()) / 86400;
+        return ok(std::format(
+            "* {}.service - {}\n"
+            "     Loaded: loaded (/lib/systemd/system/{}.service; enabled; vendor preset: "
             "enabled)\n"
-            "     Active: active (running) since Sat 2026-10-28 03:02:11 UTC; 5 days ago\n"
-            "   Main PID: 655 (sshd)\n"
-            "      Tasks: 1 (limit: 4617)\n");
+            "     Active: active (running) since {}; {} day{} ago\n"
+            "   Main PID: {} ({})\n"
+            "      Tasks: {} (limit: 4617)\n",
+            unit->name,
+            unit->description,
+            unit->name,
+            since,
+            days,
+            days == 1 ? "" : "s",
+            unit->main_pid,
+            unit->comm,
+            unit->tasks));
+    }
+    if (action == "is-active" && argv.size() > 2) {
+        if (find_unit(argv[2]) == nullptr) {
+            return fail("inactive\n", 3);
+        }
+        return ok("active\n");
     }
     if (action == "list-units" || action == "list-unit-files") {
         return ok(
             "UNIT FILE                 STATE    VENDOR PRESET\n"
             "ssh.service               enabled  enabled\n"
             "nginx.service             enabled  enabled\n"
-            "postgresql.service        enabled  enabled\n");
+            "postgresql.service        enabled  enabled\n"
+            "cron.service              enabled  enabled\n");
     }
     return ok();
 }
@@ -2436,6 +2578,11 @@ CommandOutcome cmd_sudo(ShellContext& context, const std::vector<std::string>& a
     }
     if (context.username == "root") {
         return ok();
+    }
+    if (identity_of(context).in_group("sudo")) {
+        // Reached directly, without the wrapper that prompts: the honest
+        // answer is that a password stands in the way.
+        return fail("sudo: a password is required\n");
     }
     return fail(context.username +
                 " is not in the sudoers file. This incident will be "
@@ -2712,6 +2859,12 @@ CommandOutcome cmd_head_tail(ShellContext& context,
                 outcome.status = 1;
                 continue;
             }
+            if (!readable(context, file)) {
+                outcome.error +=
+                    name + ": cannot open '" + file + "' for reading: Permission denied\n";
+                outcome.status = 1;
+                continue;
+            }
             text = &node->content;
         }
         if ((options.files.size() > 1 && !options.quiet) || options.verbose) {
@@ -2962,6 +3115,10 @@ void read_grep_patterns(GrepOptions& options,
         options.argument_error = "grep: " + file + ": " + context.missing_reason(file) + "\n";
         return;
     }
+    if (file != "-" && !readable(context, file)) {
+        options.argument_error = "grep: " + file + ": Permission denied\n";
+        return;
+    }
     auto patterns = lines_of(node == nullptr ? context.input : node->content);
     const auto slots = limits::kMaxFields - std::min(options.patterns.size(), limits::kMaxFields);
     if (patterns.size() > slots) {
@@ -3135,7 +3292,8 @@ std::optional<std::pair<std::size_t, std::size_t>> find_needle(const GrepOptions
 
 using GrepSources = std::vector<std::pair<std::string, std::string_view>>;
 
-void grep_add_directory(GrepSources& sources,
+void grep_add_directory(const ShellContext& context,
+                        GrepSources& sources,
                         const GrepOptions& options,
                         const std::string& file,
                         const VfsNode& node,
@@ -3145,7 +3303,7 @@ void grep_add_directory(GrepSources& sources,
         auto [path, entry] = std::move(pending.back());
         pending.pop_back();
         if (!entry->is_directory) {
-            if (grep_wants_file(options, path)) {
+            if (grep_wants_file(options, path) && readable(context, path)) {
                 sources.emplace_back(std::move(path), entry->content);
             }
             continue;
@@ -3186,13 +3344,16 @@ GrepSources grep_sources(const ShellContext& context,
             outcome.error += "grep: " + file + ": No such file or directory\n";
             outcome.status = 2;
         } else if (!node->is_directory) {
-            if (grep_wants_file(options, file)) {
+            if (!readable(context, file)) {
+                outcome.error += "grep: " + file + ": Permission denied\n";
+                outcome.status = 2;
+            } else if (grep_wants_file(options, file)) {
                 sources.emplace_back(file, node->content);
             }
         } else if (!options.recursive) {
             outcome.error += "grep: " + file + ": Is a directory\n";
         } else {
-            grep_add_directory(sources, options, file, *node, visited);
+            grep_add_directory(context, sources, options, file, *node, visited);
         }
     }
     return sources;
@@ -3550,6 +3711,7 @@ CommandRegistry CommandRegistry::standard() {
     }
 
     registry.add_text_tools();
+    registry.add_host_tools();
     registry.add_host_programs();
 
     return registry;

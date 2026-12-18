@@ -154,6 +154,9 @@ public:
     /// Change the owner and group `ls -l` shows, as useradd -m gives the new
     /// home to its user. False when the path does not exist.
     bool set_owner(std::string_view absolute_path, std::string owner, std::string group);
+    /// As set_owner, but the last component is not followed: lchown.
+    /// Stamping a just-made symlink must not give its target away.
+    bool set_link_owner(std::string_view absolute_path, std::string owner, std::string group);
     bool create_directory(std::string_view absolute_path);
 
     enum class RemoveResult : std::uint8_t {

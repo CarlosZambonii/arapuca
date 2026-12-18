@@ -7,8 +7,10 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <ctime>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <semaphore>
 #include <span>
 #include <string>
@@ -135,7 +137,7 @@ void ShellContext::Array::set(const std::string& key, std::string value) {
 }
 
 std::string ShellContext::home() const {
-    return username == "root" ? "/root" : "/home/" + username;
+    return identity_of(*this).home;
 }
 
 std::string ShellContext::resolve(std::string_view path) const {
@@ -144,7 +146,14 @@ std::string ShellContext::resolve(std::string_view path) const {
 
 bool ShellContext::create_file(std::string_view path, std::string content) {
     const std::string target = vfs.canonical(path, true).value_or(std::string(path));
-    return may_write(*this, target) && vfs.create_file(path, std::move(content));
+    const bool existed = vfs.find(target) != nullptr;
+    if (!may_write(*this, target) || !vfs.create_file(path, std::move(content))) {
+        return false;
+    }
+    if (!existed) {
+        stamp_created_owner(*this, target);
+    }
+    return true;
 }
 
 const VfsNode* ShellContext::find(std::string_view operand) const {
@@ -267,6 +276,514 @@ std::string_view write_denial(const ShellContext& context, std::string_view path
 
 bool is_private(const ShellContext& context, std::string_view path) {
     return context.username != "root" && (path == "/root" || path.starts_with("/root/"));
+}
+
+namespace {
+
+std::vector<std::string> split_colon(std::string_view line) {
+    std::vector<std::string> fields;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t colon = line.find(':', start);
+        fields.emplace_back(line.substr(start, colon - start));
+        if (colon == std::string_view::npos) {
+            return fields;
+        }
+        start = colon + 1;
+    }
+}
+
+std::vector<std::string> file_lines(const Vfs& vfs, std::string_view path) {
+    std::vector<std::string> lines;
+    const VfsNode* node = vfs.find(path);
+    if (node == nullptr || node->is_directory) {
+        return lines;
+    }
+    std::size_t start = 0;
+    const std::string& text = node->content;
+    while (start < text.size()) {
+        const std::size_t end = text.find('\n', start);
+        lines.push_back(text.substr(start, end - start));
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return lines;
+}
+
+int parse_id(const std::string& text, int fallback) {
+    int value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size() ? value : fallback;
+}
+
+/// The uid a login gets when /etc/passwd does not name it. The credential
+/// list accepts these names, so the host must have an answer for them, and
+/// it must be the same answer everywhere: a fixed table for the known
+/// names, a stable hash for anything else a wildcard let in.
+int fallback_uid(const std::string& username) {
+    static const std::map<std::string, int, std::less<>> kKnown = {
+        {"admin", 1003},
+        {"pi", 1004},
+        {"support", 1005},
+        {"user", 1006},
+        {"guest", 1007},
+        {"test", 1008},
+        {"oracle", 1009},
+        {"mysql", 1010},
+        {"ftp", 1011},
+        {"git", 1012},
+        {"jenkins", 1013},
+        {"tomcat", 1014},
+        {"nagios", 1015},
+        {"debian", 1016},
+        {"centos", 1017},
+        {"ubnt", 1018},
+    };
+    if (const auto found = kKnown.find(username); found != kKnown.end()) {
+        return found->second;
+    }
+    std::uint32_t hash = 2166136261U;
+    for (const char c : username) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
+    }
+    return 2000 + static_cast<int>(hash % 2000U);
+}
+
+}  // namespace
+
+bool Identity::in_group(std::string_view name) const {
+    return std::ranges::any_of(groups, [name](const auto& group) { return group.second == name; });
+}
+
+Identity identity_for(const std::string& username, const Vfs& vfs) {
+    Identity identity;
+    identity.uid = username == "root" ? 0 : fallback_uid(username);
+    identity.gid = identity.uid;
+    identity.home = username == "root" ? "/root" : "/home/" + username;
+
+    std::string primary_group = username;
+    for (const std::string& line : file_lines(vfs, "/etc/passwd")) {
+        const auto fields = split_colon(line);
+        if (fields.size() >= 6 && fields[0] == username) {
+            identity.uid = parse_id(fields[2], identity.uid);
+            identity.gid = parse_id(fields[3], identity.gid);
+            if (!fields[5].empty()) {
+                identity.home = fields[5];
+            }
+            break;
+        }
+    }
+    std::vector<std::pair<int, std::string>> supplementary;
+    for (const std::string& line : file_lines(vfs, "/etc/group")) {
+        const auto fields = split_colon(line);
+        if (fields.size() < 4) {
+            continue;
+        }
+        const int gid = parse_id(fields[2], -1);
+        if (gid == identity.gid) {
+            primary_group = fields[0];
+        }
+        // The member list is comma separated; the primary group is not
+        // listed again as supplementary.
+        std::size_t start = 0;
+        while (start <= fields[3].size()) {
+            const std::size_t comma = fields[3].find(',', start);
+            const std::string member = fields[3].substr(start, comma - start);
+            if (member == username && gid != identity.gid && gid >= 0) {
+                supplementary.emplace_back(gid, fields[0]);
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+    }
+    identity.groups.emplace_back(identity.gid, primary_group);
+    identity.groups.insert(identity.groups.end(), supplementary.begin(), supplementary.end());
+    return identity;
+}
+
+Identity identity_of(const ShellContext& context) {
+    return identity_for(context.username, context.vfs);
+}
+
+namespace {
+
+/// The permission class the session's user falls into for a node:
+/// 0 owner, 1 group, 2 other.
+int permission_class(const ShellContext& context, const Identity& identity, const VfsNode& node) {
+    if (node.owner == context.username) {
+        return 0;
+    }
+    if (identity.in_group(node.group)) {
+        return 1;
+    }
+    return 2;
+}
+
+bool mode_allows(const ShellContext& context,
+                 const Identity& identity,
+                 const VfsNode& node,
+                 char wanted) {
+    if (identity.uid == 0) {
+        return true;
+    }
+    std::string mode = node.mode;
+    if (mode.size() < 10) {
+        mode = node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
+    }
+    const std::size_t at =
+        1 + static_cast<std::size_t>(permission_class(context, identity, node)) * 3;
+    const std::string_view bits(mode.data() + at, 3);
+    if (wanted == 'r') {
+        return bits[0] == 'r';
+    }
+    if (wanted == 'w') {
+        return bits[1] == 'w';
+    }
+    return bits[2] == 'x' || bits[2] == 's' || bits[2] == 't';
+}
+
+/// Execute permission on every directory above `path`, as the kernel
+/// checks before it ever looks at the file itself.
+bool may_traverse(const ShellContext& context, const Identity& identity, std::string_view path) {
+    if (identity.uid == 0) {
+        return true;
+    }
+    std::string prefix;
+    for (const std::string_view part : split_path(path)) {
+        const VfsNode* dir = context.vfs.find(prefix.empty() ? "/" : prefix);
+        if (dir != nullptr && dir->is_directory && !mode_allows(context, identity, *dir, 'x')) {
+            return false;
+        }
+        prefix += '/';
+        prefix += part;
+    }
+    return true;
+}
+
+}  // namespace
+
+void stamp_created_owner(ShellContext& context, std::string_view path) {
+    const Identity identity = identity_of(context);
+    const std::string group =
+        identity.groups.empty() ? context.username : identity.groups.front().second;
+    (void)context.vfs.set_link_owner(path, context.username, group);
+}
+
+bool may_read(const ShellContext& context, std::string_view path) {
+    const Identity identity = identity_of(context);
+    if (identity.uid == 0) {
+        return true;
+    }
+    const VfsNode* node = context.vfs.find(path);
+    if (node == nullptr) {
+        return false;
+    }
+    return may_traverse(context, identity, path) && mode_allows(context, identity, *node, 'r');
+}
+
+bool may_list(const ShellContext& context, std::string_view path) {
+    const Identity identity = identity_of(context);
+    if (identity.uid == 0) {
+        return true;
+    }
+    const VfsNode* node = context.vfs.find(path);
+    if (node == nullptr || !node->is_directory) {
+        return false;
+    }
+    return may_traverse(context, identity, path) && mode_allows(context, identity, *node, 'r') &&
+           mode_allows(context, identity, *node, 'x');
+}
+
+const std::vector<SystemProcess>& host_system_processes() {
+    static const std::vector<SystemProcess> kProcesses = {
+        {"root", 1, "/sbin/init", "systemd", 169452, 13240, "Ss", 0.00004},
+        {"root", 2, "[kthreadd]", "kthreadd", 0, 0, "S", 0.0},
+        {"root", 3, "[rcu_gp]", "rcu_gp", 0, 0, "I", 0.0},
+        {"root", 4, "[rcu_par_gp]", "rcu_par_gp", 0, 0, "I", 0.0},
+        {"root", 10, "[kworker/0:0H-events_highpri]", "kworker/0:0H", 0, 0, "I", 0.0},
+        {"root", 12, "[mm_percpu_wq]", "mm_percpu_wq", 0, 0, "I", 0.0},
+        {"root", 13, "[ksoftirqd/0]", "ksoftirqd/0", 0, 0, "S", 0.00001},
+        {"root", 14, "[rcu_sched]", "rcu_sched", 0, 0, "I", 0.00002},
+        {"root", 15, "[migration/0]", "migration/0", 0, 0, "S", 0.0},
+        {"root", 17, "[cpuhp/0]", "cpuhp/0", 0, 0, "S", 0.0},
+        {"root", 18, "[cpuhp/1]", "cpuhp/1", 0, 0, "S", 0.0},
+        {"root", 19, "[migration/1]", "migration/1", 0, 0, "S", 0.0},
+        {"root", 20, "[ksoftirqd/1]", "ksoftirqd/1", 0, 0, "S", 0.00001},
+        {"root", 21, "[kworker/1:0H-events_highpri]", "kworker/1:0H", 0, 0, "I", 0.0},
+        {"root",
+         612,
+         "/lib/systemd/systemd-journald",
+         "systemd-journal",
+         46852,
+         11236,
+         "Ss",
+         0.00003},
+        {"root", 640, "/lib/systemd/systemd-udevd", "systemd-udevd", 21804, 6240, "Ss", 0.00001},
+        {"root",
+         655,
+         "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups",
+         "sshd",
+         17204,
+         6980,
+         "Ss",
+         0.00001},
+        {"root", 720, "/usr/sbin/cron -f", "cron", 10236, 3480, "Ss", 0.00001},
+        {"root",
+         735,
+         "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;",
+         "nginx",
+         55236,
+         6248,
+         "Ss",
+         0.00002},
+        {"www-data", 736, "nginx: worker process", "nginx", 55612, 8120, "S", 0.0002},
+        {"postgres",
+         748,
+         "/usr/lib/postgresql/14/bin/postgres -D /var/lib/postgresql/14/main -c "
+         "config_file=/etc/postgresql/14/main/postgresql.conf",
+         "postgres",
+         412368,
+         28672,
+         "Ss",
+         0.0001},
+        {"postgres",
+         760,
+         "postgres: 14/main: checkpointer",
+         "postgres",
+         412368,
+         18432,
+         "Ss",
+         0.00005},
+        {"postgres",
+         761,
+         "postgres: 14/main: background writer",
+         "postgres",
+         412368,
+         16896,
+         "Ss",
+         0.00003},
+        {"postgres", 762, "postgres: 14/main: walwriter", "postgres", 412368, 15488, "Ss", 0.00002},
+        {"postgres",
+         763,
+         "postgres: 14/main: autovacuum launcher",
+         "postgres",
+         412368,
+         14976,
+         "Ss",
+         0.00001},
+        {"postgres",
+         764,
+         "postgres: 14/main: stats collector",
+         "postgres",
+         412368,
+         14336,
+         "Ss",
+         0.00001},
+        {"postgres",
+         765,
+         "postgres: 14/main: logical replication launcher",
+         "postgres",
+         412368,
+         14208,
+         "Ss",
+         0.0},
+        {"deploy", 812, "node /opt/app/server.js", "node", 912384, 68416, "Sl", 0.0004},
+    };
+    return kProcesses;
+}
+
+std::shared_ptr<core::PersonaClock> host_clock(const ShellContext& context) {
+    if (context.clock != nullptr) {
+        return context.clock;
+    }
+    // One ephemeral clock for shells built without a service, so their
+    // uptime still advances and two of them agree.
+    static const auto kClock = std::make_shared<core::PersonaClock>(nullptr, "ssh", 443642.71);
+    return kClock;
+}
+
+void refresh_host_clock(ShellContext& context) {
+    const auto clock = host_clock(context);
+    const double uptime = clock->uptime_seconds();
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+    if (::gmtime_r(&now, &utc) != nullptr) {
+        std::array<char, 32> stamp{};
+        if (std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M", &utc) > 0) {
+            context.vfs.set_clock(stamp.data());
+        }
+    }
+    const double idle = uptime * 1.993;
+    context.vfs.set_generated("/proc/uptime", std::format("{:.2f} {:.2f}\n", uptime, idle));
+    const auto loads = core::persona_load("ssh", uptime);
+    const int last_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
+    context.vfs.set_generated(
+        "/proc/loadavg",
+        std::format("{:.2f} {:.2f} {:.2f} 1/187 {}\n", loads[0], loads[1], loads[2], last_pid));
+    // Network counters grow with uptime at the rate the shipped snapshot
+    // implies, so ifconfig and /proc/net/dev move between visits.
+    const auto counter = [uptime](double per_second) {
+        return static_cast<std::uint64_t>(uptime * per_second);
+    };
+    context.vfs.set_generated(
+        "/proc/net/dev",
+        std::format(
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets "
+            "errs drop fifo colls carrier compressed\n"
+            "    lo:{:8} {:7}    0    0    0     0          0         0 {:8} {:7}    0    0    "
+            "0     0       0          0\n"
+            "  ens3:{:8} {:7}    0    0    0     0          0         0 {:8} {:7}    0    0    "
+            "0     0       0          0\n",
+            counter(108.7),
+            counter(0.906),
+            counter(108.7),
+            counter(0.906),
+            counter(6570.0),
+            counter(19.9),
+            counter(4247.0),
+            counter(16.0)));
+    clock->note_uptime();
+}
+
+namespace {
+
+std::string ls_stamp(std::int64_t epoch, Persona persona) {
+    // The camera's clock is CST (UTC+8); the Ubuntu host is UTC.
+    const std::time_t when = epoch + (persona == Persona::Busybox ? 8 * 3600 : 0);
+    std::tm parts{};
+    if (::gmtime_r(&when, &parts) == nullptr) {
+        return "Nov  2 14:30";
+    }
+    std::array<char, 32> stamp{};
+    if (std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M", &parts) == 0) {
+        return "Nov  2 14:30";
+    }
+    return stamp.data();
+}
+
+std::int64_t epoch_of_ls_stamp(const std::string& stamp, Persona persona) {
+    const std::time_t now = std::time(nullptr);
+    std::tm today{};
+    if (::gmtime_r(&now, &today) == nullptr) {
+        return now;
+    }
+    const auto parsed =
+        detail::parse_ls_mtime(stamp, today.tm_year + 1900, today.tm_mon + 1, today.tm_mday);
+    if (!parsed) {
+        return now;
+    }
+    const auto& [year, month, day, hour, minute] = *parsed;
+    std::tm parts{};
+    parts.tm_year = year - 1900;
+    parts.tm_mon = month - 1;
+    parts.tm_mday = day;
+    parts.tm_hour = hour;
+    parts.tm_min = minute;
+    const std::time_t epoch = ::timegm(&parts);
+    if (epoch < 0) {
+        return now;
+    }
+    return static_cast<std::int64_t>(epoch) - (persona == Persona::Busybox ? 8 * 3600 : 0);
+}
+
+}  // namespace
+
+void seed_persona_memory(ShellContext& context) {
+    if (context.clock == nullptr || context.clock->state() == nullptr) {
+        return;
+    }
+    const auto& state = context.clock->state();
+    const char* persona_name = context.persona == Persona::Busybox ? "telnet" : "ssh";
+    for (const core::RememberedFile& file : state->remembered_files(persona_name)) {
+        const std::string path = "/tmp/" + file.name;
+        if (context.vfs.find_link(path) != nullptr) {
+            continue;
+        }
+        context.vfs.set_clock(ls_stamp(file.mtime_epoch, context.persona));
+        if (context.vfs.create_file(path, file.content)) {
+            (void)context.vfs.set_owner(path, file.owner, file.owner);
+            context.remembered_tmp.insert(file.name);
+        }
+    }
+    if (context.persona != Persona::Bash) {
+        return;
+    }
+    // This login joins the log it is about to read, as sshd writes it
+    // before the shell starts. The lines are the state's sanitised
+    // copies, so a crafted username cannot smuggle escapes into the file.
+    const std::int64_t now = core::now_epoch_seconds();
+    const std::time_t when = static_cast<std::time_t>(now);
+    std::tm parts{};
+    std::array<char, 32> stamp{};
+    if (::gmtime_r(&when, &parts) != nullptr) {
+        (void)std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M:%S", &parts);
+    }
+    const std::string address =
+        context.client_address.empty() ? "198.51.100.23" : context.client_address;
+    state->append_auth_log(
+        {std::format("{} {} sshd[{}]: Accepted password for {} from {} port {} ssh2",
+                     stamp.data(),
+                     context.hostname,
+                     context.parent_pid,
+                     context.username,
+                     address,
+                     context.client_port),
+         std::format("{} {} sshd[{}]: pam_unix(sshd:session): session opened for user {}",
+                     stamp.data(),
+                     context.hostname,
+                     context.parent_pid,
+                     context.username)});
+    state->record_login(context.username, {now, address, context.client_port});
+    const VfsNode* log = context.vfs.find("/var/log/auth.log");
+    if (log != nullptr && !log->is_directory) {
+        std::string content = log->content;
+        if (!content.empty() && !content.ends_with('\n')) {
+            content += '\n';
+        }
+        for (const std::string& line : state->auth_log_lines()) {
+            content += line;
+            content += '\n';
+        }
+        context.vfs.set_generated("/var/log/auth.log", std::move(content));
+    }
+}
+
+void harvest_persona_memory(ShellContext& context) {
+    if (context.clock == nullptr || context.clock->state() == nullptr) {
+        return;
+    }
+    std::vector<core::RememberedFile> upserts;
+    std::set<std::string> present;
+    for (const std::string& name : context.vfs.list("/tmp")) {
+        const VfsNode* node = context.vfs.find_link("/tmp/" + name);
+        if (node == nullptr || node->is_directory || node->is_link()) {
+            continue;
+        }
+        present.insert(name);
+        upserts.push_back({name,
+                           node->content.substr(0, core::PersonaState::kMaxRememberedFileBytes),
+                           node->owner,
+                           epoch_of_ls_stamp(node->mtime, context.persona)});
+    }
+    std::set<std::string> removals;
+    for (const std::string& name : context.remembered_tmp) {
+        if (!present.contains(name)) {
+            removals.insert(name);
+        }
+    }
+    const auto kept = context.clock->state()->update_remembered(
+        std::move(upserts), removals, context.persona == Persona::Busybox ? "telnet" : "ssh");
+    context.remembered_tmp.clear();
+    for (const core::RememberedFile& file : kept) {
+        if (present.contains(file.name)) {
+            context.remembered_tmp.insert(file.name);
+        }
+    }
 }
 
 void CommandRegistry::add(std::string name, CommandHandler handler) {
@@ -483,6 +1000,69 @@ void show_connection(ShellContext& context) {
 Shell::Shell(const CommandRegistry& registry, ShellContext context)
     : registry_(&registry), context_(std::move(context)) {
     show_connection(context_);
+    seed_persona_memory(context_);
+    if (context_.persona == Persona::Bash) {
+        // The live host: a clock that moves /proc/uptime and loadavg
+        // before each command, the system processes in /proc, and a home
+        // directory for a login the shipped tree does not have one for.
+        if (!context_.before_command) {
+            context_.before_command = refresh_host_clock;
+        }
+        for (const SystemProcess& process : host_system_processes()) {
+            if (std::ranges::find(context_.reserved_pids, process.pid) ==
+                context_.reserved_pids.end()) {
+                context_.reserved_pids.push_back(process.pid);
+            }
+            const std::string base = "/proc/" + std::to_string(process.pid);
+            const Identity owner = identity_for(process.user, context_.vfs);
+            std::string cmdline = process.command;
+            if (!cmdline.starts_with('[')) {
+                std::ranges::replace(cmdline, ' ', '\0');
+                cmdline += '\0';
+            } else {
+                cmdline.clear();
+            }
+            context_.vfs.add_generated(base + "/comm", std::string(process.comm) + "\n");
+            context_.vfs.add_generated(base + "/cmdline", cmdline);
+            context_.vfs.add_generated(base + "/cgroup", "0::/init.scope\n");
+            context_.vfs.add_generated(
+                base + "/status",
+                std::format("Name:\t{}\nUmask:\t0022\nState:\t{} (sleeping)\nTgid:\t{}\n"
+                            "Ngid:\t0\nPid:\t{}\nPPid:\t{}\nTracerPid:\t0\n"
+                            "Uid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nFDSize:\t64\n"
+                            "Groups:\t{}\nVmSize:\t{:8} kB\nVmRSS:\t{:8} kB\nThreads:\t1\n",
+                            process.comm,
+                            process.state[0],
+                            process.pid,
+                            process.pid,
+                            process.pid == 1 ? 0 : 1,
+                            owner.uid,
+                            owner.uid,
+                            owner.uid,
+                            owner.uid,
+                            owner.gid,
+                            owner.gid,
+                            owner.gid,
+                            owner.gid,
+                            owner.gid,
+                            process.vsz,
+                            process.rss));
+        }
+        const std::string home = context_.home();
+        if (home.starts_with("/home/") && context_.vfs.find(home) == nullptr &&
+            context_.vfs.create_directory(home)) {
+            (void)context_.vfs.set_owner(home, context_.username, context_.username);
+            for (const char* name : {".bashrc", ".profile", ".bash_logout"}) {
+                const VfsNode* skel = context_.vfs.find(std::string("/etc/skel/") + name);
+                if (skel != nullptr && !skel->is_directory) {
+                    (void)context_.vfs.create_file(home + "/" + name, skel->content);
+                    (void)context_.vfs.set_owner(
+                        home + "/" + name, context_.username, context_.username);
+                }
+            }
+        }
+        refresh_host_clock(context_);
+    }
     if (context_.random_state == 0) {
         // Each session draws its own $RANDOM sequence, as each new bash does.
         const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -501,13 +1081,28 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
                             {"PATH", std::string(default_path(context_.persona))},
                             {"PWD", context_.cwd}};
         } else {
-            context_.env = {{"HOME", context_.home()},
-                            {"USER", context_.username},
-                            {"SHELL", "/bin/bash"},
-                            {"PATH", std::string(default_path(context_.persona))},
-                            {"TERM", "xterm-256color"},
-                            {"LANG", "en_US.UTF-8"},
-                            {"PWD", context_.cwd}};
+            context_.env = {
+                {"HOME", context_.home()},
+                {"USER", context_.username},
+                {"LOGNAME", context_.username},
+                {"MAIL", "/var/mail/" + context_.username},
+                {"SHELL", "/bin/bash"},
+                {"PATH", std::string(default_path(context_.persona))},
+                {"TERM",
+                 context_.terminal_type.empty() ? "xterm-256color" : context_.terminal_type},
+                {"LANG", "en_US.UTF-8"},
+                {"PWD", context_.cwd}};
+            if (!context_.client_address.empty()) {
+                context_.env["SSH_CLIENT"] = context_.client_address + " " +
+                                             std::to_string(context_.client_port) + " " +
+                                             std::to_string(context_.local_port);
+                context_.env["SSH_CONNECTION"] =
+                    context_.client_address + " " + std::to_string(context_.client_port) +
+                    " 10.0.3.14 " + std::to_string(context_.local_port);
+                if (context_.interactive) {
+                    context_.env["SSH_TTY"] = "/dev/pts/0";
+                }
+            }
         }
     }
     // bash's own arrays, as a fresh bash 5.1.16 has them; BASH_VERSINFO is
@@ -625,6 +1220,9 @@ std::string render_prompt(const ShellContext& context, std::string_view text) {
 }  // namespace
 
 std::string Shell::prompt() const {
+    if (!context_.pending_sudo.empty()) {
+        return {};  // the sudo password prompt is already on the line
+    }
     // A command still waiting for its closing keyword or quote gets the
     // continuation prompt, PS2, in both bash and ash.
     if (!pending_.empty()) {
@@ -745,6 +1343,57 @@ void Shell::source_login_profile(const std::string& path) {
 Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data) {
     Result result;
 
+    // A sudo password prompt is waiting: this line is the password, not a
+    // command. It leaves no history, as a terminal with echo off leaves
+    // none. Any non-empty password is accepted: the attacker who reached
+    // a sudo account already proved they know its password at login, and
+    // the shell has no second secret to check against.
+    if (!context_.pending_sudo.empty()) {
+        std::vector<std::string> command = std::move(context_.pending_sudo);
+        context_.pending_sudo.clear();
+        if (line.empty()) {
+            if (++context_.pending_sudo_tries >= 3) {
+                context_.pending_sudo_tries = 0;
+                result.output = "sudo: 3 incorrect password attempts\n";
+                result.status = 1;
+                context_.last_status = 1;
+                return result;
+            }
+            context_.pending_sudo = std::move(command);
+            result.output = "Sorry, try again.\n[sudo] password for " + context_.username + ": ";
+            result.status = 1;
+            context_.last_status = 1;
+            return result;
+        }
+        context_.pending_sudo_tries = 0;
+        const std::string user = context_.username;
+        const std::string target = context_.pending_sudo_user;
+        context_.username = target;
+        std::string quoted;
+        for (const std::string& word : command) {
+            if (!quoted.empty()) {
+                quoted += ' ';
+            }
+            quoted += '\'';
+            for (const char c : word) {
+                if (c == '\'') {
+                    quoted += "'\\''";
+                } else {
+                    quoted += c;
+                }
+            }
+            quoted += '\'';
+        }
+        const std::size_t history_lines = context_.history.size();
+        result = execute(quoted, stdin_data);
+        while (context_.history.size() > history_lines) {
+            context_.history_bytes -= context_.history.back().size();
+            context_.history.pop_back();
+        }
+        context_.username = user;
+        return result;
+    }
+
     // The transcript and the MITRE mapping keep working on the line as
     // typed, split the simple way: it is a record of what was sent, not of
     // what the interpreter made of it.
@@ -857,6 +1506,7 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     result.status = context_.last_status;
     result.exit_requested = context_.exit_requested;
     context_.env["PWD"] = context_.cwd;
+    harvest_persona_memory(context_);
     return result;
 }
 
@@ -870,8 +1520,10 @@ void assign_session_pids(ShellContext& context, int sshd_pid) {
     // shell's own pid is skipped by allocate_pid itself. Without this, a
     // wrap of the allocation could hand the sshd's pid to a child.
     context.reserved_pids = {sshd_pid};
-    context.vfs.set_generated("/proc/loadavg",
-                              std::format("0.08 0.12 0.09 1/187 {}\n", context.first_child_pid));
+    for (const SystemProcess& process : host_system_processes()) {
+        context.reserved_pids.push_back(process.pid);
+    }
+    refresh_host_clock(context);
 }
 
 }  // namespace arapuca::ssh

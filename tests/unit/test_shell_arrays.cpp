@@ -176,7 +176,7 @@ TEST(ShellArrays, GroupsHoldTheUsersGroups) {
     Shell user = make();
     user.context().username = "deploy";
     EXPECT_EQ(user.execute("echo ${GROUPS[@]}; id -G; id -Gn").output,
-              "1000 27\n1000 27\ndeploy sudo\n");
+              "1000 4 27\n1000 4 27\ndeploy adm sudo\n");
 }
 
 // bash fills GROUPS and DIRSTACK when they are read by name: a listing
