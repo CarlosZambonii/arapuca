@@ -606,11 +606,9 @@ TEST(HostFiles, SmallToolsAnswer) {
 // The classic find probes work as an expression over the fake tree:
 // permission bits, owners, -o, !, parentheses and a staged -exec.
 TEST(HostFiles, FindSpeaksTheClassicPredicates) {
-    EXPECT_EQ("/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n",
-              run("find /usr/bin -perm -4000"));
+    EXPECT_EQ("/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n", run("find /usr/bin -perm -4000"));
     EXPECT_EQ("/usr/bin/crontab\n", run("find /usr/bin -perm /2000"));
-    EXPECT_EQ("/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n",
-              run("find /usr/bin -perm u+s"));
+    EXPECT_EQ("/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n", run("find /usr/bin -perm u+s"));
     EXPECT_NE(std::string::npos, run("find /home -maxdepth 1 -user deploy").find("/home/deploy"));
     EXPECT_EQ("/etc/group\n/etc/passwd\n",
               run("find /etc -maxdepth 1 \\( -name passwd -o -name group \\)"));

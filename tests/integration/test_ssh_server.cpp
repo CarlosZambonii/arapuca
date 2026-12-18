@@ -866,8 +866,7 @@ TEST(SshServer, TheShellAnnouncesPort22NotTheBoundPort) {
     ASSERT_TRUE(client.connect());
     ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("root", "123456"));
     ASSERT_TRUE(client.open_session_channel());
-    ASSERT_TRUE(client.request_exec(
-        "echo $SSH_CONNECTION; netstat; cat /proc/net/tcp"));
+    ASSERT_TRUE(client.request_exec("echo $SSH_CONNECTION; netstat; cat /proc/net/tcp"));
     const std::string out = client.read_for(std::chrono::milliseconds(1000));
     EXPECT_NE(std::string::npos, out.find("10.0.3.14 22")) << out;
     EXPECT_EQ(std::string::npos, out.find(std::to_string(honeypot.port()))) << out;

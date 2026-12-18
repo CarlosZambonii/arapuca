@@ -424,8 +424,8 @@ int Interpreter::run_frame(const Node& node, bool and_or, int status) {
                     continue;
                 }
                 const bool last = i + 1 == node.children.size();
-                status = last ? execute(*node.children[i], io)
-                              : run_condition(*node.children[i], io);
+                status =
+                    last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
                 ctx_->last_status = status;
                 ran_last = last;
             }

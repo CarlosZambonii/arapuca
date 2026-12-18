@@ -373,8 +373,8 @@ bool find_has_action(const FindExpr& expr) {
         expr.kind == Kind::Exec || expr.kind == Kind::Delete) {
         return true;
     }
-    return std::ranges::any_of(
-        expr.kids, [](const FindExprPtr& kid) { return find_has_action(*kid); });
+    return std::ranges::any_of(expr.kids,
+                               [](const FindExprPtr& kid) { return find_has_action(*kid); });
 }
 
 struct FindParser {
@@ -386,13 +386,16 @@ struct FindParser {
     [[nodiscard]] bool done() const {
         return at >= argv.size();
     }
+
     [[nodiscard]] const std::string& peek() const {
         static const std::string kEmpty;
         return done() ? kEmpty : argv[at];
     }
+
     std::string take() {
         return done() ? std::string() : argv[at++];
     }
+
     std::string value(const std::string& word) {
         if (done()) {
             error = "find: missing argument to `" + word + "'\n";
@@ -438,8 +441,9 @@ struct FindParser {
             if (peek() == ")") {
                 take();
             } else if (error.empty()) {
-                error = "find: invalid expression; I was expecting to find a ')' somewhere "
-                        "but did not see one.\n";
+                error =
+                    "find: invalid expression; I was expecting to find a ')' somewhere "
+                    "but did not see one.\n";
             }
             return inside;
         }
@@ -741,9 +745,8 @@ bool find_pattern_matches(std::string pattern, std::string subject, bool iname) 
 }
 
 std::string find_ls_line(const FindItem& item, const VfsNode& node) {
-    std::string mode = node.mode.size() >= 10
-                           ? node.mode
-                           : (node.is_directory ? "drwxr-xr-x" : "-rw-r--r--");
+    std::string mode =
+        node.mode.size() >= 10 ? node.mode : (node.is_directory ? "drwxr-xr-x" : "-rw-r--r--");
     return std::format("{:7} {:5} {} {:2} {} {} {:8} {} {}\n",
                        node.inode == 0 ? 1000 : node.inode,
                        4,
@@ -917,8 +920,7 @@ struct FindEval {
                 return run(*expr.kids[0]) || run(*expr.kids[1]);
             case Kind::Name: {
                 const std::string name = item.shown.substr(item.shown.find_last_of('/') + 1);
-                return find_pattern_matches(
-                    expr.arg, name.empty() ? item.shown : name, expr.iname);
+                return find_pattern_matches(expr.arg, name.empty() ? item.shown : name, expr.iname);
             }
             case Kind::Path:
                 return find_pattern_matches(expr.arg, item.shown, expr.iname);
@@ -942,13 +944,13 @@ struct FindEval {
                 return node.group == expr.arg;
             case Kind::Uid: {
                 const int uid = identity_for(node.owner, context.vfs).uid;
-                return expr.arg.starts_with('+') ? uid > std::stoi(expr.arg.substr(1))
+                return expr.arg.starts_with('+')   ? uid > std::stoi(expr.arg.substr(1))
                        : expr.arg.starts_with('-') ? uid < std::stoi(expr.arg.substr(1))
                                                    : uid == std::stoi(expr.arg);
             }
             case Kind::Gid: {
                 const int gid = identity_for(node.owner, context.vfs).gid;
-                return expr.arg.starts_with('+') ? gid > std::stoi(expr.arg.substr(1))
+                return expr.arg.starts_with('+')   ? gid > std::stoi(expr.arg.substr(1))
                        : expr.arg.starts_with('-') ? gid < std::stoi(expr.arg.substr(1))
                                                    : gid == std::stoi(expr.arg);
             }
@@ -991,8 +993,7 @@ struct FindEval {
                 if (is_dir && !node.children.empty()) {
                     return false;
                 }
-                return context.vfs.remove(context.resolve(item.shown)) ==
-                       Vfs::RemoveResult::Ok;
+                return context.vfs.remove(context.resolve(item.shown)) == Vfs::RemoveResult::Ok;
             case Kind::Exec:
                 if (expr.exec_plus) {
                     for (auto& [queued, paths] : options.exec_plus_queue) {

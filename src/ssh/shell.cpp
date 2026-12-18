@@ -1157,9 +1157,8 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
     // prints the address lowercase.
     if (!context_.mac_address.empty()) {
         std::string mac = context_.mac_address;
-        std::ranges::transform(mac, mac.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
+        std::ranges::transform(
+            mac, mac.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         context_.vfs.set_generated(context_.persona == Persona::Busybox
                                        ? "/sys/class/net/eth0/address"
                                        : "/sys/class/net/ens3/address",

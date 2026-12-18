@@ -578,8 +578,7 @@ SshService::Session::AuthOutcome SshService::Session::handle_publickey_auth(ssh_
         ssh_message_reply_default(message);
         ssh_message_free(message);
         if (publickey_queries_ >= limits::kMaxPublickeyQueriesPerConnection) {
-            (void)ssh_session_set_disconnect_message(session_,
-                                                     "Too many authentication failures");
+            (void)ssh_session_set_disconnect_message(session_, "Too many authentication failures");
             core::log().debug("{} spent its publickey queries", source_ip_);
             return AuthOutcome::Spent;
         }

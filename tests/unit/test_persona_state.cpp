@@ -281,7 +281,8 @@ TEST(PersonaState, ARealPeerAddressInAnOldStateFileIsScrubbedOnLoad) {
         std::ofstream out(path);
         out << "login mdias 1800000000 203.0.113.7 40000\n";
         out << "authlog "
-               "RGVjIDE4IDAxOjAwOjAwIHNydiBzc2hkWzFdOiBBY2NlcHRlZCBwYXNzd29yZCBmb3IgbWRpYXMgZnJvbSAyMDMuMC4xMTMuNyBwb3J0IDQwMDAwIHNzaDI="
+               "RGVjIDE4IDAxOjAwOjAwIHNydiBzc2hkWzFdOiBBY2NlcHRlZCBwYXNzd29yZCBmb3IgbWRpYXMgZnJvbSA"
+               "yMDMuMC4xMTMuNyBwb3J0IDQwMDAwIHNzaDI="
                "\n";
     }
     PersonaState state(path);

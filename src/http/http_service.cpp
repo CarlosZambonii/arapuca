@@ -715,7 +715,8 @@ std::string server_status_page(const std::string& hostname,
     // far beyond what this uptime could have served is a leftover of
     // the old fixed start date, months of accesses against days of
     // uptime; keeping it would print a request rate no quiet site has.
-    if (accesses_floor > counters.accesses + std::max<std::uint64_t>(1000, counters.accesses / 10)) {
+    if (accesses_floor >
+        counters.accesses + std::max<std::uint64_t>(1000, counters.accesses / 10)) {
         accesses_floor = 0;
     }
     if (counters.accesses < accesses_floor) {
@@ -771,8 +772,8 @@ std::string server_status_page(const std::string& hostname,
         "</body></html>\n",
         hostname,
         server_header,
-        apache_time(static_cast<std::time_t>(std::min(
-            persona.server_status_started_at, apache_started_at(boot_epoch) - 2592000))),
+        apache_time(static_cast<std::time_t>(
+            std::min(persona.server_status_started_at, apache_started_at(boot_epoch) - 2592000))),
         apache_time(static_cast<std::time_t>(now)),
         apache_time(apache_started_at(boot_epoch)),
         uptime_text(counters.uptime),
@@ -1344,12 +1345,11 @@ void HttpService::finish_response(const httplib::Request& request,
     // the client believing in a keep-alive the server then dropped.
     const bool faulty_framing =
         request.has_header("Transfer-Encoding") &&
-        (response.status == 400 || response.status == 501 ||
-         request.has_header("Content-Length") || request.version == "HTTP/1.0");
+        (response.status == 400 || response.status == 501 || request.has_header("Content-Length") ||
+         request.version == "HTTP/1.0");
     const bool close =
         malformed || response.status == 429 || faulty_framing ||
-        count >= limits::kHttpKeepAliveMaxRequests ||
-        has_connection_token(request, "close") ||
+        count >= limits::kHttpKeepAliveMaxRequests || has_connection_token(request, "close") ||
         (request.version == "HTTP/1.0" && !has_connection_token(request, "keep-alive"));
     response.headers.erase("Connection");
     response.headers.erase("Keep-Alive");
@@ -1434,12 +1434,11 @@ void HttpService::handle_catch_all(const httplib::Request& request,
             // reports fewer accesses than the last visitor saw, and
             // the persona clock keeps the uptime monotonic too.
             const std::uint64_t accesses_floor = clock_->state()->accesses("http") + 1;
-            const std::uint64_t computed =
-                status_counters(deps_.config->persona,
-                                impl_->served.load(),
-                                std::time(nullptr),
-                                clock_->boot_epoch())
-                    .accesses;
+            const std::uint64_t computed = status_counters(deps_.config->persona,
+                                                           impl_->served.load(),
+                                                           std::time(nullptr),
+                                                           clock_->boot_epoch())
+                                               .accesses;
             // A legacy floor from the fixed-date era is not recorded
             // back, or it would outlive the fix in the state file.
             const bool legacy_floor =

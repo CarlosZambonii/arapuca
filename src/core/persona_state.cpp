@@ -270,8 +270,8 @@ void PersonaState::load_line(const std::string& line) {
             plain_address(address)) {
             (void)address;
             (void)port;
-            last_logins_[user] = {parse_i64(epoch), staged_login_address(user),
-                                  staged_login_port(user)};
+            last_logins_[user] = {
+                parse_i64(epoch), staged_login_address(user), staged_login_port(user)};
         }
     }
 }
