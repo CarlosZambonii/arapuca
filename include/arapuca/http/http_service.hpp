@@ -117,6 +117,14 @@ private:
                        const std::string& server_header) const;
     void register_login_routes(const std::string& server_header);
     void register_catch_all(const std::string& server_header, const std::string& hostname);
+    void handle_catch_all(const httplib::Request& request,
+                          httplib::Response& response,
+                          const std::string& server_header,
+                          const std::string& hostname);
+    void fix_error_response(const httplib::Request& request,
+                            httplib::Response& response,
+                            const std::string& server_header,
+                            const std::string& hostname);
     void finish_response(const httplib::Request& request,
                          httplib::Response& response,
                          const std::string& server_header);

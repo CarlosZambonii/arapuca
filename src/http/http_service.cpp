@@ -1044,15 +1044,15 @@ private:
     };
 
     static bool is_tool_user_agent(const std::string& user_agent) {
-        constexpr std::string_view tools[] = {"curl/",
-                                              "wget/",
-                                              "python-requests/",
-                                              "python-urllib/",
-                                              "Go-http-client/",
-                                              "okhttp/",
-                                              "libwww-perl/"};
+        constexpr std::array<std::string_view, 7> kTools = {"curl/",
+                                                            "wget/",
+                                                            "python-requests/",
+                                                            "python-urllib/",
+                                                            "Go-http-client/",
+                                                            "okhttp/",
+                                                            "libwww-perl/"};
         return std::ranges::any_of(
-            tools, [&user_agent](std::string_view tool) { return user_agent.starts_with(tool); });
+            kTools, [&user_agent](std::string_view tool) { return user_agent.starts_with(tool); });
     }
 
     /// The live connection for this peer, or a fresh one when the last
@@ -1337,6 +1337,160 @@ void HttpService::finish_response(const httplib::Request& request,
     t_retry_after = 0;
 }
 
+void HttpService::handle_catch_all(const httplib::Request& request,
+                                   httplib::Response& response,
+                                   const std::string& server_header,
+                                   const std::string& hostname) {
+    // Routing reads the normalised path, as Apache maps it; the event
+    // keeps the path as sent, because which spelling a scanner chose
+    // is part of the signal.
+    const std::string path = normalize_path(request.path);
+    const auto& logins = login_paths();
+    const bool login = std::find(logins.begin(), logins.end(), path) != logins.end();
+    const Decoy* decoy = decoys_.find(path);
+
+    const auto refuse = [this, &request, &response, &server_header, &hostname](
+                            const std::string& label) {
+        (void)record_request(request, response, label, 405, server_header);
+        response.status = 405;
+        response.set_header("Allow", std::string(kAllow));
+        response.set_content(
+            error_page(
+                405, request.get_header_value("Host"), announced_port(), server_header, hostname),
+            "text/html; charset=iso-8859-1");
+    };
+
+    if (request.method == "OPTIONS") {
+        // Apache answers OPTIONS for the server and for a resource
+        // alike, with the methods the resource allows and no body.
+        (void)record_request(
+            request, response, decoy != nullptr ? decoy->label : "", 200, server_header);
+        response.status = 200;
+        response.set_header("Allow", std::string(kAllow));
+        response.set_content("", "text/html; charset=iso-8859-1");
+        return;
+    }
+    if (login || path == "/manager/html") {
+        if (request.method == "GET" || request.method == "HEAD" || request.method == "POST") {
+            // Reached through a spelling the exact routes do not
+            // match, such as //admin, which Apache normalises onto
+            // the same resource.
+            if (path == "/manager/html") {
+                serve_manager(request, response, server_header);
+            } else {
+                serve_login(request, response, path, server_header);
+            }
+        } else {
+            // A login page answers GET and POST only; PUT and the
+            // rest used to fall through to a 404 that said the page
+            // did not exist.
+            refuse("");
+        }
+        return;
+    }
+    if (decoy != nullptr) {
+        if (request.method != "GET" && request.method != "HEAD") {
+            // A decoy is a file the server serves, not one it lets a
+            // scanner delete: Apache answers a write method on a
+            // static file 405, and serving the file to DELETE told
+            // every scanner that checked.
+            refuse(decoy->label);
+            return;
+        }
+        (void)record_request(request, response, decoy->label, 200, server_header);
+        response.status = 200;
+        if (decoy->dynamic_status) {
+            // The persisted counter only grows: a restart never
+            // reports fewer accesses than the last visitor saw, and
+            // the persona clock keeps the uptime monotonic too.
+            const std::uint64_t accesses_floor = clock_->state()->accesses("http") + 1;
+            clock_->state()->record_accesses(
+                "http",
+                std::max(
+                    accesses_floor,
+                    status_counters(deps_.config->persona, impl_->served.load(), std::time(nullptr))
+                        .accesses));
+            clock_->note_uptime();
+            const bool automatic = request.target.find("?auto") != std::string::npos ||
+                                   request.target.find("&auto") != std::string::npos;
+            response.set_content(
+                server_status_page(hostname,
+                                   server_header,
+                                   deps_.config->persona,
+                                   impl_->served.load(),
+                                   automatic,
+                                   accesses_floor),
+                automatic ? "text/plain; charset=iso-8859-1" : "text/html; charset=iso-8859-1");
+        } else {
+            response.set_content(decoy->body, decoy->content_type);
+        }
+        return;
+    }
+    if (request.method == "PUT" || request.method == "PATCH" || request.method == "DELETE") {
+        // A write method on a resource that does not exist is still
+        // a method this server does not allow there, as Apache
+        // answers it, rather than a 404.
+        refuse("");
+        return;
+    }
+
+    (void)record_request(request, response, "", 404, server_header);
+    response.status = 404;
+    response.set_content(
+        error_page(
+            404, request.get_header_value("Host"), announced_port(), server_header, hostname),
+        "text/html; charset=iso-8859-1");
+}
+
+void HttpService::fix_error_response(const httplib::Request& request,
+                                     httplib::Response& response,
+                                     const std::string& server_header,
+                                     const std::string& hostname) {
+    // A 429 is the rate limiter's answer, already counted. Recording it
+    // would hand the flood the bus it was refused. It still gets the
+    // Apache page, the Server header and a Retry-After: the answer
+    // used to be an empty body with Connection: close twice and
+    // nothing else, which named the library at once.
+    if (response.status == 429) {
+        response.set_header("Retry-After", std::to_string(t_retry_after > 0 ? t_retry_after : 1));
+        response.set_content(
+            error_page(
+                429, request.get_header_value("Host"), announced_port(), server_header, hostname),
+            "text/html; charset=iso-8859-1");
+        return;
+    }
+    const bool admitted =
+        t_screened || impl_->server.admit_unscreened(util::unmapped_address(request.remote_addr));
+    if (!t_recorded && response.status == 400) {
+        // The library answers 400 for several different refusals, and
+        // Apache tells them apart. A method it does not know is a
+        // 501, a method it knows without a handler is a 405, and a
+        // request it cannot understand, such as HTTP/1.1 with no
+        // Host, stays a 400. Converting every 400 with a method
+        // token to 405 is how a missing Host used to be answered.
+        const bool missing_host = request.version == "HTTP/1.1" && !request.has_header("Host");
+        if (!missing_host && is_alpha_method(request.method) && !is_routed_method(request.method) &&
+            !is_known_unrouted_method(request.method)) {
+            response.status = 501;
+        } else if (is_known_unrouted_method(request.method)) {
+            response.status = 405;
+            response.set_header("Allow", std::string(kAllow));
+        }
+    }
+    if (!t_recorded && admitted) {
+        (void)record_request(request, response, "", response.status, server_header);
+    }
+    if (response.status >= 400 && response.body.empty()) {
+        response.set_content(error_page(response.status,
+                                        request.get_header_value("Host"),
+                                        announced_port(),
+                                        server_header,
+                                        hostname),
+                             "text/html; charset=iso-8859-1");
+    }
+    return;
+}
+
 void HttpService::register_catch_all(const std::string& server_header,
                                      const std::string& hostname) {
     auto& server = impl_->server;
@@ -1347,107 +1501,7 @@ void HttpService::register_catch_all(const std::string& server_header,
     // recording.
     const auto handler = [this, server_header, hostname](const httplib::Request& request,
                                                          httplib::Response& response) {
-        // Routing reads the normalised path, as Apache maps it; the event
-        // keeps the path as sent, because which spelling a scanner chose
-        // is part of the signal.
-        const std::string path = normalize_path(request.path);
-        const auto& logins = login_paths();
-        const bool login = std::find(logins.begin(), logins.end(), path) != logins.end();
-        const Decoy* decoy = decoys_.find(path);
-
-        const auto refuse =
-            [this, &request, &response, &server_header, &hostname](const std::string& label) {
-                (void)record_request(request, response, label, 405, server_header);
-                response.status = 405;
-                response.set_header("Allow", std::string(kAllow));
-                response.set_content(error_page(405,
-                                                request.get_header_value("Host"),
-                                                announced_port(),
-                                                server_header,
-                                                hostname),
-                                     "text/html; charset=iso-8859-1");
-            };
-
-        if (request.method == "OPTIONS") {
-            // Apache answers OPTIONS for the server and for a resource
-            // alike, with the methods the resource allows and no body.
-            (void)record_request(
-                request, response, decoy != nullptr ? decoy->label : "", 200, server_header);
-            response.status = 200;
-            response.set_header("Allow", std::string(kAllow));
-            response.set_content("", "text/html; charset=iso-8859-1");
-            return;
-        }
-        if (login || path == "/manager/html") {
-            if (request.method == "GET" || request.method == "HEAD" || request.method == "POST") {
-                // Reached through a spelling the exact routes do not
-                // match, such as //admin, which Apache normalises onto
-                // the same resource.
-                if (path == "/manager/html") {
-                    serve_manager(request, response, server_header);
-                } else {
-                    serve_login(request, response, path, server_header);
-                }
-            } else {
-                // A login page answers GET and POST only; PUT and the
-                // rest used to fall through to a 404 that said the page
-                // did not exist.
-                refuse("");
-            }
-            return;
-        }
-        if (decoy != nullptr) {
-            if (request.method != "GET" && request.method != "HEAD") {
-                // A decoy is a file the server serves, not one it lets a
-                // scanner delete: Apache answers a write method on a
-                // static file 405, and serving the file to DELETE told
-                // every scanner that checked.
-                refuse(decoy->label);
-                return;
-            }
-            (void)record_request(request, response, decoy->label, 200, server_header);
-            response.status = 200;
-            if (decoy->dynamic_status) {
-                // The persisted counter only grows: a restart never
-                // reports fewer accesses than the last visitor saw, and
-                // the persona clock keeps the uptime monotonic too.
-                const std::uint64_t accesses_floor = clock_->state()->accesses("http") + 1;
-                clock_->state()->record_accesses(
-                    "http",
-                    std::max(accesses_floor,
-                             status_counters(
-                                 deps_.config->persona, impl_->served.load(), std::time(nullptr))
-                                 .accesses));
-                clock_->note_uptime();
-                const bool automatic = request.target.find("?auto") != std::string::npos ||
-                                       request.target.find("&auto") != std::string::npos;
-                response.set_content(
-                    server_status_page(hostname,
-                                       server_header,
-                                       deps_.config->persona,
-                                       impl_->served.load(),
-                                       automatic,
-                                       accesses_floor),
-                    automatic ? "text/plain; charset=iso-8859-1" : "text/html; charset=iso-8859-1");
-            } else {
-                response.set_content(decoy->body, decoy->content_type);
-            }
-            return;
-        }
-        if (request.method == "PUT" || request.method == "PATCH" || request.method == "DELETE") {
-            // A write method on a resource that does not exist is still
-            // a method this server does not allow there, as Apache
-            // answers it, rather than a 404.
-            refuse("");
-            return;
-        }
-
-        (void)record_request(request, response, "", 404, server_header);
-        response.status = 404;
-        response.set_content(
-            error_page(
-                404, request.get_header_value("Host"), announced_port(), server_header, hostname),
-            "text/html; charset=iso-8859-1");
+        handle_catch_all(request, response, server_header, hostname);
     };
 
     server.Get(".*", handler);
@@ -1459,51 +1513,7 @@ void HttpService::register_catch_all(const std::string& server_header,
 
     server.set_error_handler([this, server_header, hostname](const httplib::Request& request,
                                                              httplib::Response& response) {
-        // A 429 is the rate limiter's answer, already counted. Recording it
-        // would hand the flood the bus it was refused. It still gets the
-        // Apache page, the Server header and a Retry-After: the answer
-        // used to be an empty body with Connection: close twice and
-        // nothing else, which named the library at once.
-        if (response.status == 429) {
-            response.set_header("Retry-After",
-                                std::to_string(t_retry_after > 0 ? t_retry_after : 1));
-            response.set_content(error_page(429,
-                                            request.get_header_value("Host"),
-                                            announced_port(),
-                                            server_header,
-                                            hostname),
-                                 "text/html; charset=iso-8859-1");
-            return httplib::Server::HandlerResponse::Handled;
-        }
-        const bool admitted = t_screened || impl_->server.admit_unscreened(
-                                                util::unmapped_address(request.remote_addr));
-        if (!t_recorded && response.status == 400) {
-            // The library answers 400 for several different refusals, and
-            // Apache tells them apart. A method it does not know is a
-            // 501, a method it knows without a handler is a 405, and a
-            // request it cannot understand, such as HTTP/1.1 with no
-            // Host, stays a 400. Converting every 400 with a method
-            // token to 405 is how a missing Host used to be answered.
-            const bool missing_host = request.version == "HTTP/1.1" && !request.has_header("Host");
-            if (!missing_host && is_alpha_method(request.method) &&
-                !is_routed_method(request.method) && !is_known_unrouted_method(request.method)) {
-                response.status = 501;
-            } else if (is_known_unrouted_method(request.method)) {
-                response.status = 405;
-                response.set_header("Allow", std::string(kAllow));
-            }
-        }
-        if (!t_recorded && admitted) {
-            (void)record_request(request, response, "", response.status, server_header);
-        }
-        if (response.status >= 400 && response.body.empty()) {
-            response.set_content(error_page(response.status,
-                                            request.get_header_value("Host"),
-                                            announced_port(),
-                                            server_header,
-                                            hostname),
-                                 "text/html; charset=iso-8859-1");
-        }
+        fix_error_response(request, response, server_header, hostname);
         return httplib::Server::HandlerResponse::Handled;
     });
     server.set_post_routing_handler(

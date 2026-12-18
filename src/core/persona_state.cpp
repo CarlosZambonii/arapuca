@@ -8,6 +8,8 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <ranges>
+#include <span>
 #include <sstream>
 #include <system_error>
 
@@ -17,7 +19,7 @@ namespace {
 
 std::vector<RememberedFile> cap_remembered(std::vector<RememberedFile> files);
 
-constexpr std::size_t kMaxStateFileBytes = 256 * 1024;
+constexpr std::size_t kMaxStateFileBytes = std::size_t{256} * 1024;
 constexpr std::size_t kMaxAuthLogLineBytes = 256;
 
 /// A name that can be stored on one line of the state file and shown back
@@ -143,59 +145,7 @@ void PersonaState::load() {
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {
-        std::istringstream fields(line);
-        std::string kind;
-        if (!(fields >> kind)) {
-            continue;
-        }
-        if (kind == "persona") {
-            std::string name;
-            std::string boot;
-            std::string accesses;
-            std::string last_uptime;
-            if (fields >> name >> boot >> accesses >> last_uptime && plain_name(name, 32)) {
-                Persona persona;
-                persona.boot_epoch = parse_i64(boot);
-                persona.accesses = parse_u64(accesses);
-                persona.last_uptime = std::max<std::int64_t>(0, parse_i64(last_uptime));
-                personas_[name] = persona;
-            }
-        } else if (kind == "tmpfile") {
-            std::string persona;
-            std::string name;
-            std::string mtime;
-            std::string owner;
-            std::string encoded;
-            if (fields >> persona >> name >> mtime >> owner >> encoded &&
-                (persona == "ssh" || persona == "telnet") && plain_name(name, 64) &&
-                plain_name(owner, 32)) {
-                if (auto content = base64_decode(encoded, kMaxRememberedFileBytes)) {
-                    remembered_.push_back(
-                        {name, std::move(*content), owner, parse_i64(mtime), persona});
-                }
-            }
-        } else if (kind == "authlog") {
-            std::string encoded;
-            if (fields >> encoded) {
-                if (auto decoded = base64_decode(encoded, kMaxAuthLogLineBytes)) {
-                    const std::string clean = one_line(*decoded, kMaxAuthLogLineBytes);
-                    if (!clean.empty()) {
-                        auth_log_.push_back(clean);
-                    }
-                }
-            }
-        } else if (kind == "login") {
-            std::string user;
-            std::string epoch;
-            std::string address;
-            std::string port;
-            if (fields >> user >> epoch >> address >> port && plain_name(user, 32) &&
-                plain_address(address)) {
-                last_logins_[user] = {parse_i64(epoch),
-                                      address,
-                                      static_cast<std::uint16_t>(parse_u64(port) & 0xffffU)};
-            }
-        }
+        load_line(line);
     }
     // The caps hold on the way in too, whatever wrote the file.
     remembered_ = cap_remembered(remembered_);
@@ -206,6 +156,61 @@ void PersonaState::load() {
     }
     while (last_logins_.size() > kMaxLastLogins) {
         last_logins_.erase(last_logins_.begin());
+    }
+}
+
+void PersonaState::load_line(const std::string& line) {
+    std::istringstream fields(line);
+    std::string kind;
+    if (!(fields >> kind)) {
+        return;
+    }
+    if (kind == "persona") {
+        std::string name;
+        std::string boot;
+        std::string accesses;
+        std::string last_uptime;
+        if (fields >> name >> boot >> accesses >> last_uptime && plain_name(name, 32)) {
+            Persona persona;
+            persona.boot_epoch = parse_i64(boot);
+            persona.accesses = parse_u64(accesses);
+            persona.last_uptime = std::max<std::int64_t>(0, parse_i64(last_uptime));
+            personas_[name] = persona;
+        }
+    } else if (kind == "tmpfile") {
+        std::string persona;
+        std::string name;
+        std::string mtime;
+        std::string owner;
+        std::string encoded;
+        if (fields >> persona >> name >> mtime >> owner >> encoded &&
+            (persona == "ssh" || persona == "telnet") && plain_name(name, 64) &&
+            plain_name(owner, 32)) {
+            if (auto content = base64_decode(encoded, kMaxRememberedFileBytes)) {
+                remembered_.push_back(
+                    {name, std::move(*content), owner, parse_i64(mtime), persona});
+            }
+        }
+    } else if (kind == "authlog") {
+        std::string encoded;
+        if (fields >> encoded) {
+            if (auto decoded = base64_decode(encoded, kMaxAuthLogLineBytes)) {
+                const std::string clean = one_line(*decoded, kMaxAuthLogLineBytes);
+                if (!clean.empty()) {
+                    auth_log_.push_back(clean);
+                }
+            }
+        }
+    } else if (kind == "login") {
+        std::string user;
+        std::string epoch;
+        std::string address;
+        std::string port;
+        if (fields >> user >> epoch >> address >> port && plain_name(user, 32) &&
+            plain_address(address)) {
+            last_logins_[user] = {
+                parse_i64(epoch), address, static_cast<std::uint16_t>(parse_u64(port) & 0xffffU)};
+        }
     }
 }
 
@@ -240,12 +245,14 @@ void PersonaState::save_locked() {
     // Write beside the target and rename over it, private from the first
     // byte: the file holds attacker-chosen content and login addresses.
     const std::filesystem::path temp = path_.string() + ".tmp";
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     bool ok = fd >= 0;
     if (ok) {
         std::size_t written = 0;
         while (written < text.size()) {
-            const ssize_t count = ::write(fd, text.data() + written, text.size() - written);
+            const ssize_t count =
+                ::write(fd, std::span(text).subspan(written).data(), text.size() - written);
             if (count <= 0) {
                 ok = false;
                 break;
@@ -343,8 +350,8 @@ std::vector<RememberedFile> cap_remembered(std::vector<RememberedFile> files) {
     std::size_t total = 0;
     // Newest first while the caps are applied, so a flood of new files
     // evicts the oldest marks rather than the one just left.
-    for (auto it = files.rbegin(); it != files.rend(); ++it) {
-        RememberedFile file = *it;
+    for (const RememberedFile& newest : std::views::reverse(files)) {
+        RememberedFile file = newest;
         if (!plain_name(file.name, 64)) {
             continue;
         }
@@ -426,7 +433,7 @@ std::vector<std::string> PersonaState::auth_log_lines() {
     return auth_log_;
 }
 
-void PersonaState::append_auth_log(std::vector<std::string> lines) {
+void PersonaState::append_auth_log(const std::vector<std::string>& lines) {
     const std::lock_guard lock(mutex_);
     for (const std::string& line : lines) {
         const std::string clean = one_line(line, kMaxAuthLogLineBytes);
@@ -494,7 +501,7 @@ std::shared_ptr<PersonaClock> PersonaClock::fixed(std::string persona,
 
 double PersonaClock::uptime_seconds(std::int64_t now_epoch,
                                     std::chrono::steady_clock::time_point steady_now) const {
-    const double wall = static_cast<double>(now_epoch - boot_epoch_);
+    const auto wall = static_cast<double>(now_epoch - boot_epoch_);
     const double monotonic =
         base_uptime_ + std::chrono::duration<double>(steady_now - steady_start_).count();
     // Whichever clock has advanced further: the wall clock keeps the

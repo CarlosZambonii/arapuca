@@ -53,7 +53,7 @@ public:
     /// attacker recognises on return; it is not a storage service.
     static constexpr std::size_t kMaxRememberedFiles = 16;
     static constexpr std::size_t kMaxRememberedFileBytes = 4096;
-    static constexpr std::size_t kMaxRememberedTotalBytes = 32U * 1024U;
+    static constexpr std::size_t kMaxRememberedTotalBytes = std::size_t{32} * 1024;
     static constexpr std::size_t kMaxAuthLogLines = 32;
     static constexpr std::size_t kMaxLastLogins = 16;
 
@@ -115,7 +115,7 @@ public:
     /// Auth log lines the persona has accumulated, oldest first. Lines are
     /// sanitised to one printable line each and capped in count and size.
     [[nodiscard]] std::vector<std::string> auth_log_lines();
-    void append_auth_log(std::vector<std::string> lines);
+    void append_auth_log(const std::vector<std::string>& lines);
 
     [[nodiscard]] std::optional<LastLogin> last_login(const std::string& user);
     void record_login(const std::string& user, LastLogin login);
@@ -135,6 +135,7 @@ private:
     };
 
     void load();
+    void load_line(const std::string& line);
     void save_locked();
     Persona& persona_locked(const std::string& name, double initial_uptime, std::int64_t now);
 

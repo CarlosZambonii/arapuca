@@ -130,7 +130,7 @@ std::string favicon_body() {
     for (int pixel = 0; pixel < 16 * 16; ++pixel) {
         body.append("\x4c\x74\x1b\xff", 4);  // BGRA, the panel's blue
     }
-    body.append(16 * 4, '\0');  // the mask: nothing transparent
+    body.append(std::size_t{16} * 4, '\0');  // the mask: nothing transparent
     return body;
 }
 
