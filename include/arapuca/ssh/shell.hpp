@@ -254,6 +254,15 @@ struct ShellContext {
     std::vector<std::string> pending_sudo;
     std::string pending_sudo_user = "root";
     int pending_sudo_tries = 0;
+    /// What was typed after the sudo on the same line, captured as
+    /// continuation frames (a list rest, or an &&/|| rest whose first
+    /// child is the sudo itself) so it runs after the password, in
+    /// order, instead of before the prompt. Innermost frame first.
+    struct SudoFrame {
+        script::NodePtr rest;
+        bool and_or = false;
+    };
+    std::vector<SudoFrame> pending_sudo_frames;
 
     /// The /tmp files this session was handed from the persona's curated
     /// memory, so the service can tell a mark the attacker deleted from

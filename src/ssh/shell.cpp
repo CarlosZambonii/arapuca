@@ -1383,14 +1383,49 @@ void Shell::source_login_profile(const std::string& path) {
 
 namespace {
 
+void finish_result(ShellContext& context, Interpreter::Streams& streams, Shell::Result& result);
+
 /// Answer a waiting sudo password prompt: this line is the password, not
 /// a command. It leaves no history, as a terminal with echo off leaves
 /// none. Any non-empty password is accepted: the attacker who reached a
 /// sudo account already proved they know its password at login, and the
 /// shell has no second secret to check against. Nothing when no prompt
 /// is waiting and the line is a command of its own.
+/// Run what was typed after the sudo, now that its password is in.
+/// Frames run innermost first, threading the status; a second sudo
+/// in the rest prompts again and its own rest goes before whatever
+/// of the first line is still waiting.
+Shell::Result run_sudo_frames(Shell& shell, const CommandRegistry& registry, int status) {
+    ShellContext& context = shell.context();
+    Shell::Result result;
+    result.status = status;
+    Interpreter::Streams streams;
+    Interpreter interpreter(registry, context, streams);
+    while (!context.pending_sudo_frames.empty() && context.pending_sudo.empty()) {
+        ShellContext::SudoFrame frame = context.pending_sudo_frames.front();
+        context.pending_sudo_frames.erase(context.pending_sudo_frames.begin());
+        const std::size_t waiting = context.pending_sudo_frames.size();
+        status = interpreter.run_frame(*frame.rest, frame.and_or, status);
+        result.status = status;
+        context.last_status = status;
+        if (!context.pending_sudo.empty() && context.pending_sudo_frames.size() > waiting) {
+            // The rest asked for another password: its frames were
+            // appended behind the first line's remainder, but they
+            // belong in front of it.
+            auto& frames = context.pending_sudo_frames;
+            std::rotate(frames.begin(),
+                        frames.begin() + static_cast<std::ptrdiff_t>(waiting),
+                        frames.end());
+        }
+    }
+    finish_result(context, streams, result);
+    result.status = status;
+    return result;
+}
+
 // NOLINTNEXTLINE(misc-no-recursion): see execute, below
 std::optional<Shell::Result> run_pending_sudo(Shell& shell,
+                                              const CommandRegistry& registry,
                                               std::string_view line,
                                               std::string_view stdin_data) {
     ShellContext& context = shell.context();
@@ -1406,6 +1441,10 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
             result.output = "sudo: 3 incorrect password attempts\n";
             result.status = 1;
             context.last_status = 1;
+            Shell::Result rest = run_sudo_frames(shell, registry, 1);
+            result.output += rest.output;
+            result.error += rest.error;
+            result.status = rest.status;
             return result;
         }
         context.pending_sudo = std::move(command);
@@ -1440,6 +1479,16 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
         context.history.pop_back();
     }
     context.username = user;
+    if (!context.pending_sudo_frames.empty() && context.pending_sudo.empty()) {
+        Shell::Result rest = run_sudo_frames(shell, registry, result.status);
+        result.output += rest.output;
+        result.error += rest.error;
+        result.status = rest.status;
+        result.unknown_commands.insert(result.unknown_commands.end(),
+                                       rest.unknown_commands.begin(),
+                                       rest.unknown_commands.end());
+        result.urls.insert(result.urls.end(), rest.urls.begin(), rest.urls.end());
+    }
     return result;
 }
 
@@ -1497,7 +1546,7 @@ void finish_result(ShellContext& context, Interpreter::Streams& streams, Shell::
 Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data) {
     Result result;
 
-    if (std::optional<Result> sudo = run_pending_sudo(*this, line, stdin_data)) {
+    if (std::optional<Result> sudo = run_pending_sudo(*this, *registry_, line, stdin_data)) {
         return std::move(*sudo);
     }
 

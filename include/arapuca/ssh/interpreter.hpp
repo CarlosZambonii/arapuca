@@ -73,6 +73,9 @@ public:
     /// formats, because the message depends on the persona and on whether the
     /// shell is interactive. Returns the exit status of the last command.
     int run(std::string_view source, std::string_view stdin_data);
+    /// Run one captured sudo continuation frame with the sudo's own
+    /// status as its starting point.
+    int run_frame(const script::Node& node, bool and_or, int status);
 
     /// The prefix bash or ash puts before its own error messages:
     /// "bash: ", "bash: line 3: " or "-sh: ".
@@ -138,6 +141,11 @@ private:
     struct AbortSignal {
         int status = 1;
     };
+
+    /// An interactive sudo asked for its password: the line stops
+    /// here, the rest of it is captured as continuation frames, and
+    /// nothing after the sudo runs before the password line arrives.
+    struct SudoSignal {};
 
     /// What a subshell restores when it ends. Shell state only: the
     /// filesystem is deliberately not here. A real shell forks, so a

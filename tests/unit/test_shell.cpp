@@ -589,6 +589,26 @@ TEST(Shell, SudoFollowsTheSudoGroup) {
     EXPECT_NE(std::string::npos, (refused.output + refused.error).find("not in the sudoers file"));
 }
 
+// The rest of the line waits for the password: it used to run before
+// the prompt was answered, and a second sudo overwrote the first.
+TEST(Shell, SudoRunsTheRestOfTheLineAfterThePassword) {
+    auto sh = shell("deploy");
+    EXPECT_EQ("[sudo] password for deploy: ", run(sh, "sudo id; echo after"));
+    const std::string out = run(sh, "deploy-password");
+    EXPECT_LT(out.find("uid=0(root)"), out.find("after")) << out;
+
+    auto chained = shell("deploy");
+    EXPECT_EQ("[sudo] password for deploy: ", run(chained, "sudo false && echo yes || echo no"));
+    EXPECT_EQ("no\n", run(chained, "deploy-password"));
+
+    auto twice = shell("deploy");
+    EXPECT_EQ("[sudo] password for deploy: ", run(twice, "sudo id; sudo whoami"));
+    const std::string first = run(twice, "deploy-password");
+    EXPECT_NE(std::string::npos, first.find("uid=0(root)")) << first;
+    EXPECT_NE(std::string::npos, first.find("[sudo] password for deploy: ")) << first;
+    EXPECT_EQ("root\n", run(twice, "deploy-password"));
+}
+
 TEST(Shell, AptNeedsRoot) {
     auto sh = shell("deploy");
     EXPECT_NE(std::string::npos, run(sh, "apt update").find("Permission denied"));

@@ -4493,8 +4493,10 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
     ctx_->pending_sudo_user = target_user;
     ctx_->pending_sudo_tries = 0;
     err(io, "[sudo] password for " + ctx_->username + ": ");
-    return 0;
-    return 0;
+    // The line stops at the prompt. Returning here let the rest of
+    // the line run before the password was typed, and a second sudo
+    // on the line overwrote the first one's pending command.
+    throw SudoSignal{};
 }
 
 int Interpreter::b_wrapper(Args& argv, Io& io) {

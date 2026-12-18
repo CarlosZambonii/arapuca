@@ -328,6 +328,10 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
         status = 0;
     } catch (const AbortSignal& abort) {
         status = abort.status;
+    } catch (const SudoSignal&) {
+        // The prompt is on the terminal and the rest of the line is
+        // captured; the password line resumes it.
+        status = ctx_->last_status;
     }
     // A command line run once ends its shell; a login shell ends at exit.
     if (!ctx_->interactive || ctx_->exit_requested) {
@@ -401,6 +405,43 @@ bool Interpreter::can_write(std::string_view path) const {
 }
 
 // --- execution -------------------------------------------------------------
+
+int Interpreter::run_frame(const Node& node, bool and_or, int status) {
+    Io io;
+    io.input = std::make_shared<Input>();
+    io.fds[1] = &streams_->out;
+    io.fds[2] = ctx_->interactive ? &streams_->out : &streams_->err;
+    terminal_ = &streams_->out;
+    seed_exec_fds(io);
+    try {
+        if (and_or) {
+            // The frame's first child is the sudo itself, already run:
+            // its status decides the && and || that follow.
+            bool ran_last = false;
+            for (std::size_t i = 1; i < node.children.size(); ++i) {
+                const bool is_and = node.flags[i - 1];
+                if ((is_and && status != 0) || (!is_and && status == 0)) {
+                    continue;
+                }
+                const bool last = i + 1 == node.children.size();
+                status = last ? execute(*node.children[i], io)
+                              : run_condition(*node.children[i], io);
+                ctx_->last_status = status;
+                ran_last = last;
+            }
+            errexit_exempt_ = !ran_last;
+            return status;
+        }
+        return run_list(node, io);
+    } catch (const SudoSignal&) {
+        return ctx_->last_status;
+    } catch (const ExitSignal& exit) {
+        ctx_->exit_requested = true;
+        return exit.status;
+    } catch (const AbortSignal& abort) {
+        return abort.status;
+    }
+}
 
 int Interpreter::execute(const Node& node, Io& io) {
     const int status = execute_node(node, io);
@@ -605,10 +646,25 @@ int Interpreter::run_list(const Node& node, Io& io) {
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         errexit_exempt_ = false;
         const bool background = i < node.flags.size() && node.flags[i];
-        if (background) {
-            status = run_background(*node.children[i], io);
-        } else {
-            status = execute(*node.children[i], io);
+        try {
+            if (background) {
+                status = run_background(*node.children[i], io);
+            } else {
+                status = execute(*node.children[i], io);
+            }
+        } catch (const SudoSignal&) {
+            if (i + 1 < node.children.size()) {
+                auto rest = std::make_shared<Node>();
+                rest->kind = Node::Kind::List;
+                rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                                      node.children.end());
+                if (i + 1 < node.flags.size()) {
+                    rest->flags.assign(node.flags.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                                       node.flags.end());
+                }
+                ctx_->pending_sudo_frames.push_back({std::move(rest), false});
+            }
+            throw;
         }
         ctx_->last_status = status;
         if (ctx_->errexit && status != 0 && condition_depth_ == 0 && !errexit_exempt_ &&
@@ -636,7 +692,20 @@ int Interpreter::run_and_or(const Node& node, Io& io) {
             }
         }
         const bool last = i + 1 == node.children.size();
-        status = last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
+        try {
+            status = last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
+        } catch (const SudoSignal&) {
+            if (!last) {
+                auto rest = std::make_shared<Node>();
+                rest->kind = Node::Kind::AndOr;
+                rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i),
+                                      node.children.end());
+                rest->flags.assign(node.flags.begin() + static_cast<std::ptrdiff_t>(i),
+                                   node.flags.end());
+                ctx_->pending_sudo_frames.push_back({std::move(rest), true});
+            }
+            throw;
+        }
         ctx_->last_status = status;
         ran_last = last;
     }
