@@ -1,0 +1,96 @@
+# Example configuration for a collection sensor.
+#
+# This file is a template, not an identity: every persona value below is an
+# example, and a sensor that ships with them unchanged shares its face with
+# every other copy of this file. Generate your own values, keep the filled
+# file out of the repository, and read docs/SHOWCASE-AND-COLLECTION.md for
+# what else has to differ from the public showcase sensor.
+#
+# The decoy secrets below are fabricated. They open nothing, and they must
+# never be replaced with real credentials: whatever is written here is
+# served to anyone who asks for /.env.
+
+sensor_name: arapuca-example-collection-1
+
+events:
+  path: /var/log/arapuca/events.jsonl
+  flush_every: 16
+  flush_interval_ms: 1000
+  bus_capacity: 8192
+
+ssh:
+  enabled: true
+  port: 2222
+  banner: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"
+  hostname: "srv-web-07"
+  host_key: /var/lib/arapuca/state/ssh_host_ed25519_key
+  credentials_file: credentials.yaml
+  filesystem_file: filesystem.yaml
+  max_sessions: 256
+  max_sessions_per_ip: 8
+  session_timeout_seconds: 300
+
+telnet:
+  enabled: true
+  port: 2323
+  banner: ""
+  hostname: "IPCAM"
+  device_ip: "192.168.0.64"
+  credentials_file: telnet_credentials.yaml
+  filesystem_file: telnet_filesystem.yaml
+  max_sessions: 256
+  max_sessions_per_ip: 8
+  session_timeout_seconds: 120
+
+http:
+  enabled: true
+  port: 8080
+  # The port the outside world dials, printed on the error pages. The
+  # container listens high and the host maps 80 onto it, so the pages say
+  # Port 80, as the Apache they impersonate would.
+  external_port: 80
+  decoy_dir: http
+  server_header: "Apache/2.4.58 (Ubuntu)"
+  max_body_recorded: 8192
+  max_sessions: 256
+
+# The face this sensor presents. The defaults in the code are the public
+# showcase sensor's face, published in this repository; a collection sensor
+# sets every value here to its own.
+persona:
+  machine_id: "0123456789abcdef0123456789abcdef"
+  ssh_mac_address: "02:00:4c:11:22:33"
+  telnet_mac_address: "00:12:12:34:56:78"
+  decoy_db_password: "Example-Db-Pass-123"
+  decoy_app_key: "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  decoy_aws_access_key_id: "AKIAEXAMPLE123456789"
+  decoy_aws_secret_access_key: "exampleSecretKey0123456789abcdefghijklmn"
+  # When the impersonated Apache claims to have started, as Unix seconds,
+  # and how much traffic it claims to have served by then. The
+  # server-status counters derive from these and the clock, so they never
+  # go backwards across a restart of the honeypot.
+  server_status_started_at: 1788220800
+  server_status_base_accesses: 0
+  server_status_base_kbytes: 0
+
+capture:
+  enabled: true
+  quarantine_dir: /var/lib/arapuca/quarantine
+  max_sample_bytes: 33554432
+  quarantine_max_total_bytes: 2147483648
+  quarantine_max_files: 5000
+  max_captures_per_hour: 100
+  virustotal:
+    enabled: true
+    requests_per_minute: 4
+    requests_per_day: 500
+
+geo:
+  city_db: /var/lib/arapuca/geoip/dbip-city.mmdb
+  asn_db: /var/lib/arapuca/geoip/dbip-asn.mmdb
+
+mitre:
+  rules_file: mitre.yaml
+
+logging:
+  level: info

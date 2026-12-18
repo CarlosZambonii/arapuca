@@ -104,12 +104,27 @@ private:
     /// Publish an http.login_attempt for whatever credentials the request
     /// carried: form fields, a JSON body or an Authorization header.
     void record_login(const httplib::Request& request) const;
+    /// The login form for one path, and the Basic challenge for the
+    /// manager path. Shared by the exact routes and by the catch all,
+    /// which reaches them through a path Apache would normalise first,
+    /// such as //admin.
+    void serve_login(const httplib::Request& request,
+                     httplib::Response& response,
+                     const std::string& path,
+                     const std::string& server_header) const;
+    void serve_manager(const httplib::Request& request,
+                       httplib::Response& response,
+                       const std::string& server_header) const;
     void register_login_routes(const std::string& server_header);
     void register_catch_all(const std::string& server_header, const std::string& hostname);
 
     /// The port the listener bound, or the configured port before listen.
-    /// Error pages and events report the bound port, never a literal.
+    /// Events report the bound port, never a literal.
     [[nodiscard]] std::uint16_t effective_port() const;
+
+    /// The port error pages announce: the configured external port when a
+    /// host mapping hides the listener, the bound port otherwise.
+    [[nodiscard]] std::uint16_t announced_port() const;
 
     HttpDependencies deps_;
     std::shared_ptr<core::PersonaClock> clock_;

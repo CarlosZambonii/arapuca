@@ -1766,7 +1766,7 @@ std::string ifconfig_block(const ShellContext& context, const Interface& iface) 
                        "eth0      Link encap:Ethernet  HWaddr {}  \n"
                        "          inet addr:{}  Bcast:{}  Mask:{}\n"
                        "          {}  MTU:1500  Metric:1\n",
-                       kMac,
+                       context.mac_address.empty() ? kMac : std::string_view(context.mac_address),
                        state.address,
                        quad_text(address | ~mask),
                        state.netmask,
@@ -1909,7 +1909,7 @@ std::array<Link, 2> ip_links(const ShellContext& context) {
             }
             return out;
         };
-    std::string mac(kMac);
+    std::string mac(context.mac_address.empty() ? kMac : std::string_view(context.mac_address));
     std::ranges::transform(mac, mac.begin(), [](char c) {
         return c >= 'A' && c <= 'F' ? static_cast<char>(c - 'A' + 'a') : c;
     });

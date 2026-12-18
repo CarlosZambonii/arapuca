@@ -793,6 +793,7 @@ ShellContext SshService::Session::new_context() const {
     // The host this sensor impersonates, from the configuration rather than
     // the struct default: the prompt, `hostname` and `uname -a` all read it.
     context.hostname = service_.deps_.config->ssh.hostname;
+    context.mac_address = service_.deps_.config->persona.ssh_mac_address;
     context.cwd = context.home();
     context.vfs = *service_.deps_.filesystem;
     context.terminal_columns = columns_;

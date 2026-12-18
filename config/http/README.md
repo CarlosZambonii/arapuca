@@ -17,6 +17,8 @@ paths cannot be file names in a repository checkout:
 | `config.php` | `/config.php`, `/wp-config.php`, `/configuration.php` |
 | `aws-credentials` | `/.aws/credentials`, `/credentials` |
 | `docker-compose.yml` | `/docker-compose.yml`, `/docker-compose.yaml` |
+| `favicon.ico` | `/favicon.ico` |
+| `robots.txt` | `/robots.txt` |
 | anything else | `/<file name>` |
 
 A file that replaces a built in decoy keeps that decoy's label and content
@@ -48,4 +50,9 @@ getting right:
 * Use reserved ranges (`10.0.0.0/8`, `198.51.100.0/24`) and the `.invalid`
   top level domain for anything that looks like an address.
 
-Every value in the built in set is fabricated and opens nothing.
+Every value in the built in set is fabricated and opens nothing. The
+database password, the application key and the AWS pair in the built in
+set come from the `persona` section of the configuration, whose defaults
+are the showcase sensor's published values; a collection sensor sets its
+own there, or replaces the files here. See
+`docs/SHOWCASE-AND-COLLECTION.md`.

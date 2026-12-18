@@ -384,6 +384,10 @@ int main(int argc, char** argv) {
         // /etc/hostname, /etc/hosts and the fabricated logs, so `hostname`
         // and `cat /etc/hostname` agree; the Telnet tree names no host.
         filesystem.rename_host("srv-web-03", config.ssh.hostname);
+        // The same for the machine-id: the shipped filesystem carries the
+        // showcase sensor's, and a collection sensor presents its own.
+        filesystem.replace_text(arapuca::core::PersonaConfig{}.machine_id,
+                                config.persona.machine_id);
         arapuca::core::log().info("loaded {} credentials and {} filesystem nodes",
                                   credentials.size(),
                                   filesystem.node_count());

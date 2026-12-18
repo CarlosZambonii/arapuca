@@ -62,12 +62,14 @@ Shell make() {
 /// A Telnet login as the service makes one: the camera's pids, its /proc
 /// entries and its clock. `device_ip` is the camera's address on its LAN;
 /// the default is the one the firmware ships with.
-Shell make_session(std::string_view device_ip = "192.168.1.10") {
+Shell make_session(std::string_view device_ip = "192.168.1.10",
+                   std::string_view mac_address = "") {
     ShellContext context;
     context.persona = Persona::Busybox;
     context.cwd = "/";
     context.hostname = "LocalHost";
     context.device_ip = std::string(device_ip);
+    context.mac_address = std::string(mac_address);
     context.local_port = 23;
     context.client_address = "203.0.113.7";
     context.client_port = 40000;
@@ -689,6 +691,18 @@ TEST(TelnetDevice, TheNetworkCommandsTellOneStory) {
 // The same story, told about another device: every network answer derives
 // from the configured address, the gateway is the .1 of its /24 and the
 // network its .0.
+// The camera's Ethernet address is the sensor's own, from the persona
+// configuration: ifconfig prints it as configured and ip lower cases it,
+// and neither prints the showcase camera's.
+TEST(TelnetDevice, TheNetworkCommandsFollowTheConfiguredMacAddress) {
+    Shell shell = make_session("192.168.1.10", "00:12:12:34:56:78");
+    EXPECT_NE(std::string::npos,
+              run(shell, "ifconfig").find("HWaddr 00:12:12:34:56:78"));
+    EXPECT_NE(std::string::npos,
+              run(shell, "ip addr").find("link/ether 00:12:12:34:56:78"));
+    EXPECT_EQ(std::string::npos, run(shell, "ifconfig").find("5A:8C:4E"));
+}
+
 TEST(TelnetDevice, TheNetworkCommandsFollowTheConfiguredDeviceAddress) {
     Shell shell = make_session("10.20.30.40");
     EXPECT_NE(std::string::npos,

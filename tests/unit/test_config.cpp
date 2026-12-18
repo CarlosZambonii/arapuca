@@ -264,6 +264,58 @@ bool refused(Config config) {
     return false;
 }
 
+
+// The persona defaults are the showcase sensor's face. A file that says
+// nothing about the persona keeps them, which is what keeps the shipped
+// configuration behaving as it always has.
+TEST(ConfigParse, PersonaDefaultsAreTheShowcaseFace) {
+    const Config config = Config::parse("");
+    EXPECT_EQ("5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e", config.persona.machine_id);
+    EXPECT_EQ("02:00:17:09:92:67", config.persona.ssh_mac_address);
+    EXPECT_EQ("00:12:12:5A:8C:4E", config.persona.telnet_mac_address);
+    EXPECT_EQ(0, config.http.external_port);
+    EXPECT_EQ(std::string::npos, config.persona.decoy_aws_access_key_id.find("EXAMPLE"));
+    EXPECT_EQ(std::string::npos, config.persona.decoy_aws_secret_access_key.find("EXAMPLE"));
+}
+
+TEST(ConfigParse, ReadsThePersonaAndExternalPort) {
+    const Config config = Config::parse(
+        "http:\n"
+        "  external_port: 80\n"
+        "persona:\n"
+        "  machine_id: \"0123456789abcdef0123456789abcdef\"\n"
+        "  ssh_mac_address: \"02:00:4c:11:22:33\"\n"
+        "  telnet_mac_address: \"00:12:12:34:56:78\"\n"
+        "  decoy_db_password: \"Other-Db-Pass-456\"\n"
+        "  server_status_started_at: 1767225600\n"
+        "  server_status_base_accesses: 500000\n"
+        "  server_status_base_kbytes: 6000000\n");
+    EXPECT_EQ(80, config.http.external_port);
+    EXPECT_EQ("0123456789abcdef0123456789abcdef", config.persona.machine_id);
+    EXPECT_EQ("02:00:4c:11:22:33", config.persona.ssh_mac_address);
+    EXPECT_EQ("00:12:12:34:56:78", config.persona.telnet_mac_address);
+    EXPECT_EQ("Other-Db-Pass-456", config.persona.decoy_db_password);
+    EXPECT_EQ(1767225600, config.persona.server_status_started_at);
+    EXPECT_EQ(500000U, config.persona.server_status_base_accesses);
+    EXPECT_TRUE(config.warnings.empty());
+}
+
+// A malformed persona does not make the sensor stricter, it makes the
+// impersonation contradict itself, so it is refused like a bad hostname.
+TEST(ConfigValidate, PersonaIsValidated) {
+    for (const char* yaml : {"persona:\n  machine_id: \"xyz\"\n",
+                             "persona:\n  ssh_mac_address: \"02:00:17:09:92\"\n",
+                             "persona:\n  telnet_mac_address: \"not-a-mac-address\"\n",
+                             "persona:\n  decoy_db_password: \"has space in it\"\n",
+                             "persona:\n  decoy_aws_access_key_id: \"AKIA123\"\n",
+                             "persona:\n  decoy_aws_secret_access_key: \"short\"\n",
+                             "persona:\n  server_status_started_at: 12345\n"}) {
+        EXPECT_TRUE(refused(Config::parse(yaml))) << yaml;
+    }
+    EXPECT_FALSE(refused(Config::parse("persona:\n  machine_id: "
+                                       "\"0123456789abcdef0123456789abcdef\"\n")));
+}
+
 // The name reaches NRQL in the export tools and a file name in the
 // quarantine manifest, so it has the tools' rule: a letter or digit, then
 // letters, digits, '-' and '_', at most 128 characters.
@@ -337,7 +389,7 @@ TEST(ConfigKeys, ASectionThatIsNotAMappingIsAnError) {
 // The files that ship are read by the real parser, so a key renamed in the
 // code and not in the file shows up here instead of on the sensor.
 TEST(ConfigKeys, TheShippedFilesHaveNoUnknownKey) {
-    for (const char* name : {"/arapuca.yaml", "/arapuca.dev.yaml"}) {
+    for (const char* name : {"/arapuca.yaml", "/arapuca.dev.yaml", "/arapuca.collection.example.yaml"}) {
         const Config config = Config::load(std::string(ARAPUCA_CONFIG_DIR) + name);
         for (const auto& warning : config.warnings) {
             EXPECT_EQ(std::string::npos, warning.find("unknown key")) << name << ": " << warning;
