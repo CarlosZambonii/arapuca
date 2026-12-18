@@ -659,8 +659,7 @@ struct RawResponse {
 
 class RawClient {
 public:
-    explicit RawClient(std::uint16_t port) {
-        fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    explicit RawClient(std::uint16_t port) : fd_(::socket(AF_INET, SOCK_STREAM, 0)) {
         EXPECT_GE(fd_, 0);
         timeval timeout{};
         timeout.tv_sec = 3;
@@ -669,7 +668,9 @@ public:
         address.sin_family = AF_INET;
         address.sin_port = htons(port);
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        EXPECT_EQ(0, ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        const auto* target = reinterpret_cast<const sockaddr*>(&address);
+        EXPECT_EQ(0, ::connect(fd_, target, sizeof(address)));
     }
 
     RawClient(const RawClient&) = delete;
@@ -886,6 +887,16 @@ TEST(HttpWire, DecoysRefuseWriteMethods) {
     EXPECT_EQ("HTTP/1.1 405 Method Not Allowed", put.status_line);
 }
 
+/// The 429 wears Apache's shape: Server, Date and Retry-After present, at
+/// most one Connection header, and the status named in the body.
+void expect_rate_limit_shape(const RawResponse& response) {
+    EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
+    EXPECT_FALSE(response.header("Date").empty());
+    EXPECT_FALSE(response.header("Retry-After").empty());
+    EXPECT_LE(response.count("Connection"), 1U);
+    EXPECT_NE(std::string::npos, response.body.find("429 Too Many Requests"));
+}
+
 TEST(HttpWire, RateLimit429HasApacheShapeAndOneConnection) {
     const Honeypot honeypot;
     RawClient client(honeypot.port());
@@ -895,11 +906,7 @@ TEST(HttpWire, RateLimit429HasApacheShapeAndOneConnection) {
         ASSERT_FALSE(response.status_line.empty());
     }
     ASSERT_EQ("HTTP/1.1 429 Too Many Requests", response.status_line);
-    EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
-    EXPECT_FALSE(response.header("Date").empty());
-    EXPECT_FALSE(response.header("Retry-After").empty());
-    EXPECT_LE(response.count("Connection"), 1U);
-    EXPECT_NE(std::string::npos, response.body.find("429 Too Many Requests"));
+    expect_rate_limit_shape(response);
 }
 
 double status_field(const std::string& body, const std::string& name) {
@@ -945,38 +952,48 @@ TEST(HttpWire, ErrorPagesAnnounceTheExternalPort) {
     EXPECT_EQ(std::string::npos, response.body.find("Port " + std::to_string(honeypot.port())));
 }
 
+long long total_accesses_of(const std::string& body) {
+    const std::string marker = "Total accesses: ";
+    const auto at = body.find(marker);
+    EXPECT_NE(std::string::npos, at) << body;
+    return std::stoll(body.substr(at + marker.size()));
+}
+
+/// One process lifetime: serve two status requests and leave the total
+/// they reached in the shared persona state.
+long long accesses_left_by_first_run(const std::shared_ptr<arapuca::core::PersonaState>& state) {
+    const Honeypot honeypot(0, "", 0, state);
+    auto client = client_for(honeypot.port());
+    EXPECT_TRUE(client.Get("/server-status"));
+    const auto second = client.Get("/server-status");
+    EXPECT_TRUE(second);
+    const long long before = second ? total_accesses_of(second->body) : 0;
+    EXPECT_GT(before, 184221);
+    return before;
+}
+
+/// The restarted process: its first status answer still carries at least
+/// the total the first process left, and an uptime of days.
+void expect_accesses_after_restart(const std::shared_ptr<arapuca::core::PersonaState>& state,
+                                   long long before) {
+    const Honeypot honeypot(0, "", 0, state);
+    auto client = client_for(honeypot.port());
+    const auto first = client.Get("/server-status");
+    ASSERT_TRUE(first);
+    EXPECT_GE(total_accesses_of(first->body), before) << first->body;
+    // The host has been up days, not since this process started.
+    const auto at = first->body.find("Server uptime: ");
+    ASSERT_NE(std::string::npos, at) << first->body;
+    EXPECT_GE(std::stoll(first->body.substr(at + 15)), 5) << first->body;
+}
+
 // Across a restart the access count does not go backwards: the second
 // process serves its first request and the total is still at least the
 // one the first process left, not the shipped base plus one.
 TEST(HttpServer, ServerStatusAccessesSurviveARestart) {
-    const auto accesses_of = [](const std::string& body) {
-        const std::string marker = "Total accesses: ";
-        const auto at = body.find(marker);
-        EXPECT_NE(std::string::npos, at) << body;
-        return std::stoll(body.substr(at + marker.size()));
-    };
     auto state = std::make_shared<arapuca::core::PersonaState>();
-    long long before = 0;
-    {
-        const Honeypot honeypot(0, "", 0, state);
-        auto client = client_for(honeypot.port());
-        ASSERT_TRUE(client.Get("/server-status"));
-        const auto second = client.Get("/server-status");
-        ASSERT_TRUE(second);
-        before = accesses_of(second->body);
-        EXPECT_GT(before, 184221);
-    }
-    {
-        const Honeypot honeypot(0, "", 0, state);
-        auto client = client_for(honeypot.port());
-        const auto first = client.Get("/server-status");
-        ASSERT_TRUE(first);
-        EXPECT_GE(accesses_of(first->body), before) << first->body;
-        // The host has been up days, not since this process started.
-        const auto at = first->body.find("Server uptime: ");
-        ASSERT_NE(std::string::npos, at) << first->body;
-        EXPECT_GE(std::stoll(first->body.substr(at + 15)), 5) << first->body;
-    }
+    const long long before = accesses_left_by_first_run(state);
+    expect_accesses_after_restart(state, before);
 }
 
 }  // namespace

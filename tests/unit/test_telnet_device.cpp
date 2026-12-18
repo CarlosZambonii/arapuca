@@ -1593,13 +1593,17 @@ TEST(TelnetDevice, SofiaFitsItsPartition) {
     EXPECT_LT(5612184, 8064 * 1024);
 }
 
-// /sys is populated and names the same eth0 ifconfig does; ping, stat,
-// clear and tty are applets the firmware has.
-TEST(TelnetDevice, SysAndSmallAppletsAnswer) {
+// /sys is populated and names the same eth0 ifconfig does.
+TEST(TelnetDevice, SysNamesTheSameEth0) {
     auto shell = make_session();
     EXPECT_EQ("00:12:12:5a:8c:4e\n", run(shell, "cat /sys/class/net/eth0/address"));
     EXPECT_EQ("up\n", run(shell, "cat /sys/class/net/eth0/operstate"));
     EXPECT_EQ("0\n", run(shell, "cat /sys/devices/system/cpu/online"));
+}
+
+// Ping, stat, clear and tty are applets the firmware has.
+TEST(TelnetDevice, SmallAppletsAnswer) {
+    auto shell = make_session();
     EXPECT_NE(std::string::npos,
               run(shell, "ping -c2 192.168.1.1").find("64 bytes from 192.168.1.1: seq=0"));
     EXPECT_NE(std::string::npos, run(shell, "ping -c1 192.168.1.99").find("100% packet loss"));

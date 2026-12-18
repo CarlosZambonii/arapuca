@@ -383,7 +383,7 @@ TEST(SshServer, OneConnectionGetsALimitedNumberOfPasswords) {
 // The wire offers the methods an OpenSSH server offers, and the
 // negotiated algorithms are from its lists, not libssh's defaults.
 TEST(SshServer, AuthMethodsAndAlgorithmsLookLikeOpenSsh) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     Client client(honeypot.port());
     ASSERT_TRUE(client.connect());
     const unsigned methods = static_cast<unsigned>(client.auth_methods("root"));
@@ -457,7 +457,7 @@ TEST(SshServer, RefusedLoginIsRecorded) {
 // A failed password takes OpenSSH's failure delay, not the ~100 ms the
 // service used to answer in: the refusal is timed, with variation.
 TEST(SshServer, FailedPasswordIsDelayed) {
-    Honeypot honeypot;
+    const Honeypot honeypot;
     Client client(honeypot.port());
     ASSERT_TRUE(client.connect());
     const auto start = std::chrono::steady_clock::now();
