@@ -856,6 +856,12 @@ private:
     std::size_t function_depth_ = 0;
     std::size_t source_depth_ = 0;
     std::size_t condition_depth_ = 0;
+    /// Simple commands being run, one inside another for a function
+    /// call, eval, source or a command substitution.
+    std::size_t simple_depth_ = 0;
+    /// Compound commands being run that a sudo prompt cannot be resumed
+    /// from: a pipeline, if, a loop, case, a subshell or a background job.
+    std::size_t sudo_barrier_ = 0;
     std::size_t line_ = 1;
 
     /// Saved values of variables made local in each active function call.

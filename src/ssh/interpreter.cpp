@@ -17,6 +17,7 @@
 #include <functional>
 #include <iterator>
 #include <new>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
@@ -462,6 +463,17 @@ int Interpreter::execute_node(const Node& node, Io& io) {
         throw AbortSignal{1};
     }
     const util::ScopedCounter leave(frames_);
+    // Only a list, an &&/|| chain, a { group } and a plain pipeline of one
+    // can be cut at a sudo prompt and resumed after it; anything else
+    // around the sudo makes the whole line wait for the password.
+    const bool transparent =
+        node.kind == Node::Kind::List || node.kind == Node::Kind::AndOr ||
+        node.kind == Node::Kind::Simple || node.kind == Node::Kind::Group ||
+        (node.kind == Node::Kind::Pipeline && node.children.size() == 1 && !node.negate);
+    std::optional<util::ScopedCounter> barrier;
+    if (!transparent) {
+        barrier.emplace(sudo_barrier_);
+    }
 
     switch (node.kind) {
         case Node::Kind::List:
@@ -648,12 +660,13 @@ int Interpreter::run_list(const Node& node, Io& io) {
         const bool background = i < node.flags.size() && node.flags[i];
         try {
             if (background) {
+                const util::ScopedCounter barrier(sudo_barrier_);
                 status = run_background(*node.children[i], io);
             } else {
                 status = execute(*node.children[i], io);
             }
         } catch (const SudoSignal&) {
-            if (i + 1 < node.children.size()) {
+            if (i + 1 < node.children.size() && !ctx_->sudo_hold_line) {
                 auto rest = std::make_shared<Node>();
                 rest->kind = Node::Kind::List;
                 rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i + 1),
@@ -695,7 +708,7 @@ int Interpreter::run_and_or(const Node& node, Io& io) {
         try {
             status = last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
         } catch (const SudoSignal&) {
-            if (!last) {
+            if (!last && !ctx_->sudo_hold_line) {
                 auto rest = std::make_shared<Node>();
                 rest->kind = Node::Kind::AndOr;
                 rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i),
@@ -1110,6 +1123,7 @@ void Interpreter::restore_env(SavedEnv& saved) {
 }
 
 int Interpreter::run_simple(const Node& node, Io& io) {
+    const util::ScopedCounter simple(simple_depth_);
     line_ = node.line;
     substitution_status_ = 0;
 

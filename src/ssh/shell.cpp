@@ -1390,6 +1390,32 @@ void finish_result(ShellContext& context, Interpreter::Streams& streams, Shell::
 /// sudo account already proved they know its password at login, and the
 /// shell has no second secret to check against. Nothing when no prompt
 /// is waiting and the line is a command of its own.
+/// Add what a later part of the same line produced to `result`: its
+/// output, its status, and the URLs and unknown commands telemetry needs.
+void append_result(Shell::Result& result, const Shell::Result& rest) {
+    result.output += rest.output;
+    result.error += rest.error;
+    result.status = rest.status;
+    result.unknown_commands.insert(
+        result.unknown_commands.end(), rest.unknown_commands.begin(), rest.unknown_commands.end());
+    result.urls.insert(result.urls.end(), rest.urls.begin(), rest.urls.end());
+}
+
+/// Run a line held for its sudo password, once the password line is in.
+/// It is already in the history as typed, so this run leaves no second
+/// entry there.
+// NOLINTNEXTLINE(misc-no-recursion): see Shell::execute
+Shell::Result run_held_line(Shell& shell, const std::string& held, std::string_view stdin_data) {
+    ShellContext& context = shell.context();
+    const std::size_t history_lines = context.history.size();
+    Shell::Result result = shell.execute(held, stdin_data);
+    while (context.history.size() > history_lines) {
+        context.history_bytes -= context.history.back().size();
+        context.history.pop_back();
+    }
+    return result;
+}
+
 /// Run what was typed after the sudo, now that its password is in.
 /// Frames run innermost first, threading the status; a second sudo
 /// in the rest prompts again and its own rest goes before whatever
@@ -1400,11 +1426,30 @@ Shell::Result run_sudo_frames(Shell& shell, const CommandRegistry& registry, int
     result.status = status;
     Interpreter::Streams streams;
     Interpreter interpreter(registry, context, streams);
+    // The rest of the line gets the time and the fault handling any line
+    // gets in Shell::execute: a deadline from what the session has left,
+    // and a fault fails the command instead of ending the session.
+    using std::chrono::milliseconds;
+    const auto started = std::chrono::steady_clock::now();
+    const auto spent = std::chrono::duration_cast<milliseconds>(context.shell_time).count();
+    const long allowed = std::clamp(limits::kMaxSessionShellMillis * Shell::kTimeScale - spent,
+                                    limits::kMinShellMillis * Shell::kTimeScale,
+                                    limits::kMaxShellMillis * Shell::kTimeScale);
+    interpreter.set_deadline(started + milliseconds{allowed});
     while (!context.pending_sudo_frames.empty() && context.pending_sudo.empty()) {
         const ShellContext::SudoFrame frame = context.pending_sudo_frames.front();
         context.pending_sudo_frames.erase(context.pending_sudo_frames.begin());
         const std::size_t waiting = context.pending_sudo_frames.size();
-        status = interpreter.run_frame(*frame.rest, frame.and_or, status);
+        try {
+            status = interpreter.run_frame(*frame.rest, frame.and_or, status);
+        } catch (const script::SyntaxError& error) {
+            streams.err += error.what();
+            streams.err += '\n';
+            status = 2;
+        } catch (const std::exception& error) {
+            core::log().warn("shell command failed: {}", error.what());
+            status = 1;
+        }
         result.status = status;
         context.last_status = status;
         if (!context.pending_sudo.empty() && context.pending_sudo_frames.size() > waiting) {
@@ -1417,6 +1462,7 @@ Shell::Result run_sudo_frames(Shell& shell, const CommandRegistry& registry, int
                         frames.end());
         }
     }
+    context.shell_time += std::chrono::steady_clock::now() - started;
     finish_result(context, streams, result);
     result.status = status;
     return result;
@@ -1440,10 +1486,18 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
             result.output = "sudo: 3 incorrect password attempts\n";
             result.status = 1;
             context.last_status = 1;
+            if (!context.pending_sudo_line.empty()) {
+                // The held line runs now, its sudo failing without asking.
+                const std::string held = std::move(context.pending_sudo_line);
+                context.pending_sudo_line.clear();
+                context.sudo_refused = true;
+                const Shell::Result rest = run_held_line(shell, held, stdin_data);
+                context.sudo_refused = false;
+                append_result(result, rest);
+                return result;
+            }
             const Shell::Result rest = run_sudo_frames(shell, registry, 1);
-            result.output += rest.output;
-            result.error += rest.error;
-            result.status = rest.status;
+            append_result(result, rest);
             return result;
         }
         context.pending_sudo = std::move(command);
@@ -1453,6 +1507,15 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
         return result;
     }
     context.pending_sudo_tries = 0;
+    context.sudo_valid_until =
+        std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
+    if (!context.pending_sudo_line.empty()) {
+        // The password is in and remembered: the held line runs whole,
+        // and its sudo goes through without asking.
+        const std::string held = std::move(context.pending_sudo_line);
+        context.pending_sudo_line.clear();
+        return run_held_line(shell, held, stdin_data);
+    }
     const std::string user = context.username;
     const std::string target = context.pending_sudo_user;
     context.username = target;
@@ -1479,14 +1542,7 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
     }
     context.username = user;
     if (!context.pending_sudo_frames.empty() && context.pending_sudo.empty()) {
-        Shell::Result rest = run_sudo_frames(shell, registry, result.status);
-        result.output += rest.output;
-        result.error += rest.error;
-        result.status = rest.status;
-        result.unknown_commands.insert(result.unknown_commands.end(),
-                                       rest.unknown_commands.begin(),
-                                       rest.unknown_commands.end());
-        result.urls.insert(result.urls.end(), rest.urls.begin(), rest.urls.end());
+        append_result(result, run_sudo_frames(shell, registry, result.status));
     }
     return result;
 }
@@ -1622,6 +1678,18 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
             core::log().warn("shell command failed: {}", error.what());
             context_.last_status = 1;
         }
+    }
+
+    if (context_.sudo_hold_line) {
+        // A sudo the rest of the line could not be resumed from: nothing
+        // of this run is shown, the line waits for the password and runs
+        // again whole once it is in, as if sudo had asked first.
+        context_.sudo_hold_line = false;
+        context_.pending_sudo_frames.clear();
+        context_.pending_sudo_line = std::move(source);
+        result.output = "[sudo] password for " + context_.username + ": ";
+        result.status = context_.last_status;
+        return result;
     }
 
     finish_result(context_, streams, result);

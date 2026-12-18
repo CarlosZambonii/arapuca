@@ -267,6 +267,22 @@ struct ShellContext {
 
     std::vector<SudoFrame> pending_sudo_frames;
 
+    /// The whole line, when its sudo sat where the rest cannot be cut off
+    /// and resumed (a pipeline, if, a loop, a subshell, a function, $(...)):
+    /// the line is not run until the password is in, then runs whole.
+    std::string pending_sudo_line;
+    /// Set by such a sudo while the line unwinds; the shell then moves
+    /// the line into pending_sudo_line.
+    bool sudo_hold_line = false;
+    /// Set while a line whose sudo got three wrong passwords runs again:
+    /// that sudo fails without asking, its message already printed.
+    bool sudo_refused = false;
+    /// When sudo stops trusting the password typed last, as its
+    /// timestamp_timeout (15 minutes on Ubuntu) has it. Until then a sudo
+    /// in this session runs without asking again. Empty: never typed.
+    std::optional<std::chrono::steady_clock::time_point> sudo_valid_until;
+    static constexpr std::chrono::minutes kSudoTimestampTimeout{15};
+
     /// The /tmp files this session was handed from the persona's curated
     /// memory, so the service can tell a mark the attacker deleted from
     /// one that was never there.
