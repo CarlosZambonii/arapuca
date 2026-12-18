@@ -975,9 +975,10 @@ TEST(Shell, RememberedTmpAndAuthLogSurviveBetweenSessions) {
         auto sh = session();
         run(sh, "echo marca > /tmp/marca.txt");
         const std::string log = run(sh, "cat /var/log/auth.log");
-        EXPECT_NE(std::string::npos,
-                  log.find("Accepted password for deploy from 203.0.113.7 port 40000"))
-            << log;
+        // The login is in the log, but from the staged LAN address:
+        // the next visitor must never read this one's real address.
+        EXPECT_NE(std::string::npos, log.find("Accepted password for deploy from 10.0.3.")) << log;
+        EXPECT_EQ(std::string::npos, log.find("203.0.113.7")) << log;
     }
     {
         auto sh = session();
