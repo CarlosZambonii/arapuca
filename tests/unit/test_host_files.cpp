@@ -603,6 +603,26 @@ TEST(HostFiles, SmallToolsAnswer) {
     EXPECT_EQ("/usr/bin/ping\n/usr/bin/find\n/usr/bin/stat\n", run("which ping find stat"));
 }
 
+// The classic find probes work as an expression over the fake tree:
+// permission bits, owners, -o, !, parentheses and a staged -exec.
+TEST(HostFiles, FindSpeaksTheClassicPredicates) {
+    EXPECT_EQ("/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n",
+              run("find /usr/bin -perm -4000"));
+    EXPECT_EQ("/usr/bin/crontab\n", run("find /usr/bin -perm /2000"));
+    EXPECT_EQ("/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n",
+              run("find /usr/bin -perm u+s"));
+    EXPECT_NE(std::string::npos, run("find /home -maxdepth 1 -user deploy").find("/home/deploy"));
+    EXPECT_EQ("/etc/group\n/etc/passwd\n",
+              run("find /etc -maxdepth 1 \\( -name passwd -o -name group \\)"));
+    EXPECT_EQ(std::string::npos,
+              run("find /etc -maxdepth 1 ! -name passwd").find("\n/etc/passwd\n"));
+    EXPECT_EQ("achou /etc/passwd\n",
+              run("find /etc -maxdepth 1 -name passwd -exec echo achou {} \\;"));
+    EXPECT_EQ("", run("find /etc -maxdepth 1 -name passwd -exec false \\; -print"));
+    EXPECT_EQ("/etc/group /etc/passwd\n",
+              run("find /etc -maxdepth 1 \\( -name passwd -o -name group \\) -exec echo {} +"));
+}
+
 // systemctl status names the unit asked for, with the boot the host
 // clock gives, not ssh.service with an October date.
 TEST(HostFiles, SystemctlNamesTheUnitAskedFor) {

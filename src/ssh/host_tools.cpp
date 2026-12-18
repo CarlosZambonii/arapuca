@@ -19,6 +19,7 @@
 #include <cmath>
 #include <ctime>
 #include <format>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <utility>
@@ -301,116 +302,303 @@ CommandOutcome cmd_ping(ShellContext& context, const std::vector<std::string>& a
 }
 
 // --- find -------------------------------------------------------------------
+//
+// A real expression, not a flat list of conjuncts: the classic probes
+// (`find / -perm -4000`, `-name x -o -name y`, `! -name z`,
+// `-exec echo {} \;`) used to die on "unknown predicate" before any
+// walk. The expression evaluates over the fake filesystem only;
+// -exec is staged for the handful of programs a probe actually runs
+// and never executes anything real.
+
+struct FindExpr {
+    enum class Kind : std::uint8_t {
+        True,
+        False,
+        Name,
+        Path,
+        Type,
+        Perm,
+        User,
+        Group,
+        Uid,
+        Gid,
+        Nouser,
+        Nogroup,
+        Size,
+        Empty,
+        Readable,
+        Writable,
+        Executable,
+        Print,
+        Print0,
+        Ls,
+        Exec,
+        Prune,
+        Delete,
+        Not,
+        And,
+        Or,
+    };
+    Kind kind = Kind::True;
+    std::string arg;
+    bool iname = false;
+    std::vector<std::string> exec_argv;
+    bool exec_plus = false;
+    bool exec_dir = false;
+    std::vector<std::shared_ptr<FindExpr>> kids;
+};
+
+using FindExprPtr = std::shared_ptr<FindExpr>;
 
 struct FindOptions {
     std::vector<std::string> roots;
-    std::string name_pattern;
-    bool iname = false;
-    std::string path_pattern;
-    char type = 0;  // f, d, l
     long max_depth = -1;
     long min_depth = 0;
-    std::optional<long long> size_bytes;
-    bool size_greater = false;
-    bool size_less = false;
-    bool empty_only = false;
-    bool print0 = false;
+    FindExprPtr expr;
+    bool has_action = false;
+    /// Paths collected for `-exec ... {} +`, run once at the end.
+    std::vector<std::pair<const FindExpr*, std::vector<std::string>>> exec_plus_queue;
 };
 
-bool name_matches(const FindOptions& options, const std::string& path, const std::string& name) {
-    const Charge charge = [](std::size_t) { return true; };
-    if (!options.name_pattern.empty()) {
-        std::string subject = name;
-        std::string pattern = options.name_pattern;
-        if (options.iname) {
-            std::ranges::transform(subject, subject.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            std::ranges::transform(pattern, pattern.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+FindExprPtr find_node(FindExpr::Kind kind, std::string arg = {}) {
+    auto node = std::make_shared<FindExpr>();
+    node->kind = kind;
+    node->arg = std::move(arg);
+    return node;
+}
+
+bool find_has_action(const FindExpr& expr) {
+    using Kind = FindExpr::Kind;
+    if (expr.kind == Kind::Print || expr.kind == Kind::Print0 || expr.kind == Kind::Ls ||
+        expr.kind == Kind::Exec || expr.kind == Kind::Delete) {
+        return true;
+    }
+    return std::ranges::any_of(
+        expr.kids, [](const FindExprPtr& kid) { return find_has_action(*kid); });
+}
+
+struct FindParser {
+    const std::vector<std::string>& argv;
+    std::size_t at = 0;
+    FindOptions& options;
+    std::string error;
+
+    [[nodiscard]] bool done() const {
+        return at >= argv.size();
+    }
+    [[nodiscard]] const std::string& peek() const {
+        static const std::string kEmpty;
+        return done() ? kEmpty : argv[at];
+    }
+    std::string take() {
+        return done() ? std::string() : argv[at++];
+    }
+    std::string value(const std::string& word) {
+        if (done()) {
+            error = "find: missing argument to `" + word + "'\n";
+            return {};
         }
-        if (!pattern_match(Pattern::plain(pattern), subject, charge)) {
-            return false;
+        return take();
+    }
+
+    FindExprPtr parse_or() {
+        FindExprPtr left = parse_and();
+        while (peek() == "-o" || peek() == "-or") {
+            take();
+            auto node = find_node(FindExpr::Kind::Or);
+            node->kids = {left, parse_and()};
+            left = node;
         }
+        return left;
     }
-    if (!options.path_pattern.empty() &&
-        !pattern_match(Pattern::plain(options.path_pattern), path, charge)) {
-        return false;
-    }
-    return true;
-}
 
-void parse_find_size(std::string given, FindOptions& options) {
-    options.size_greater = given.starts_with('+');
-    options.size_less = given.starts_with('-');
-    if (options.size_greater || options.size_less) {
-        given.erase(0, 1);
+    FindExprPtr parse_and() {
+        FindExprPtr left = parse_unary();
+        while (!done() && peek() != "-o" && peek() != "-or" && peek() != ")") {
+            if (peek() == "-a" || peek() == "-and") {
+                take();
+            }
+            auto node = find_node(FindExpr::Kind::And);
+            node->kids = {left, parse_unary()};
+            left = node;
+        }
+        return left;
     }
-    long long number = std::strtoll(given.c_str(), nullptr, 10);
-    if (given.ends_with('k')) {
-        number *= 1024;
-    } else if (given.ends_with('M')) {
-        number *= 1024LL * 1024LL;
-    } else if (given.ends_with('G')) {
-        number *= 1024LL * 1024 * 1024;
-    } else if (!given.ends_with('c')) {
-        number *= 512;  // find's default unit is 512-byte blocks
+
+    FindExprPtr parse_unary() {
+        if (peek() == "!" || peek() == "-not") {
+            take();
+            auto node = find_node(FindExpr::Kind::Not);
+            node->kids = {parse_unary()};
+            return node;
+        }
+        if (peek() == "(") {
+            take();
+            FindExprPtr inside = parse_or();
+            if (peek() == ")") {
+                take();
+            } else if (error.empty()) {
+                error = "find: invalid expression; I was expecting to find a ')' somewhere "
+                        "but did not see one.\n";
+            }
+            return inside;
+        }
+        return parse_primary();
     }
-    options.size_bytes = number;
-}
 
-bool is_find_value_option(const std::string& word) {
-    return word == "-name" || word == "-iname" || word == "-path" || word == "-wholename" ||
-           word == "-type" || word == "-maxdepth" || word == "-mindepth" || word == "-size";
-}
-
-void apply_find_value_option(const std::string& word,
-                             const std::string& given,
-                             FindOptions& options) {
-    if (word == "-name") {
-        options.name_pattern = given;
-    } else if (word == "-iname") {
-        options.name_pattern = given;
-        options.iname = true;
-    } else if (word == "-path" || word == "-wholename") {
-        options.path_pattern = given;
-    } else if (word == "-type") {
-        options.type = given.empty() ? '\0' : given[0];
-    } else if (word == "-maxdepth") {
-        options.max_depth = std::strtol(given.c_str(), nullptr, 10);
-    } else if (word == "-mindepth") {
-        options.min_depth = std::strtol(given.c_str(), nullptr, 10);
-    } else if (word == "-size") {
-        parse_find_size(given, options);
+    FindExprPtr parse_primary() {
+        using Kind = FindExpr::Kind;
+        const std::string word = take();
+        if (word == "-name" || word == "-iname") {
+            auto node = find_node(Kind::Name, value(word));
+            node->iname = word == "-iname";
+            return node;
+        }
+        if (word == "-path" || word == "-wholename" || word == "-ipath") {
+            auto node = find_node(Kind::Path, value(word));
+            node->iname = word == "-ipath";
+            return node;
+        }
+        if (word == "-type") {
+            return find_node(Kind::Type, value(word));
+        }
+        if (word == "-perm") {
+            return find_node(Kind::Perm, value(word));
+        }
+        if (word == "-user") {
+            return find_node(Kind::User, value(word));
+        }
+        if (word == "-group") {
+            return find_node(Kind::Group, value(word));
+        }
+        if (word == "-uid") {
+            return find_node(Kind::Uid, value(word));
+        }
+        if (word == "-gid") {
+            return find_node(Kind::Gid, value(word));
+        }
+        if (word == "-nouser") {
+            return find_node(Kind::Nouser);
+        }
+        if (word == "-nogroup") {
+            return find_node(Kind::Nogroup);
+        }
+        if (word == "-size") {
+            return find_node(Kind::Size, value(word));
+        }
+        if (word == "-empty") {
+            return find_node(Kind::Empty);
+        }
+        if (word == "-readable") {
+            return find_node(Kind::Readable);
+        }
+        if (word == "-writable") {
+            return find_node(Kind::Writable);
+        }
+        if (word == "-executable") {
+            return find_node(Kind::Executable);
+        }
+        if (word == "-print") {
+            return find_node(Kind::Print);
+        }
+        if (word == "-print0") {
+            return find_node(Kind::Print0);
+        }
+        if (word == "-ls") {
+            return find_node(Kind::Ls);
+        }
+        if (word == "-prune") {
+            return find_node(Kind::Prune);
+        }
+        if (word == "-delete") {
+            return find_node(Kind::Delete);
+        }
+        if (word == "-true") {
+            return find_node(Kind::True);
+        }
+        if (word == "-false") {
+            return find_node(Kind::False);
+        }
+        if (word == "-exec" || word == "-execdir" || word == "-ok" || word == "-okdir") {
+            auto node = find_node(Kind::Exec);
+            node->exec_dir = word.ends_with("dir");
+            while (!done() && peek() != ";" && peek() != "+") {
+                node->exec_argv.push_back(take());
+            }
+            if (done()) {
+                error = "find: missing argument to `" + word + "'\n";
+            } else {
+                node->exec_plus = take() == "+";
+            }
+            return node;
+        }
+        if (word == "-maxdepth" || word == "-mindepth") {
+            const std::string given = value(word);
+            if (word == "-maxdepth") {
+                options.max_depth = std::strtol(given.c_str(), nullptr, 10);
+            } else {
+                options.min_depth = std::strtol(given.c_str(), nullptr, 10);
+            }
+            return find_node(Kind::True);
+        }
+        if (word == "-depth" || word == "-xdev" || word == "-mount" || word == "-follow" ||
+            word == "-L" || word == "-H" || word == "-P" || word == "-ignore_readdir_race" ||
+            word == "-noignore_readdir_race" || word == "-regextype") {
+            if (word == "-regextype") {
+                (void)value(word);
+            }
+            // Accepted; the walk already behaves this way.
+            return find_node(Kind::True);
+        }
+        if (word == "-mtime" || word == "-mmin" || word == "-atime" || word == "-amin" ||
+            word == "-ctime" || word == "-cmin" || word == "-newer" || word == "-links" ||
+            word == "-regex" || word == "-iregex" || word == "-printf" || word == "-fprintf" ||
+            word == "-fprint" || word == "-fprint0" || word == "-fls") {
+            // Time and format predicates the fake tree cannot answer
+            // honestly are accepted and match, rather than killing the
+            // whole probe with an unknown-predicate error.
+            (void)value(word);
+            if (word == "-fprintf") {
+                (void)value(word);
+            }
+            return find_node(Kind::True);
+        }
+        if (error.empty()) {
+            error = "find: unknown predicate `" + word + "'\n";
+        }
+        return find_node(Kind::False);
     }
-}
+};
 
-/// Returns the failure outcome for an unknown predicate, if any.
+/// Returns the failure outcome for a bad expression, if any.
 std::optional<CommandOutcome> parse_find_args(const std::vector<std::string>& argv,
                                               FindOptions& options) {
-    for (std::size_t i = 1; i < argv.size(); ++i) {
-        const std::string& word = argv[i];
-        if (is_find_value_option(word)) {
-            const std::string given = i + 1 < argv.size() ? argv[++i] : std::string();
-            apply_find_value_option(word, given, options);
-        } else if (word == "-empty") {
-            options.empty_only = true;
-        } else if (word == "-print0") {
-            options.print0 = true;
-        } else if (word == "-print" || word == "-ls" || word == "-depth" || word == "-xdev" ||
-                   word == "-mount" || word == "-follow" || word == "-L" || word == "-H" ||
-                   word == "-P") {
-            // Accepted; the walk below already behaves this way.
-        } else if (word.starts_with('-')) {
-            return fail("find: unknown predicate `" + word + "'\n", 1);
-        } else {
-            options.roots.push_back(word);
-        }
+    std::size_t at = 1;
+    // Global options before the paths, as GNU find takes them.
+    while (at < argv.size() && (argv[at] == "-H" || argv[at] == "-L" || argv[at] == "-P")) {
+        ++at;
+    }
+    // Paths precede the expression.
+    while (at < argv.size() && !argv[at].starts_with('-') && argv[at] != "!" && argv[at] != "(") {
+        options.roots.push_back(argv[at++]);
     }
     if (options.roots.empty()) {
         options.roots.emplace_back(".");
     }
+    if (at >= argv.size()) {
+        options.expr = find_node(FindExpr::Kind::Print);
+        options.has_action = true;
+        return std::nullopt;
+    }
+    FindParser parser{argv, at, options, {}};
+    options.expr = parser.parse_or();
+    if (!parser.error.empty()) {
+        return fail(parser.error, 1);
+    }
+    if (!parser.done()) {
+        return fail("find: paths must precede expression: `" + parser.peek() + "'\n", 1);
+    }
+    options.has_action = find_has_action(*options.expr);
     return std::nullopt;
 }
 
@@ -419,48 +607,408 @@ struct FindItem {
     long depth = 0;
 };
 
-bool find_type_matches(char type, bool is_dir, bool is_link) {
-    if (type == 'f') {
-        return !is_dir && !is_link;
+int find_mode_bits(const VfsNode& node) {
+    std::string mode = node.mode;
+    if (mode.size() < 10) {
+        mode = node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
     }
-    if (type == 'd') {
-        return is_dir;
+    int value = 0;
+    if (mode[3] == 's' || mode[3] == 'S') {
+        value += 04000;
     }
-    if (type == 'l') {
-        return is_link;
+    if (mode[6] == 's' || mode[6] == 'S') {
+        value += 02000;
     }
+    if (mode[9] == 't' || mode[9] == 'T') {
+        value += 01000;
+    }
+    for (int i = 1; i < 10; ++i) {
+        const char c = mode[static_cast<std::size_t>(i)];
+        if (c == 'r' || c == 'w' || c == 'x' || c == 's' || c == 't') {
+            value += 1 << (9 - i);
+        }
+    }
+    return value;
+}
+
+bool find_perm_matches(const std::string& given, int bits) {
+    if (given.empty()) {
+        return true;
+    }
+    const char lead = given[0];
+    if (lead == '-' || lead == '/' || lead == '+') {
+        const std::string rest = given.substr(1);
+        if (rest.empty() || rest.find_first_not_of("01234567") != std::string::npos) {
+            return true;
+        }
+        const int wanted = static_cast<int>(std::strtol(rest.c_str(), nullptr, 8));
+        // -mode: all of the bits; /mode (and legacy +mode): any.
+        return lead == '-' ? (bits & wanted) == wanted : (bits & wanted) != 0;
+    }
+    if (given.find_first_not_of("01234567") == std::string::npos) {
+        return bits == static_cast<int>(std::strtol(given.c_str(), nullptr, 8));
+    }
+    // Symbolic, the common shapes: u+s, g+s, a+x, +x, u+x.
+    int wanted = 0;
+    for (const std::string& clause : [&] {
+             std::vector<std::string> out;
+             std::size_t start = 0;
+             while (start <= given.size()) {
+                 const std::size_t comma = given.find(',', start);
+                 out.push_back(given.substr(start, comma - start));
+                 if (comma == std::string::npos) {
+                     break;
+                 }
+                 start = comma + 1;
+             }
+             return out;
+         }()) {
+        const std::size_t op = clause.find_first_of("+-=");
+        if (op == std::string::npos || op + 1 >= clause.size()) {
+            continue;
+        }
+        const std::string who = clause.substr(0, op);
+        const std::string what = clause.substr(op + 1);
+        const bool all = who.empty() || who.find('a') != std::string::npos;
+        for (const char perm : what) {
+            if (perm == 's') {
+                if (all || who.find('u') != std::string::npos) {
+                    wanted |= 04000;
+                }
+                if (all || who.find('g') != std::string::npos) {
+                    wanted |= 02000;
+                }
+            } else if (perm == 't') {
+                wanted |= 01000;
+            } else if (perm == 'r' || perm == 'w' || perm == 'x') {
+                const int bit = perm == 'r' ? 4 : perm == 'w' ? 2 : 1;
+                if (all || who.find('u') != std::string::npos) {
+                    wanted |= bit << 6;
+                }
+                if (all || who.find('g') != std::string::npos) {
+                    wanted |= bit << 3;
+                }
+                if (all || who.find('o') != std::string::npos) {
+                    wanted |= bit;
+                }
+            }
+        }
+    }
+    return wanted == 0 || (bits & wanted) == wanted;
+}
+
+bool find_size_matches(const std::string& given, const VfsNode& link, bool is_dir) {
+    if (is_dir) {
+        return true;
+    }
+    std::string rest = given;
+    const bool greater = rest.starts_with('+');
+    const bool less = rest.starts_with('-');
+    if (greater || less) {
+        rest.erase(0, 1);
+    }
+    long long number = std::strtoll(rest.c_str(), nullptr, 10);
+    if (rest.ends_with('k')) {
+        number *= 1024;
+    } else if (rest.ends_with('M')) {
+        number *= 1024LL * 1024LL;
+    } else if (rest.ends_with('G')) {
+        number *= 1024LL * 1024 * 1024;
+    } else if (!rest.ends_with('c')) {
+        number *= 512;  // find's default unit is 512-byte blocks
+    }
+    const auto size = static_cast<long long>(link.size());
+    if (greater) {
+        return size > number;
+    }
+    if (less) {
+        return size < number;
+    }
+    return size == number;
+}
+
+bool find_pattern_matches(std::string pattern, std::string subject, bool iname) {
+    const Charge charge = [](std::size_t) { return true; };
+    if (iname) {
+        std::ranges::transform(subject, subject.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        std::ranges::transform(pattern, pattern.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+    }
+    return pattern_match(Pattern::plain(pattern), subject, charge);
+}
+
+std::string find_ls_line(const FindItem& item, const VfsNode& node) {
+    std::string mode = node.mode.size() >= 10
+                           ? node.mode
+                           : (node.is_directory ? "drwxr-xr-x" : "-rw-r--r--");
+    return std::format("{:7} {:5} {} {:2} {} {} {:8} {} {}\n",
+                       node.inode == 0 ? 1000 : node.inode,
+                       4,
+                       mode,
+                       node.is_directory ? 2 : 1,
+                       node.owner,
+                       node.group,
+                       node.size(),
+                       node.mtime,
+                       item.shown);
+}
+
+/// One staged -exec invocation over the fake tree. Nothing real runs:
+/// the programs a probe reaches for answer from the node itself, the
+/// rest succeed silently the way a quiet tool would.
+bool find_exec_one(ShellContext& context,
+                   const std::vector<std::string>& argv,
+                   const FindItem& item,
+                   const VfsNode& node,
+                   CommandOutcome& outcome) {
+    if (argv.empty()) {
+        return false;
+    }
+    std::vector<std::string> args;
+    for (const std::string& word : argv) {
+        std::string expanded;
+        std::size_t at = 0;
+        while (true) {
+            const std::size_t brace = word.find("{}", at);
+            if (brace == std::string::npos) {
+                expanded += word.substr(at);
+                break;
+            }
+            expanded += word.substr(at, brace - at);
+            expanded += item.shown;
+            at = brace + 2;
+        }
+        args.push_back(std::move(expanded));
+    }
+    const std::string program = args[0].substr(args[0].find_last_of('/') + 1);
+    const std::vector<std::string> rest(args.begin() + 1, args.end());
+    if (program == "echo") {
+        bool newline = true;
+        std::size_t first = 0;
+        if (!rest.empty() && rest[0] == "-n") {
+            newline = false;
+            first = 1;
+        }
+        for (std::size_t i = first; i < rest.size(); ++i) {
+            outcome.output += (i > first ? " " : "") + rest[i];
+        }
+        if (newline) {
+            outcome.output += '\n';
+        }
+        return true;
+    }
+    if (program == "printf" && !rest.empty()) {
+        std::string text = rest[0];
+        std::size_t arg = 1;
+        std::size_t at = 0;
+        while ((at = text.find("%s", at)) != std::string::npos && arg < rest.size()) {
+            text.replace(at, 2, rest[arg++]);
+            at += rest[arg - 1].size();
+        }
+        std::size_t esc = 0;
+        while ((esc = text.find("\\n", esc)) != std::string::npos) {
+            text.replace(esc, 2, "\n");
+            ++esc;
+        }
+        outcome.output += text;
+        return true;
+    }
+    if (program == "ls") {
+        const bool long_form = std::ranges::any_of(rest, [](const std::string& word) {
+            return word.starts_with('-') && word.find('l') != std::string::npos;
+        });
+        outcome.output += long_form ? find_ls_line(item, node) : item.shown + "\n";
+        return true;
+    }
+    if (program == "cat") {
+        outcome.output += node.content.substr(0, limits::kMaxPipeBytes);
+        return true;
+    }
+    if (program == "true") {
+        return true;
+    }
+    if (program == "false") {
+        return false;
+    }
+    if (program == "test" || program == "[") {
+        for (std::size_t i = 0; i + 1 < rest.size(); ++i) {
+            if (rest[i] == "-f") {
+                return !node.is_directory && !node.is_link();
+            }
+            if (rest[i] == "-d") {
+                return node.is_directory;
+            }
+            if (rest[i] == "-e") {
+                return true;
+            }
+            if (rest[i] == "-x") {
+                return (find_mode_bits(node) & 0111) != 0;
+            }
+            if (rest[i] == "-s") {
+                return node.size() > 0;
+            }
+        }
+        return true;
+    }
+    if (program == "rm") {
+        return context.vfs.remove(context.resolve(item.shown)) == Vfs::RemoveResult::Ok;
+    }
+    if (program == "grep") {
+        std::string pattern;
+        bool list_only = false;
+        for (const std::string& word : rest) {
+            if (word.starts_with('-')) {
+                list_only = list_only || word.find('l') != std::string::npos;
+            } else if (pattern.empty()) {
+                pattern = word;
+            }
+        }
+        if (pattern.empty() || node.content.find(pattern) == std::string::npos) {
+            return false;
+        }
+        if (list_only) {
+            outcome.output += item.shown + "\n";
+        } else {
+            std::size_t start = 0;
+            while (start < node.content.size()) {
+                const std::size_t end = node.content.find('\n', start);
+                const std::string line = node.content.substr(start, end - start);
+                if (line.find(pattern) != std::string::npos) {
+                    outcome.output += line + "\n";
+                }
+                if (end == std::string::npos) {
+                    break;
+                }
+                start = end + 1;
+            }
+        }
+        return true;
+    }
+    // chmod, chown, touch, cp, mv, sh -c and everything else: staged
+    // success, no output, nothing executed.
     return true;
 }
 
-bool find_size_matches(const FindOptions& options, const VfsNode& link, bool is_dir) {
-    if (!options.size_bytes || is_dir) {
+struct FindEval {
+    ShellContext& context;
+    FindOptions& options;
+    const FindItem& item;
+    const VfsNode& node;
+    bool is_dir;
+    bool is_link;
+    CommandOutcome& outcome;
+    bool prune = false;
+
+    bool run(const FindExpr& expr) {
+        using Kind = FindExpr::Kind;
+        switch (expr.kind) {
+            case Kind::True:
+                return true;
+            case Kind::False:
+                return false;
+            case Kind::Not:
+                return !run(*expr.kids[0]);
+            case Kind::And:
+                return run(*expr.kids[0]) && run(*expr.kids[1]);
+            case Kind::Or:
+                return run(*expr.kids[0]) || run(*expr.kids[1]);
+            case Kind::Name: {
+                const std::string name = item.shown.substr(item.shown.find_last_of('/') + 1);
+                return find_pattern_matches(
+                    expr.arg, name.empty() ? item.shown : name, expr.iname);
+            }
+            case Kind::Path:
+                return find_pattern_matches(expr.arg, item.shown, expr.iname);
+            case Kind::Type:
+                if (expr.arg == "f") {
+                    return !is_dir && !is_link;
+                }
+                if (expr.arg == "d") {
+                    return is_dir;
+                }
+                if (expr.arg == "l") {
+                    return is_link;
+                }
+                return false;
+            case Kind::Perm:
+                return find_perm_matches(expr.arg, find_mode_bits(node));
+            case Kind::User:
+                return node.owner == expr.arg ||
+                       std::to_string(identity_for(node.owner, context.vfs).uid) == expr.arg;
+            case Kind::Group:
+                return node.group == expr.arg;
+            case Kind::Uid: {
+                const int uid = identity_for(node.owner, context.vfs).uid;
+                return expr.arg.starts_with('+') ? uid > std::stoi(expr.arg.substr(1))
+                       : expr.arg.starts_with('-') ? uid < std::stoi(expr.arg.substr(1))
+                                                   : uid == std::stoi(expr.arg);
+            }
+            case Kind::Gid: {
+                const int gid = identity_for(node.owner, context.vfs).gid;
+                return expr.arg.starts_with('+') ? gid > std::stoi(expr.arg.substr(1))
+                       : expr.arg.starts_with('-') ? gid < std::stoi(expr.arg.substr(1))
+                                                   : gid == std::stoi(expr.arg);
+            }
+            case Kind::Nouser: {
+                const VfsNode* passwd = context.vfs.find("/etc/passwd");
+                return passwd == nullptr ||
+                       (passwd->content.find("\n" + node.owner + ":") == std::string::npos &&
+                        !passwd->content.starts_with(node.owner + ":"));
+            }
+            case Kind::Nogroup: {
+                const VfsNode* group = context.vfs.find("/etc/group");
+                return group == nullptr ||
+                       (group->content.find("\n" + node.group + ":") == std::string::npos &&
+                        !group->content.starts_with(node.group + ":"));
+            }
+            case Kind::Size:
+                return find_size_matches(expr.arg, node, is_dir);
+            case Kind::Empty:
+                return is_dir ? node.children.empty() : node.size() == 0;
+            case Kind::Readable:
+                return may_read(context, context.resolve(item.shown));
+            case Kind::Writable:
+                return may_write(context, context.resolve(item.shown));
+            case Kind::Executable:
+                return (find_mode_bits(node) & 0111) != 0;
+            case Kind::Print:
+                outcome.output += item.shown + "\n";
+                return true;
+            case Kind::Print0:
+                outcome.output += item.shown;
+                outcome.output += '\0';
+                return true;
+            case Kind::Ls:
+                outcome.output += find_ls_line(item, node);
+                return true;
+            case Kind::Prune:
+                prune = true;
+                return true;
+            case Kind::Delete:
+                if (is_dir && !node.children.empty()) {
+                    return false;
+                }
+                return context.vfs.remove(context.resolve(item.shown)) ==
+                       Vfs::RemoveResult::Ok;
+            case Kind::Exec:
+                if (expr.exec_plus) {
+                    for (auto& [queued, paths] : options.exec_plus_queue) {
+                        if (queued == &expr) {
+                            paths.push_back(item.shown);
+                            return true;
+                        }
+                    }
+                    options.exec_plus_queue.push_back({&expr, {item.shown}});
+                    return true;
+                }
+                return find_exec_one(context, expr.exec_argv, item, node, outcome);
+        }
         return true;
     }
-    const auto size = static_cast<long long>(link.size());
-    if (options.size_greater) {
-        return size > *options.size_bytes;
-    }
-    if (options.size_less) {
-        return size < *options.size_bytes;
-    }
-    return size == *options.size_bytes;
-}
-
-bool find_item_matches(const FindOptions& options,
-                       const FindItem& item,
-                       const VfsNode& link,
-                       bool is_dir,
-                       bool is_link) {
-    const std::string name = item.shown.substr(item.shown.find_last_of('/') + 1);
-    bool matches = item.depth >= options.min_depth &&
-                   name_matches(options, item.shown, name.empty() ? item.shown : name);
-    matches = matches && find_type_matches(options.type, is_dir, is_link);
-    matches = matches && find_size_matches(options, link, is_dir);
-    if (options.empty_only) {
-        matches = matches && (is_dir ? link.children.empty() : link.size() == 0);
-    }
-    return matches;
-}
+};
 
 void find_enqueue_children(ShellContext& context,
                            const FindItem& item,
@@ -482,7 +1030,7 @@ void find_enqueue_children(ShellContext& context,
 }
 
 void find_walk_root(ShellContext& context,
-                    const FindOptions& options,
+                    FindOptions& options,
                     const std::string& root,
                     CommandOutcome& outcome,
                     std::size_t& visited) {
@@ -504,11 +1052,16 @@ void find_walk_root(ShellContext& context,
         }
         const bool is_link = link->is_link();
         const bool is_dir = !is_link && link->is_directory;
-        if (find_item_matches(options, item, *link, is_dir, is_link)) {
-            outcome.output += item.shown;
-            outcome.output += options.print0 ? '\0' : '\n';
+        bool prune = false;
+        if (item.depth >= options.min_depth) {
+            FindEval eval{context, options, item, *link, is_dir, is_link, outcome, false};
+            const bool matched = eval.run(*options.expr);
+            prune = eval.prune;
+            if (matched && !options.has_action) {
+                outcome.output += item.shown + "\n";
+            }
         }
-        if (!is_dir || node == nullptr) {
+        if (!is_dir || node == nullptr || prune) {
             continue;
         }
         if (options.max_depth >= 0 && item.depth >= options.max_depth) {
@@ -533,6 +1086,22 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
     std::size_t visited = 0;
     for (const std::string& root : options.roots) {
         find_walk_root(context, options, root, outcome, visited);
+    }
+    for (const auto& [expr, paths] : options.exec_plus_queue) {
+        std::vector<std::string> expanded;
+        for (const std::string& word : expr->exec_argv) {
+            if (word == "{}") {
+                expanded.insert(expanded.end(), paths.begin(), paths.end());
+            } else {
+                expanded.push_back(word);
+            }
+        }
+        if (!paths.empty()) {
+            const VfsNode* node = context.vfs.find(context.resolve(paths.front()));
+            static const VfsNode kEmpty;
+            (void)find_exec_one(
+                context, expanded, {paths.front(), 0}, node == nullptr ? kEmpty : *node, outcome);
+        }
     }
     return outcome;
 }
