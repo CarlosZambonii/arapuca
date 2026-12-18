@@ -262,9 +262,8 @@ TEST(Decoys, AFileKeepsTheBuiltInLabelAndContentType) {
 
 // The fabricated credentials are shaped like the real thing, down to the
 // lengths a scanner validates: a bcrypt hash is 53 characters after the
-// $2y$10$ prefix, and the AWS pair is not the pair from the AWS
-// documentation, which every scanner recognises on sight.
-TEST(Decoys, FabricatedCredentialsHaveValidShapes) {
+// $2y$10$ prefix.
+TEST(Decoys, FabricatedBcryptHashesHaveValidShapes) {
     const auto store = default_decoys();
     const auto* backup = store.find("/backup.sql");
     ASSERT_NE(nullptr, backup);
@@ -281,7 +280,12 @@ TEST(Decoys, FabricatedCredentialsHaveValidShapes) {
         at += 7;
     }
     EXPECT_GE(hashes, 2);
+}
 
+// The AWS pair is not the pair from the AWS documentation, which every
+// scanner recognises on sight.
+TEST(Decoys, FabricatedAwsKeysHaveValidShapes) {
+    const auto store = default_decoys();
     for (const char* path : {"/.env", "/.aws/credentials"}) {
         const auto* decoy = store.find(path);
         ASSERT_NE(nullptr, decoy) << path;

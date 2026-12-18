@@ -6,10 +6,16 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 
@@ -22,6 +28,42 @@ std::filesystem::path temp_state(const std::string& name) {
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir / "persona-state.txt";
+}
+
+void expect_load_between(const std::array<double, 3>& loads, double low, double high) {
+    for (const double load : loads) {
+        EXPECT_GT(load, low);
+        EXPECT_LT(load, high);
+    }
+}
+
+std::size_t distinct_auth_failure_delays(std::string_view persona, long low, long high) {
+    std::set<long> values;
+    for (std::uint64_t entropy = 0; entropy < 500; ++entropy) {
+        const auto delay = arapuca::core::auth_failure_delay(persona, entropy).count();
+        EXPECT_GE(delay, low);
+        EXPECT_LE(delay, high);
+        values.insert(delay);
+    }
+    return values.size();
+}
+
+struct JitterSample {
+    long maximum;
+    std::size_t distinct;
+};
+
+JitterSample sample_command_jitter(std::string_view persona, long low, long high) {
+    long maximum = 0;
+    std::set<long> values;
+    for (std::uint64_t entropy = 0; entropy < 1000; ++entropy) {
+        const auto jitter = arapuca::core::command_jitter(persona, entropy).count();
+        EXPECT_GE(jitter, low);
+        EXPECT_LE(jitter, high);
+        maximum = std::max(maximum, jitter);
+        values.insert(jitter);
+    }
+    return {.maximum = maximum, .distinct = values.size()};
 }
 
 }  // namespace
@@ -73,9 +115,10 @@ TEST(PersonaState, AccessesOnlyGrow) {
 TEST(PersonaState, RememberedFilesAreCappedAgainstAFlood) {
     PersonaState state;
     std::vector<RememberedFile> flood;
+    flood.reserve(202);
     for (int i = 0; i < 200; ++i) {
         flood.push_back({"file" + std::to_string(i) + ".txt",
-                         std::string(100 * 1024, 'x'),
+                         std::string(static_cast<std::size_t>(100) * 1024, 'x'),
                          "root",
                          1'800'000'000 + i});
     }
@@ -118,8 +161,9 @@ TEST(PersonaState, RememberedFilesAndLoginsRoundTrip) {
         EXPECT_EQ(log[1].find('\n'), std::string::npos);
         const auto login = state.last_login("mdias");
         ASSERT_TRUE(login.has_value());
-        EXPECT_EQ(login->address, "203.0.113.7");
-        EXPECT_EQ(login->port, 40000);
+        const auto record = login.value_or(arapuca::core::LastLogin{});
+        EXPECT_EQ(record.address, "203.0.113.7");
+        EXPECT_EQ(record.port, 40000);
         EXPECT_FALSE(state.last_login("bad user!").has_value());
     }
     // The state file is private: it holds attacker content and addresses.
@@ -163,52 +207,24 @@ TEST(PersonaLoad, DriftsDeterministically) {
     const auto later = arapuca::core::persona_load("ssh", 443642.0 + 3600.0);
     EXPECT_EQ(first, again);
     EXPECT_NE(first, later);
-    for (const double load : first) {
-        EXPECT_GT(load, 0.0);
-        EXPECT_LT(load, 0.5);
-    }
+    expect_load_between(first, 0.0, 0.5);
     const auto camera = arapuca::core::persona_load("telnet", 445312.0);
-    for (const double load : camera) {
-        EXPECT_GT(load, 0.5);
-        EXPECT_LT(load, 1.5);
-    }
+    expect_load_between(camera, 0.5, 1.5);
 }
 
 TEST(Timing, AuthFailureDelaysMatchTheRealPrograms) {
-    std::set<long> ssh_values;
-    std::set<long> telnet_values;
-    for (std::uint64_t entropy = 0; entropy < 500; ++entropy) {
-        const auto ssh = arapuca::core::auth_failure_delay("ssh", entropy).count();
-        EXPECT_GE(ssh, 200);
-        EXPECT_LE(ssh, 300);
-        ssh_values.insert(ssh);
-        const auto telnet = arapuca::core::auth_failure_delay("telnet", entropy).count();
-        EXPECT_GE(telnet, 900);
-        EXPECT_LE(telnet, 1400);
-        telnet_values.insert(telnet);
-    }
+    const auto ssh_values = distinct_auth_failure_delays("ssh", 200, 300);
+    const auto telnet_values = distinct_auth_failure_delays("telnet", 900, 1400);
     // Variation, not a fixed sleep an attacker can subtract.
-    EXPECT_GT(ssh_values.size(), 50U);
-    EXPECT_GT(telnet_values.size(), 100U);
+    EXPECT_GT(ssh_values, 50U);
+    EXPECT_GT(telnet_values, 100U);
 }
 
 TEST(Timing, CommandJitterDiffersByPersonaAndStaysBounded) {
-    long ssh_max = 0;
-    long telnet_max = 0;
-    std::set<long> ssh_values;
-    for (std::uint64_t entropy = 0; entropy < 1000; ++entropy) {
-        const auto ssh = arapuca::core::command_jitter("ssh", entropy).count();
-        EXPECT_GE(ssh, 1);
-        EXPECT_LE(ssh, 9);
-        ssh_max = std::max(ssh_max, ssh);
-        ssh_values.insert(ssh);
-        const auto telnet = arapuca::core::command_jitter("telnet", entropy).count();
-        EXPECT_GE(telnet, 4);
-        EXPECT_LE(telnet, 88);
-        telnet_max = std::max(telnet_max, telnet);
-    }
-    EXPECT_GT(ssh_values.size(), 5U);
-    EXPECT_GT(telnet_max, ssh_max);
+    const auto ssh = sample_command_jitter("ssh", 1, 9);
+    const auto telnet = sample_command_jitter("telnet", 4, 88);
+    EXPECT_GT(ssh.distinct, 5U);
+    EXPECT_GT(telnet.maximum, ssh.maximum);
 }
 
 TEST(PersonaState, UpdateRememberedMergesSessionsAndHonoursDeletions) {
@@ -223,9 +239,12 @@ TEST(PersonaState, UpdateRememberedMergesSessionsAndHonoursDeletions) {
     EXPECT_EQ(after[0].name, "b.txt");
     // A flood through the merge still respects every cap.
     std::vector<RememberedFile> flood;
+    flood.reserve(100);
     for (int i = 0; i < 100; ++i) {
-        flood.push_back(
-            {"flood" + std::to_string(i), std::string(100 * 1024, 'y'), "root", 30 + i});
+        flood.push_back({"flood" + std::to_string(i),
+                         std::string(static_cast<std::size_t>(100) * 1024, 'y'),
+                         "root",
+                         30 + i});
     }
     const auto capped = state.update_remembered(flood, {});
     EXPECT_LE(capped.size(), PersonaState::kMaxRememberedFiles);
