@@ -599,6 +599,17 @@ std::string tar_header(std::string_view name) {
     return block;
 }
 
+CommandOutcome tar_cannot_open(const std::string& file, const std::string& reason, bool gzip) {
+    if (gzip) {
+        return fail("tar (child): " + file + ": Cannot open: " + reason +
+                        "\ntar (child): Error is not recoverable: exiting now\n"
+                        "tar: Child returned status 2\n" +
+                        std::string(kTarFatal),
+                    2);
+    }
+    return fail("tar: " + file + ": Cannot open: " + reason + "\n" + std::string(kTarFatal), 2);
+}
+
 CommandOutcome tar_read(const ShellContext& context, const Options& options, bool gzip) {
     const auto file = options.value('f');
     std::string archive;
@@ -617,18 +628,13 @@ CommandOutcome tar_read(const ShellContext& context, const Options& options, boo
             node != nullptr && !node->is_directory &&
             !may_read(context, context.vfs.canonical(context.resolve(*file), true).value_or(*file));
         if (node == nullptr || node->is_directory || denied) {
-            const std::string reason = denied            ? std::string("Permission denied")
-                                       : node == nullptr ? context.missing_reason(*file)
-                                                         : std::string("Is a directory");
-            if (gzip) {
-                return fail("tar (child): " + *file + ": Cannot open: " + reason +
-                                "\ntar (child): Error is not recoverable: exiting now\n"
-                                "tar: Child returned status 2\n" +
-                                std::string(kTarFatal),
-                            2);
+            std::string reason = "Is a directory";
+            if (denied) {
+                reason = "Permission denied";
+            } else if (node == nullptr) {
+                reason = context.missing_reason(*file);
             }
-            return fail(
-                "tar: " + *file + ": Cannot open: " + reason + "\n" + std::string(kTarFatal), 2);
+            return tar_cannot_open(*file, reason, gzip);
         }
         archive = node->content;
     }
@@ -669,6 +675,21 @@ void tar_collect(const VfsNode& node, const std::string& name, std::vector<std::
     for (const auto& [child_name, child] : node.children) {
         tar_collect(child, concat({name, "/", child_name}), names);
     }
+}
+
+std::pair<std::string, std::size_t> tar_archive(const std::vector<std::string>& members,
+                                                bool gzip) {
+    std::string archive(gzip ? kGzipMagic : std::string_view());
+    for (const auto& member : members) {
+        archive += gzip ? member + "\n" : tar_header(member);
+    }
+    // Members are not packed, only named. The size shown is what GNU tar
+    // pads an archive to, or for gzip about what an empty member costs.
+    const std::size_t declared =
+        gzip ? 96 + 24 * members.size()
+             : ((kTarBlock * members.size() * 2 + 2 * kTarBlock + kTarRecord - 1) / kTarRecord) *
+                   kTarRecord;
+    return {archive, declared};
 }
 
 CommandOutcome tar_create(const ShellContext& context, const Options& options, bool gzip) {
@@ -718,16 +739,7 @@ CommandOutcome tar_create(const ShellContext& context, const Options& options, b
             outcome.output += member + "\n";
         }
     }
-    std::string archive(gzip ? kGzipMagic : std::string_view());
-    for (const auto& member : members) {
-        archive += gzip ? member + "\n" : tar_header(member);
-    }
-    // Members are not packed, only named. The size shown is what GNU tar
-    // pads an archive to, or for gzip about what an empty member costs.
-    const std::size_t declared =
-        gzip ? 96 + 24 * members.size()
-             : ((kTarBlock * members.size() * 2 + 2 * kTarBlock + kTarRecord - 1) / kTarRecord) *
-                   kTarRecord;
+    const auto [archive, declared] = tar_archive(members, gzip);
     if (file && *file != "-") {
         outcome.writes.push_back({context.resolve(*file), archive, false, {}, declared});
     } else {

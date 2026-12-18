@@ -4408,8 +4408,26 @@ int Interpreter::wrapper_missing(const std::string& self, Io& io) {
     return 0;
 }
 
+int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io) {
+    std::string password;
+    if (io.input) {
+        const std::string_view rest_input = io.input->rest();
+        const std::size_t newline = rest_input.find('\n');
+        password = std::string(rest_input.substr(0, newline));
+        io.input->pos += newline == std::string_view::npos ? rest_input.size() : newline + 1;
+    }
+    if (password.empty()) {
+        err(io, "sudo: no password was provided\n");
+        return 1;
+    }
+    const std::string user = ctx_->username;
+    ctx_->username = target_user;
+    const int status = dispatch(std::move(rest), io, line_);
+    ctx_->username = user;
+    return status;
+}
+
 int Interpreter::b_sudo(Args& argv, Io& io) {
-if (self == "sudo" && ctx_->username != "root") {
     // The sudo group in /etc/group is the sudoers story: a member is
     // asked for their password and the command runs as the target
     // user, anyone else is told they are not in the sudoers file.
@@ -4463,23 +4481,7 @@ if (self == "sudo" && ctx_->username != "root") {
     }
     Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
     if (stdin_password) {
-        std::string password;
-        if (io.input) {
-            const std::string_view rest_input = io.input->rest();
-            const std::size_t newline = rest_input.find('\n');
-            password = std::string(rest_input.substr(0, newline));
-            io.input->pos +=
-                newline == std::string_view::npos ? rest_input.size() : newline + 1;
-        }
-        if (password.empty()) {
-            err(io, "sudo: no password was provided\n");
-            return 1;
-        }
-        const std::string user = ctx_->username;
-        ctx_->username = target_user;
-        const int status = dispatch(std::move(rest), io, line_);
-        ctx_->username = user;
-        return status;
+        return b_sudo_stdin(std::move(rest), target_user, io);
     }
     if (!ctx_->interactive) {
         err(io,
@@ -4492,8 +4494,6 @@ if (self == "sudo" && ctx_->username != "root") {
     ctx_->pending_sudo_tries = 0;
     err(io, "[sudo] password for " + ctx_->username + ": ");
     return 0;
-}
-
     return 0;
 }
 

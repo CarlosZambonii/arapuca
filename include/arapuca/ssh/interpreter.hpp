@@ -648,6 +648,7 @@ private:
     int b_shell(Args& argv, Io& io);
     int b_wrapper(Args& argv, Io& io);
     int b_sudo(Args& argv, Io& io);
+    int b_sudo_stdin(Args rest, const std::string& target_user, Io& io);
     int b_env(Args& argv, Io& io);
     int b_xargs(Args& argv, Io& io);
     int run_program(Args argv, Io& io, const std::string& caller);
