@@ -1027,6 +1027,7 @@ bool SshService::Session::handle_editor_step(const EditorStep& step,
     if (step.event == LineEvent::Interrupt) {
         shell_->context().pending_sudo.clear();
         shell_->context().pending_sudo_tries = 0;
+        shell_->context().pending_sudo_frames.clear();
         send(shell_->prompt());
         return true;
     }
