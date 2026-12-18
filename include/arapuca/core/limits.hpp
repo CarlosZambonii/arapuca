@@ -54,6 +54,13 @@ inline constexpr std::size_t kMaxConnectionRateKeys = 4096;
 // signed key, a keyboard-interactive answer and a wrong password are.
 inline constexpr std::size_t kMaxAuthAttemptsPerConnection = 6;
 
+// Publickey queries (the unsigned "would this key do?" probe) an SSH
+// connection may make before it is dropped. A query is not an auth
+// failure, so MaxAuthTries does not bound it; without its own cap one
+// connection could mint unbounded auth events. An agent offering more
+// keys than this is not a login, it is a flood.
+inline constexpr std::size_t kMaxPublickeyQueriesPerConnection = 32;
+
 // Longest an SSH session may last, however active. The idle timeout in the
 // configuration slides with every byte, so on its own a client that types
 // one key a minute holds a session slot for ever.

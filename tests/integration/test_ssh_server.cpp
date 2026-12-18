@@ -184,8 +184,7 @@ public:
     }
 
     /// Offer a fresh Ed25519 key, as a bot with a stolen key would: the
-    /// query first (the server says sign it, as OpenSSH does for any key
-    /// type it accepts), then the signed attempt, which is refused.
+    /// query first, then the signed attempt if the server asks for it.
     int offer_key(const std::string& user) {
         ssh_options_set(session_, SSH_OPTIONS_USER, user.c_str());
         ssh_key key = nullptr;
@@ -197,6 +196,21 @@ public:
         const int query = ssh_userauth_try_publickey(session_, nullptr, pub);
         const int result =
             query == SSH_AUTH_SUCCESS ? ssh_userauth_publickey(session_, nullptr, key) : query;
+        ssh_key_free(pub);
+        ssh_key_free(key);
+        return result;
+    }
+
+    /// One unsigned publickey query with a fresh key.
+    int query_key(const std::string& user) {
+        ssh_options_set(session_, SSH_OPTIONS_USER, user.c_str());
+        ssh_key key = nullptr;
+        if (ssh_pki_generate(SSH_KEYTYPE_ED25519, 0, &key) != SSH_OK) {
+            return SSH_AUTH_ERROR;
+        }
+        ssh_key pub = nullptr;
+        (void)ssh_pki_export_privkey_to_pubkey(key, &pub);
+        const int result = ssh_userauth_try_publickey(session_, nullptr, pub);
         ssh_key_free(pub);
         ssh_key_free(key);
         return result;
@@ -859,4 +873,23 @@ TEST(SshServer, TheShellAnnouncesPort22NotTheBoundPort) {
     EXPECT_EQ(std::string::npos, out.find(std::to_string(honeypot.port()))) << out;
     EXPECT_NE(std::string::npos, out.find("10.0.3.14:22")) << out;
     EXPECT_NE(std::string::npos, out.find("0E03000A:0016")) << out;
+}
+
+// A publickey query for a key the server does not know is refused,
+// never PK_OK, and one connection cannot mint unbounded query events.
+TEST(SshServer, PublickeyQueriesAreRefusedAndCapped) {
+    Honeypot honeypot;
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        EXPECT_EQ(SSH_AUTH_DENIED, client.query_key("root"));
+        for (std::size_t i = 0; i < arapuca::limits::kMaxPublickeyQueriesPerConnection + 8; ++i) {
+            if (client.query_key("root") == SSH_AUTH_ERROR) {
+                break;
+            }
+        }
+    }
+    const auto attempts = Honeypot::of_type(honeypot.events(), EventType::SshAuthAttempt);
+    EXPECT_LE(attempts.size(), arapuca::limits::kMaxPublickeyQueriesPerConnection);
+    EXPECT_FALSE(attempts.empty());
 }

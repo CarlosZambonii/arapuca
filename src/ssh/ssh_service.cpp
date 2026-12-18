@@ -306,6 +306,7 @@ private:
     LineEditor editor_;
     enrich::SessionSignals signals_;
     std::size_t command_count_ = 0;
+    std::size_t publickey_queries_ = 0;
     /// Set when the session ended at the per session command cap.
     bool command_limit_reached_ = false;
     /// The status the channel reports when it closes: the one shot command's,
@@ -564,13 +565,24 @@ SshService::Session::AuthOutcome SshService::Session::handle_publickey_auth(ssh_
     const enum ssh_publickey_state_e state = ssh_message_auth_publickey_state(message);
 #pragma GCC diagnostic pop
     if (state == SSH_PUBLICKEY_STATE_NONE) {
-        // A query: sshd says the key would be acceptable and the
-        // client signs. No key is authorised here, so the signed
-        // attempt that follows is refused; the query itself is
-        // recorded for its fingerprint and is not a failure.
+        // A query: "would this key do?" No key is authorised here,
+        // and sshd answers a query for a key it does not know with a
+        // plain auth failure, not PK_OK. Answering PK_OK to any key
+        // told every key scanner the key was accepted, which no
+        // OpenSSH does, and invited the signed attempt after it.
+        // The query is recorded for its fingerprint and is not a
+        // failure, but it is capped: MaxAuthTries never counted it,
+        // so one connection could mint auth events without bound.
+        ++publickey_queries_;
         emit_auth(user, "", "publickey", false, "publickey_query", public_key_of(message));
-        (void)ssh_message_auth_reply_pk_ok_simple(message);
+        ssh_message_reply_default(message);
         ssh_message_free(message);
+        if (publickey_queries_ >= limits::kMaxPublickeyQueriesPerConnection) {
+            (void)ssh_session_set_disconnect_message(session_,
+                                                     "Too many authentication failures");
+            core::log().debug("{} spent its publickey queries", source_ip_);
+            return AuthOutcome::Spent;
+        }
         return AuthOutcome::Continue;
     }
     emit_auth(user, "", "publickey", false, "publickey_not_authorized", public_key_of(message));
