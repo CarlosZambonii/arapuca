@@ -162,8 +162,11 @@ TEST(PersonaState, RememberedFilesAndLoginsRoundTrip) {
         const auto login = state.last_login("mdias");
         ASSERT_TRUE(login.has_value());
         const auto record = login.value_or(arapuca::core::LastLogin{});
-        EXPECT_EQ(record.address, "203.0.113.7");
-        EXPECT_EQ(record.port, 40000);
+        // The real peer is never what the next visitor reads: the
+        // remembered login names the user's staged LAN workstation.
+        EXPECT_TRUE(record.address.starts_with("10.0.3.")) << record.address;
+        EXPECT_NE(record.address, "203.0.113.7");
+        EXPECT_GE(record.port, 40000);
         EXPECT_FALSE(state.last_login("bad user!").has_value());
     }
     // The state file is private: it holds attacker content and addresses.
@@ -267,4 +270,29 @@ TEST(PersonaState, RememberedFilesStayWithTheirPersona) {
     EXPECT_TRUE(state.remembered_files("telnet").empty());
     ASSERT_EQ(state.remembered_files("ssh").size(), 1U);
     EXPECT_EQ(state.remembered_files("ssh")[0].content, "host");
+}
+
+// A state file written before the staged-address rule, holding a real
+// peer address in both the login record and the auth log, is scrubbed
+// on load: upgrading must not keep showing the old address.
+TEST(PersonaState, ARealPeerAddressInAnOldStateFileIsScrubbedOnLoad) {
+    const auto path = temp_state("scrub");
+    {
+        std::ofstream out(path);
+        out << "login mdias 1800000000 203.0.113.7 40000\n";
+        out << "authlog "
+               "RGVjIDE4IDAxOjAwOjAwIHNydiBzc2hkWzFdOiBBY2NlcHRlZCBwYXNzd29yZCBmb3IgbWRpYXMgZnJvbSAyMDMuMC4xMTMuNyBwb3J0IDQwMDAwIHNzaDI="
+               "\n";
+    }
+    PersonaState state(path);
+    const auto login = state.last_login("mdias");
+    ASSERT_TRUE(login.has_value());
+    EXPECT_TRUE(login->address.starts_with("10.0.3.")) << login->address;
+    const auto log = state.auth_log_lines();
+    ASSERT_EQ(log.size(), 1U);
+    EXPECT_EQ(log[0].find("203.0.113.7"), std::string::npos) << log[0];
+    EXPECT_NE(log[0].find("from 10.0.3."), std::string::npos) << log[0];
+    // The MOTD and the log name the same staged address.
+    EXPECT_NE(log[0].find(login->address), std::string::npos) << log[0];
+    std::filesystem::remove_all(path.parent_path());
 }

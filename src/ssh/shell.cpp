@@ -724,8 +724,11 @@ void seed_persona_memory(ShellContext& context) {
     if (::gmtime_r(&when, &parts) != nullptr) {
         (void)std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M:%S", &parts);
     }
-    const std::string address =
-        context.client_address.empty() ? "198.51.100.23" : context.client_address;
+    // Never the real peer: this log is read by the next visitor. The
+    // state rewrites the address to the user's staged LAN workstation;
+    // the placeholder here keeps the real address out of the line
+    // even before that rewrite.
+    const std::string address = "10.0.3.9";
     state->append_auth_log(
         {std::format("{} {} sshd[{}]: Accepted password for {} from {} port {} ssh2",
                      stamp.data(),

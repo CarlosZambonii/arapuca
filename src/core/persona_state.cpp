@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <fstream>
@@ -39,6 +40,65 @@ bool plain_address(std::string_view address) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                c == '.' || c == ':' || c == '-';
     });
+}
+
+/// The address a remembered login is shown from. The real peer address
+/// is never persisted: the next visitor reads the MOTD and auth.log,
+/// and a real address there hands one attacker the previous one's
+/// address (the operator's included, when they test from home). Each
+/// user keeps one staged workstation address on the persona's LAN,
+/// stable across visits, so the log still tells a coherent story.
+std::string staged_login_address(std::string_view user) {
+    std::uint32_t hash = 2166136261U;
+    for (const char c : user) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
+    }
+    // 10.0.3.9 to 10.0.3.48, skipping the host itself (.14) and the
+    // neighbours /etc/hosts names (.22 staging, .23 redis).
+    int host = 9 + static_cast<int>(hash % 40U);
+    if (host >= 14) {
+        ++host;
+    }
+    if (host >= 22) {
+        host += 2;
+    }
+    return "10.0.3." + std::to_string(host);
+}
+
+std::uint16_t staged_login_port(std::string_view user) {
+    std::uint32_t hash = 2166136261U;
+    for (const char c : user) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
+    }
+    return static_cast<std::uint16_t>(40000U + (hash >> 8U) % 20000U);
+}
+
+/// Rewrite the peer in an auth log line to the staged address of the
+/// user it names, on the way in and on load, so a state file written
+/// before this rule cannot keep showing a real address either.
+std::string scrub_auth_line(std::string line) {
+    const std::size_t from = line.find(" from ");
+    if (from == std::string::npos) {
+        return line;
+    }
+    const std::size_t address_at = from + 6;
+    const std::size_t port_at = line.find(" port ", address_at);
+    if (port_at == std::string::npos) {
+        return line;
+    }
+    std::string user = "deploy";
+    const std::size_t for_at = line.rfind(" for ", from);
+    if (for_at != std::string::npos) {
+        user = line.substr(for_at + 5, from - (for_at + 5));
+    }
+    const std::size_t digits_at = port_at + 6;
+    std::size_t digits_end = digits_at;
+    while (digits_end < line.size() &&
+           std::isdigit(static_cast<unsigned char>(line[digits_end])) != 0) {
+        ++digits_end;
+    }
+    return line.substr(0, address_at) + staged_login_address(user) + " port " +
+           std::to_string(staged_login_port(user)) + line.substr(digits_end);
 }
 
 /// One printable line, capped: an auth log line is shown to the next
@@ -197,7 +257,7 @@ void PersonaState::load_line(const std::string& line) {
             if (auto decoded = base64_decode(encoded, kMaxAuthLogLineBytes)) {
                 const std::string clean = one_line(*decoded, kMaxAuthLogLineBytes);
                 if (!clean.empty()) {
-                    auth_log_.push_back(clean);
+                    auth_log_.push_back(scrub_auth_line(clean));
                 }
             }
         }
@@ -208,8 +268,10 @@ void PersonaState::load_line(const std::string& line) {
         std::string port;
         if (fields >> user >> epoch >> address >> port && plain_name(user, 32) &&
             plain_address(address)) {
-            last_logins_[user] = {
-                parse_i64(epoch), address, static_cast<std::uint16_t>(parse_u64(port) & 0xffffU)};
+            (void)address;
+            (void)port;
+            last_logins_[user] = {parse_i64(epoch), staged_login_address(user),
+                                  staged_login_port(user)};
         }
     }
 }
@@ -438,7 +500,7 @@ void PersonaState::append_auth_log(const std::vector<std::string>& lines) {
     for (const std::string& line : lines) {
         const std::string clean = one_line(line, kMaxAuthLogLineBytes);
         if (!clean.empty()) {
-            auth_log_.push_back(clean);
+            auth_log_.push_back(scrub_auth_line(clean));
         }
     }
     if (auth_log_.size() > kMaxAuthLogLines) {
@@ -456,9 +518,13 @@ std::optional<LastLogin> PersonaState::last_login(const std::string& user) {
 }
 
 void PersonaState::record_login(const std::string& user, LastLogin login) {
-    if (!plain_name(user, 32) || !plain_address(login.address)) {
+    if (!plain_name(user, 32)) {
         return;
     }
+    // The peer address and port are replaced, never stored: see
+    // staged_login_address.
+    login.address = staged_login_address(user);
+    login.port = staged_login_port(user);
     const std::lock_guard lock(mutex_);
     last_logins_[user] = std::move(login);
     while (last_logins_.size() > kMaxLastLogins) {
