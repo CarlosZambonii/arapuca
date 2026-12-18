@@ -288,12 +288,13 @@ TEST(PersonaState, ARealPeerAddressInAnOldStateFileIsScrubbedOnLoad) {
     PersonaState state(path);
     const auto login = state.last_login("mdias");
     ASSERT_TRUE(login.has_value());
-    EXPECT_TRUE(login->address.starts_with("10.0.3.")) << login->address;
+    const std::string address = login ? login->address : std::string();
+    EXPECT_TRUE(address.starts_with("10.0.3.")) << address;
     const auto log = state.auth_log_lines();
     ASSERT_EQ(log.size(), 1U);
     EXPECT_EQ(log[0].find("203.0.113.7"), std::string::npos) << log[0];
     EXPECT_NE(log[0].find("from 10.0.3."), std::string::npos) << log[0];
     // The MOTD and the log name the same staged address.
-    EXPECT_NE(log[0].find(login->address), std::string::npos) << log[0];
+    EXPECT_NE(log[0].find(address), std::string::npos) << log[0];
     std::filesystem::remove_all(path.parent_path());
 }
