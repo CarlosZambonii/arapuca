@@ -72,7 +72,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
         ca-certificates=20261130ubuntu0.24.04.1 \
-        libcurl4t64=8.5.0-2ubuntu10.16 \
+        libcurl4t64=8.5.0-2ubuntu10.17 \
         libmaxminddb0=1.9.1-1build1 \
         libssh-4=0.10.6-2ubuntu0.6 \
         libyaml-cpp0.8=0.8.0+dfsg-6build1 \
