@@ -2092,7 +2092,7 @@ TEST(AshLogin, BusyboxListsItsApplets) {
               std::string::npos);
 
     result = shell.execute("busybox --list | head -3; busybox --list | grep -c .");
-    EXPECT_EQ("[\n[[\nash\n75\n", result.output);
+    EXPECT_EQ("[\n[[\nash\n79\n", result.output);
 }
 
 }  // namespace

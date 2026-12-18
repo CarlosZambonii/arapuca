@@ -31,12 +31,13 @@ struct OperandRule {
     std::size_t most = static_cast<std::size_t>(-1);
 };
 
-constexpr std::array<OperandRule, 25> kOperands = {{
+constexpr std::array<OperandRule, 29> kOperands = {{
     {"basename", 1, 2}, {"chmod", 2}, {"chown", 2},     {"cp", 2},     {"dirname", 1, 1},
     {"egrep", 1},       {"fgrep", 1}, {"ftpget", 2},    {"grep", 1},   {"hostname", 0, 1},
     {"ln", 1},          {"mkdir", 1}, {"mv", 2},        {"rm", 1},     {"sed", 1},
     {"seq", 1, 3},      {"tftp", 1},  {"touch", 1},     {"tr", 1, 2},  {"uname", 0, 0},
     {"wget", 1},        {"which", 1}, {"whoami", 0, 0}, {"md5sum", 0}, {"rmdir", 1},
+    {"ping", 1, 1},     {"stat", 1},  {"clear", 0, 0},  {"tty", 0, 0},
 }};
 
 /// The words parsed from an applet's usage: the option letters it takes,

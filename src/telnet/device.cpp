@@ -34,9 +34,11 @@ using namespace std::string_view_literals;
 namespace {
 
 // ---------------------------------------------------------------------------
-// Time. The camera has been up for five days when the sensor starts, and
-// that clock runs on from there, the same for every session, so two logins
-// an hour apart see an uptime an hour apart.
+// Time. The camera has been up for five days when the sensor first
+// starts, and its boot epoch is persisted in the persona state, so the
+// uptime keeps growing across sensor restarts and never travels back:
+// two logins an hour apart, or either side of a restart, see an uptime
+// an hour apart.
 
 using SteadyClock = std::chrono::steady_clock;
 
@@ -49,8 +51,18 @@ double seconds_running() {
     return std::chrono::duration<double>(SteadyClock::now() - kStart).count();
 }
 
-double device_uptime() {
-    return kUptimeAtStart + seconds_running();
+std::shared_ptr<core::PersonaClock> device_clock(const ShellContext* context) {
+    if (context != nullptr && context->clock != nullptr) {
+        return context->clock;
+    }
+    // One ephemeral clock for shells built without the service.
+    static const auto kClock =
+        std::make_shared<core::PersonaClock>(nullptr, "telnet", kUptimeAtStart);
+    return kClock;
+}
+
+double device_uptime(const ShellContext* context = nullptr) {
+    return device_clock(context)->uptime_seconds();
 }
 
 /// A broken down time, in the camera's zone or in UTC.
@@ -301,7 +313,7 @@ void with_session(SessionProcesses& out,
         out.command_line += '\0';
     }
     out.table = running();
-    const auto start = static_cast<std::uint64_t>(device_uptime() * 100.0);
+    const auto start = static_cast<std::uint64_t>(device_uptime(&context) * 100.0);
     Process shell =
         user_process(context.pid, kTelnetdPid, 1240, "sh", "-sh\0"sv, "/bin/busybox", 296, start);
     shell.on_terminal = true;
@@ -343,7 +355,7 @@ std::string user_of(const ShellContext& context, const Process& process) {
             }
         }
     }
-    return "1000";
+    return std::to_string(ssh::identity_of(context).uid);
 }
 
 /// What BusyBox's read_cmdline() gives for a process in `width` columns:
@@ -523,8 +535,11 @@ constexpr std::string_view kMac = "00:12:12:5A:8C:4E";
 
 /// The counters move as the camera streams, so two looks a minute apart
 /// differ.
-std::array<Interface, 2> interfaces() {
-    const auto seconds = static_cast<std::uint64_t>(seconds_running());
+std::array<Interface, 2> interfaces(const ShellContext* context = nullptr) {
+    // Counters run from the boot epoch, so they do not reset when the
+    // sensor restarts either.
+    const double since_snapshot = std::max(0.0, device_uptime(context) - kUptimeAtStart);
+    const auto seconds = static_cast<std::uint64_t>(since_snapshot);
     // An unsigned long on a 32 bit ARM: the counters wrap at 4 GiB.
     const auto wrap = [](std::uint64_t value) { return value & 0xFFFFFFFFULL; };
     return {{
@@ -559,12 +574,12 @@ std::string bytes_scaled(std::uint64_t bytes) {
     return std::format("{}.{} {}B", whole, tenth, kUnits.at(unit));
 }
 
-std::string proc_net_dev() {
+std::string proc_net_dev(const ShellContext* context = nullptr) {
     std::string text =
         "Inter-|   Receive                                                |  Transmit\n"
         " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets "
         "errs drop fifo colls carrier compressed\n";
-    for (const auto& iface : interfaces()) {
+    for (const auto& iface : interfaces(context)) {
         text += std::format(
             "{:>6}:{:8} {:7} {:4} {:4} {:4} {:5} {:10} {:9} {:8} {:7} {:4} {:4} {:4} {:5} {:7} "
             "{:10}\n",
@@ -661,9 +676,10 @@ std::string unix_line(std::string_view text) {
     return std::string(text) + "\n";
 }
 
-void add_network_files(ssh::Vfs& vfs, std::string_view device_ip) {
-    vfs.add_generated("/proc/net/dev", proc_net_dev());
-    const DeviceNetwork net = device_network(device_ip);
+void add_network_files(ShellContext& context) {
+    ssh::Vfs& vfs = context.vfs;
+    vfs.add_generated("/proc/net/dev", proc_net_dev(&context));
+    const DeviceNetwork net = device_network(context.device_ip);
     vfs.add_generated(
         "/proc/net/route",
         route_line("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\t"
@@ -704,24 +720,28 @@ void add_network_files(ssh::Vfs& vfs, std::string_view device_ip) {
 
 std::string load_average_text(const ShellContext& context, int frame = 0) {
     // Every daemon the session started is a task too: one started with
-    // telnetd shows in ps and /proc, so it must count here as well.
-    // The 1 minute average moves a hundredth per refresh, as a live load
-    // does; the 5 and 15 minute averages move too slowly to show it.
-    return std::format("{:.2f} 1.04 1.05 1/{} {}\n",
-                       1.02 + 0.01 * frame,
+    // telnetd shows in ps and /proc, so it must count here as well. The
+    // averages drift deterministically with the uptime (a top frame is
+    // a second later), instead of sitting at one frozen triple.
+    const auto loads = core::persona_load("telnet", device_uptime(&context) + frame);
+    return std::format("{:.2f} {:.2f} {:.2f} 1/{} {}\n",
+                       loads[0],
+                       loads[1],
+                       loads[2],
                        task_count() + static_cast<int>(context.daemons.size()),
                        context.command_pid != 0 ? context.command_pid : context.next_pid);
 }
 
 void refresh_clock_files(ShellContext& context) {
-    const double uptime = device_uptime();
-    const double idle = kIdleAtStart + seconds_running() * 0.88;
+    const double uptime = device_uptime(&context);
+    const double idle = kIdleAtStart + std::max(0.0, uptime - kUptimeAtStart) * 0.88;
     // First, so the rewrites below are stamped with this time, not the
     // previous command's: set_generated stamps what it rewrites.
     context.vfs.set_clock(format_time("%b %e %H:%M", std::chrono::system_clock::now(), false));
     context.vfs.set_generated("/proc/uptime", std::format("{:.2f} {:.2f}\n", uptime, idle));
     context.vfs.set_generated("/proc/loadavg", load_average_text(context));
-    context.vfs.set_generated("/proc/net/dev", proc_net_dev());
+    context.vfs.set_generated("/proc/net/dev", proc_net_dev(&context));
+    device_clock(&context)->note_uptime();
 }
 
 // ---------------------------------------------------------------------------
@@ -990,7 +1010,7 @@ constexpr std::array<FsUsage, 7> kUsage = {{
     {"/dev", 18292, 0, 18292, 4573, 4401},
     {"/var", 8192, 1056, 7136, 4573, 4550},
     {"/mnt/mtd", 320, 236, 84, 0, 0},
-    {"/usr", 2432, 2432, 0, 268, 0},
+    {"/usr", 8064, 6016, 2048, 320, 52},
     {"/mnt/web", 1088, 1088, 0, 96, 0},
     {"/mnt/custom", 112, 112, 0, 9, 0},
 }};
@@ -1436,7 +1456,7 @@ std::string who_line(std::string_view username,
 /// " 22:31:02 up 5 days,  3:41,  1 users,  load average: ...", with the
 /// plural BusyBox 1.19 always uses for the users.
 CommandOutcome cmd_uptime(ShellContext& context, const std::vector<std::string>& /*argv*/) {
-    const auto up = static_cast<unsigned>(device_uptime());
+    const auto up = static_cast<unsigned>(device_uptime(&context));
     const std::tm now = broken_down(std::chrono::system_clock::now(), false);
     std::string out = std::format(" {:02}:{:02}:{:02} up ", now.tm_hour, now.tm_min, now.tm_sec);
     const unsigned days = up / 86400;
@@ -1450,7 +1470,12 @@ CommandOutcome cmd_uptime(ShellContext& context, const std::vector<std::string>&
     // The logins in the shared utmp, plus this session when it is not
     // one of them.
     const std::size_t users = telnet_sessions().list().size() + (is_registered(context) ? 0 : 1);
-    out += std::format(",  {} users,  load average: 1.02, 1.04, 1.05\n", users);
+    const auto loads = core::persona_load("telnet", device_uptime(&context));
+    out += std::format(",  {} users,  load average: {:.2f}, {:.2f}, {:.2f}\n",
+                       users,
+                       loads[0],
+                       loads[1],
+                       loads[2]);
     return ok(std::move(out));
 }
 
@@ -1802,7 +1827,7 @@ std::optional<CommandOutcome> ifconfig_settings(const std::vector<std::string>& 
 }
 
 CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string>& argv) {
-    const auto all = interfaces();
+    const auto all = interfaces(&context);
     std::vector<std::string> operands;
     bool every = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
@@ -2384,7 +2409,10 @@ void start_device_session(ShellContext& context) {
     for (const auto& process : running()) {
         context.reserved_pids.push_back(process.pid);
     }
-    const std::string_view user_id = context.username == "root" ? "0" : "1000";
+    if (context.clock == nullptr) {
+        context.clock = device_clock(nullptr);
+    }
+    const std::string user_id = std::to_string(ssh::identity_of(context).uid);
     for (const auto& process : running()) {
         add_process_files(context.vfs, process, "0");
     }
@@ -2395,11 +2423,11 @@ void start_device_session(ShellContext& context) {
                                  "-sh\0"sv,
                                  "/bin/busybox",
                                  296,
-                                 static_cast<std::uint64_t>(device_uptime() * 100.0));
+                                 static_cast<std::uint64_t>(device_uptime(&context) * 100.0));
     shell.on_terminal = true;
     add_process_files(context.vfs, shell, user_id);
     point_proc_self(context, context.pid);
-    add_network_files(context.vfs, context.device_ip);
+    add_network_files(context);
     context.before_command = refresh_clock_files;
     refresh_clock_files(context);
 }
@@ -2409,7 +2437,7 @@ void add_device_command(ShellContext& context, const std::vector<std::string>& a
     with_session(session, context, argv, 1236);
     const auto command = std::ranges::find(session.table, context.command_pid, &Process::pid);
     if (command != session.table.end()) {
-        add_process_files(context.vfs, *command, context.username == "root" ? "0" : "1000");
+        add_process_files(context.vfs, *command, std::to_string(ssh::identity_of(context).uid));
         point_proc_self(context, command->pid);
     }
 }
@@ -2464,14 +2492,15 @@ bool start_device_daemon(ShellContext& context,
         daemon.cmdline += word;
         daemon.cmdline += '\0';
     }
-    const Process process = user_process(daemon.pid,
-                                         1,
-                                         1236,
-                                         daemon.comm,
-                                         daemon.cmdline,
-                                         "/bin/busybox",
-                                         220,
-                                         static_cast<std::uint64_t>(device_uptime() * 100.0));
+    const Process process =
+        user_process(daemon.pid,
+                     1,
+                     1236,
+                     daemon.comm,
+                     daemon.cmdline,
+                     "/bin/busybox",
+                     220,
+                     static_cast<std::uint64_t>(device_uptime(&context) * 100.0));
     add_process_files(context.vfs, process, "0");
     context.daemons.push_back(std::move(daemon));
 
