@@ -2,7 +2,7 @@
 #
 # This is a device, not a server: a XiongMai IP camera on a HiSilicon
 # Hi3518EV200 (one ARM926EJ-S core, 64 MiB of RAM of which Linux gets 36,
-# 8 MiB of SPI flash), the kind of thing an IoT botnet expects to find on
+# 16 MiB of SPI flash), the kind of thing an IoT botnet expects to find on
 # port 23 with root / xc3511. Every file here agrees with the others and
 # with what uname says. Nothing touches the real
 # filesystem: `cat /proc/cpuinfo` reads a string out of a map.
@@ -54,6 +54,7 @@ root:
       mount: {type: link, target: "busybox"}
       mv: {type: link, target: "busybox"}
       netstat: {type: link, target: "busybox"}
+      ping: {type: link, target: "busybox"}
       printenv: {type: link, target: "busybox"}
       ps: {type: link, target: "busybox"}
       pwd: {type: link, target: "busybox"}
@@ -107,6 +108,7 @@ root:
         type: file
         content: |
           root:x:0:
+          admin:x:1000:
       hosts:
         type: file
         content: |
@@ -143,6 +145,7 @@ root:
         type: file
         content: |
           root:absxcfbgXtb3o:0:0:root:/:/bin/sh
+          admin:*:1000:1000:admin:/:/bin/sh
       profile:
         type: file
         content: |
@@ -194,7 +197,7 @@ root:
     children:
       cmdline:
         type: file
-        content: "mem=36M console=ttyAMA0,115200 root=/dev/mtdblock1 rootfstype=cramfs mtdparts=hi_sfc:256K(boot),3520K(romfs),2560K(user),1280K(web),256K(custom),320K(mtd)\n"
+        content: "mem=36M console=ttyAMA0,115200 root=/dev/mtdblock1 rootfstype=cramfs mtdparts=hi_sfc:256K(boot),3520K(romfs),8192K(user),1280K(web),256K(custom),320K(mtd)\n"
       cpuinfo:
         type: file
         content: |
@@ -269,7 +272,7 @@ root:
           dev:    size   erasesize  name
           mtd0: 00040000 00010000 "boot"
           mtd1: 00370000 00010000 "romfs"
-          mtd2: 00280000 00010000 "user"
+          mtd2: 00800000 00010000 "user"
           mtd3: 00140000 00010000 "web"
           mtd4: 00040000 00010000 "custom"
           mtd5: 00050000 00010000 "mtd"
@@ -296,6 +299,42 @@ root:
       ip: {type: link, target: "../bin/busybox"}
   sys:
     type: dir
+    children:
+      class:
+        type: dir
+        children:
+          net:
+            type: dir
+            children:
+              lo:
+                type: dir
+                children:
+                  address: {type: file, content: "00:00:00:00:00:00\n"}
+                  operstate: {type: file, content: "unknown\n"}
+                  mtu: {type: file, content: "65536\n"}
+              eth0:
+                type: dir
+                children:
+                  address: {type: file, content: "00:12:12:5a:8c:4e\n"}
+                  operstate: {type: file, content: "up\n"}
+                  mtu: {type: file, content: "1500\n"}
+                  speed: {type: file, content: "100\n"}
+      devices:
+        type: dir
+        children:
+          system:
+            type: dir
+            children:
+              cpu:
+                type: dir
+                children:
+                  online: {type: file, content: "0\n"}
+                  present: {type: file, content: "0\n"}
+                  possible: {type: file, content: "0\n"}
+      kernel:
+        type: dir
+        children:
+          uevent_seqnum: {type: file, content: "1042\n"}
   tmp:
     type: link
     target: var/tmp
@@ -313,6 +352,7 @@ root:
           Sofia: {type: file, elf: arm, size: 5612184, mode: "-rwxr-xr-x", mtime: "Nov 15  2018"}
           awk: {type: link, target: "../../bin/busybox"}
           basename: {type: link, target: "../../bin/busybox"}
+          clear: {type: link, target: "../../bin/busybox"}
           crontab: {type: link, target: "../../bin/busybox"}
           cut: {type: link, target: "../../bin/busybox"}
           dirname: {type: link, target: "../../bin/busybox"}
@@ -330,11 +370,13 @@ root:
           seq: {type: link, target: "../../bin/busybox"}
           sha256sum: {type: link, target: "../../bin/busybox"}
           sort: {type: link, target: "../../bin/busybox"}
+          stat: {type: link, target: "../../bin/busybox"}
           tail: {type: link, target: "../../bin/busybox"}
           tee: {type: link, target: "../../bin/busybox"}
           tftp: {type: link, target: "../../bin/busybox"}
           top: {type: link, target: "../../bin/busybox"}
           tr: {type: link, target: "../../bin/busybox"}
+          tty: {type: link, target: "../../bin/busybox"}
           uniq: {type: link, target: "../../bin/busybox"}
           uptime: {type: link, target: "../../bin/busybox"}
           wc: {type: link, target: "../../bin/busybox"}

@@ -15,6 +15,7 @@
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
 #include <arapuca/core/limits.hpp>
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/ssh/auth_policy.hpp>
@@ -67,6 +68,10 @@ struct SshDependencies {
     const enrich::GeoIp* geo = nullptr;
     /// Called off the session thread for every URL seen. May be empty.
     std::function<void(CaptureRequest)> on_capture;
+    /// The persona's persistent state (boot epoch, curated memory),
+    /// shared with Telnet and HTTP. Optional: without it the service
+    /// keeps an ephemeral one, so uptime still advances within the run.
+    std::shared_ptr<core::PersonaState> persona_state;
 };
 
 class SshError : public std::runtime_error {
@@ -127,6 +132,8 @@ private:
     void reap_pre_auth();
 
     SshDependencies deps_;
+    /// This persona's live clock, handed to every session.
+    std::shared_ptr<core::PersonaClock> clock_;
     void* bind_ = nullptr;  ///< ssh_bind, opaque so libssh stays out of this header
     std::thread acceptor_;
     std::thread reaper_;

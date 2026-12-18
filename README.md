@@ -392,7 +392,7 @@ build once reached CI because the local gate only built the debug preset.
 Every change runs through: GCC and Clang on x86_64 and arm64,
 AddressSanitizer and UndefinedBehaviorSanitizer with leak detection,
 ThreadSanitizer, clang-tidy at zero findings with a security oriented
-profile, clang-format, CodeQL with the security extended queries, eleven
+profile, clang-format, CodeQL with the security extended queries, eighteen
 libFuzzer targets for sixty seconds each, coverage against a floor, `ruff`
 and `mypy --strict` over the Python in `tools/`, a Trivy scan of the
 container image, a check that no process spawning primitive exists, and a

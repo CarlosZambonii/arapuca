@@ -1,19 +1,42 @@
 --- a/httplib.h
 +++ b/httplib.h
 @@ -2447,6 +2447,9 @@
-
+ 
    std::function<TaskQueue *(void)> new_task_queue;
-
+ 
 +  // Optional admission lease, retained for the entire queued socket lifetime.
 +  std::function<std::shared_ptr<void>(const std::string &)> acquire_connection;
 +
  protected:
    bool process_request(Stream &strm, const std::string &remote_addr,
                         int remote_port, const std::string &local_addr,
-@@ -15844,8 +15847,21 @@
-
+@@ -15184,12 +15187,19 @@
+     req.version.assign(sp2 + 1, end);
+   }
+ 
+-  // A method outside the built-in set is accepted only when a handler has been
+-  // registered for it with CustomRoute().
++  // A method outside the built-in set is accepted when a handler has been
++  // registered for it with CustomRoute(), or when it is a plain alphabetic
++  // token: the application answers those itself (405 for a method it knows
++  // without a handler, 501 for one it does not), as Apache does, instead of
++  // the connection dying on an empty 400 before the headers are read.
+   const auto &methods = builtin_methods();
+ 
+   if (methods.find(req.method) == methods.end() &&
+-      !find_custom_entry(req.method)) {
++      !find_custom_entry(req.method) &&
++      !(req.method.size() <= 32 &&
++        std::all_of(req.method.begin(), req.method.end(), [](char c) {
++          return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
++        }))) {
+     output_error_log(Error::InvalidHTTPMethod, &req);
+     return false;
+   }
+@@ -15844,8 +15854,21 @@
+ 
      if (!admit_accepted_socket(sock)) { continue; }
-
+ 
 -    if (!task_queue.enqueue(
 -            [this, sock]() { process_and_close_socket(sock); })) {
 +    std::shared_ptr<void> admission;

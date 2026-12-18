@@ -3,7 +3,7 @@
 // chattr, echo, false, kill, lsattr, printenv, printf, pwd, sh, sleep, su,
 // test and true come from the usage macros of the BusyBox 1.19.4 source.
 // NOLINTBEGIN
-constexpr std::array<std::pair<std::string_view, std::string_view>, 75> kUsage = {{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 79> kUsage = {{
     {"[", R"BB(
 Usage: [ EXPRESSION ]
 
@@ -952,6 +952,41 @@ Handle incoming telnet connections
 	-i		Inetd mode
 	-w SEC		Inetd 'wait' mode, linger time SEC
 	-S		Log to syslog (implied by -i or without -F and -w)
+)BB"},
+    {"clear", R"BB(
+Usage: clear
+
+Clear screen
+)BB"},
+    {"ping", R"BB(
+Usage: ping [OPTIONS] HOST
+
+Send ICMP ECHO_REQUEST packets to network hosts
+
+	-4		Force IPv4
+	-6		Force IPv6
+	-c CNT		Send only CNT pings
+	-s SIZE		Send SIZE data bytes in packets (default=56)
+	-q		Quiet, only display output at start and when finished
+	-v		Verbose
+	-W SEC		Seconds to wait for the first response (default 10)
+	-w SEC		Seconds until ping exits (default:infinite)
+	-I IFACE/IP	Use interface or IP address as source
+	-t TTL		Set TTL
+)BB"},
+    {"stat", R"BB(
+Usage: stat [-ltf] FILE...
+
+Display file (default) or filesystem status
+
+	-l	Display in ls -l format
+	-t	Display terse
+	-f	Display filesystem status
+)BB"},
+    {"tty", R"BB(
+Usage: tty
+
+Print file name of terminal connected to stdin
 )BB"},
 }};
 // NOLINTEND

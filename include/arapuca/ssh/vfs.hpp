@@ -154,6 +154,9 @@ public:
     /// Change the owner and group `ls -l` shows, as useradd -m gives the new
     /// home to its user. False when the path does not exist.
     bool set_owner(std::string_view absolute_path, std::string owner, std::string group);
+    /// As set_owner, but the last component is not followed: lchown.
+    /// Stamping a just-made symlink must not give its target away.
+    bool set_link_owner(std::string_view absolute_path, std::string owner, std::string group);
     bool create_directory(std::string_view absolute_path);
 
     enum class RemoveResult : std::uint8_t {
@@ -212,6 +215,12 @@ public:
     /// alone: no link in the shipped trees names the host. A no-op when the
     /// names match or the old name is empty.
     void rename_host(const std::string& from, const std::string& to);
+
+    /// Replace one literal in every file content, as rename_host does for
+    /// the host name: the machine-id a sensor presents is configured per
+    /// sensor, while the shipped filesystem carries the showcase one. A
+    /// no-op when the values match or the old value is empty.
+    void replace_text(const std::string& from, const std::string& to);
 
     [[nodiscard]] std::size_t node_count() const;
 

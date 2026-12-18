@@ -49,6 +49,24 @@ TEST(HostPrograms, EveryProgramWhichListsRuns) {
               run("command -v " + names + " >/dev/null || echo missing").find("missing"));
 }
 
+// The host's Ethernet address is the sensor's own, and the link local
+// IPv6 address derives from it, so the two never name different machines.
+TEST(HostPrograms, NetworkCommandsFollowTheConfiguredMacAddress) {
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
+    ShellContext context;
+    context.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    context.interactive = false;
+    context.mac_address = "02:00:4c:11:22:33";
+    Shell shell(kRegistry, std::move(context));
+    const auto ifconfig = shell.execute("ifconfig");
+    EXPECT_NE(std::string::npos, ifconfig.output.find("ether 02:00:4c:11:22:33"));
+    EXPECT_NE(std::string::npos, ifconfig.output.find("inet6 fe80::4cff:fe11:2233"));
+    const auto ip = shell.execute("ip addr");
+    EXPECT_NE(std::string::npos, ip.output.find("link/ether 02:00:4c:11:22:33"));
+    // /sys names the same address, not the showcase sensor's.
+    EXPECT_EQ("02:00:4c:11:22:33\n", shell.execute("cat /sys/class/net/ens3/address").output);
+}
+
 TEST(HostPrograms, VersionsMatchUbuntu2204) {
     EXPECT_EQ("cp (GNU coreutils) 8.32\n", run("cp --version | head -1"));
     EXPECT_EQ("tar (GNU tar) 1.34\n", run("tar --version | head -1"));
@@ -130,9 +148,9 @@ TEST(HostPrograms, PasswdReadsItsAnswersFromStandardInput) {
 
 TEST(HostPrograms, UseraddWritesTheAccountFiles) {
     EXPECT_EQ(
-        "support:x:1002:1002::/home/support:/bin/bash\n"
-        "sudo:x:27:deploy,mdias,support\n"
-        "support:x:1002:\n"
+        "support:x:1003:1003::/home/support:/bin/bash\n"
+        "sudo:x:27:deploy,mdias,ubuntu,support\n"
+        "support:x:1003:\n"
         "drwxr-xr-x support support\n",
         run("useradd -m -G sudo -s /bin/bash support; grep support /etc/passwd /etc/group | "
             "cut -d: -f2-; ls -ld /home/support | awk '{print $1, $3, $4}'"));
@@ -250,7 +268,7 @@ TEST(HostProgramsReview, LnWithAnEmptyName) {
 }
 
 TEST(HostProgramsReview, UseraddResolvesGroupsAndCopiesTheSkeleton) {
-    EXPECT_EQ("carl:x:1002:27::/home/carl:/bin/sh\n",
+    EXPECT_EQ("carl:x:1003:27::/home/carl:/bin/sh\n",
               run("useradd -g sudo carl; grep ^carl: /etc/passwd"));
     EXPECT_EQ("useradd: group 'nosuch' does not exist\n6\n", run("useradd -g nosuch c; echo $?"));
     EXPECT_EQ("useradd: UID 0 is not unique\n4\n", run("useradd -u 0 x1; echo $?"));

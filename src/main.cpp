@@ -14,6 +14,7 @@
 #include <arapuca/core/event_sink.hpp>
 #include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/http/http_service.hpp>
@@ -383,6 +384,10 @@ int main(int argc, char** argv) {
         // /etc/hostname, /etc/hosts and the fabricated logs, so `hostname`
         // and `cat /etc/hostname` agree; the Telnet tree names no host.
         filesystem.rename_host("srv-web-03", config.ssh.hostname);
+        // The same for the machine-id: the shipped filesystem carries the
+        // showcase sensor's, and a collection sensor presents its own.
+        filesystem.replace_text(arapuca::core::PersonaConfig{}.machine_id,
+                                config.persona.machine_id);
         arapuca::core::log().info("loaded {} credentials and {} filesystem nodes",
                                   credentials.size(),
                                   filesystem.node_count());
@@ -391,6 +396,13 @@ int main(int argc, char** argv) {
         // brute forcer alternating between the ports reaches the threshold.
         arapuca::ssh::AttemptTracker shared_attempts(
             credentials.accept_after_failures(), arapuca::ssh::AttemptTracker::kDefaultMaxTracked);
+
+        // The personas' shared memory: boot epochs, the HTTP access
+        // counter, last logins and a curated handful of /tmp files, in
+        // the state directory that already holds the host key. Without
+        // it a restart travelled back in time.
+        auto persona_state = std::make_shared<arapuca::core::PersonaState>(
+            config.ssh.host_key.parent_path() / "persona-state.txt");
 
         arapuca::ssh::SshDependencies ssh_deps;
         ssh_deps.attempts = &shared_attempts;
@@ -404,6 +416,7 @@ int main(int argc, char** argv) {
         // Queued, never fetched here. A download that hangs must not hold a
         // session thread, because an attacker can measure that.
         ssh_deps.on_capture = admit_capture;
+        ssh_deps.persona_state = persona_state;
 
         arapuca::ssh::SshService ssh(std::move(ssh_deps));
         if (config.ssh.enabled) {
@@ -436,6 +449,7 @@ int main(int argc, char** argv) {
         telnet_deps.mitre = &mitre;
         telnet_deps.geo = &geo;
         telnet_deps.on_capture = admit_capture;
+        telnet_deps.persona_state = persona_state;
 
         arapuca::telnet::TelnetService telnet(std::move(telnet_deps));
         if (config.telnet.enabled) {
@@ -448,6 +462,7 @@ int main(int argc, char** argv) {
         http_deps.bus = &bus;
         http_deps.mitre = &mitre;
         http_deps.geo = &geo;
+        http_deps.persona_state = persona_state;
 
         arapuca::http::HttpService http(http_deps);
         if (config.http.enabled) {

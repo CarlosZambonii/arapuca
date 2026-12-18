@@ -27,29 +27,28 @@ bool is_flag(const std::string& token) {
 
 /// The applets this firmware's BusyBox was built with, in the order
 /// `busybox --list` gives them. Each one answers in the fake shell.
-constexpr std::array<std::string_view, 66> kApplets = {
-    "[",     "[[",     "ash",     "awk",      "basename",  "cat",    "chattr",   "chmod",
-    "chown", "cp",     "crontab", "cut",      "date",      "dd",     "df",       "dirname",
-    "du",    "echo",   "egrep",   "env",      "expr",      "false",  "fgrep",    "find",
-    "free",  "ftpget", "grep",    "head",     "hostname",  "id",     "ifconfig", "init",
-    "ip",    "kill",   "ln",      "ls",       "lsattr",    "md5sum", "mkdir",    "mount",
-    "mv",    "nc",     "netstat", "printenv", "printf",    "ps",     "pwd",      "rm",
-    "rmdir", "sed",    "seq",     "sh",       "sha256sum", "sleep",  "sort",     "su",
-    "tail",  "tar",    "tee",     "telnetd",  "test",      "tftp",   "top",      "touch",
-    "tr",    "true"};
-constexpr std::array<std::string_view, 9> kMoreApplets = {
-    "uname", "uniq", "uptime", "wc", "wget", "which", "who", "whoami", "yes"};
+constexpr std::array<std::string_view, 69> kApplets = {
+    "[",         "[[",     "ash",      "awk",   "basename", "cat",   "chattr", "chmod",   "chown",
+    "clear",     "cp",     "crontab",  "cut",   "date",     "dd",    "df",     "dirname", "du",
+    "echo",      "egrep",  "env",      "expr",  "false",    "fgrep", "find",   "free",    "ftpget",
+    "grep",      "head",   "hostname", "id",    "ifconfig", "init",  "ip",     "kill",    "ln",
+    "ls",        "lsattr", "md5sum",   "mkdir", "mount",    "mv",    "nc",     "netstat", "ping",
+    "printenv",  "printf", "ps",       "pwd",   "rm",       "rmdir", "sed",    "seq",     "sh",
+    "sha256sum", "sleep",  "sort",     "stat",  "su",       "tail",  "tar",    "tee",     "telnetd",
+    "test",      "tftp",   "top",      "touch", "tr",       "true"};
+constexpr std::array<std::string_view, 10> kMoreApplets = {
+    "tty", "uname", "uniq", "uptime", "wc", "wget", "which", "who", "whoami", "yes"};
 
 /// Where `make install` put each applet's link, as `busybox --list-full`
 /// prints it. The links in config/telnet_filesystem.yaml are the same, and a
 /// test holds the two together.
 std::string_view install_dir(std::string_view applet) {
     static constexpr std::array<std::string_view, 3> kSbin = {"ifconfig", "init", "ip"};
-    static constexpr std::array<std::string_view, 32> kUsrBin = {
-        "awk",  "basename",  "crontab", "cut",  "dirname", "du",     "find",   "env",
-        "expr", "free",      "ftpget",  "head", "id",      "md5sum", "nc",     "printf",
-        "seq",  "sha256sum", "sort",    "tail", "tee",     "tftp",   "top",    "tr",
-        "uniq", "uptime",    "wc",      "wget", "which",   "who",    "whoami", "yes"};
+    static constexpr std::array<std::string_view, 35> kUsrBin = {
+        "awk",       "basename", "clear",  "crontab", "cut",   "dirname", "du",     "find",   "env",
+        "expr",      "free",     "ftpget", "head",    "id",    "md5sum",  "nc",     "printf", "seq",
+        "sha256sum", "sort",     "stat",   "tail",    "tee",   "tftp",    "top",    "tr",     "tty",
+        "uniq",      "uptime",   "wc",     "wget",    "which", "who",     "whoami", "yes"};
     if (std::ranges::find(kSbin, applet) != kSbin.end()) {
         return "sbin/";
     }

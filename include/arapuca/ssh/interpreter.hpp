@@ -73,6 +73,9 @@ public:
     /// formats, because the message depends on the persona and on whether the
     /// shell is interactive. Returns the exit status of the last command.
     int run(std::string_view source, std::string_view stdin_data);
+    /// Run one captured sudo continuation frame with the sudo's own
+    /// status as its starting point.
+    int run_frame(const script::Node& node, bool and_or, int status);
 
     /// The prefix bash or ash puts before its own error messages:
     /// "bash: ", "bash: line 3: " or "-sh: ".
@@ -138,6 +141,11 @@ private:
     struct AbortSignal {
         int status = 1;
     };
+
+    /// An interactive sudo asked for its password: the line stops
+    /// here, the rest of it is captured as continuation frames, and
+    /// nothing after the sudo runs before the password line arrives.
+    struct SudoSignal {};
 
     /// What a subshell restores when it ends. Shell state only: the
     /// filesystem is deliberately not here. A real shell forks, so a
@@ -647,6 +655,8 @@ private:
     int b_let(Args& argv, Io& io);
     int b_shell(Args& argv, Io& io);
     int b_wrapper(Args& argv, Io& io);
+    int b_sudo(Args& argv, Io& io);
+    int b_sudo_stdin(Args rest, const std::string& target_user, Io& io);
     int b_env(Args& argv, Io& io);
     int b_xargs(Args& argv, Io& io);
     int run_program(Args argv, Io& io, const std::string& caller);
@@ -846,6 +856,12 @@ private:
     std::size_t function_depth_ = 0;
     std::size_t source_depth_ = 0;
     std::size_t condition_depth_ = 0;
+    /// Simple commands being run, one inside another for a function
+    /// call, eval, source or a command substitution.
+    std::size_t simple_depth_ = 0;
+    /// Compound commands being run that a sudo prompt cannot be resumed
+    /// from: a pipeline, if, a loop, case, a subshell or a background job.
+    std::size_t sudo_barrier_ = 0;
     std::size_t line_ = 1;
 
     /// Saved values of variables made local in each active function call.

@@ -146,11 +146,19 @@ Config Config::parse_checked(const std::string& yaml_text) {
     }
 
     auto& warnings = config.warnings;
-    check_keys(
-        root,
-        "",
-        {"sensor_name", "events", "ssh", "telnet", "http", "capture", "geo", "mitre", "logging"},
-        warnings);
+    check_keys(root,
+               "",
+               {"sensor_name",
+                "events",
+                "ssh",
+                "telnet",
+                "http",
+                "persona",
+                "capture",
+                "geo",
+                "mitre",
+                "logging"},
+               warnings);
     read(root, "sensor_name", config.sensor_name);
 
     if (const YAML::Node events = root["events"]) {
@@ -226,17 +234,49 @@ Config Config::parse_checked(const std::string& yaml_text) {
     }
 
     if (const YAML::Node http = root["http"]) {
-        check_keys(
-            http,
-            "http",
-            {"enabled", "port", "decoy_dir", "server_header", "max_body_recorded", "max_sessions"},
-            warnings);
+        check_keys(http,
+                   "http",
+                   {"enabled",
+                    "port",
+                    "external_port",
+                    "decoy_dir",
+                    "server_header",
+                    "max_body_recorded",
+                    "max_sessions"},
+                   warnings);
         read(http, "enabled", config.http.enabled);
         read_port(http, "port", config.http.port);
+        read_port(http, "external_port", config.http.external_port);
         read_path(http, "decoy_dir", config.http.decoy_dir);
         read(http, "server_header", config.http.server_header);
         read(http, "max_body_recorded", config.http.max_body_recorded);
         read(http, "max_sessions", config.http.max_sessions);
+    }
+
+    if (const YAML::Node persona = root["persona"]) {
+        check_keys(persona,
+                   "persona",
+                   {"machine_id",
+                    "ssh_mac_address",
+                    "telnet_mac_address",
+                    "decoy_db_password",
+                    "decoy_app_key",
+                    "decoy_aws_access_key_id",
+                    "decoy_aws_secret_access_key",
+                    "server_status_started_at",
+                    "server_status_base_accesses",
+                    "server_status_base_kbytes"},
+                   warnings);
+        read(persona, "machine_id", config.persona.machine_id);
+        read(persona, "ssh_mac_address", config.persona.ssh_mac_address);
+        read(persona, "telnet_mac_address", config.persona.telnet_mac_address);
+        read(persona, "decoy_db_password", config.persona.decoy_db_password);
+        read(persona, "decoy_app_key", config.persona.decoy_app_key);
+        read(persona, "decoy_aws_access_key_id", config.persona.decoy_aws_access_key_id);
+        read(persona, "decoy_aws_secret_access_key", config.persona.decoy_aws_secret_access_key);
+        read(persona, "server_status_started_at", config.persona.server_status_started_at);
+        read(persona, "server_status_base_accesses", config.persona.server_status_base_accesses);
+        read(persona, "server_status_base_kbytes", config.persona.server_status_base_kbytes);
     }
 
     if (const YAML::Node capture = root["capture"]) {
@@ -378,6 +418,97 @@ bool valid_ipv4(const std::string& address) {
     return true;
 }
 
+/// Thirty two lowercase hex digits, the shape systemd writes.
+bool valid_machine_id(const std::string& id) {
+    const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+    return id.size() == 32 && std::all_of(id.begin(), id.end(), hex);
+}
+
+/// Six hex octets separated by colons, either case: ifconfig on the camera
+/// prints upper case, ip prints lower, and both read the same value here.
+bool valid_mac_address(const std::string& mac) {
+    if (mac.size() != 17) {
+        return false;
+    }
+    for (std::size_t i = 0; i < mac.size(); ++i) {
+        const char c = mac[i];
+        if (i % 3 == 2) {
+            if (c != ':') {
+                return false;
+            }
+        } else if ((c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// A fabricated decoy secret is interpolated into an .env file, a PHP file
+/// and a compose file. Printable ASCII without whitespace, quotes or a
+/// backslash keeps all three shapes intact; a newline in one would let a
+/// configuration mistake rewrite the decoy it was meant to fill.
+bool valid_decoy_secret(const std::string& secret) {
+    return secret.size() >= 8 && secret.size() <= 128 &&
+           std::all_of(secret.begin(), secret.end(), [](char c) {
+               return c > ' ' && c < 0x7f && c != '"' && c != '\'' && c != '\\' && c != '<' &&
+                      c != '>';
+           });
+}
+
+/// The AWS shapes a scanner validates: a twenty character access key id
+/// and a forty character secret. A decoy that fails those checks is
+/// recognised as fabricated before it is taken anywhere.
+bool valid_aws_access_key_id(const std::string& id) {
+    return id.size() == 20 && std::all_of(id.begin(), id.end(), [](char c) {
+               return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+           });
+}
+
+bool valid_aws_secret(const std::string& secret) {
+    return secret.size() == 40 && std::all_of(secret.begin(), secret.end(), [](char c) {
+               return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                      c == '/' || c == '+' || c == '=';
+           });
+}
+
+/// The persona a sensor presents. A malformed value here does not make the
+/// honeypot stricter, it makes the impersonation contradict itself, so it
+/// is refused at startup like a malformed hostname.
+void validate_persona(const PersonaConfig& persona) {
+    if (!valid_machine_id(persona.machine_id)) {
+        throw ConfigError("persona.machine_id must be 32 lowercase hex digits");
+    }
+    if (!valid_mac_address(persona.ssh_mac_address)) {
+        throw ConfigError("persona.ssh_mac_address must be a MAC address");
+    }
+    if (!valid_mac_address(persona.telnet_mac_address)) {
+        throw ConfigError("persona.telnet_mac_address must be a MAC address");
+    }
+    if (!valid_decoy_secret(persona.decoy_db_password)) {
+        throw ConfigError(
+            "persona.decoy_db_password must be 8 to 128 printable characters "
+            "without whitespace or quotes");
+    }
+    if (!valid_decoy_secret(persona.decoy_app_key)) {
+        throw ConfigError(
+            "persona.decoy_app_key must be 8 to 128 printable characters "
+            "without whitespace or quotes");
+    }
+    if (!valid_aws_access_key_id(persona.decoy_aws_access_key_id)) {
+        throw ConfigError(
+            "persona.decoy_aws_access_key_id must be 20 upper case letters or digits");
+    }
+    if (!valid_aws_secret(persona.decoy_aws_secret_access_key)) {
+        throw ConfigError("persona.decoy_aws_secret_access_key must be 40 base64 characters");
+    }
+    // A start time outside this range is a typo, and the counters derived
+    // from it would claim an uptime no Apache has.
+    if (persona.server_status_started_at < 946684800 ||
+        persona.server_status_started_at > 4102444800) {
+        throw ConfigError("persona.server_status_started_at must be Unix seconds after 2000");
+    }
+}
+
 /// The names a sensor presents: its own name in the events, and the host
 /// name and device address its shells show. Kept out of validate_and_clamp
 /// so that function stays under the cognitive complexity threshold.
@@ -411,6 +542,7 @@ std::vector<std::string> Config::validate_and_clamp() {
     std::vector<std::string> clamped;
 
     validate_identity(*this);
+    validate_persona(persona);
     if (events.path.empty()) {
         throw ConfigError("events.path must not be empty");
     }

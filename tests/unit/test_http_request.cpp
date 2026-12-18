@@ -1,3 +1,4 @@
+#include <arapuca/core/config.hpp>
 #include <arapuca/core/limits.hpp>
 #include <arapuca/http/decoys.hpp>
 #include <arapuca/http/request_record.hpp>
@@ -5,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -256,6 +258,77 @@ TEST(Decoys, AFileKeepsTheBuiltInLabelAndContentType) {
     ASSERT_NE(nullptr, extra);
     EXPECT_EQ("application/json", extra->content_type);
     EXPECT_EQ("extra", extra->label);
+}
+
+// The fabricated credentials are shaped like the real thing, down to the
+// lengths a scanner validates: a bcrypt hash is 53 characters after the
+// $2y$10$ prefix.
+TEST(Decoys, FabricatedBcryptHashesHaveValidShapes) {
+    const auto store = default_decoys();
+    const auto* backup = store.find("/backup.sql");
+    ASSERT_NE(nullptr, backup);
+    std::size_t at = 0;
+    int hashes = 0;
+    while ((at = backup->body.find("$2y$10$", at)) != std::string::npos) {
+        const std::string hash = backup->body.substr(at, 60);
+        EXPECT_EQ(60U, hash.size()) << hash;
+        EXPECT_TRUE(std::all_of(hash.begin() + 7, hash.end(), [](char c) {
+            return c == '.' || c == '/' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                   (c >= '0' && c <= '9');
+        })) << hash;
+        ++hashes;
+        at += 7;
+    }
+    EXPECT_GE(hashes, 2);
+}
+
+// The AWS pair is not the pair from the AWS documentation, which every
+// scanner recognises on sight.
+TEST(Decoys, FabricatedAwsKeysHaveValidShapes) {
+    const auto store = default_decoys();
+    for (const char* path : {"/.env", "/.aws/credentials"}) {
+        const auto* decoy = store.find(path);
+        ASSERT_NE(nullptr, decoy) << path;
+        EXPECT_EQ(std::string::npos, decoy->body.find("EXAMPLE")) << path;
+        const std::size_t key = decoy->body.find("AKIA");
+        ASSERT_NE(std::string::npos, key) << path;
+        EXPECT_TRUE(
+            std::all_of(decoy->body.begin() + static_cast<std::ptrdiff_t>(key),
+                        decoy->body.begin() + static_cast<std::ptrdiff_t>(key + 20),
+                        [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }))
+            << path;
+    }
+}
+
+TEST(Decoys, FaviconAndRobotsAreServed) {
+    const auto store = default_decoys();
+    const auto* favicon = store.find("/favicon.ico");
+    ASSERT_NE(nullptr, favicon);
+    EXPECT_EQ("image/x-icon", favicon->content_type);
+    ASSERT_GE(favicon->body.size(), 4U);
+    EXPECT_EQ(std::string("\x00\x00\x01\x00", 4), favicon->body.substr(0, 4));
+    const auto* robots = store.find("/robots.txt");
+    ASSERT_NE(nullptr, robots);
+    EXPECT_NE(std::string::npos, robots->body.find("User-agent:"));
+}
+
+TEST(Decoys, PersonaSecretsFillTheBuiltInSet) {
+    arapuca::core::PersonaConfig persona;
+    persona.decoy_db_password = "Other-Db-Pass-456";
+    persona.decoy_aws_access_key_id = "AKIAOTHER12345678901";
+    persona.decoy_aws_secret_access_key = "otherSecretKey0123456789abcdefghijklmnop";
+    const auto store = default_decoys("srv-au-01", persona);
+    const auto* env = store.find("/.env");
+    ASSERT_NE(nullptr, env);
+    EXPECT_NE(std::string::npos, env->body.find("DB_PASSWORD=Other-Db-Pass-456"));
+    EXPECT_NE(std::string::npos, env->body.find("AKIAOTHER12345678901"));
+    EXPECT_EQ(std::string::npos, env->body.find("Pr0d-Db"));
+    const auto* compose = store.find("/docker-compose.yml");
+    ASSERT_NE(nullptr, compose);
+    EXPECT_NE(std::string::npos, compose->body.find("Other-Db-Pass-456"));
+    const auto* status = store.find("/server-status");
+    ASSERT_NE(nullptr, status);
+    EXPECT_TRUE(status->dynamic_status);
 }
 
 }  // namespace

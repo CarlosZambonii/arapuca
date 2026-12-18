@@ -79,10 +79,21 @@ telnet:
 http:
   enabled: true
   port: 8080
+  # The host publishes this listener as 80 (and as 8080 for scanners that
+  # only probe the alt-HTTP port). Error pages announce the external
+  # port, as the Apache they impersonate would announce its own; one
+  # listener can only announce one of the two, and 80 is the primary.
+  external_port: 80
   decoy_dir: http
   server_header: "Apache/2.4.52 (Ubuntu)"
   max_body_recorded: 8192
   max_sessions: 256
+
+# No persona section: this is the showcase sensor, declared and testable,
+# and the defaults in the code are its face. A collection sensor sets its
+# own persona values and keeps them out of the repository; see
+# docs/SHOWCASE-AND-COLLECTION.md and
+# config/arapuca.collection.example.yaml.
 
 capture:
   enabled: true

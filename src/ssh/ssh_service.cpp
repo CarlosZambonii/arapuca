@@ -1,6 +1,7 @@
 #include <arapuca/core/ids.hpp>
 #include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/core/timing.hpp>
 #include <arapuca/enrich/session_classifier.hpp>
 #include <arapuca/ssh/line_editor.hpp>
 #include <arapuca/ssh/ssh_service.hpp>
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <memory>
 #include <random>
@@ -231,13 +233,37 @@ private:
             std::move(url), id_, source_ip_, source_port_, service_.deps_.config->ssh.port, geo_};
     }
 
+    /// What one authentication message decided: keep waiting for the next
+    /// attempt, the client is in, or its attempts are spent and the
+    /// connection closes.
+    enum class AuthOutcome : std::uint8_t { Continue, Authenticated, Spent };
+
     bool authenticate();
+    /// One failed authentication: the OpenSSH-style delay, the refusal,
+    /// and at MaxAuthTries the disconnect message sshd sends. Returns
+    /// true when the connection is spent. Frees the message.
+    bool refuse_auth(ssh_message message, std::size_t& failures);
+    AuthOutcome handle_password_auth(ssh_message message,
+                                     const std::string& user,
+                                     std::size_t& failures);
+    AuthOutcome handle_publickey_auth(ssh_message message,
+                                      const std::string& user,
+                                      std::size_t& failures);
+    AuthOutcome handle_interactive_auth(ssh_message message,
+                                        const std::string& user,
+                                        std::size_t& failures);
+    AuthOutcome handle_unoffered_auth(ssh_message message,
+                                      const std::string& user,
+                                      int subtype,
+                                      std::size_t& failures);
     bool open_channel();
     bool accept_session_channel();
     bool wait_for_shell_or_exec();
     void refuse_request(ssh_message message, int type, int subtype);
     void accept_pty(ssh_message message);
     void interactive();
+    /// Run one editor step. Returns false when the session should end.
+    bool handle_editor_step(const EditorStep& step, std::chrono::steady_clock::time_point received);
     bool handle_line(const std::string& line, std::chrono::steady_clock::time_point received);
     void run_once(const std::string& command);
     std::string read_exec_stdin();
@@ -265,12 +291,22 @@ private:
     std::optional<core::Geo> geo_;
     /// Whether the client asked for a pty, and the width it gave.
     bool pty_ = false;
+    /// How the session channel was used: "shell", "exec", or "none" when
+    /// no shell or exec request ever arrived. Recorded at session end; an
+    /// agent driving exec one shots and a person at a shell used to be
+    /// indistinguishable in the event.
+    std::string channel_mode_ = "none";
+    /// Why the session ended, in the schema's words. Empty until a path
+    /// knows; emit_session_end falls back to "disconnect".
+    std::string end_reason_;
     std::size_t columns_ = 80;
+    std::string terminal_type_;
 
     std::unique_ptr<Shell> shell_;
     LineEditor editor_;
     enrich::SessionSignals signals_;
     std::size_t command_count_ = 0;
+    std::size_t publickey_queries_ = 0;
     /// Set when the session ended at the per session command cap.
     bool command_limit_reached_ = false;
     /// The status the channel reports when it closes: the one shot command's,
@@ -344,6 +380,7 @@ void SshService::Session::emit_command(const std::string& line,
     ++command_count_;
     signals_.command_count = command_count_;
     signals_.unknown_commands += result.unknown_commands.size();
+    signals_.note_command(line, result.segments.size());
 
     Event event = make_event(EventType::SshCommand);
     event.detail = {{"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
@@ -384,12 +421,19 @@ void SshService::Session::emit_session_end() {
     const auto classification = enrich::classify_session(signals_);
 
     Event event = make_event(EventType::SshSessionEnd);
-    event.detail = {{"duration_ms", signals_.duration_ms},
-                    {"command_count", command_count_},
-                    {"username", username_},
-                    {"classification", std::string(enrich::to_string(classification.verdict))},
-                    {"classification_score", classification.score},
-                    {"classification_reason", classification.reason}};
+    event.detail = {
+        {"duration_ms", signals_.duration_ms},
+        {"command_count", command_count_},
+        {"username", username_},
+        {"classification", std::string(enrich::to_string(classification.verdict))},
+        {"classification_score", classification.score},
+        {"classification_reason", classification.reason},
+        {"agent_compatible", classification.agent_compatible},
+        {"agent_score", classification.agent_score},
+        {"agent_reason", classification.agent_reason},
+        {"channel_mode", channel_mode_},
+        {"pty_requested", pty_},
+        {"session_end_reason", end_reason_.empty() ? std::string("disconnect") : end_reason_}};
     if (command_limit_reached_) {
         event.detail["command_limit_reached"] = true;
     }
@@ -457,15 +501,144 @@ void SshService::Session::run() {
         service_.mark_authenticated(cancellation_fd_);
         if (open_channel()) {
             interactive();
+        } else if (end_reason_.empty()) {
+            end_reason_ = "no_channel";
         }
         finish_channel();
+    } else if (end_reason_.empty()) {
+        end_reason_ = "auth_failed";
     }
 
     emit_session_end();
 }
 
+bool SshService::Session::refuse_auth(ssh_message message, std::size_t& failures) {
+    core::sleep_auth_failure("ssh");
+    ssh_message_reply_default(message);
+    ssh_message_free(message);
+    if (++failures >= limits::kMaxAuthAttemptsPerConnection) {
+        (void)ssh_session_set_disconnect_message(session_, "Too many authentication failures");
+        core::log().debug("{} spent its authentication attempts", source_ip_);
+        return true;
+    }
+    return false;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_password_auth(ssh_message message,
+                                                                           const std::string& user,
+                                                                           std::size_t& failures) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    // Deprecated in libssh 0.10 in favour of the server callbacks API.
+    // The message API is kept here on purpose: it hands over the
+    // password in clear text, which is the entire product of a
+    // honeypot, and the callback form offers no equivalent that is
+    // simpler. Revisit if a future libssh removes it outright.
+    const char* raw_password = ssh_message_auth_password(message);
+#pragma GCC diagnostic pop
+    const std::string password = raw_password == nullptr ? std::string() : raw_password;
+
+    AuthDecision decision = service_.deps_.auth->evaluate(user, password);
+    if (!decision.accepted && service_.attempts().record_failure_and_check(source_ip_)) {
+        // The persistent brute forcer is let through, which is where
+        // the interesting sessions come from.
+        decision = {true, "after_failures"};
+    }
+
+    emit_auth(user, password, "password", decision.accepted, decision.rule);
+
+    if (decision.accepted) {
+        username_ = safe(user, limits::kMaxUsername);
+        service_.attempts().forget(source_ip_);
+        ssh_message_auth_reply_success(message, 0);
+        ssh_message_free(message);
+        return AuthOutcome::Authenticated;
+    }
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_publickey_auth(ssh_message message,
+                                                                            const std::string& user,
+                                                                            std::size_t& failures) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    const enum ssh_publickey_state_e state = ssh_message_auth_publickey_state(message);
+#pragma GCC diagnostic pop
+    if (state == SSH_PUBLICKEY_STATE_NONE) {
+        // A query: "would this key do?" No key is authorised here,
+        // and sshd answers a query for a key it does not know with a
+        // plain auth failure, not PK_OK. Answering PK_OK to any key
+        // told every key scanner the key was accepted, which no
+        // OpenSSH does, and invited the signed attempt after it.
+        // The query is recorded for its fingerprint and is not a
+        // failure, but it is capped: MaxAuthTries never counted it,
+        // so one connection could mint auth events without bound.
+        ++publickey_queries_;
+        emit_auth(user, "", "publickey", false, "publickey_query", public_key_of(message));
+        ssh_message_reply_default(message);
+        ssh_message_free(message);
+        if (publickey_queries_ >= limits::kMaxPublickeyQueriesPerConnection) {
+            (void)ssh_session_set_disconnect_message(session_, "Too many authentication failures");
+            core::log().debug("{} spent its publickey queries", source_ip_);
+            return AuthOutcome::Spent;
+        }
+        return AuthOutcome::Continue;
+    }
+    emit_auth(user, "", "publickey", false, "publickey_not_authorized", public_key_of(message));
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_interactive_auth(
+    ssh_message message, const std::string& user, std::size_t& failures) {
+    if (ssh_message_auth_kbdint_is_response(message) == 0) {
+        // PAM's password prompt. libssh 0.10's message API can
+        // send the prompt but exposes no way to read the answer
+        // back (there is no kbdint response getter, and the
+        // server callbacks have no kbdint function), so the
+        // answer cannot be checked against the credential list
+        // or recorded. It is refused after the usual delay, as
+        // a wrong PAM password is; the password method remains
+        // the way in.
+        std::array<const char*, 1> prompts{{"Password: "}};
+        std::array<char, 1> echo{{0}};
+        (void)ssh_message_auth_interactive_request(message, "", "", 1, prompts.data(), echo.data());
+        ssh_message_free(message);
+        return AuthOutcome::Continue;
+    }
+    emit_auth(user, "", "keyboard-interactive", false, "keyboard_interactive");
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
+SshService::Session::AuthOutcome SshService::Session::handle_unoffered_auth(ssh_message message,
+                                                                            const std::string& user,
+                                                                            int subtype,
+                                                                            std::size_t& failures) {
+    // None, hostbased, gssapi: recorded and refused, as a sshd that
+    // does not offer them does. The none probe that asks which
+    // methods exist is not a failure.
+    std::string method = "none";
+    if (subtype == SSH_AUTH_METHOD_HOSTBASED) {
+        method = "hostbased";
+    } else if (subtype == SSH_AUTH_METHOD_GSSAPI_MIC) {
+        method = "gssapi-with-mic";
+    }
+    emit_auth(user, "", method, false, "method_not_offered", public_key_of(message));
+    if (subtype == SSH_AUTH_METHOD_NONE) {
+        ssh_message_reply_default(message);
+        ssh_message_free(message);
+        return AuthOutcome::Continue;
+    }
+    return refuse_auth(message, failures) ? AuthOutcome::Spent : AuthOutcome::Continue;
+}
+
 bool SshService::Session::authenticate() {
-    ssh_set_auth_methods(session_, SSH_AUTH_METHOD_PASSWORD);
+    // What Ubuntu's sshd offers with UsePAM yes. Publickey and
+    // keyboard-interactive are answered the way sshd answers a key it
+    // does not know and a PAM password it rejects, instead of the
+    // method not being offered at all, which no stock sshd does.
+    ssh_set_auth_methods(
+        session_,
+        SSH_AUTH_METHOD_PASSWORD | SSH_AUTH_METHOD_PUBLICKEY | SSH_AUTH_METHOD_INTERACTIVE);
 
     // The same limit as the pre-login watchdog, so the two cannot drift:
     // at most thirty seconds, less when the operator configured a shorter
@@ -474,13 +647,9 @@ bool SshService::Session::authenticate() {
     const auto deadline =
         core::Clock::now() +
         std::min<std::chrono::seconds>(kPreAuthTimeout, service_.deps_.config->ssh.session_timeout);
-    std::size_t attempts = 0;
+    std::size_t failures = 0;
 
     while (core::Clock::now() < deadline) {
-        if (attempts >= limits::kMaxAuthAttemptsPerConnection) {
-            core::log().debug("{} spent its authentication attempts", source_ip_);
-            return false;
-        }
         ssh_message message = ssh_message_get(session_);
         if (message == nullptr) {
             return false;
@@ -488,10 +657,6 @@ bool SshService::Session::authenticate() {
 
         const int type = ssh_message_type(message);
         const int subtype = ssh_message_subtype(message);
-
-        if (type == SSH_REQUEST_AUTH && subtype != SSH_AUTH_METHOD_NONE) {
-            ++attempts;
-        }
         if (type != SSH_REQUEST_AUTH) {
             ssh_message_reply_default(message);
             ssh_message_free(message);
@@ -501,52 +666,22 @@ bool SshService::Session::authenticate() {
         const char* raw_user = ssh_message_auth_user(message);
         const std::string user = raw_user == nullptr ? std::string() : raw_user;
 
+        AuthOutcome outcome = AuthOutcome::Continue;
         if (subtype == SSH_AUTH_METHOD_PASSWORD) {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-            // Deprecated in libssh 0.10 in favour of the server callbacks API.
-            // The message API is kept here on purpose: it hands over the
-            // password in clear text, which is the entire product of a
-            // honeypot, and the callback form offers no equivalent that is
-            // simpler. Revisit if a future libssh removes it outright.
-            const char* raw_password = ssh_message_auth_password(message);
-#pragma GCC diagnostic pop
-            const std::string password = raw_password == nullptr ? std::string() : raw_password;
-
-            AuthDecision decision = service_.deps_.auth->evaluate(user, password);
-            if (!decision.accepted && service_.attempts().record_failure_and_check(source_ip_)) {
-                // The persistent brute forcer is let through, which is where
-                // the interesting sessions come from.
-                decision = {true, "after_failures"};
-            }
-
-            emit_auth(user, password, "password", decision.accepted, decision.rule);
-
-            if (decision.accepted) {
-                username_ = safe(user, limits::kMaxUsername);
-                service_.attempts().forget(source_ip_);
-                ssh_message_auth_reply_success(message, 0);
-                ssh_message_free(message);
-                return true;
-            }
-            ssh_message_reply_default(message);
-            ssh_message_free(message);
-            continue;
-        }
-
-        // Public key and keyboard interactive are recorded and refused. A
-        // honeypot that accepted a key would have to fake a shell for a
-        // client that never sends a password, and the attempt itself is the
-        // interesting part.
-        std::string method = "none";
-        if (subtype == SSH_AUTH_METHOD_PUBLICKEY) {
-            method = "publickey";
+            outcome = handle_password_auth(message, user, failures);
+        } else if (subtype == SSH_AUTH_METHOD_PUBLICKEY) {
+            outcome = handle_publickey_auth(message, user, failures);
         } else if (subtype == SSH_AUTH_METHOD_INTERACTIVE) {
-            method = "keyboard-interactive";
+            outcome = handle_interactive_auth(message, user, failures);
+        } else {
+            outcome = handle_unoffered_auth(message, user, subtype, failures);
         }
-        emit_auth(user, "", method, false, "method_not_offered", public_key_of(message));
-        ssh_message_reply_default(message);
-        ssh_message_free(message);
+        if (outcome == AuthOutcome::Authenticated) {
+            return true;
+        }
+        if (outcome == AuthOutcome::Spent) {
+            return false;
+        }
     }
     return false;
 }
@@ -628,6 +763,10 @@ void SshService::Session::accept_pty(ssh_message message) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     const int width = ssh_message_channel_request_pty_width(message);
+    const char* term = ssh_message_channel_request_pty_term(message);
+    if (term != nullptr) {
+        terminal_type_ = safe(term, 64);
+    }
 #pragma GCC diagnostic pop
     columns_ = width <= 0 ? 80 : std::min<std::size_t>(static_cast<std::size_t>(width), 512);
     ssh_message_channel_request_reply_success(message);
@@ -663,11 +802,14 @@ bool SshService::Session::wait_for_shell_or_exec() {
             continue;
         }
         if (subtype == SSH_CHANNEL_REQUEST_SHELL) {
+            channel_mode_ = "shell";
             ssh_message_channel_request_reply_success(message);
             ssh_message_free(message);
             return true;
         }
         if (subtype == SSH_CHANNEL_REQUEST_EXEC) {
+            channel_mode_ = "exec";
+            end_reason_ = "exec_complete";
             const char* command = ssh_message_channel_request_command(message);
             const std::string line = command == nullptr ? std::string() : command;
             ssh_message_channel_request_reply_success(message);
@@ -721,9 +863,18 @@ ShellContext SshService::Session::new_context() const {
     // The host this sensor impersonates, from the configuration rather than
     // the struct default: the prompt, `hostname` and `uname -a` all read it.
     context.hostname = service_.deps_.config->ssh.hostname;
+    context.mac_address = service_.deps_.config->persona.ssh_mac_address;
     context.cwd = context.home();
     context.vfs = *service_.deps_.filesystem;
     context.terminal_columns = columns_;
+    context.terminal_type = terminal_type_;
+    context.clock = service_.clock_;
+    // The port the attacker dialled, as the Telnet persona announces
+    // 23: the host maps public 22 onto the container's 2222, and a
+    // shell reporting 2222 in SSH_CONNECTION, netstat and
+    // /proc/net/tcp while sshd_config says Port 22 names the mapping,
+    // not the machine. Telemetry keeps the bound port separately.
+    context.local_port = 22;
     // The peer as it was read, empty when it could not be: the shell then
     // names no host, as utmp does, rather than a made up one.
     context.client_address = source_ip_;
@@ -752,6 +903,7 @@ void SshService::Session::run_once(const std::string& command) {
         }
     }
 
+    core::sleep_command_jitter("ssh");
     send(result.output);
     if (channel_ != nullptr) {
         if (!result.error.empty()) {
@@ -817,9 +969,11 @@ bool SshService::Session::handle_line(const std::string& line,
         // why. It used to keep answering without recording anything, so the
         // transcript stopped with no sign that the session had gone on.
         command_limit_reached_ = true;
+        end_reason_ = "command_limit";
         return false;
     }
 
+    const bool sudo_password = !shell_->context().pending_sudo.empty();
     const Shell::Result result = shell_->execute(line);
     emit_command(line, result, received);
 
@@ -834,22 +988,59 @@ bool SshService::Session::handle_line(const std::string& line,
     // stairsteps and the illusion breaks.
     std::string rendered;
     rendered.reserve(result.output.size() + 16);
+    if (sudo_password) {
+        // The password was typed with echo off; sudo prints the newline
+        // the Enter key did not.
+        rendered += "\r\n";
+    }
     for (const char character : result.output) {
         if (character == '\n') {
             rendered.push_back('\r');
         }
         rendered.push_back(character);
     }
+    core::sleep_command_jitter("ssh");
     send(rendered);
 
     if (result.exit_requested) {
+        end_reason_ = "shell_exit";
         return false;
     }
     send(shell_->prompt());
     return true;
 }
 
+bool SshService::Session::handle_editor_step(const EditorStep& step,
+                                             std::chrono::steady_clock::time_point received) {
+    // While sudo waits for its password the terminal echo is
+    // off, as sudo leaves it.
+    if (shell_->context().pending_sudo.empty()) {
+        send(step.echo);
+    }
+
+    if (step.event == LineEvent::EndOfFile) {
+        end_reason_ = "shell_exit";
+        send("logout\r\n");
+        return false;
+    }
+    if (step.event == LineEvent::Interrupt) {
+        shell_->context().pending_sudo.clear();
+        shell_->context().pending_sudo_tries = 0;
+        shell_->context().pending_sudo_frames.clear();
+        shell_->context().pending_sudo_line.clear();
+        send(shell_->prompt());
+        return true;
+    }
+    if (step.event != LineEvent::Line) {
+        return true;
+    }
+    return handle_line(step.line, received);
+}
+
 void SshService::Session::interactive() {
+    // Read before the shell is built: building it records this login,
+    // and the MOTD names the one before it.
+    const auto previous_login = service_.clock_->state()->last_login(username_);
     ShellContext context = new_context();
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
     // The up arrow recalls what this session already ran. The history
@@ -860,18 +1051,28 @@ void SshService::Session::interactive() {
     // Telnet login. A non-interactive session (bash -c) never sees it.
     shell_->source_login_profile("/etc/profile");
 
-    // The last login is fixed on purpose: it is the "Accepted publickey for
-    // deploy from 10.0.3.9" line in the fake /var/log/auth.log, and the
-    // files' mtimes tell the same story. A date that moved with the clock
-    // would contradict the log an intruder reads next.
+    // The first login a user makes names the "Accepted publickey for
+    // deploy from 10.0.3.9" line in the shipped auth.log; after that
+    // the persisted last login is named, the same one auth.log gained.
+    std::string last_login = "Last login: Mon Nov  2 03:11:07 2026 from 10.0.3.9\r\n";
+    if (previous_login) {
+        const auto when = static_cast<std::time_t>(previous_login->epoch);
+        std::tm parts{};
+        std::array<char, 40> stamp{};
+        if (::gmtime_r(&when, &parts) != nullptr &&
+            std::strftime(stamp.data(), stamp.size(), "%a %b %e %H:%M:%S %Y", &parts) > 0) {
+            last_login = "Last login: " + std::string(stamp.data()) + " from " +
+                         previous_login->address + "\r\n";
+        }
+    }
     send(
         "Welcome to Ubuntu 22.04.3 LTS (GNU/Linux 5.15.0-91-generic x86_64)\r\n"
         "\r\n"
         " * Documentation:  https://help.ubuntu.com\r\n"
         " * Management:     https://landscape.canonical.com\r\n"
         " * Support:        https://ubuntu.com/advantage\r\n"
-        "\r\n"
-        "Last login: Mon Nov  2 03:11:07 2026 from 10.0.3.9\r\n");
+        "\r\n" +
+        last_login);
     send(shell_->prompt());
 
     const auto timeout = service_.deps_.config->ssh.session_timeout;
@@ -884,10 +1085,12 @@ void SshService::Session::interactive() {
     while (channel_ != nullptr && ssh_channel_is_open(channel_) != 0 &&
            ssh_channel_is_eof(channel_) == 0) {
         if (core::Clock::now() > deadline) {
+            end_reason_ = "idle_timeout";
             send("\r\ntimed out waiting for input\r\n");
             return;
         }
         if (core::Clock::now() > hard_deadline) {
+            end_reason_ = "session_timeout";
             send("\r\nConnection to host closed.\r\n");
             return;
         }
@@ -910,20 +1113,7 @@ void SshService::Session::interactive() {
         const auto steps =
             editor_.feed(std::string_view(buffer.data(), static_cast<std::size_t>(read)));
         for (const auto& step : steps) {
-            send(step.echo);
-
-            if (step.event == LineEvent::EndOfFile) {
-                send("logout\r\n");
-                return;
-            }
-            if (step.event == LineEvent::Interrupt) {
-                send(shell_->prompt());
-                continue;
-            }
-            if (step.event != LineEvent::Line) {
-                continue;
-            }
-            if (!handle_line(step.line, received)) {
+            if (!handle_editor_step(step, received)) {
                 return;
             }
         }
@@ -936,6 +1126,11 @@ void SshService::Session::interactive() {
 
 SshService::SshService(SshDependencies dependencies)
     : deps_(std::move(dependencies)),
+      clock_(std::make_shared<core::PersonaClock>(deps_.persona_state != nullptr
+                                                      ? deps_.persona_state
+                                                      : std::make_shared<core::PersonaState>(),
+                                                  "ssh",
+                                                  443642.71)),
       tracker_(deps_.auth == nullptr ? 0 : deps_.auth->accept_after_failures(),
                AttemptTracker::kDefaultMaxTracked) {}
 
@@ -943,12 +1138,11 @@ SshService::~SshService() {
     stop();
 }
 
-void SshService::ensure_host_key(const std::filesystem::path& path) {
+namespace {
+
+void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int bits) {
     std::error_code ec;
     if (std::filesystem::exists(path, ec)) {
-        // A key that already exists may have been copied in with any mode.
-        // It is the private key, so it is narrowed every start, not only when
-        // this function wrote it.
         std::filesystem::permissions(
             path,
             std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
@@ -963,9 +1157,8 @@ void SshService::ensure_host_key(const std::filesystem::path& path) {
     if (!path.parent_path().empty()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-
     ssh_key key = nullptr;
-    if (ssh_pki_generate(SSH_KEYTYPE_ED25519, 0, &key) != SSH_OK || key == nullptr) {
+    if (ssh_pki_generate(type, bits, &key) != SSH_OK || key == nullptr) {
         throw SshError("cannot generate an SSH host key");
     }
     const int result =
@@ -974,13 +1167,18 @@ void SshService::ensure_host_key(const std::filesystem::path& path) {
     if (result != SSH_OK) {
         throw SshError("cannot write the SSH host key to " + path.string());
     }
-
     std::filesystem::permissions(
         path,
         std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
         std::filesystem::perm_options::replace,
         ec);
     core::log().info("generated a new SSH host key at {}", path.string());
+}
+
+}  // namespace
+
+void SshService::ensure_host_key(const std::filesystem::path& path) {
+    ensure_key_file(path, SSH_KEYTYPE_ED25519, 0);
 }
 
 void SshService::start() {
@@ -994,24 +1192,56 @@ void SshService::start() {
 
     const auto& config = deps_.config->ssh;
     ensure_host_key(config.host_key);
+    // Ubuntu's sshd has RSA and ECDSA host keys beside the ed25519 one;
+    // a keyscan that finds only ed25519 fingerprints the persona before
+    // anyone logs in. They live beside the configured key, in the state
+    // directory, and are generated once.
+    const std::filesystem::path rsa_key = config.host_key.parent_path() / "ssh_host_rsa_key";
+    const std::filesystem::path ecdsa_key = config.host_key.parent_path() / "ssh_host_ecdsa_key";
+    ensure_key_file(rsa_key, SSH_KEYTYPE_RSA, 3072);
+    ensure_key_file(ecdsa_key, SSH_KEYTYPE_ECDSA_P256, 256);
 
     ssh_bind bind = ssh_bind_new();
     if (bind == nullptr) {
         throw SshError("cannot create the SSH listener");
     }
 
-    const std::string host_key = config.host_key.string();
     const int port = config.port;
     // "::" is one dual stack socket, IPv4 peers included; a host with IPv6
     // turned off cannot bind it and gets the IPv4 listener instead.
     const std::string address = util::ipv6_available() ? "::" : "0.0.0.0";
 
-    if (ssh_bind_options_set(bind, SSH_BIND_OPTIONS_HOSTKEY, host_key.c_str()) != SSH_OK ||
-        ssh_bind_options_set(bind, SSH_BIND_OPTIONS_BINDADDR, address.c_str()) != SSH_OK ||
+    if (ssh_bind_options_set(bind, SSH_BIND_OPTIONS_BINDADDR, address.c_str()) != SSH_OK ||
         ssh_bind_options_set(bind, SSH_BIND_OPTIONS_BINDPORT, &port) != SSH_OK) {
         const std::string message = ssh_get_error(bind);
         ssh_bind_free(bind);
         throw SshError("cannot configure the SSH listener: " + message);
+    }
+    // Each key is imported on its own. The HOSTKEY/RSAKEY/ECDSAKEY file
+    // options look like they should do this, but with libssh 0.10 only
+    // the last file option wins and a keyscan finds one key; importing
+    // the three keys is what makes all three answer.
+    for (const std::filesystem::path& key_path : {config.host_key, rsa_key, ecdsa_key}) {
+        ssh_key key = nullptr;
+        const std::string key_text = key_path.string();
+        if (ssh_pki_import_privkey_file(key_text.c_str(), nullptr, nullptr, nullptr, &key) !=
+                SSH_OK ||
+            key == nullptr ||
+            ssh_bind_options_set(bind, SSH_BIND_OPTIONS_IMPORT_KEY, key) != SSH_OK) {
+            const std::string message = ssh_get_error(bind);
+            if (key != nullptr) {
+                ssh_key_free(key);
+            }
+            // The bind owns the keys already imported into it.
+            ssh_bind_free(bind);
+            std::string error = "cannot load the SSH host key ";
+            error += key_text;
+            error += ": ";
+            error += message;
+            throw SshError(error);
+        }
+        // The bind takes ownership of the imported key; freeing it
+        // here as well is a double free when the bind is freed.
     }
 
     // The version string an attacker sees. A honeypot advertising libssh would
@@ -1022,6 +1252,53 @@ void SshService::start() {
             config.banner.starts_with("SSH-2.0-") ? config.banner.substr(8) : config.banner;
         (void)ssh_bind_options_set(bind, SSH_BIND_OPTIONS_BANNER, banner.c_str());
     }
+
+    // The KEXINIT lists OpenSSH 8.9 on Ubuntu 22.04 sends, in its order.
+    // libssh's own defaults name it at once: a different order, ciphers
+    // ending in a comma, four MACs and no sntrup. Measured against this
+    // libssh (0.10.6): the ciphers go out as written, and the library
+    // silently filters what it cannot do, sntrup from the kex list and
+    // the umac MACs, and appends kex-strict-s-v00@openssh.com, which
+    // 8.9 would not send. That residue is the library's, declared here
+    // rather than hidden.
+    const auto set_algorithms = [bind](ssh_bind_options_e option, const char* list) {
+        if (ssh_bind_options_set(bind, option, list) != SSH_OK) {
+            core::log().warn("libssh refused an algorithm list: {}", ssh_get_error(bind));
+        }
+    };
+    set_algorithms(SSH_BIND_OPTIONS_KEY_EXCHANGE,
+                   "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,"
+                   "ecdh-sha2-nistp384,ecdh-sha2-nistp521,sntrup761x25519-sha512@openssh.com,"
+                   "diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,"
+                   "diffie-hellman-group18-sha512,diffie-hellman-group14-sha256");
+    set_algorithms(SSH_BIND_OPTIONS_CIPHERS_C_S,
+                   "chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,"
+                   "aes128-gcm@openssh.com,aes256-gcm@openssh.com");
+    set_algorithms(SSH_BIND_OPTIONS_CIPHERS_S_C,
+                   "chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,"
+                   "aes128-gcm@openssh.com,aes256-gcm@openssh.com");
+    set_algorithms(SSH_BIND_OPTIONS_HMAC_C_S,
+                   "umac-64-etm@openssh.com,umac-128-etm@openssh.com,"
+                   "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,"
+                   "hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,"
+                   "hmac-sha2-256,hmac-sha2-512,hmac-sha1");
+    set_algorithms(SSH_BIND_OPTIONS_HMAC_S_C,
+                   "umac-64-etm@openssh.com,umac-128-etm@openssh.com,"
+                   "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,"
+                   "hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,"
+                   "hmac-sha2-256,hmac-sha2-512,hmac-sha1");
+    set_algorithms(SSH_BIND_OPTIONS_HOSTKEY_ALGORITHMS,
+                   "rsa-sha2-512,rsa-sha2-256,ecdsa-sha2-nistp256,ssh-ed25519");
+    set_algorithms(SSH_BIND_OPTIONS_PUBKEY_ACCEPTED_KEY_TYPES,
+                   "ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,"
+                   "ecdsa-sha2-nistp384-cert-v01@openssh.com,"
+                   "ecdsa-sha2-nistp521-cert-v01@openssh.com,"
+                   "sk-ssh-ed25519-cert-v01@openssh.com,"
+                   "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com,"
+                   "rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,"
+                   "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,"
+                   "sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,"
+                   "rsa-sha2-512,rsa-sha2-256");
 
     if (ssh_bind_listen(bind) != SSH_OK) {
         const std::string message = ssh_get_error(bind);

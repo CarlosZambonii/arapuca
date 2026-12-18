@@ -71,10 +71,49 @@ struct TelnetConfig {
 struct HttpConfig {
     bool enabled = true;
     std::uint16_t port = 8080;
+    /// The port the outside world dials, when a host mapping hides the
+    /// listener behind another number: the container listens on 8080 and
+    /// the host publishes it as 80. Error pages announce this port, as the
+    /// Apache they impersonate would announce its own. Zero announces the
+    /// bound port, which is right when nothing maps it.
+    std::uint16_t external_port = 0;
     std::filesystem::path decoy_dir = "config/http";
     std::string server_header = "Apache/2.4.52 (Ubuntu)";
     std::size_t max_body_recorded = 8192;
     std::size_t max_sessions = 256;
+};
+
+/// The face one sensor presents, as opposed to how it is limited or where
+/// it writes. The defaults are the public showcase sensor's face, published
+/// in this repository on purpose: the showcase is declared and testable,
+/// and a bare checkout behaves as it always has. A collection sensor sets
+/// every value here to its own, generated for that sensor and kept out of
+/// the repository, so studying the showcase does not fingerprint it. See
+/// docs/SHOWCASE-AND-COLLECTION.md.
+struct PersonaConfig {
+    /// /etc/machine-id on the SSH host.
+    std::string machine_id = "5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e";
+    /// The SSH host's Ethernet address, as ifconfig and ip print it. The
+    /// link local IPv6 address derives from it.
+    std::string ssh_mac_address = "02:00:17:09:92:67";
+    /// The Telnet camera's Ethernet address.
+    std::string telnet_mac_address = "00:12:12:5A:8C:4E";
+    /// Fabricated credentials for the decoy files. They open nothing and
+    /// must never be real: whatever is written here is served to anyone
+    /// who asks for /.env. The same values appear across the decoys, so
+    /// the files agree with each other the way a real leak would.
+    std::string decoy_db_password = "Pr0d-Db-9fK2mQ7x";
+    std::string decoy_app_key = "base64:7Qx2VrNkDpLmS9fTgHjYwZ4cAeB6uI8oK1nM3bV5xC0=";
+    std::string decoy_aws_access_key_id = "AKIA7QX2VRNKDPLMS9T4";
+    std::string decoy_aws_secret_access_key = "kX7mQ2vN9bR4tY6wZ1cD3eF5gH8jK0mN4pQ7rS2v";
+    /// When this Apache build was made, as Unix seconds, for
+    /// server-status's Server Built line, and the base its counters
+    /// start from. The restart time and uptime come from the persona
+    /// boot epoch, not from here: a fixed start date put the restart
+    /// months before the boot the shell reported.
+    std::int64_t server_status_started_at = 1788220800;  // 2026-09-01 UTC
+    std::uint64_t server_status_base_accesses = 0;
+    std::uint64_t server_status_base_kbytes = 0;
 };
 
 struct CaptureConfig {
@@ -120,6 +159,7 @@ struct Config {
     SshConfig ssh;
     TelnetConfig telnet;
     HttpConfig http;
+    PersonaConfig persona;
     CaptureConfig capture;
     GeoConfig geo;
     MitreConfig mitre;

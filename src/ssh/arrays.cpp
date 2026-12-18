@@ -126,10 +126,11 @@ void Interpreter::refresh_dynamic(std::string_view name) const {
     }
     Array fresh;
     if (name == "GROUPS") {
-        // The user's group ids, as id -G prints them.
-        fresh.indexed[0] = ctx_->username == "root" ? "0" : "1000";
-        if (ctx_->username != "root") {
-            fresh.indexed[1] = "27";
+        // The user's group ids, as id -G prints them: one identity,
+        // wherever it is asked.
+        const Identity identity = identity_of(*ctx_);
+        for (std::size_t i = 0; i < identity.groups.size(); ++i) {
+            fresh.indexed[static_cast<std::int64_t>(i)] = std::to_string(identity.groups[i].first);
         }
     } else if (name == "DIRSTACK") {
         // The working directory first, then the stack, as dirs prints it.

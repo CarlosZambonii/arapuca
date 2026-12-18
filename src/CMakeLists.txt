@@ -17,6 +17,8 @@ add_library(arapuca_core
     core/event_sink.cpp
     core/ids.cpp
     core/logging.cpp
+    core/persona_state.cpp
+    core/timing.cpp
     core/version.cpp
     enrich/geoip.cpp
     http/decoys.cpp
@@ -32,6 +34,7 @@ add_library(arapuca_core
     ssh/command_line.cpp
     ssh/command_registry.cpp
     ssh/host_programs.cpp
+    ssh/host_tools.cpp
     ssh/interpreter.cpp
     ssh/line_editor.cpp
     ssh/pattern.cpp

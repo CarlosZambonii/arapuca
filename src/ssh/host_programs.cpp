@@ -313,10 +313,18 @@ void copy_node(CopyJob& job,
         // cp -r copies a link as a link, the one named on the command line too.
         if (!context.vfs.create_link(target, source.link_target)) {
             copy_error(job, "cannot create symbolic link '" + target_name + "': File exists");
+        } else {
+            stamp_created_owner(context, target);
         }
         return;
     }
     if (!source.is_directory) {
+        if (!may_read(context,
+                      context.vfs.canonical(context.resolve(source_name), true)
+                          .value_or(context.resolve(source_name)))) {
+            copy_error(job, "cannot open '" + source_name + "' for reading: Permission denied");
+            return;
+        }
         copy_file(job, source, target, target_name, existing);
         return;
     }
@@ -334,6 +342,7 @@ void copy_node(CopyJob& job,
             return;
         }
         (void)context.vfs.set_mode(target, source.mode);
+        stamp_created_owner(context, target);
     }
     for (const auto& [name, child] : source.children) {
         copy_node(job, child, join(source_name, name), join(target_name, name));
@@ -590,6 +599,17 @@ std::string tar_header(std::string_view name) {
     return block;
 }
 
+CommandOutcome tar_cannot_open(const std::string& file, const std::string& reason, bool gzip) {
+    if (gzip) {
+        return fail("tar (child): " + file + ": Cannot open: " + reason +
+                        "\ntar (child): Error is not recoverable: exiting now\n"
+                        "tar: Child returned status 2\n" +
+                        std::string(kTarFatal),
+                    2);
+    }
+    return fail("tar: " + file + ": Cannot open: " + reason + "\n" + std::string(kTarFatal), 2);
+}
+
 CommandOutcome tar_read(const ShellContext& context, const Options& options, bool gzip) {
     const auto file = options.value('f');
     std::string archive;
@@ -604,18 +624,17 @@ CommandOutcome tar_read(const ShellContext& context, const Options& options, boo
         archive = context.input;
     } else {
         const VfsNode* node = context.find(*file);
-        if (node == nullptr || node->is_directory) {
-            const std::string reason =
-                node == nullptr ? context.missing_reason(*file) : std::string("Is a directory");
-            if (gzip) {
-                return fail("tar (child): " + *file + ": Cannot open: " + reason +
-                                "\ntar (child): Error is not recoverable: exiting now\n"
-                                "tar: Child returned status 2\n" +
-                                std::string(kTarFatal),
-                            2);
+        const bool denied =
+            node != nullptr && !node->is_directory &&
+            !may_read(context, context.vfs.canonical(context.resolve(*file), true).value_or(*file));
+        if (node == nullptr || node->is_directory || denied) {
+            std::string reason = "Is a directory";
+            if (denied) {
+                reason = "Permission denied";
+            } else if (node == nullptr) {
+                reason = context.missing_reason(*file);
             }
-            return fail(
-                "tar: " + *file + ": Cannot open: " + reason + "\n" + std::string(kTarFatal), 2);
+            return tar_cannot_open(*file, reason, gzip);
         }
         archive = node->content;
     }
@@ -658,6 +677,21 @@ void tar_collect(const VfsNode& node, const std::string& name, std::vector<std::
     }
 }
 
+std::pair<std::string, std::size_t> tar_archive(const std::vector<std::string>& members,
+                                                bool gzip) {
+    std::string archive(gzip ? kGzipMagic : std::string_view());
+    for (const auto& member : members) {
+        archive += gzip ? member + "\n" : tar_header(member);
+    }
+    // Members are not packed, only named. The size shown is what GNU tar
+    // pads an archive to, or for gzip about what an empty member costs.
+    const std::size_t declared =
+        gzip ? 96 + 24 * members.size()
+             : ((kTarBlock * members.size() * 2 + 2 * kTarBlock + kTarRecord - 1) / kTarRecord) *
+                   kTarRecord;
+    return {archive, declared};
+}
+
 CommandOutcome tar_create(const ShellContext& context, const Options& options, bool gzip) {
     if (options.operands.empty()) {
         return fail(
@@ -682,6 +716,13 @@ CommandOutcome tar_create(const ShellContext& context, const Options& options, b
             outcome.status = 2;
             continue;
         }
+        const std::string canonical =
+            context.vfs.canonical(context.resolve(name), true).value_or(name);
+        if (node->is_directory ? !may_list(context, canonical) : !may_read(context, canonical)) {
+            outcome.error += "tar: " + name + ": Cannot open: Permission denied\n";
+            outcome.status = 2;
+            continue;
+        }
         const auto first = name.find_first_not_of('/');
         if (first != 0 && !stripped) {
             outcome.error += "tar: Removing leading `/' from member names\n";
@@ -698,16 +739,7 @@ CommandOutcome tar_create(const ShellContext& context, const Options& options, b
             outcome.output += member + "\n";
         }
     }
-    std::string archive(gzip ? kGzipMagic : std::string_view());
-    for (const auto& member : members) {
-        archive += gzip ? member + "\n" : tar_header(member);
-    }
-    // Members are not packed, only named. The size shown is what GNU tar
-    // pads an archive to, or for gzip about what an empty member costs.
-    const std::size_t declared =
-        gzip ? 96 + 24 * members.size()
-             : ((kTarBlock * members.size() * 2 + 2 * kTarBlock + kTarRecord - 1) / kTarRecord) *
-                   kTarRecord;
+    const auto [archive, declared] = tar_archive(members, gzip);
     if (file && *file != "-") {
         outcome.writes.push_back({context.resolve(*file), archive, false, {}, declared});
     } else {

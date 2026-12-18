@@ -12,6 +12,54 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Added
 
+- The personas live in time. Each persona's boot epoch, the HTTP access
+  counter, the last SSH logins and a curated handful of `/tmp` files
+  (16 files, 4 KiB each, 32 KiB total across both personas) persist in
+  `persona-state.txt` beside the SSH host key (mode 0600, written by
+  rename), so uptime, `/proc/uptime`, load averages, `server-status`
+  accesses, the MOTD last login and `/var/log/auth.log` keep moving
+  forward across restarts instead of resetting, and a mark left in
+  `/tmp` is still there next login. Remembered content is data only:
+  it is put back into the fake filesystem and never executed.
+- `ping`, `find`, `stat`, `file`, `clear` and `tty` on the SSH host
+  (ping is staged: the neighbours in the story answer, the empty LAN
+  does not; no socket is opened), and `ping`, `stat`, `clear` and
+  `tty` as BusyBox applets on the camera. A populated `/sys` and
+  `/dev` on both personas, and a `ps`/`top`/`/proc` that list systemd,
+  nginx, postgres, cron and the app the listening ports imply.
+
+### Changed
+
+- The SSH wire looks like OpenSSH 8.9 on Ubuntu 22.04: its KEXINIT
+  algorithm lists in its order, RSA and ECDSA host keys beside the
+  ed25519 one, `publickey` and `keyboard-interactive` offered beside
+  `password` (a key query is answered "sign it", the signed attempt
+  refused and recorded by fingerprint; keyboard-interactive prompts
+  `Password: ` with echo off and refuses the answer, which libssh
+  0.10 cannot read back, so it is not recorded), and MaxAuthTries 6
+  with a disconnect after the sixth failure (libssh does not deliver the disconnect message text to the client, measured with OpenSSH).
+- Failed logins take the time the real programs take: 200-300 ms on
+  SSH, 0.9-1.4 s on Telnet, with variation; command answers carry a
+  small bounded jitter, different per persona.
+- Identity is one story: `id`, `$UID` and `/proc/self/status` agree
+  (mdias is 1001 everywhere), ubuntu has uid 1002, a home and sudo,
+  `/etc/shadow` and `/root` are closed to non-root through every tool
+  that reads a file, sudo follows the sudo group (prompt, then the
+  command runs), files a user creates belong to them and date from
+  now, `db-internal` is the database host, and on the camera `admin`
+  is in passwd/group with no sudo group, ps names admin, and Sofia
+  fits the partition `df`, `/proc/mtd` and the kernel command line
+  describe.
+
+
+* A per-sensor persona in the configuration (`persona.machine_id`, the
+  SSH and Telnet MAC addresses, the decoy secrets and the server-status
+  counters) and `http.external_port` for the port error pages announce.
+  The defaults are the public showcase sensor's face, so the shipped
+  configuration behaves as before; a collection sensor sets its own
+  values and keeps them out of the repository. The separation checklist
+  is `docs/SHOWCASE-AND-COLLECTION.md`, with
+  `config/arapuca.collection.example.yaml` as the template.
 - Telnet camera persona with BusyBox ash and simulated processes, `/proc`, and network state.
 
 * The public map zooms and pans: a wheel or a pinch over it magnifies the map
@@ -117,6 +165,20 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Fixed
 
+* The HTTP wire now reads as the Apache it impersonates: a Date header
+  first and Content-Type last on every response, Keep-Alive only when
+  the client asks and counting down from 100, errors that keep the
+  connection, OPTIONS answered 200 with Allow, an unknown method 501
+  where a known unrouted one is 405, HTTP/1.1 without Host a 400,
+  paths normalised as Apache maps them (//.env is the decoy), and
+  /index.html answering with the panel. The 429 carries the Apache
+  error page, Server and Retry-After instead of an empty body with
+  Connection: close twice. Decoys refuse write methods, the fabricated
+  bcrypt hashes and AWS pair have valid shapes (the AWS pair is no
+  longer the documentation example), /favicon.ico and /robots.txt
+  answer, the login page varies by path, and server-status counters
+  derive from the clock so they never go backwards across a restart.
+  Golden tests pin the raw response shape.
 * Second audit, 7 December 2026: connection rate and password caps per
   address, a hard session deadline, private host key permissions, bidi and C1
   controls escaped in recorded text, HTTP logins read from the fields real

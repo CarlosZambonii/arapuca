@@ -17,6 +17,7 @@
 #include <functional>
 #include <iterator>
 #include <new>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
@@ -328,6 +329,10 @@ int Interpreter::run(std::string_view source, std::string_view stdin_data) {
         status = 0;
     } catch (const AbortSignal& abort) {
         status = abort.status;
+    } catch (const SudoSignal&) {
+        // The prompt is on the terminal and the rest of the line is
+        // captured; the password line resumes it.
+        status = ctx_->last_status;
     }
     // A command line run once ends its shell; a login shell ends at exit.
     if (!ctx_->interactive || ctx_->exit_requested) {
@@ -402,6 +407,43 @@ bool Interpreter::can_write(std::string_view path) const {
 
 // --- execution -------------------------------------------------------------
 
+int Interpreter::run_frame(const Node& node, bool and_or, int status) {
+    Io io;
+    io.input = std::make_shared<Input>();
+    io.fds[1] = &streams_->out;
+    io.fds[2] = ctx_->interactive ? &streams_->out : &streams_->err;
+    terminal_ = &streams_->out;
+    seed_exec_fds(io);
+    try {
+        if (and_or) {
+            // The frame's first child is the sudo itself, already run:
+            // its status decides the && and || that follow.
+            bool ran_last = false;
+            for (std::size_t i = 1; i < node.children.size(); ++i) {
+                const bool is_and = node.flags[i - 1];
+                if ((is_and && status != 0) || (!is_and && status == 0)) {
+                    continue;
+                }
+                const bool last = i + 1 == node.children.size();
+                status =
+                    last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
+                ctx_->last_status = status;
+                ran_last = last;
+            }
+            errexit_exempt_ = !ran_last;
+            return status;
+        }
+        return run_list(node, io);
+    } catch (const SudoSignal&) {
+        return ctx_->last_status;
+    } catch (const ExitSignal& exit) {
+        ctx_->exit_requested = true;
+        return exit.status;
+    } catch (const AbortSignal& abort) {
+        return abort.status;
+    }
+}
+
 int Interpreter::execute(const Node& node, Io& io) {
     const int status = execute_node(node, io);
     // A command that is not in a pipeline is a pipeline of one to bash:
@@ -421,6 +463,17 @@ int Interpreter::execute_node(const Node& node, Io& io) {
         throw AbortSignal{1};
     }
     const util::ScopedCounter leave(frames_);
+    // Only a list, an &&/|| chain, a { group } and a plain pipeline of one
+    // can be cut at a sudo prompt and resumed after it; anything else
+    // around the sudo makes the whole line wait for the password.
+    const bool transparent =
+        node.kind == Node::Kind::List || node.kind == Node::Kind::AndOr ||
+        node.kind == Node::Kind::Simple || node.kind == Node::Kind::Group ||
+        (node.kind == Node::Kind::Pipeline && node.children.size() == 1 && !node.negate);
+    std::optional<util::ScopedCounter> barrier;
+    if (!transparent) {
+        barrier.emplace(sudo_barrier_);
+    }
 
     switch (node.kind) {
         case Node::Kind::List:
@@ -605,10 +658,26 @@ int Interpreter::run_list(const Node& node, Io& io) {
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         errexit_exempt_ = false;
         const bool background = i < node.flags.size() && node.flags[i];
-        if (background) {
-            status = run_background(*node.children[i], io);
-        } else {
-            status = execute(*node.children[i], io);
+        try {
+            if (background) {
+                const util::ScopedCounter barrier(sudo_barrier_);
+                status = run_background(*node.children[i], io);
+            } else {
+                status = execute(*node.children[i], io);
+            }
+        } catch (const SudoSignal&) {
+            if (i + 1 < node.children.size() && !ctx_->sudo_hold_line) {
+                auto rest = std::make_shared<Node>();
+                rest->kind = Node::Kind::List;
+                rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                                      node.children.end());
+                if (i + 1 < node.flags.size()) {
+                    rest->flags.assign(node.flags.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                                       node.flags.end());
+                }
+                ctx_->pending_sudo_frames.push_back({std::move(rest), false});
+            }
+            throw;
         }
         ctx_->last_status = status;
         if (ctx_->errexit && status != 0 && condition_depth_ == 0 && !errexit_exempt_ &&
@@ -636,7 +705,20 @@ int Interpreter::run_and_or(const Node& node, Io& io) {
             }
         }
         const bool last = i + 1 == node.children.size();
-        status = last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
+        try {
+            status = last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
+        } catch (const SudoSignal&) {
+            if (!last && !ctx_->sudo_hold_line) {
+                auto rest = std::make_shared<Node>();
+                rest->kind = Node::Kind::AndOr;
+                rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i),
+                                      node.children.end());
+                rest->flags.assign(node.flags.begin() + static_cast<std::ptrdiff_t>(i),
+                                   node.flags.end());
+                ctx_->pending_sudo_frames.push_back({std::move(rest), true});
+            }
+            throw;
+        }
         ctx_->last_status = status;
         ran_last = last;
     }
@@ -1041,6 +1123,7 @@ void Interpreter::restore_env(SavedEnv& saved) {
 }
 
 int Interpreter::run_simple(const Node& node, Io& io) {
+    const util::ScopedCounter simple(simple_depth_);
     line_ = node.line;
     substitution_status_ = 0;
 
@@ -1166,8 +1249,12 @@ bool Interpreter::open_output(
     }
     // The file exists, empty unless appending, before the command writes
     // anything, as open(2) with O_CREAT leaves it.
+    const bool existed = ctx_->vfs.find(path) != nullptr;
     switch (ctx_->vfs.write_file(path, "", append)) {
         case Vfs::WriteResult::Ok:
+            if (!existed) {
+                stamp_created_owner(*ctx_, path);
+            }
             break;
         case Vfs::WriteResult::NoParent:
             return open_failure(scope, target, "No such file or directory", false);
@@ -1200,12 +1287,16 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         const std::string path = ctx_->resolve(target);
         const VfsNode* file = ctx_->vfs.find(path);
         if (file == nullptr && redirect.op == Redirect::Op::ReadWrite && can_write(path)) {
-            (void)ctx_->vfs.write_file(path, "", true);
+            if (ctx_->vfs.write_file(path, "", true) == Vfs::WriteResult::Ok) {
+                stamp_created_owner(*ctx_, ctx_->vfs.canonical(path, true).value_or(path));
+            }
             input->path = path;
         } else if (file == nullptr) {
             return open_failure(scope, target, "No such file or directory", true);
         } else if (file->is_directory) {
             return open_failure(scope, target, "Is a directory", true);
+        } else if (!may_read(*ctx_, ctx_->vfs.canonical(path, true).value_or(path))) {
+            return open_failure(scope, target, "Permission denied", true);
         } else {
             input->data = file->content.substr(0, limits::kMaxPipeBytes);
             input->path = path;
@@ -1684,17 +1775,23 @@ void Interpreter::refresh_proc_self(std::string_view program) {
         return;
     }
     const std::string pid_text = std::to_string(pid);
-    const std::string id = ctx_->username == "root" ? "0" : "1000";
+    const Identity identity = identity_of(*ctx_);
+    const std::string id = std::to_string(identity.uid);
+    const std::string gid = std::to_string(identity.gid);
+    std::string groups;
+    for (const auto& [group_id, group_name] : identity.groups) {
+        (void)group_name;
+        groups += std::to_string(group_id) + " ";
+    }
     ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
     ctx_->vfs.set_generated(
         "/proc/self/status",
         "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid_text +
             "\nNgid:\t0\nPid:\t" + pid_text + "\nPPid:\t" + std::to_string(ctx_->pid) +
-            "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + id +
-            "\t" + id + "\t" + id + "\t" + id + "\nFDSize:\t64\nGroups:\t" +
-            (id == "0" ? std::string() : std::string("4 24 27 30 46 110 ")) + "\nNStgid:\t" +
-            pid_text + "\nNSpid:\t" + pid_text + "\nNSpgid:\t" + pid_text + "\nNSsid:\t" +
-            std::to_string(ctx_->pid) +
+            "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + gid +
+            "\t" + gid + "\t" + gid + "\t" + gid + "\nFDSize:\t64\nGroups:\t" + groups +
+            "\nNStgid:\t" + pid_text + "\nNSpid:\t" + pid_text + "\nNSpgid:\t" + pid_text +
+            "\nNSsid:\t" + std::to_string(ctx_->pid) +
             "\nVmPeak:\t    5812 kB\nVmSize:\t    5812 kB\nVmLck:\t       0 kB\nVmPin:\t       0 "
             "kB\n"
             "VmHWM:\t    1024 kB\nVmRSS:\t    1024 kB\nRssAnon:\t      88 kB\nRssFile:\t     936 "
@@ -1800,8 +1897,12 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
         } else if (!account(write.content.size())) {
             problem = "No space left on device";
         } else {
+            const bool existed = ctx_->vfs.find(target) != nullptr;
             switch (ctx_->vfs.write_file(write.path, write.content, write.append)) {
                 case Vfs::WriteResult::Ok:
+                    if (!existed && write.hardlink_source.empty()) {
+                        stamp_created_owner(*ctx_, target);
+                    }
                     if (!write.mode.empty()) {
                         (void)ctx_->vfs.set_mode(target, write.mode);
                     }
@@ -2419,7 +2520,7 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
         return std::nullopt;  // dash sets none of bash's own variables
     }
     if (name == "UID" || name == "EUID") {
-        return ctx_->username == "root" ? "0" : "1000";
+        return std::to_string(identity_of(*ctx_).uid);
     }
     if (ctx_->persona != Persona::Bash) {
         return std::nullopt;

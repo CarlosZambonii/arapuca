@@ -435,7 +435,7 @@ bool Interpreter::test_file(std::string_view op,
                             const std::string& path) const {
     // Asked of where the path leads: a link into /root is still /root.
     const std::string real = ctx_->vfs.canonical(path, true).value_or(path);
-    const bool denied = is_private(*ctx_, real);
+    const bool denied = !may_read(*ctx_, real);
     if (op == "-e" || op == "-a") {
         return true;
     }
@@ -2159,6 +2159,10 @@ int Interpreter::b_source(Args& argv, Io& io) {
                 (node == nullptr ? "No such file or directory" : "is a directory") + "\n");
         return 1;
     }
+    if (!may_read(*ctx_, ctx_->vfs.canonical(ctx_->resolve(file), true).value_or(file))) {
+        err(io, prefix() + file + ": Permission denied\n");
+        return 1;
+    }
     const std::string content = node->content;
     std::optional<Args> positional;
     if (argv.size() > 2) {
@@ -2378,7 +2382,7 @@ int Interpreter::b_cd(Args& argv, Io& io) {
     if (!node->is_directory) {
         return fail("Not a directory");
     }
-    if (is_private(*ctx_, ctx_->vfs.canonical(path, true).value_or(path))) {
+    if (!may_list(*ctx_, ctx_->vfs.canonical(path, true).value_or(path))) {
         return fail("Permission denied");
     }
 
@@ -4188,7 +4192,8 @@ ShellInvocation parse_shell(const std::vector<std::string>& argv) {
 int Interpreter::run_shell_file(const std::string& self, const Args& rest, Io& io) {
     const std::string& file = rest.front();
     const VfsNode* node = ctx_->vfs.find(ctx_->resolve(file));
-    if (node != nullptr && !node->is_directory) {
+    if (node != nullptr && !node->is_directory &&
+        may_read(*ctx_, ctx_->vfs.canonical(ctx_->resolve(file), true).value_or(file))) {
         const std::string content = node->content;
         return run_text(content, io, Args(rest.begin() + 1, rest.end()), true, file, file);
     }
@@ -4403,12 +4408,129 @@ int Interpreter::wrapper_missing(const std::string& self, Io& io) {
     return 0;
 }
 
-int Interpreter::b_wrapper(Args& argv, Io& io) {
-    const std::string self = argv.front();
-    if (self == "sudo" && ctx_->username != "root") {
+int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io) {
+    std::string password;
+    if (io.input) {
+        const std::string_view rest_input = io.input->rest();
+        const std::size_t newline = rest_input.find('\n');
+        password = std::string(rest_input.substr(0, newline));
+        io.input->pos += newline == std::string_view::npos ? rest_input.size() : newline + 1;
+    }
+    if (password.empty()) {
+        err(io, "sudo: no password was provided\n");
+        return 1;
+    }
+    ctx_->sudo_valid_until = std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
+    const std::string user = ctx_->username;
+    ctx_->username = target_user;
+    const int status = dispatch(std::move(rest), io, line_);
+    ctx_->username = user;
+    return status;
+}
+
+int Interpreter::b_sudo(Args& argv, Io& io) {
+    // The sudo group in /etc/group is the sudoers story: a member is
+    // asked for their password and the command runs as the target
+    // user, anyone else is told they are not in the sudoers file.
+    // The two used to contradict each other for deploy and mdias.
+    if (!identity_of(*ctx_).in_group("sudo")) {
         if (const CommandHandler* handler = registry_->find("sudo")) {
             return run_handler(*handler, argv, io, line_);
         }
+        return 1;
+    }
+    bool list = false;
+    bool non_interactive = false;
+    bool stdin_password = false;
+    bool forget = false;
+    std::string target_user = "root";
+    std::size_t at = 1;
+    for (; at < argv.size() && argv[at].starts_with('-') && argv[at] != "-"; ++at) {
+        const std::string& option = argv[at];
+        if (option == "--") {
+            ++at;
+            break;
+        }
+        if (option == "-u" && at + 1 < argv.size()) {
+            target_user = argv[++at];
+            continue;
+        }
+        if (option.starts_with("-u") && option.size() > 2) {
+            target_user = option.substr(2);
+            continue;
+        }
+        list = list || option.find('l') != std::string::npos;
+        forget = forget || option.find_first_of("kK") != std::string::npos;
+        non_interactive = non_interactive || option.find('n') != std::string::npos;
+        stdin_password = stdin_password || option.find('S') != std::string::npos;
+    }
+    if (list) {
+        out(io,
+            "Matching Defaults entries for " + ctx_->username + " on " + ctx_->hostname +
+                ":\n    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/"
+                "bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty\n\n"
+                "User " +
+                ctx_->username + " may run the following commands on " + ctx_->hostname +
+                ":\n    (ALL : ALL) ALL\n");
+        return 0;
+    }
+    if (forget) {
+        // sudo -k / -K: the next sudo asks for the password again.
+        ctx_->sudo_valid_until.reset();
+        if (at >= argv.size()) {
+            return 0;
+        }
+    }
+    if (at >= argv.size()) {
+        err(io, "usage: sudo -h | -K | -k | -V\n");
+        return 1;
+    }
+    Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
+    if (ctx_->sudo_valid_until && std::chrono::steady_clock::now() < *ctx_->sudo_valid_until) {
+        // The password typed a moment ago still holds: no prompt.
+        const std::string user = ctx_->username;
+        ctx_->username = target_user;
+        const int status = dispatch(std::move(rest), io, line_);
+        ctx_->username = user;
+        return status;
+    }
+    if (ctx_->sudo_refused) {
+        return 1;
+    }
+    if (non_interactive) {
+        err(io, "sudo: a password is required\n");
+        return 1;
+    }
+    if (stdin_password) {
+        return b_sudo_stdin(std::move(rest), target_user, io);
+    }
+    if (!ctx_->interactive) {
+        err(io,
+            "sudo: a terminal is required to read the password; either use the -S option "
+            "to read from standard input or configure an askpass helper\n");
+        return 1;
+    }
+    ctx_->pending_sudo = std::move(rest);
+    ctx_->pending_sudo_user = target_user;
+    ctx_->pending_sudo_tries = 0;
+    if (sudo_barrier_ > 0 || simple_depth_ > 1) {
+        // Inside a pipeline, if, loop, subshell, function or $(...): the
+        // rest cannot be resumed from here, so the shell holds the whole
+        // line until the password is in and then runs it again whole.
+        ctx_->sudo_hold_line = true;
+        throw SudoSignal{};
+    }
+    err(io, "[sudo] password for " + ctx_->username + ": ");
+    // The line stops at the prompt. Returning here let the rest of
+    // the line run before the password was typed, and a second sudo
+    // on the line overwrote the first one's pending command.
+    throw SudoSignal{};
+}
+
+int Interpreter::b_wrapper(Args& argv, Io& io) {
+    const std::string self = argv.front();
+    if (self == "sudo" && ctx_->username != "root") {
+        return b_sudo(argv, io);
     }
 
     std::size_t i = wrapped_command(argv);

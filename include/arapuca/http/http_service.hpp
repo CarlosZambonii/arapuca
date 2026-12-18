@@ -9,6 +9,7 @@
 
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/event_bus.hpp>
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/enrich/geoip.hpp>
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/http/decoys.hpp>
@@ -43,12 +44,22 @@ struct HttpDependencies {
     core::EventBus* bus = nullptr;
     const enrich::MitreMapper* mitre = nullptr;
     const enrich::GeoIp* geo = nullptr;
+    /// The persona's persistent state: server-status reads the Ubuntu
+    /// host's boot epoch and the access counter from it, so neither
+    /// goes backwards across a restart. Optional.
+    std::shared_ptr<core::PersonaState> persona_state;
 };
 
 class HttpError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+/// Where the persona state keeps the server-status access total. It is
+/// anchored to the persona's boot, so it only grows. The older "http"
+/// entry held a total counted from a fixed start date, months of accesses
+/// against days of uptime; it is left unread rather than guessed at.
+inline constexpr const char* kServerStatusStateKey = "http.status";
 
 class HttpService {
 public:
@@ -99,14 +110,41 @@ private:
     /// Publish an http.login_attempt for whatever credentials the request
     /// carried: form fields, a JSON body or an Authorization header.
     void record_login(const httplib::Request& request) const;
+    /// The login form for one path, and the Basic challenge for the
+    /// manager path. Shared by the exact routes and by the catch all,
+    /// which reaches them through a path Apache would normalise first,
+    /// such as //admin.
+    void serve_login(const httplib::Request& request,
+                     httplib::Response& response,
+                     const std::string& path,
+                     const std::string& server_header) const;
+    void serve_manager(const httplib::Request& request,
+                       httplib::Response& response,
+                       const std::string& server_header) const;
     void register_login_routes(const std::string& server_header);
     void register_catch_all(const std::string& server_header, const std::string& hostname);
+    void handle_catch_all(const httplib::Request& request,
+                          httplib::Response& response,
+                          const std::string& server_header,
+                          const std::string& hostname);
+    void fix_error_response(const httplib::Request& request,
+                            httplib::Response& response,
+                            const std::string& server_header,
+                            const std::string& hostname);
+    void finish_response(const httplib::Request& request,
+                         httplib::Response& response,
+                         const std::string& server_header);
 
     /// The port the listener bound, or the configured port before listen.
-    /// Error pages and events report the bound port, never a literal.
+    /// Events report the bound port, never a literal.
     [[nodiscard]] std::uint16_t effective_port() const;
 
+    /// The port error pages announce: the configured external port when a
+    /// host mapping hides the listener, the bound port otherwise.
+    [[nodiscard]] std::uint16_t announced_port() const;
+
     HttpDependencies deps_;
+    std::shared_ptr<core::PersonaClock> clock_;
     DecoyStore decoys_;
     std::unique_ptr<Impl> impl_;
     std::thread server_;

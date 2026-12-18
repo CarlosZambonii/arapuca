@@ -748,6 +748,17 @@ bool Vfs::set_owner(std::string_view absolute_path, std::string owner, std::stri
     return true;
 }
 
+bool Vfs::set_link_owner(std::string_view absolute_path, std::string owner, std::string group) {
+    const auto path = canonical(absolute_path, false);
+    VfsNode* node = path ? walk_from(root_, *path) : nullptr;
+    if (node == nullptr) {
+        return false;
+    }
+    node->owner = std::move(owner);
+    node->group = std::move(group);
+    return true;
+}
+
 Vfs::RenameResult Vfs::rename(std::string_view from, std::string_view to) {
     const auto source_path = canonical(from, false);
     const auto target_path = canonical(to, false);
@@ -956,7 +967,7 @@ std::size_t Vfs::node_count() const {
     return count;
 }
 
-void Vfs::rename_host(const std::string& from, const std::string& to) {
+void Vfs::replace_text(const std::string& from, const std::string& to) {
     if (from.empty() || from == to) {
         return;
     }
@@ -972,6 +983,10 @@ void Vfs::rename_host(const std::string& from, const std::string& to) {
         }
     };
     walk(root_, walk);
+}
+
+void Vfs::rename_host(const std::string& from, const std::string& to) {
+    replace_text(from, to);
 }
 
 std::optional<std::tuple<int, int, int, int, int>> detail::parse_ls_mtime(std::string_view mtime,

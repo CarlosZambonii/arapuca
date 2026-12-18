@@ -36,8 +36,9 @@ namespace {
 /// name only when it needs quoting; sed, mawk and util-linux rev never do.
 std::string missing_file_error(const ShellContext& context,
                                std::string_view tool,
-                               const std::string& file) {
-    const std::string reason = context.missing_reason(file);
+                               const std::string& file,
+                               const std::string& given_reason = {}) {
+    const std::string reason = given_reason.empty() ? context.missing_reason(file) : given_reason;
     const std::string name(tool);
     if (tool == "sed") {
         return "sed: can't read " + file + ": " + reason + "\n";
@@ -84,6 +85,10 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
         } else if (node->is_directory) {
             outcome.error += std::string(tool) + ": " + shell_quote(file) + ": Is a directory\n";
             outcome.status = 1;
+        } else if (!may_read(context,
+                             context.vfs.canonical(context.resolve(file), true).value_or(file))) {
+            outcome.error += missing_file_error(context, tool, file, "Permission denied");
+            outcome.status = tool == "sed" || tool == "awk" || tool == "sort" ? 2 : 1;
         } else {
             sources.push_back({file, node->content});
             total += node->content.size();
@@ -1478,9 +1483,14 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
             data = zeros;
         } else {
             const VfsNode* node = context.vfs.find(context.resolve(input_file));
-            if (node == nullptr || node->is_directory) {
-                outcome.error =
-                    "dd: failed to open '" + input_file + "': No such file or directory\n";
+            if (node == nullptr || node->is_directory ||
+                !may_read(context,
+                          context.vfs.canonical(context.resolve(input_file), true)
+                              .value_or(input_file))) {
+                outcome.error = "dd: failed to open '" + input_file + "': " +
+                                (node == nullptr || node->is_directory ? "No such file or directory"
+                                                                       : "Permission denied") +
+                                "\n";
                 outcome.status = 1;
                 return outcome;
             }

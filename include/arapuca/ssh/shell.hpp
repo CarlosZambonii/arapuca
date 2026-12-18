@@ -12,6 +12,7 @@
 // the session early and teaches us nothing.
 #pragma once
 
+#include <arapuca/core/persona_state.hpp>
 #include <arapuca/ssh/command_line.hpp>
 #include <arapuca/ssh/pid_lease.hpp>
 #include <arapuca/ssh/script.hpp>
@@ -31,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace arapuca::ssh {
@@ -53,6 +55,11 @@ struct ShellContext {
     /// commands and /proc files. The SSH persona leaves the default: its
     /// own address is the one in its fake /etc/hosts.
     std::string device_ip = "192.168.1.10";
+    /// The Ethernet address the network commands print. The service sets
+    /// it from the persona configuration, the SSH host's or the camera's,
+    /// so a sensor answers with its own address rather than the showcase
+    /// sensor's. Empty keeps the shipped address of the persona.
+    std::string mac_address;
     std::string cwd = "/root";
     Vfs vfs;
     /// A deque, because the cap drops from the front on every new line.
@@ -236,6 +243,51 @@ struct ShellContext {
     /// still.
     std::function<void(ShellContext&)> before_command;
 
+    /// The persona's live clock, shared by every session of the service
+    /// and backed by the persisted boot epoch. Null in a unit test shell,
+    /// which then shares one process-wide ephemeral clock so its uptime
+    /// still advances and agrees with /proc/uptime.
+    std::shared_ptr<core::PersonaClock> clock;
+
+    /// A sudo command waiting for its password line: the wrapped command
+    /// as typed, and how many wrong passwords it has seen. The next line
+    /// of an interactive session is the password, not a command.
+    std::vector<std::string> pending_sudo;
+    std::string pending_sudo_user = "root";
+    int pending_sudo_tries = 0;
+
+    /// What was typed after the sudo on the same line, captured as
+    /// continuation frames (a list rest, or an &&/|| rest whose first
+    /// child is the sudo itself) so it runs after the password, in
+    /// order, instead of before the prompt. Innermost frame first.
+    struct SudoFrame {
+        script::NodePtr rest;
+        bool and_or = false;
+    };
+
+    std::vector<SudoFrame> pending_sudo_frames;
+
+    /// The whole line, when its sudo sat where the rest cannot be cut off
+    /// and resumed (a pipeline, if, a loop, a subshell, a function, $(...)):
+    /// the line is not run until the password is in, then runs whole.
+    std::string pending_sudo_line;
+    /// Set by such a sudo while the line unwinds; the shell then moves
+    /// the line into pending_sudo_line.
+    bool sudo_hold_line = false;
+    /// Set while a line whose sudo got three wrong passwords runs again:
+    /// that sudo fails without asking, its message already printed.
+    bool sudo_refused = false;
+    /// When sudo stops trusting the password typed last, as its
+    /// timestamp_timeout (15 minutes on Ubuntu) has it. Until then a sudo
+    /// in this session runs without asking again. Empty: never typed.
+    std::optional<std::chrono::steady_clock::time_point> sudo_valid_until;
+    static constexpr std::chrono::minutes kSudoTimestampTimeout{15};
+
+    /// The /tmp files this session was handed from the persona's curated
+    /// memory, so the service can tell a mark the attacker deleted from
+    /// one that was never there.
+    std::set<std::string> remembered_tmp;
+
     /// This session's share of the process wide budget for files written,
     /// variables and function bodies.
     MemoryLease memory;
@@ -255,6 +307,9 @@ struct ShellContext {
     std::string input;
     /// The width the client gave for its terminal, which ls fills.
     std::size_t terminal_columns = 80;
+    /// The TERM the client asked for in its pty request, as sshd passes
+    /// it through. Empty keeps the persona's default.
+    std::string terminal_type;
 
     /// The attacker's own address and source port, as netstat, w and
     /// /proc/net/tcp show them on a real host. The defaults are a
@@ -326,6 +381,11 @@ struct KnownProgram {
     std::string_view manual;
 };
 
+/// `ls -l` lines for the given names and nodes, columns aligned across
+/// them the way GNU ls aligns one listing. Each line ends in a newline.
+[[nodiscard]] std::string ls_long_listing(
+    const std::vector<std::pair<std::string, const VfsNode*>>& entries);
+
 /// The programs this host has, in name order.
 [[nodiscard]] const std::vector<KnownProgram>& known_programs();
 
@@ -341,6 +401,79 @@ struct KnownProgram {
 /// Whether the session's user is kept out of `path`, which must be
 /// canonical: /root is closed to everyone but root.
 [[nodiscard]] bool is_private(const ShellContext& context, std::string_view path);
+
+/// Who the session's user is on this host: uid, primary gid and home from
+/// /etc/passwd, supplementary groups from /etc/group. A login the passwd
+/// file does not name (the credential list accepts a few) still gets one
+/// stable identity, the same for `id`, $UID and /proc/self/status, instead
+/// of each of them inventing its own.
+struct Identity {
+    int uid = 0;
+    int gid = 0;
+    std::string home;
+    /// Primary group first, then supplementary groups in /etc/group order:
+    /// (gid, name) pairs, as `id` prints them.
+    std::vector<std::pair<int, std::string>> groups;
+
+    [[nodiscard]] bool in_group(std::string_view name) const;
+};
+
+[[nodiscard]] Identity identity_of(const ShellContext& context);
+/// The identity of a named user in this filesystem, for `stat` and the
+/// process table naming owners other than the session's.
+[[nodiscard]] Identity identity_for(const std::string& username, const Vfs& vfs);
+
+/// Give a just-created node the session user as owner and their primary
+/// group, as the kernel does. Without it every file an attacker made was
+/// root's in `ls -l`, whoever made it.
+void stamp_created_owner(ShellContext& context, std::string_view path);
+
+/// Whether the session's user may read the file at canonical `path`:
+/// the mode bits against owner, group and other, and execute permission
+/// on every directory above it, as the kernel checks. Root may read
+/// anything. This is what keeps /etc/shadow and /root closed to a
+/// non-root login that `cat` used to hand over.
+[[nodiscard]] bool may_read(const ShellContext& context, std::string_view path);
+/// Whether the session's user may enter and list the directory at
+/// canonical `path`.
+[[nodiscard]] bool may_list(const ShellContext& context, std::string_view path);
+
+/// A process the Ubuntu host always runs: systemd, the daemons behind the
+/// listening ports netstat shows, and a few kernel threads. ps, top and
+/// /proc/<pid> all read this one table, so they cannot disagree.
+struct SystemProcess {
+    const char* user = "";
+    int pid = 0;
+    const char* command = "";  ///< as ps prints it
+    const char* comm = "";     ///< /proc/<pid>/comm
+    std::uint64_t vsz = 0;
+    std::uint64_t rss = 0;
+    const char* state = "Ss";
+    /// CPU seconds per second of uptime, for the TIME column.
+    double cpu_rate = 0.0;
+};
+
+[[nodiscard]] const std::vector<SystemProcess>& host_system_processes();
+
+/// The clock a session answers from: its own when the service gave it
+/// one, the process-wide ephemeral host clock otherwise.
+[[nodiscard]] std::shared_ptr<core::PersonaClock> host_clock(const ShellContext& context);
+
+/// Rewrite the files that move with the host clock (/proc/uptime,
+/// /proc/loadavg, /proc/net/dev) and stamp new files with the current
+/// time. Runs before each command of an SSH session, the way the Telnet
+/// device rewrites its own.
+void refresh_host_clock(ShellContext& context);
+
+/// Hand a session the persona's curated memory: the remembered /tmp
+/// files go back into its filesystem as data, and on the Ubuntu persona
+/// /var/log/auth.log gains the lines earlier logins left plus this
+/// login's own. No-op without a shared persona state in the clock.
+void seed_persona_memory(ShellContext& context);
+/// Fold the session's /tmp back into the curated memory, with the caps
+/// PersonaState enforces. Called after each command, so a mark survives
+/// however the session ends.
+void harvest_persona_memory(ShellContext& context);
 
 struct CommandOutcome {
     /// What the command writes to standard output.
@@ -390,6 +523,8 @@ public:
     /// expr and the rest. Part of standard(); separate because they live in
     /// their own source file.
     void add_text_tools();
+    /// ping, find, stat, file, clear and tty.
+    void add_host_tools();
     /// cp, mv, tar, gcc, git, docker, nc, ssh, scp, passwd, useradd and
     /// iptables: the programs `which` finds on the host.
     void add_host_programs();

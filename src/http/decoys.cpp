@@ -84,7 +84,54 @@ std::string content_type_for(const std::string& filename) {
     if (extension == "html" || extension == "htm") {
         return "text/html";
     }
+    if (extension == "ico") {
+        return "image/x-icon";
+    }
     return "text/plain";
+}
+
+/// A 16x16 icon, built rather than stored as a binary literal: the ICO
+/// header, one directory entry, and a 32 bit bitmap of one colour with its
+/// mask. A scanner that asks for /favicon.ico hashes what comes back, so
+/// the shape has to be a real icon; the picture does not have to be art.
+std::string favicon_body() {
+    std::string body;
+    const auto put16 = [&body](unsigned value) {
+        body.push_back(static_cast<char>(value & 0xFFU));
+        body.push_back(static_cast<char>((value >> 8U) & 0xFFU));
+    };
+    const auto put32 = [&body](unsigned value) {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            body.push_back(static_cast<char>((value >> shift) & 0xFFU));
+        }
+    };
+    put16(0);                              // reserved
+    put16(1);                              // an icon, not a cursor
+    put16(1);                              // one image
+    body.push_back(16);                    // width
+    body.push_back(16);                    // height
+    body.push_back(0);                     // palette colours
+    body.push_back(0);                     // reserved
+    put16(1);                              // colour planes
+    put16(32);                             // bits per pixel
+    put32(40 + (16 * 16 * 4) + (16 * 4));  // image bytes: header, pixels, mask
+    put32(6 + 16);                         // image offset
+    put32(40);                             // BITMAPINFOHEADER size
+    put32(16);                             // width
+    put32(32);                             // height, pixels and mask together
+    put16(1);                              // planes
+    put16(32);                             // bits per pixel
+    put32(0);                              // no compression
+    put32(16 * 16 * 4);                    // pixel bytes
+    put32(0);
+    put32(0);
+    put32(0);
+    put32(0);
+    for (int pixel = 0; pixel < 16 * 16; ++pixel) {
+        body.append("\x4c\x74\x1b\xff", 4);  // BGRA, the panel's blue
+    }
+    body.append(std::size_t{16} * 4, '\0');  // the mask: nothing transparent
+    return body;
 }
 
 }  // namespace
@@ -108,8 +155,9 @@ std::vector<std::string> DecoyStore::paths() const {
 }
 
 DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory,
-                                      const std::string& hostname) {
-    DecoyStore store = default_decoys(hostname);
+                                      const std::string& hostname,
+                                      const core::PersonaConfig& persona) {
+    DecoyStore store = default_decoys(hostname, persona);
 
     std::error_code ec;
     if (directory.empty() || !std::filesystem::is_directory(directory, ec)) {
@@ -158,26 +206,33 @@ DecoyStore DecoyStore::from_directory(const std::filesystem::path& directory,
     return store;
 }
 
-DecoyStore default_decoys(const std::string& hostname) {
+DecoyStore default_decoys(const std::string& hostname, const core::PersonaConfig& persona) {
     DecoyStore store;
 
     const Decoy env{
         "APP_ENV=production\n"
         "APP_DEBUG=false\n"
-        "APP_KEY=base64:7Qx2VrNkDpLmS9fTgHjYwZ4cAeB6uI8oK1nM3bV5xC0=\n"
-        "DB_CONNECTION=mysql\n"
-        "DB_HOST=10.0.3.22\n"
-        "DB_PORT=3306\n"
-        "DB_DATABASE=appdb\n"
-        "DB_USERNAME=appuser\n"
-        "DB_PASSWORD=Pr0d-Db-9fK2mQ7x\n"
-        "REDIS_HOST=10.0.3.23\n"
-        "REDIS_PASSWORD=r3d1s-S3cr3t-88\n"
-        "MAIL_HOST=smtp.mailtrap.io\n"
-        "MAIL_USERNAME=a1b2c3d4e5f6\n"
-        "MAIL_PASSWORD=smtp-Xk92LmQp\n"
-        "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n"
-        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n",
+        "APP_KEY=" +
+            persona.decoy_app_key +
+            "\n"
+            "DB_CONNECTION=mysql\n"
+            "DB_HOST=10.0.3.22\n"
+            "DB_PORT=3306\n"
+            "DB_DATABASE=appdb\n"
+            "DB_USERNAME=appuser\n"
+            "DB_PASSWORD=" +
+            persona.decoy_db_password +
+            "\n"
+            "REDIS_HOST=10.0.3.23\n"
+            "REDIS_PASSWORD=r3d1s-S3cr3t-88\n"
+            "MAIL_HOST=smtp.mailtrap.io\n"
+            "MAIL_USERNAME=a1b2c3d4e5f6\n"
+            "MAIL_PASSWORD=smtp-Xk92LmQp\n"
+            "AWS_ACCESS_KEY_ID=" +
+            persona.decoy_aws_access_key_id +
+            "\n"
+            "AWS_SECRET_ACCESS_KEY=" +
+            persona.decoy_aws_secret_access_key + "\n",
         "text/plain",
         "env"};
     for (const auto* path : {"/.env", "/.env.local", "/.env.production", "/api/.env"}) {
@@ -205,12 +260,14 @@ DecoyStore default_decoys(const std::string& hostname) {
         "<?php\n"
         "define('DB_NAME', 'appdb');\n"
         "define('DB_USER', 'appuser');\n"
-        "define('DB_PASSWORD', 'Pr0d-Db-9fK2mQ7x');\n"
-        "define('DB_HOST', '10.0.3.22');\n"
-        "define('AUTH_KEY', 'q2ZnR8vT5xB1cE4gJ7mP0sV3yA6dG9jL');\n"
-        "define('SECURE_AUTH_KEY', 'w5yB8eH1kN4qT7wZ0cF3iL6oR9uX2aD5');\n"
-        "$table_prefix = 'wp_';\n"
-        "define('WP_DEBUG', false);\n",
+        "define('DB_PASSWORD', '" +
+            persona.decoy_db_password +
+            "');\n"
+            "define('DB_HOST', '10.0.3.22');\n"
+            "define('AUTH_KEY', 'q2ZnR8vT5xB1cE4gJ7mP0sV3yA6dG9jL');\n"
+            "define('SECURE_AUTH_KEY', 'w5yB8eH1kN4qT7wZ0cF3iL6oR9uX2aD5');\n"
+            "$table_prefix = 'wp_';\n"
+            "define('WP_DEBUG', false);\n",
         "text/x-php",
         "config-php"};
     for (const auto* path : {"/config.php", "/wp-config.php", "/configuration.php"}) {
@@ -231,8 +288,10 @@ DecoyStore default_decoys(const std::string& hostname) {
         "  PRIMARY KEY (`id`)\n"
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
         "INSERT INTO `users` VALUES\n"
-        "(1,'admin@example.invalid','$2y$10$N9qo8uLOickgx2ZMRZoMye1J8kFqCZ0hFJ4mQ','admin'),\n"
-        "(2,'deploy@example.invalid','$2y$10$abcdefghijklmnopqrstuv1234567890ABCDE','user');\n",
+        "(1,'admin@example.invalid',"
+        "'$2y$10$N9qo8uLOickgx2ZMRZoMye1J8kFqCZ0hFJ4mQ7xR2vN5bY9cD3fG.','admin'),\n"
+        "(2,'deploy@example.invalid',"
+        "'$2y$10$xK7mQ2vN9bR4tY6wZ1cD3OpL8sF5gH2jK9mN4qR7tV1wX6yZ3aB5u','user');\n",
         "application/sql",
         "backup-sql"};
     for (const auto* path : {"/backup.sql", "/dump.sql", "/db.sql", "/database.sql"}) {
@@ -241,9 +300,13 @@ DecoyStore default_decoys(const std::string& hostname) {
 
     const Decoy aws{
         "[default]\n"
-        "aws_access_key_id = AKIAIOSFODNN7EXAMPLE\n"
-        "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
-        "region = sa-east-1\n",
+        "aws_access_key_id = " +
+            persona.decoy_aws_access_key_id +
+            "\n"
+            "aws_secret_access_key = " +
+            persona.decoy_aws_secret_access_key +
+            "\n"
+            "region = sa-east-1\n",
         "text/plain",
         "aws-credentials"};
     store.add("/.aws/credentials", aws);
@@ -254,19 +317,34 @@ DecoyStore default_decoys(const std::string& hostname) {
         "  web:\n"
         "    image: registry.internal/app:1.8.2\n"
         "    environment:\n"
-        "      - DB_PASSWORD=Pr0d-Db-9fK2mQ7x\n"
-        "    ports:\n"
-        "      - \"8000:8000\"\n",
+        "      - DB_PASSWORD=" +
+            persona.decoy_db_password +
+            "\n"
+            "    ports:\n"
+            "      - \"8000:8000\"\n",
         "text/yaml",
         "docker-compose"};
     store.add("/docker-compose.yml", compose);
     store.add("/docker-compose.yaml", compose);
 
-    store.add("/server-status",
-              // Only the heading. The server version, the clock, the uptime
-              // and the counters are added per request by the HTTP service,
-              // so they move the way a live server's do.
-              Decoy{"Apache Server Status for " + hostname + "\n", "text/plain", "server-status"});
+    store.add(
+        "/server-status",
+        // Only the heading. The server version, the clock, the uptime
+        // and the counters are added per request by the HTTP service,
+        // so they move the way a live server's do.
+        Decoy{"Apache Server Status for " + hostname + "\n", "text/plain", "server-status", true});
+
+    // The two files every browser and crawler asks for before anything
+    // else. A 404 for both is what a bare Apache gives, and a site with
+    // an admin panel usually has both, so the panel answers with them.
+    store.add("/favicon.ico", Decoy{favicon_body(), "image/x-icon", "favicon"});
+    store.add("/robots.txt",
+              Decoy{"User-agent: *\n"
+                    "Disallow: /admin/\n"
+                    "Disallow: /login\n"
+                    "Disallow: /phpmyadmin/\n",
+                    "text/plain",
+                    "robots"});
 
     return store;
 }

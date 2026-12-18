@@ -109,7 +109,9 @@ def test_collect_hashes_joins_virustotal(monkeypatch):
         }
     ]
     # NRQL hands latest() back as a float; the feed must publish integers.
-    verdicts = [{"facet": "a" * 64, "detections": 7.0, "engines": 70.0, "label": "trojan"}]
+    verdicts = [
+        {"facet": "a" * 64, "detections": 7.0, "engines": 70.0, "label": "trojan", "status": "ok"}
+    ]
 
     def fake_run(query, **_):
         return verdicts if "vt_lookup" in query or "vt_detections" in query else samples
@@ -122,6 +124,8 @@ def test_collect_hashes_joins_virustotal(monkeypatch):
     assert isinstance(out[0]["vt_detections"], int)
     assert isinstance(out[0]["vt_total_engines"], int)
     assert out[0]["vt_label"] == "trojan"
+    assert out[0]["vt_status"] == "ok"
+    assert "latest(vt_status)" in ioc_export.VT_QUERY
     assert "url" not in out[0]
 
 
