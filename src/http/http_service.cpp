@@ -1,6 +1,7 @@
 #include <arapuca/core/ids.hpp>
 #include <arapuca/core/limits.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/enrich/session_classifier.hpp>
 #include <arapuca/http/http_service.hpp>
 #include <arapuca/http/request_record.hpp>
 #include <arapuca/util/peer_address.hpp>
@@ -20,6 +21,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace arapuca::http {
@@ -950,27 +952,50 @@ public:
     /// they carry share an id. An entry idle for longer than the keep-alive
     /// timeout belongs to a closed connection and is replaced.
     std::string session_for(const std::string& address, int port) {
-        using std::chrono::steady_clock;
-        const auto idle = std::chrono::seconds{30};
-        const auto now = steady_clock::now();
-        const std::string key = address + "|" + std::to_string(port);
         const std::lock_guard lock(sessions_mutex_);
-        auto found = sessions_.find(key);
-        if (found != sessions_.end() && now - found->second.last_seen < idle) {
-            found->second.last_seen = now;
-            return found->second.id;
+        return connection_for(address, port).id;
+    }
+
+    /// One request on a connection, folded into its running totals. The
+    /// totals are what the request event carries: HTTP has no session end,
+    /// so the classification has to ride on the requests themselves, and a
+    /// reader who wants the connection's final word takes its last event.
+    struct Observed {
+        std::string id;
+        enrich::HttpSignals signals;
+    };
+
+    Observed observe(const std::string& address,
+                     int port,
+                     const std::string& user_agent,
+                     const std::string& path) {
+        const std::lock_guard lock(sessions_mutex_);
+        Connection& connection = connection_for(address, port, false);
+        const auto now = std::chrono::steady_clock::now();
+        if (connection.requests > 0 && connection.gaps.size() < 16) {
+            connection.gaps.push_back(enrich::gap_ms(connection.last_seen, now));
         }
-        if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
-            std::erase_if(sessions_, [now, idle](const auto& entry) {
-                return now - entry.second.last_seen >= idle;
-            });
-            if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
-                sessions_.erase(sessions_.begin());
-            }
+        connection.last_seen = now;
+        ++connection.requests;
+        // Hashes, capped: the counts are the signal, and an attacker
+        // minting user agents must not mint memory with them.
+        if (connection.user_agents.size() < 16) {
+            connection.user_agents.insert(std::hash<std::string>{}(user_agent));
         }
-        std::string id = core::new_id();
-        sessions_.insert_or_assign(key, Connection{id, now, 0});
-        return id;
+        if (connection.paths.size() < 64) {
+            connection.paths.insert(std::hash<std::string>{}(path));
+        }
+        connection.tool_user_agent = connection.tool_user_agent || is_tool_user_agent(user_agent);
+        connection.browser_user_agent =
+            connection.browser_user_agent || user_agent.starts_with("Mozilla/");
+        enrich::HttpSignals signals;
+        signals.requests = connection.requests;
+        signals.distinct_user_agents = connection.user_agents.size();
+        signals.distinct_paths = connection.paths.size();
+        signals.tool_and_browser_user_agent =
+            connection.tool_user_agent && connection.browser_user_agent;
+        signals.inter_request_gaps_ms = connection.gaps;
+        return {connection.id, signals};
     }
 
     /// Count one response on this connection and say which number it is,
@@ -1008,7 +1033,58 @@ private:
         std::string id;
         std::chrono::steady_clock::time_point last_seen;
         std::size_t responses = 0;
+        std::size_t requests = 0;
+        std::unordered_set<std::size_t> user_agents;
+        std::unordered_set<std::size_t> paths;
+        std::vector<std::int64_t> gaps;
+        bool tool_user_agent = false;
+        bool browser_user_agent = false;
     };
+
+    static bool is_tool_user_agent(const std::string& user_agent) {
+        for (const std::string_view tool : {"curl/",
+                                            "wget/",
+                                            "python-requests/",
+                                            "python-urllib/",
+                                            "Go-http-client/",
+                                            "okhttp/",
+                                            "libwww-perl/"}) {
+            if (user_agent.starts_with(tool)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The live connection for this peer, or a fresh one when the last
+    /// entry went idle. Caller holds sessions_mutex_. Touching updates
+    /// last_seen; observe does not, because it needs the previous value
+    /// to measure the gap since the last request.
+    Connection& connection_for(const std::string& address, int port, bool touch = true) {
+        using std::chrono::steady_clock;
+        const auto idle = std::chrono::seconds{30};
+        const auto now = steady_clock::now();
+        const std::string key = address + "|" + std::to_string(port);
+        auto found = sessions_.find(key);
+        if (found != sessions_.end() && now - found->second.last_seen < idle) {
+            if (touch) {
+                found->second.last_seen = now;
+            }
+            return found->second;
+        }
+        if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
+            std::erase_if(sessions_, [now, idle](const auto& entry) {
+                return now - entry.second.last_seen >= idle;
+            });
+            if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
+                sessions_.erase(sessions_.begin());
+            }
+        }
+        Connection fresh;
+        fresh.id = core::new_id();
+        fresh.last_seen = now;
+        return sessions_.insert_or_assign(key, std::move(fresh)).first->second;
+    }
 
     std::mutex sessions_mutex_;
     std::unordered_map<std::string, Connection> sessions_;
@@ -1073,13 +1149,23 @@ RequestSummary HttpService::record_request(const httplib::Request& request,
     ++impl_->served;
 
     Event event = Event::make(EventType::HttpRequest, deps_.config->sensor_name);
-    event.session_id =
-        impl_->session_for(util::unmapped_address(request.remote_addr), request.remote_port);
+    const auto observed = impl_->observe(util::unmapped_address(request.remote_addr),
+                                         request.remote_port,
+                                         summary.user_agent,
+                                         request.path);
+    event.session_id = observed.id;
     event.src_ip = raw.remote_address;
     event.src_port = raw.remote_port;
     event.dst_port = effective_port();
     event.detail = summary.detail;
     event.detail["status"] = status;
+    const auto agent = enrich::http_agent_compatibility(observed.signals);
+    event.detail["session_request_count"] = observed.signals.requests;
+    event.detail["session_distinct_user_agents"] = observed.signals.distinct_user_agents;
+    event.detail["session_distinct_paths"] = observed.signals.distinct_paths;
+    event.detail["agent_compatible"] = agent.compatible;
+    event.detail["agent_score"] = agent.score;
+    event.detail["agent_reason"] = agent.reason;
     if (!decoy_label.empty()) {
         event.detail["decoy"] = decoy_label;
     }

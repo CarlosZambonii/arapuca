@@ -10,6 +10,17 @@
 // The output is deliberately three valued. A two command session carries no
 // evidence either way, and reporting Unknown is more honest, and more useful
 // on a dashboard, than guessing.
+//
+// A second, separate axis asks whether a session is compatible with an
+// LLM agent driving the shell: deliberate pauses between commands, no line
+// editing, and verbose, comment carrying commands. Measured against
+// scripted simulations (18 December 2026) the middle of the rhythm range
+// is shared by jittered scripts, slow people and agents alike, so rhythm
+// alone separates nothing there, and the content signals are ones a real
+// agent may simply not leak. The label therefore says compatible, never
+// detected: it is a triage hint for reading a transcript, with its reasons
+// attached, and a person pasting long commands at a deliberate pace can
+// earn it. The bot/human verdict above is unchanged by it.
 #pragma once
 
 #include <arapuca/core/limits.hpp>
@@ -56,6 +67,24 @@ struct SessionSignals {
     /// Tab pressed. Almost conclusive on its own: a script has no reason to
     /// ask a remote shell to complete a word for it.
     bool used_tab_completion = false;
+
+    /// Commands longer than kLongCommandChars. In the simulations an
+    /// agent's commands ran a median of 15 characters against 6-7 for a
+    /// bot, a jittered script and a person, with the long tail only on the
+    /// agent side. A person pasting a one liner produces these too, which
+    /// is why length is one family of evidence among several.
+    std::size_t long_commands = 0;
+    /// Commands that talk: a comment, or an echo/printf of a quoted phrase.
+    /// Nobody scripting a honeypot narrates, and a person typing at a shell
+    /// rarely does; an agent explaining itself to its own transcript does.
+    std::size_t verbose_commands = 0;
+    /// Shell segments across every line, so one exec line carrying four
+    /// commands is not mistaken for a one command session.
+    std::size_t total_segments = 0;
+
+    /// Record one command line's shape. Only counts are kept, never the
+    /// text: the command event already carries the line itself.
+    void note_command(std::string_view line, std::size_t segments);
 };
 
 struct Classification {
@@ -65,7 +94,24 @@ struct Classification {
     double score = 0.0;
     /// Human readable explanation of which signals fired.
     std::string reason;
+    /// Compatibility with an agent driven session, 0 to 1. Not a
+    /// probability and not a detection; see the note at the top.
+    double agent_score = 0.0;
+    /// True only when the score clears kAgentCompatibleThreshold on at
+    /// least two families of evidence.
+    bool agent_compatible = false;
+    /// Which agent compatible signals fired, in words. Never empty.
+    std::string agent_reason;
 };
+
+/// A command longer than this counts as long. Set from the simulations:
+/// the other classes produced none over 30 characters.
+inline constexpr std::size_t kLongCommandChars = 30;
+
+/// Score at or beyond which, with two families of evidence, a session is
+/// labelled agent compatible. Set so deliberate pauses plus no line
+/// editing (a jittered script, a slow person) stay below it.
+inline constexpr double kAgentCompatibleThreshold = 0.50;
 
 /// Minimum commands before a verdict other than Unknown is produced.
 inline constexpr std::size_t kMinimumCommandsForVerdict = 3;
@@ -94,6 +140,31 @@ inline constexpr double kVerdictThreshold = 0.30;
 inline constexpr std::size_t kMinimumGapsForRhythm = 5;
 
 [[nodiscard]] Classification classify_session(const SessionSignals& signals);
+
+/// The agent compatible axis on its own, for a producer with no shell
+/// session to classify.
+struct AgentCompatibility {
+    double score = 0.0;
+    bool compatible = false;
+    std::string reason;
+};
+
+/// What one HTTP connection did, aggregated by the service. HTTP has no
+/// session end to classify, so each request carries the running totals
+/// and this assessment of them. The same honesty rule applies: an
+/// adaptive enumeration that switches user agents is compatible with an
+/// agent, and equally compatible with a person changing tools mid hunt.
+struct HttpSignals {
+    std::size_t requests = 0;
+    std::size_t distinct_user_agents = 0;
+    std::size_t distinct_paths = 0;
+    /// A tool user agent (curl, a scripting library) and a browser one on
+    /// the same connection.
+    bool tool_and_browser_user_agent = false;
+    std::vector<std::int64_t> inter_request_gaps_ms;
+};
+
+[[nodiscard]] AgentCompatibility http_agent_compatibility(const HttpSignals& signals);
 
 /// Helpers exposed for the tests, and because a dashboard query sometimes
 /// wants the same numbers.

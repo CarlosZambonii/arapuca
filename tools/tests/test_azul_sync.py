@@ -545,7 +545,13 @@ def test_a_state_from_before_destinations_is_taken_as_this_dispatcher(tmp_path, 
     (tmp_path / azul_sync.STATE_FILE).write_text(json.dumps([sha]))
     http = _Dispatcher()
     assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 1, 0, 0)
-    assert "taken as http://azul" in capsys.readouterr().out
+    assert "taken as http://azul and recorded" in capsys.readouterr().out
+    # Recorded on the first read, before any new sample is sent: a later
+    # run naming another dispatcher must not re-decide whose these were.
+    assert _state(tmp_path) == {
+        "version": azul_sync.STATE_VERSION,
+        "destinations": {"http://azul": [sha]},
+    }
     other = _store(tmp_path, b"new sample")
     azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
     assert _state(tmp_path) == {
@@ -561,6 +567,9 @@ def test_a_state_from_before_destinations_is_taken_as_this_dispatcher(tmp_path, 
         json.dumps({"destinations": {}}),
         json.dumps({"version": 2, "destinations": {"http://azul": ["not a hash"]}}),
         json.dumps(["not a hash"]),
+        # 2.0 compares equal to 2; it is still not a file this tool wrote.
+        json.dumps({"version": 2.0, "destinations": {}}),
+        json.dumps({"version": True, "destinations": {}}),
     ],
 )
 def test_a_state_that_cannot_be_trusted_stops_the_run(tmp_path, content):
@@ -770,12 +779,32 @@ def test_an_archive_that_keeps_failing_is_set_aside(tmp_path):
     assert "cannot decrypt" in _dead(tmp_path)[sha]["error"]
 
 
+def test_a_corrected_password_is_noticed_without_retry_dead(tmp_path, capsys):
+    sha = _store(tmp_path, b"fixed later")
+    run = azul_sync.push_samples
+    for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS):
+        run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock)
+    capsys.readouterr()
+    assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (1, 0, 0, 0)
+    assert "password changed since it was set aside" in capsys.readouterr().err
+    assert sha not in _dead(tmp_path)
+
+
 def test_retry_dead_tries_again_and_a_success_clears_the_record(tmp_path):
     sha = _store(tmp_path, b"fixed later")
     run = azul_sync.push_samples
     for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS):
         run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock)
-    assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 0, 0, 1)
+    # Same password, so nothing looks cured; the flag is what retries it,
+    # and the attempts start over.
+    assert run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock) == (0, 0, 0, 1)
+    assert run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock, retry_dead=True) == (
+        0,
+        0,
+        1,
+        0,
+    )
+    assert _dead(tmp_path)[sha]["attempts"] == 1
     counts = run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock, retry_dead=True)
     assert counts == (1, 0, 0, 0)
     assert sha not in _dead(tmp_path)
@@ -819,7 +848,15 @@ def test_an_unreachable_dispatcher_ends_the_run_at_once(tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "content",
-    ["{nope", "[]", json.dumps({"version": 1, "samples": {"x": {"attempts": 1}}})],
+    [
+        "{nope",
+        "[]",
+        json.dumps({"version": 1, "samples": {"x": {"attempts": 1}}}),
+        json.dumps({"version": 1.0, "samples": {}}),
+        json.dumps({"version": 1, "samples": {"a" * 64: {"attempts": True, "error": "x"}}}),
+        json.dumps({"version": 1, "samples": {"a" * 64: {"attempts": -100, "error": "x"}}}),
+        json.dumps({"version": 1, "samples": {"a" * 64: {"attempts": 0, "error": "x"}}}),
+    ],
 )
 def test_a_dead_letter_file_that_cannot_be_trusted_stops_the_run(tmp_path, content):
     _store(tmp_path, b"waiting")
@@ -983,3 +1020,166 @@ def test_a_state_that_cannot_be_written_stops_the_run_after_one_send(tmp_path, c
         tmp_path.chmod(0o700)
     assert len(http.uploads) == 1
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_legacy_state_adopted_by_one_dispatcher_is_not_redecided_by_another(tmp_path):
+    sha = _store(tmp_path, b"sent long ago")
+    (tmp_path / azul_sync.STATE_FILE).write_text(json.dumps([sha]))
+    first = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://a:8111", [PASSWORD], first, _clock) == (
+        0,
+        1,
+        0,
+        0,
+    )
+    assert first.uploads == []
+    # The adoption is on disk, so the other dispatcher is a new Azul to
+    # this sample and receives it instead of inheriting the guess.
+    second = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://b:8111", [PASSWORD], second, _clock) == (
+        1,
+        0,
+        0,
+        0,
+    )
+    assert len(second.uploads) == 1
+
+
+def test_prune_over_a_legacy_state_records_the_adoption_before_deleting(tmp_path):
+    sha = _store(tmp_path, b"old, from before destinations")
+    (tmp_path / azul_sync.STATE_FILE).write_text(json.dumps([sha]))
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW) == (1, 0)
+    assert not (tmp_path / f"{sha}.zip").exists()
+    assert _state(tmp_path) == {
+        "version": azul_sync.STATE_VERSION,
+        "destinations": {"http://azul": [sha]},
+    }
+    assert set(_pruned(tmp_path)) == {sha}
+
+
+def test_a_dry_run_prune_over_a_legacy_state_deletes_and_records_nothing(tmp_path, capsys):
+    sha = _store(tmp_path, b"old, from before destinations")
+    (tmp_path / azul_sync.STATE_FILE).write_text(json.dumps([sha]))
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, dry_run=True, now=_NOW) == (1, 0)
+    assert (tmp_path / f"{sha}.zip").exists()
+    assert json.loads((tmp_path / azul_sync.STATE_FILE).read_text()) == [sha]
+    assert "assumes the legacy state belongs to" in capsys.readouterr().err
+
+
+def test_an_adoption_that_cannot_be_recorded_stops_push_and_prune(tmp_path):
+    sha = _store(tmp_path, b"old, from before destinations")
+    (tmp_path / azul_sync.STATE_FILE).write_text(json.dumps([sha]))
+    # The temporary a save stages through, occupied by a symlink: the write
+    # is refused, so the adoption cannot be recorded.
+    (tmp_path / (azul_sync.STATE_FILE + ".tmp")).symlink_to(tmp_path / "elsewhere")
+    http = _Dispatcher()
+    with pytest.raises(azul_sync.SyncError, match="could not be recorded"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.uploads == []
+    with pytest.raises(azul_sync.SyncError, match="could not be recorded"):
+        azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
+    assert (tmp_path / f"{sha}.zip").exists()
+    assert json.loads((tmp_path / azul_sync.STATE_FILE).read_text()) == [sha]
+
+
+def test_a_dead_letter_that_cannot_be_written_does_not_take_the_run_down(tmp_path, capsys):
+    orphan = _store(tmp_path, b"no provenance")
+    (tmp_path / f"{orphan}.zip.json").unlink()
+    _store(tmp_path, b"healthy")
+    (tmp_path / (azul_sync.DEAD_LETTER_FILE + ".tmp")).symlink_to(tmp_path / "elsewhere")
+    http = _Dispatcher()
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert counts == (1, 0, 1, 0)
+    assert [data for _, data in http.uploads] == [b"healthy"]
+    err = capsys.readouterr().err
+    assert "dead-letter list could not be recorded" in err
+    assert "fail" in err
+
+
+def test_a_dead_letter_that_cannot_be_cleared_still_reports_the_send(tmp_path, capsys):
+    sha = _store(tmp_path, b"recovered")
+    _store(tmp_path, b"after it")
+    run = azul_sync.push_samples
+    assert run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock) == (0, 0, 2, 0)
+    assert sha in _dead(tmp_path)
+    (tmp_path / (azul_sync.DEAD_LETTER_FILE + ".tmp")).symlink_to(tmp_path / "elsewhere")
+    http = _Dispatcher()
+    assert run(tmp_path, "http://azul", [PASSWORD], http, _clock) == (2, 0, 0, 0)
+    assert len(http.uploads) == 2
+    captured = capsys.readouterr()
+    assert captured.out.count("sent ") == 2
+    assert "could not be recorded" in captured.err
+
+
+def test_a_repaired_sidecar_is_noticed_without_retry_dead(tmp_path, capsys):
+    sha = _store(tmp_path, b"sidecar fixed later")
+    sidecar = tmp_path / f"{sha}.zip.json"
+    good = sidecar.read_text()
+    sidecar.write_text("{broken")
+    run = azul_sync.push_samples
+    for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS):
+        assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 0, 1, 0)
+    assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 0, 0, 1)
+    assert "set aside after" in capsys.readouterr().err
+    sidecar.write_text(good)
+    http = _Dispatcher()
+    assert run(tmp_path, "http://azul", [PASSWORD], http, _clock) == (1, 0, 0, 0)
+    assert len(http.uploads) == 1
+    assert sha not in _dead(tmp_path)
+
+
+def test_resend_gets_past_a_state_file_that_cannot_be_trusted(tmp_path, capsys):
+    _store(tmp_path, b"waiting")
+    (tmp_path / azul_sync.STATE_FILE).write_text("{not json")
+    http = _Dispatcher()
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock, resend=True)
+    assert counts == (1, 0, 0, 0)
+    assert "discarding the unreadable state file" in capsys.readouterr().err
+    assert _state(tmp_path)["destinations"].keys() == {"http://azul"}
+
+
+def test_retry_dead_gets_past_a_dead_letter_file_that_cannot_be_trusted(tmp_path, capsys):
+    _store(tmp_path, b"waiting")
+    (tmp_path / azul_sync.DEAD_LETTER_FILE).write_text("{not json")
+    http = _Dispatcher()
+    counts = azul_sync.push_samples(
+        tmp_path, "http://azul", [PASSWORD], http, _clock, retry_dead=True
+    )
+    assert counts == (1, 0, 0, 0)
+    assert "discarding the unreadable dead-letter file" in capsys.readouterr().err
+
+
+def test_a_state_file_that_is_not_utf8_is_a_clean_refusal(tmp_path, capsys):
+    _store(tmp_path, b"waiting")
+    (tmp_path / azul_sync.STATE_FILE).write_bytes(b"\xff\xfe\x00binary")
+    assert azul_sync.main(["--local-dir", str(tmp_path), "push"]) == 2
+    err = capsys.readouterr().err
+    assert "not UTF-8" in err
+    assert "Traceback" not in err
+
+
+def test_archives_the_run_will_not_look_at_are_named(tmp_path, capsys):
+    (tmp_path / "notes.zip").write_bytes(b"not a sample")
+    sha = _store(tmp_path, b"upper cased")
+    (tmp_path / f"{sha}.zip").rename(tmp_path / f"{sha.upper()}.ZIP")
+    nested = tmp_path / "subdir"
+    nested.mkdir()
+    inner = _store(nested, b"nested sample")
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (
+        0,
+        0,
+        0,
+        0,
+    )
+    err = capsys.readouterr().err
+    assert "notes.zip" in err
+    assert f"{sha.upper()}.ZIP" in err
+    assert f"subdir/{inner}.zip" in err
+
+
+def test_a_rejected_archive_already_sent_counts_as_skipped(tmp_path):
+    sha = _store(tmp_path, b"already there")
+    run = azul_sync.push_samples
+    assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (1, 0, 0, 0)
+    (tmp_path / f"{sha}.zip.json").write_text("{broken after the fact")
+    assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 1, 0, 0)

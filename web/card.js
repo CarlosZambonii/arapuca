@@ -22,18 +22,19 @@
     var top = 1;
     (data.countries || []).forEach(function (country) {
       if (!country.id) { return; }
-      hit[String(Number(country.id))] = country.attacks;
-      top = Math.max(top, country.attacks);
+      var events = country.events != null ? country.events : country.attacks;
+      hit[String(Number(country.id))] = events;
+      top = Math.max(top, events || 0);
     });
     var span = Math.log1p(top) || 1;
 
     var countries = topojson.feature(world, world.objects.countries);
     countries.features.forEach(function (feature) {
-      var attacks = hit[String(Number(feature.id))];
+      var events = hit[String(Number(feature.id))];
       var shade = null;
-      if (attacks) {
+      if (events) {
         // The same log ramp and the same two colours as the page.
-        var k = Math.min(1, Math.log1p(attacks) / span);
+        var k = Math.min(1, Math.log1p(events) / span);
         shade = "rgb(" + Math.round(27 + (122 - 27) * k) + "," +
                          Math.round(36 + (90 - 36) * k) + "," +
                          Math.round(51 + (44 - 51) * k) + ")";

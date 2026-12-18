@@ -267,6 +267,14 @@ private:
     std::optional<core::Geo> geo_;
     /// Whether the client asked for a pty, and the width it gave.
     bool pty_ = false;
+    /// How the session channel was used: "shell", "exec", or "none" when
+    /// no shell or exec request ever arrived. Recorded at session end; an
+    /// agent driving exec one shots and a person at a shell used to be
+    /// indistinguishable in the event.
+    std::string channel_mode_ = "none";
+    /// Why the session ended, in the schema's words. Empty until a path
+    /// knows; emit_session_end falls back to "disconnect".
+    std::string end_reason_;
     std::size_t columns_ = 80;
     std::string terminal_type_;
 
@@ -347,6 +355,7 @@ void SshService::Session::emit_command(const std::string& line,
     ++command_count_;
     signals_.command_count = command_count_;
     signals_.unknown_commands += result.unknown_commands.size();
+    signals_.note_command(line, result.segments.size());
 
     Event event = make_event(EventType::SshCommand);
     event.detail = {{"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
@@ -387,12 +396,19 @@ void SshService::Session::emit_session_end() {
     const auto classification = enrich::classify_session(signals_);
 
     Event event = make_event(EventType::SshSessionEnd);
-    event.detail = {{"duration_ms", signals_.duration_ms},
-                    {"command_count", command_count_},
-                    {"username", username_},
-                    {"classification", std::string(enrich::to_string(classification.verdict))},
-                    {"classification_score", classification.score},
-                    {"classification_reason", classification.reason}};
+    event.detail = {
+        {"duration_ms", signals_.duration_ms},
+        {"command_count", command_count_},
+        {"username", username_},
+        {"classification", std::string(enrich::to_string(classification.verdict))},
+        {"classification_score", classification.score},
+        {"classification_reason", classification.reason},
+        {"agent_compatible", classification.agent_compatible},
+        {"agent_score", classification.agent_score},
+        {"agent_reason", classification.agent_reason},
+        {"channel_mode", channel_mode_},
+        {"pty_requested", pty_},
+        {"session_end_reason", end_reason_.empty() ? std::string("disconnect") : end_reason_}};
     if (command_limit_reached_) {
         event.detail["command_limit_reached"] = true;
     }
@@ -460,8 +476,12 @@ void SshService::Session::run() {
         service_.mark_authenticated(cancellation_fd_);
         if (open_channel()) {
             interactive();
+        } else if (end_reason_.empty()) {
+            end_reason_ = "no_channel";
         }
         finish_channel();
+    } else if (end_reason_.empty()) {
+        end_reason_ = "auth_failed";
     }
 
     emit_session_end();
@@ -735,11 +755,14 @@ bool SshService::Session::wait_for_shell_or_exec() {
             continue;
         }
         if (subtype == SSH_CHANNEL_REQUEST_SHELL) {
+            channel_mode_ = "shell";
             ssh_message_channel_request_reply_success(message);
             ssh_message_free(message);
             return true;
         }
         if (subtype == SSH_CHANNEL_REQUEST_EXEC) {
+            channel_mode_ = "exec";
+            end_reason_ = "exec_complete";
             const char* command = ssh_message_channel_request_command(message);
             const std::string line = command == nullptr ? std::string() : command;
             ssh_message_channel_request_reply_success(message);
@@ -894,6 +917,7 @@ bool SshService::Session::handle_line(const std::string& line,
         // why. It used to keep answering without recording anything, so the
         // transcript stopped with no sign that the session had gone on.
         command_limit_reached_ = true;
+        end_reason_ = "command_limit";
         return false;
     }
 
@@ -927,6 +951,7 @@ bool SshService::Session::handle_line(const std::string& line,
     send(rendered);
 
     if (result.exit_requested) {
+        end_reason_ = "shell_exit";
         return false;
     }
     send(shell_->prompt());
@@ -981,10 +1006,12 @@ void SshService::Session::interactive() {
     while (channel_ != nullptr && ssh_channel_is_open(channel_) != 0 &&
            ssh_channel_is_eof(channel_) == 0) {
         if (core::Clock::now() > deadline) {
+            end_reason_ = "idle_timeout";
             send("\r\ntimed out waiting for input\r\n");
             return;
         }
         if (core::Clock::now() > hard_deadline) {
+            end_reason_ = "session_timeout";
             send("\r\nConnection to host closed.\r\n");
             return;
         }
@@ -1014,6 +1041,7 @@ void SshService::Session::interactive() {
             }
 
             if (step.event == LineEvent::EndOfFile) {
+                end_reason_ = "shell_exit";
                 send("logout\r\n");
                 return;
             }

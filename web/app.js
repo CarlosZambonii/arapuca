@@ -63,7 +63,7 @@
                   "privado de an\u00e1lise do pr\u00f3prio projeto.",
 
       /* dynamic */
-      statAttacks: "ataques registrados",
+      statEvents: "eventos registrados",
       statAddresses: "endere\u00e7os \u00fanicos",
       statCountries: "pa\u00edses",
       statSamples: "amostras capturadas",
@@ -96,7 +96,7 @@
       empty: "(vazio)",
       withheld: "(oculta)",
       events: " eventos",
-      attacksAddresses: " ataques, ",
+      eventsAddresses: " eventos, ",
       addresses: " endere\u00e7os",
       mapUnavailable: "n\u00e3o foi poss\u00edvel carregar a geometria do mapa",
       mapHint: "arraste para girar, role ou pince para aproximar",
@@ -188,18 +188,18 @@
       finderHitMap: " tentativa(s) suas, destacadas abaixo e no mapa",
       finderMiss: "nada desse endere\u00e7o por aqui ainda. ataque e tente de novo.",
       finderBad: "digite um endere\u00e7o IPv4, ex. 203.0.113.45",
-      timelineCaption: "ataques por dia, \u00faltimos 30 dias",
-      timelineCaptionHours: "ataques por hora, \u00faltimas 48 horas",
-      timelineCaptionSince: "ataques por dia, desde que o sensor ligou",
-      timelineAt: " ataques \u00e0s ",
-      timelineDay: " ataques em ",
+      timelineCaption: "eventos por dia, \u00faltimos 30 dias",
+      timelineCaptionHours: "eventos por hora, \u00faltimas 48 horas",
+      timelineCaptionSince: "eventos por dia, desde que o sensor ligou",
+      timelineAt: " eventos \u00e0s ",
+      timelineDay: " eventos em ",
       liveOn: "ao vivo, atualizando sozinho",
       focusCleared: "clique numa origem no mapa para focar",
       focusOn: "focando ",
       newArrivals: " nova(s) tentativa(s)",
       topCities: "Cidades de origem",
       sensorHere: "O sensor fica aqui",
-      attacksReceived: " ataques recebidos",
+      eventsReceived: " eventos registrados",
       mapCaveatA: "O globo mostra ",
       mapCaveatB: " dos ",
       mapCaveatC: " eventos (",
@@ -216,7 +216,7 @@
   };
 
   var FALLBACK = {
-    statAttacks: "attacks recorded",
+    statEvents: "events recorded",
     statAddresses: "unique addresses",
     statCountries: "countries",
     statSamples: "samples captured",
@@ -246,7 +246,7 @@
     empty: "(empty)",
     withheld: "(withheld)",
     events: " events",
-    attacksAddresses: " attacks, ",
+    eventsAddresses: " events, ",
     addresses: " addresses",
     mapUnavailable: "map geometry could not be loaded",
     mapHint: "drag to spin, scroll or pinch to zoom",
@@ -341,18 +341,18 @@
     finderHitMap: " of your attempts, lit below and on the map",
     finderMiss: "nothing from that address yet. attack it and try again.",
     finderBad: "type an IPv4 address, e.g. 203.0.113.45",
-    timelineCaption: "attacks per day, last 30 days",
-    timelineCaptionHours: "attacks per hour, last 48 hours",
-    timelineCaptionSince: "attacks per day, since the sensor came up",
-    timelineAt: " attacks at ",
-    timelineDay: " attacks on ",
+    timelineCaption: "events per day, last 30 days",
+    timelineCaptionHours: "events per hour, last 48 hours",
+    timelineCaptionSince: "events per day, since the sensor came up",
+    timelineAt: " events at ",
+    timelineDay: " events on ",
     liveOn: "live, refreshing on its own",
     focusCleared: "click an origin on the map to focus it",
     focusOn: "focusing ",
     newArrivals: " new attempt(s)",
     topCities: "Top cities",
     sensorHere: "The sensor lives here",
-    attacksReceived: " attacks received",
+    eventsReceived: " events recorded",
     mapCaveatA: "The globe places ",
     mapCaveatB: " of ",
     mapCaveatC: " events (",
@@ -442,6 +442,9 @@
 
   function el(id) { return document.getElementById(id); }
   function num(value) { return (value || 0).toLocaleString("en-US"); }
+  // count(*) is events. Snapshots from before the rename called the
+  // field attacks; read either, label it events.
+  function eventsOf(row) { return (row && (row.events != null ? row.events : row.attacks)) || 0; }
 
   /* Timestamps arrive as ISO strings, sometimes with fractional seconds
      ("2026-12-10T09:27:50.176065Z"). A Date parses both shapes, so format
@@ -580,7 +583,7 @@
     // Four, not five. Five tiles leave one alone in a row at phone width,
     // and session count is the least interesting of them to a visitor.
     var items = [
-      { key: "events", n: totals.events, k: t("statAttacks"), cool: false },
+      { key: "events", n: totals.events, k: t("statEvents"), cool: false },
       { key: "attackers", n: totals.attackers, k: t("statAddresses"), cool: false },
       { key: "countries", n: totals.countries, k: t("statCountries"), cool: false },
       { key: "samples", n: totals.samples, k: t("statSamples"), cool: true }
@@ -1112,12 +1115,12 @@
     (data.countries || []).forEach(function (country) {
       if (!country.id) { return; }
       byId[String(Number(country.id))] = country;
-      topCountry = Math.max(topCountry, country.attacks);
+      topCountry = Math.max(topCountry, eventsOf(country));
     });
 
     var origins = (data.origins || []).slice(0, 60);
     var sensor = data.sensor_location || null;
-    var topOrigin = origins.reduce(function (max, o) { return Math.max(max, o.attacks); }, 1);
+    var topOrigin = origins.reduce(function (max, o) { return Math.max(max, eventsOf(o)); }, 1);
 
     svg.textContent = "";
     var box = sizeMap(svg);
@@ -1154,7 +1157,7 @@
     var shade = mixer(token("--map-low", "#1b2433"), token("--map-high", "#7a5a2c"));
     var countryWeight = ramp(topCountry);
     var originWeight = ramp(topOrigin);
-    function colour(attacks) { return shade(countryWeight(attacks)); }
+    function colour(events) { return shade(countryWeight(events)); }
 
     // Whether a point is on the half of the sphere facing us. d3 clips the
     // outlines for us; a circle positioned by hand has to be asked.
@@ -1182,13 +1185,13 @@
       var hit = byId[String(Number(feature.id))];
       var shape = svgEl("path", {
         class: "land" + (hit ? " hit" : ""),
-        fill: hit ? colour(hit.attacks) : null
+        fill: hit ? colour(eventsOf(hit)) : null
       });
       if (hit) {
         shape.addEventListener("mousemove", function (event) {
           showTip(box.frame, event, [
             countryName(hit),
-            num(hit.attacks) + t("attacksAddresses") + num(hit.attackers) + t("addresses")
+            num(eventsOf(hit)) + t("eventsAddresses") + num(hit.attackers) + t("addresses")
           ]);
         });
         shape.addEventListener("mouseleave", hideTip);
@@ -1210,7 +1213,7 @@
       var arcs = svgEl("g", {});
       origins.forEach(function (origin, index) {
         var from = [origin.lon, origin.lat];
-        var weight = originWeight(origin.attacks);
+        var weight = originWeight(eventsOf(origin));
         var arcPath = svgEl("path", {
           class: "arc",
           "stroke-width": (0.55 + weight * 1.5).toFixed(2),
@@ -1234,7 +1237,7 @@
       // --- origin cities ----------------------------------------------------
       var dots = svgEl("g", {});
       origins.forEach(function (origin) {
-        var weight = originWeight(origin.attacks);
+        var weight = originWeight(eventsOf(origin));
         var r = 2.2 + weight * 4.3;
         var dot = svgEl("circle", {
           class: "origin",
@@ -1248,7 +1251,7 @@
         else { mapIndex[key] = { arc: null, dot: dot, iso: (origin.iso2 || origin.country_iso || "") }; }
         var lines = [
           origin.city + ", " + countryName(origin),
-          num(origin.attacks) + t("attacksAddresses") + num(origin.attackers) + t("addresses")
+          num(eventsOf(origin)) + t("eventsAddresses") + num(origin.attackers) + t("addresses")
         ];
         dot.addEventListener("mousemove", function (event) { showTip(box.frame, event, lines); });
         dot.addEventListener("mouseleave", hideTip);
@@ -1278,7 +1281,7 @@
       var homeLines = [
         t("sensorHere"),
         [sensor.city, sensor.country].filter(Boolean).join(", "),
-        num(data.totals && data.totals.events) + t("attacksReceived")
+        num(data.totals && data.totals.events) + t("eventsReceived")
       ].filter(Boolean);
       house.addEventListener("mousemove", function (event) { showTip(box.frame, event, homeLines); });
       house.addEventListener("mouseleave", hideTip);
@@ -2209,7 +2212,7 @@
         });
         svg.appendChild(rect);
       } else {
-        // A day with no attacks still happened: a two pixel stub on the
+        // A day with no events still happened: a two pixel stub on the
         // baseline, in the faint colour, with its date labelled below and
         // its zero in the tooltip, instead of a gap that reads as missing
         // data. Days before the sensor existed are cut by timelineSeries,
@@ -2488,12 +2491,12 @@
   // so a click drills into that origin on the map.
   function renderRankPair(data) {
     renderRank("countries", (data.countries || []).slice(0, 12).map(function (country) {
-      return { label: countryName(country), value: country.attacks };
+      return { label: countryName(country), value: eventsOf(country) };
     }));
     renderRank("cities", (data.origins || []).slice(0, 12).map(function (origin) {
       return {
         label: origin.city + ", " + countryName(origin),
-        value: origin.attacks,
+        value: eventsOf(origin),
         key: originKey(origin)
       };
     }), false, focusOrigin);

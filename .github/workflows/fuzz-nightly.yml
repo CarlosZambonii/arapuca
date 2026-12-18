@@ -31,18 +31,29 @@ jobs:
       matrix:
         # One job per target. A single job running them in sequence would take
         # an hour and report the first crash only.
+        # Every target in tests/fuzz/CMakeLists.txt. The list is checked
+        # against that file by scripts/check_ci_consistency.py, because
+        # the seven newest targets once missed the campaign entirely
+        # while the README promised them a run.
         target:
           - address_policy
+          - busybox_applets
+          - capture_engine
           - command_line
           - config
+          - device
           - http_request
+          - http_service
+          - quarantine
           - redaction
           - regex
           - script
           - shell
+          - ssh_service
           - telnet_protocol
           - terminal_input
           - vfs_path
+          - virustotal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

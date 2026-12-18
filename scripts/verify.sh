@@ -39,6 +39,7 @@ check clang-format --dry-run --Werror "${sources[@]}"
 step "safety and text rules"
 check ./scripts/check_no_exec.sh
 check ./scripts/check_text_rules.sh
+check python3 ./scripts/check_ci_consistency.py
 
 step "debug build and tests"
 check cmake --preset dev

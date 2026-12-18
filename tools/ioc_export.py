@@ -68,7 +68,8 @@ SINCE {window}
 VT_QUERY = """
 SELECT latest(vt_detections) AS detections,
        latest(vt_total_engines) AS engines,
-       latest(vt_popular_label) AS label
+       latest(vt_popular_label) AS label,
+       latest(vt_status) AS status
 FROM Log
 WHERE logtype = 'arapuca' AND event_type = 'capture.vt_lookup'
 FACET sha256
@@ -244,6 +245,11 @@ def collect_hashes(window: str, api: ApiSettings) -> list[dict[str, Any]]:
                 "vt_detections": _count(verdict.get("detections")),
                 "vt_total_engines": _count(verdict.get("engines")),
                 "vt_label": verdict.get("label") or "",
+                # Why the counts are what they are. Without it a null
+                # detection count cannot tell "VirusTotal has never seen
+                # this hash" from "nobody asked", and a reader of the feed
+                # would take both for a clean sample.
+                "vt_status": verdict.get("status") or "",
             }
         )
     out.sort(key=lambda item: item["first_seen"], reverse=True)
@@ -333,6 +339,7 @@ def main() -> int:
         "vt_detections",
         "vt_total_engines",
         "vt_label",
+        "vt_status",
     ]
 
     write_csv(directory / f"ips-{today}.csv", ips, ip_columns)
