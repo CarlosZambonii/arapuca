@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace arapuca::ssh {
@@ -363,6 +364,11 @@ struct KnownProgram {
     std::string_view path;
     std::string_view manual;
 };
+
+/// `ls -l` lines for the given names and nodes, columns aligned across
+/// them the way GNU ls aligns one listing. Each line ends in a newline.
+[[nodiscard]] std::string ls_long_listing(
+    const std::vector<std::pair<std::string, const VfsNode*>>& entries);
 
 /// The programs this host has, in name order.
 [[nodiscard]] const std::vector<KnownProgram>& known_programs();

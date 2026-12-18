@@ -1411,6 +1411,19 @@ CommandOutcome cmd_history(ShellContext& context, const std::vector<std::string>
 
 }  // namespace
 
+std::string ls_long_listing(const std::vector<std::pair<std::string, const VfsNode*>>& entries) {
+    std::vector<ListedEntry> listed;
+    listed.reserve(entries.size());
+    for (const auto& [name, node] : entries) {
+        listed.push_back({name, node});
+    }
+    std::string out;
+    for (const std::string& line : long_lines(listed, false)) {
+        out += line + "\n";
+    }
+    return out;
+}
+
 /// Where each program lives and where its manual page is. Ubuntu 22.04 has
 /// a merged /usr and puts /usr/bin before /bin on PATH, so which answers
 /// /usr/bin/bash, not /bin/bash. config/filesystem.yaml holds a file or link

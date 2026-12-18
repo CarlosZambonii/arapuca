@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 
@@ -619,6 +620,61 @@ TEST(HostFiles, FindSpeaksTheClassicPredicates) {
     EXPECT_EQ("", run("find /etc -maxdepth 1 -name passwd -exec false \\; -print"));
     EXPECT_EQ("/etc/group /etc/passwd\n",
               run("find /etc -maxdepth 1 \\( -name passwd -o -name group \\) -exec echo {} +"));
+}
+
+// The symbolic SUID probes linpeas and GTFOBins use answer exactly what
+// the octal one does, not every file in the tree.
+TEST(HostFiles, FindSymbolicPermAfterAPrefixFilters) {
+    const std::string suid = "/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n";
+    EXPECT_EQ(suid, run("find /usr/bin -perm -u=s"));
+    EXPECT_EQ(suid, run("find /usr/bin -perm /u=s"));
+    EXPECT_EQ(suid, run("find /usr/bin -perm +u=s"));
+    EXPECT_EQ("/usr/bin/crontab\n/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n",
+              run("find /usr/bin -perm /u=s,g=s"));
+    EXPECT_EQ("", run("find /usr/bin -perm -u=s,g=s"));
+}
+
+// -delete and -exec rm ask what unlink would: an ordinary user cannot
+// remove root's files, and rm leaves a directory alone without -r.
+TEST(HostFiles, FindRemovesOnlyWhatTheUserMay) {
+    auto sh = make("deploy");
+    auto result = sh.execute("find /etc -maxdepth 1 -name passwd -delete; echo $?");
+    EXPECT_EQ("1\n", result.output);
+    EXPECT_EQ("find: cannot delete '/etc/passwd': Permission denied\n", result.error);
+    result = sh.execute("find /etc -maxdepth 1 -name group -exec rm {} \\;");
+    EXPECT_EQ("rm: cannot remove '/etc/group': Permission denied\n", result.error);
+    result = sh.execute("ls /etc/passwd /etc/group");
+    EXPECT_EQ("/etc/group\n/etc/passwd\n", result.output);
+
+    auto root = make("root");
+    result = root.execute("find / -maxdepth 1 -name etc -exec rm {} \\;");
+    EXPECT_EQ("rm: cannot remove '/etc': Is a directory\n", result.error);
+    EXPECT_EQ("/etc/passwd\n", root.execute("ls /etc/passwd").output);
+}
+
+// Once a file is gone, the rest of the expression sees it gone, the way
+// the real tools would, and never reads the removed node.
+TEST(HostFiles, FindAfterRemovalSeesTheFileGone) {
+    auto sh = make("root");
+    auto result =
+        sh.execute("echo abc > /tmp/f1; find /tmp -name f1 -exec rm {} \\; -exec cat {} \\;");
+    EXPECT_EQ("", result.output);
+    EXPECT_EQ("cat: /tmp/f1: No such file or directory\n", result.error);
+    result = sh.execute("echo x > /tmp/f2; find /tmp -name f2 -delete -ls");
+    EXPECT_NE(std::string::npos, result.output.find("/tmp/f2")) << result.output;
+    EXPECT_EQ("", sh.execute("ls /tmp/f2 2>/dev/null").output);
+}
+
+// -exec ... {} + hands every match to one command, and ls -l answers in
+// ls's own columns.
+TEST(HostFiles, FindExecPlusReachesEveryPath) {
+    const std::string listed = run("ls -la /usr/bin/passwd /usr/bin/su /usr/bin/sudo");
+    ASSERT_EQ(3, std::count(listed.begin(), listed.end(), '\n')) << listed;
+    EXPECT_EQ(listed, run("find /usr/bin -perm -4000 -exec ls -la {} +"));
+    EXPECT_EQ("/etc/group\n/etc/passwd\n",
+              run("find /etc -maxdepth 1 \\( -name passwd -o -name group \\) "
+                  "-exec grep -l root {} +"));
+    EXPECT_EQ(run("ls -l /usr/bin/passwd"), run("find /usr/bin -name passwd -exec ls -l {} \\;"));
 }
 
 // systemctl status names the unit asked for, with the boot the host

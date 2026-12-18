@@ -466,7 +466,7 @@ struct FindParser {
         while (!done() && peek() != ";" && peek() != "+") {
             node->exec_argv.push_back(take());
         }
-        if (done()) {
+        if (done() || node->exec_argv.empty()) {
             error = "find: missing argument to `" + word + "'\n";
         } else {
             node->exec_plus = take() == "+";
@@ -703,10 +703,16 @@ bool find_perm_matches(const std::string& given, int bits) {
     const char lead = given[0];
     if (lead == '-' || lead == '/' || lead == '+') {
         const std::string rest = given.substr(1);
-        if (rest.empty() || rest.find_first_not_of("01234567") != std::string::npos) {
+        if (rest.empty()) {
             return true;
         }
-        const int wanted = static_cast<int>(std::strtol(rest.c_str(), nullptr, 8));
+        const int wanted = rest.find_first_not_of("01234567") == std::string::npos
+                               ? static_cast<int>(std::strtol(rest.c_str(), nullptr, 8))
+                               : find_symbolic_perm(rest);
+        if (wanted == 0) {
+            // GNU find: -perm -000 and /000 match everything.
+            return true;
+        }
         // -mode: all of the bits; /mode (and legacy +mode): any.
         return lead == '-' ? (bits & wanted) == wanted : (bits & wanted) != 0;
     }
@@ -834,67 +840,224 @@ bool find_exec_test(const std::vector<std::string>& rest, const VfsNode& node) {
     return true;
 }
 
-bool find_exec_grep(const std::vector<std::string>& rest,
-                    const FindItem& item,
-                    const VfsNode& node,
+/// Why unlink would refuse `shown`, in the words the tools print, or empty
+/// when it may go: the user needs write access to its directory, a sticky
+/// directory keeps other users' files, and a directory goes only when
+/// `directories` allows it.
+std::string find_removal_denial(ShellContext& context,
+                                const std::string& shown,
+                                const VfsNode& node,
+                                bool directories) {
+    if (node.is_directory && !node.is_link() && !directories) {
+        return "Is a directory";
+    }
+    const std::string resolved = context.resolve(shown);
+    const auto slash = resolved.find_last_of('/');
+    const std::string parent_path = slash == 0 ? "/" : resolved.substr(0, slash);
+    const std::string parent = context.vfs.canonical(parent_path, true).value_or(parent_path);
+    if (const std::string_view denial = write_denial(context, parent); !denial.empty()) {
+        return std::string(denial);
+    }
+    const VfsNode* dir = context.vfs.find(parent);
+    const bool sticky =
+        dir != nullptr && dir->mode.size() >= 10 && (dir->mode[9] == 't' || dir->mode[9] == 'T');
+    if (sticky && context.username != "root" && node.owner != context.username &&
+        dir->owner != context.username) {
+        return "Operation not permitted";
+    }
+    return {};
+}
+
+/// Remove `shown` the way unlink or rmdir would, reporting a refusal
+/// under `tool`'s name. True when the entry is gone.
+bool find_remove(ShellContext& context,
+                 const std::string& shown,
+                 bool directories,
+                 const std::string& tool,
+                 CommandOutcome& outcome) {
+    const std::string resolved = context.resolve(shown);
+    const VfsNode* link = context.vfs.find_link(resolved);
+    if (link == nullptr) {
+        outcome.error += tool + "'" + shown + "': No such file or directory\n";
+        return false;
+    }
+    std::string denial = find_removal_denial(context, shown, *link, directories);
+    if (denial.empty() && context.vfs.remove(resolved) != Vfs::RemoveResult::Ok) {
+        denial = "Operation not permitted";
+    }
+    if (!denial.empty()) {
+        outcome.error += tool + "'" + shown + "': " + denial + "\n";
+        return false;
+    }
+    return true;
+}
+
+/// The node behind `shown` as it is now, or null with the tool's "No such
+/// file" line added: a file an earlier -exec rm took is gone for the next.
+const VfsNode* find_live_node(ShellContext& context,
+                              const std::string& shown,
+                              const std::string& tool,
+                              CommandOutcome& outcome) {
+    const VfsNode* node = context.vfs.find(context.resolve(shown));
+    if (node == nullptr) {
+        outcome.error += tool + shown + ": No such file or directory\n";
+    }
+    return node;
+}
+
+bool find_exec_ls(ShellContext& context,
+                  const std::vector<std::string>& options,
+                  const std::vector<std::string>& paths,
+                  CommandOutcome& outcome) {
+    const bool long_form = std::ranges::any_of(options, [](const std::string& word) {
+        return word.starts_with('-') && word.find('l') != std::string::npos;
+    });
+    bool all_found = true;
+    std::vector<std::pair<std::string, const VfsNode*>> entries;
+    for (const std::string& path : paths) {
+        const VfsNode* link = context.vfs.find_link(context.resolve(path));
+        if (link == nullptr) {
+            outcome.error += "ls: cannot access '" + path + "': No such file or directory\n";
+            all_found = false;
+            continue;
+        }
+        entries.emplace_back(path, link);
+    }
+    if (long_form) {
+        outcome.output += ls_long_listing(entries);
+    } else {
+        for (const auto& [path, node] : entries) {
+            outcome.output += path + "\n";
+        }
+    }
+    return all_found;
+}
+
+bool find_exec_cat(ShellContext& context,
+                   const std::vector<std::string>& paths,
+                   CommandOutcome& outcome) {
+    bool all_found = true;
+    for (const std::string& path : paths) {
+        const VfsNode* node = find_live_node(context, path, "cat: ", outcome);
+        if (node == nullptr) {
+            all_found = false;
+            continue;
+        }
+        if (node->is_directory) {
+            outcome.error += "cat: " + path + ": Is a directory\n";
+            all_found = false;
+            continue;
+        }
+        outcome.output += node->content.substr(0, limits::kMaxPipeBytes);
+    }
+    return all_found;
+}
+
+bool find_exec_grep(ShellContext& context,
+                    const std::vector<std::string>& options,
+                    const std::vector<std::string>& paths,
                     CommandOutcome& outcome) {
     std::string pattern;
     bool list_only = false;
-    for (const std::string& word : rest) {
+    for (const std::string& word : options) {
         if (word.starts_with('-')) {
             list_only = list_only || word.find('l') != std::string::npos;
         } else if (pattern.empty()) {
             pattern = word;
         }
     }
-    if (pattern.empty() || node.content.find(pattern) == std::string::npos) {
-        return false;
-    }
-    if (list_only) {
-        outcome.output += item.shown + "\n";
-        return true;
-    }
-    std::size_t start = 0;
-    while (start < node.content.size()) {
-        const std::size_t end = node.content.find('\n', start);
-        const std::string line = node.content.substr(start, end - start);
-        if (line.find(pattern) != std::string::npos) {
-            outcome.output += line + "\n";
+    bool any = false;
+    for (const std::string& path : paths) {
+        const VfsNode* node = find_live_node(context, path, "grep: ", outcome);
+        if (node == nullptr || pattern.empty() ||
+            node->content.find(pattern) == std::string::npos) {
+            continue;
         }
-        if (end == std::string::npos) {
-            break;
+        any = true;
+        if (list_only) {
+            outcome.output += path + "\n";
+            continue;
         }
-        start = end + 1;
+        const std::string prefix = paths.size() > 1 ? path + ":" : "";
+        std::size_t start = 0;
+        while (start < node->content.size()) {
+            const std::size_t end = node->content.find('\n', start);
+            const std::string line = node->content.substr(start, end - start);
+            if (line.find(pattern) != std::string::npos) {
+                outcome.output += prefix + line + "\n";
+            }
+            if (end == std::string::npos) {
+                break;
+            }
+            start = end + 1;
+        }
     }
-    return true;
+    return any;
 }
 
-/// One staged -exec invocation over the fake tree. Nothing real runs:
-/// the programs a probe reaches for answer from the node itself, the
+bool find_exec_rm(ShellContext& context,
+                  const std::vector<std::string>& options,
+                  const std::vector<std::string>& paths,
+                  CommandOutcome& outcome) {
+    bool recursive = false;
+    bool empty_dirs = false;
+    for (const std::string& word : options) {
+        if (word.starts_with('-') && !word.starts_with("--")) {
+            recursive = recursive || word.find_first_of("rR") != std::string::npos;
+            empty_dirs = empty_dirs || word.find('d') != std::string::npos;
+        } else if (word == "--recursive") {
+            recursive = true;
+        }
+    }
+    bool all_removed = true;
+    for (const std::string& path : paths) {
+        const VfsNode* node = context.vfs.find_link(context.resolve(path));
+        const bool directories =
+            recursive || (empty_dirs && node != nullptr && node->children.empty());
+        all_removed =
+            find_remove(context, path, directories, "rm: cannot remove ", outcome) && all_removed;
+    }
+    return all_removed;
+}
+
+/// `{}` replaced by `path` wherever it appears, as -exec ... ; does.
+std::string find_expand_braces(const std::string& word, const std::string& path) {
+    std::string expanded;
+    std::size_t at = 0;
+    while (true) {
+        const std::size_t brace = word.find("{}", at);
+        if (brace == std::string::npos) {
+            return expanded + word.substr(at);
+        }
+        expanded += word.substr(at, brace - at) + path;
+        at = brace + 2;
+    }
+}
+
+/// One staged -exec invocation over the fake tree, for one path (-exec
+/// ... ;) or the batch -exec ... + collected. Nothing real runs: the
+/// programs a probe reaches for answer from the tree as it is now, the
 /// rest succeed silently the way a quiet tool would.
 bool find_exec_one(ShellContext& context,
                    const std::vector<std::string>& argv,
-                   const FindItem& item,
-                   const VfsNode& node,
+                   const std::vector<std::string>& paths,
+                   bool batch,
                    CommandOutcome& outcome) {
-    if (argv.empty()) {
+    if (argv.empty() || paths.empty()) {
         return false;
     }
     std::vector<std::string> args;
-    for (const std::string& word : argv) {
-        std::string expanded;
-        std::size_t at = 0;
-        while (true) {
-            const std::size_t brace = word.find("{}", at);
-            if (brace == std::string::npos) {
-                expanded += word.substr(at);
-                break;
-            }
-            expanded += word.substr(at, brace - at);
-            expanded += item.shown;
-            at = brace + 2;
+    std::vector<std::string> options;  // the words that are not the paths
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (batch && argv[i] == "{}") {
+            args.insert(args.end(), paths.begin(), paths.end());
+            continue;
         }
-        args.push_back(std::move(expanded));
+        std::string word = batch ? argv[i] : find_expand_braces(argv[i], paths.front());
+        if (i > 0 && (batch || argv[i] != "{}")) {
+            options.push_back(word);
+        }
+        args.push_back(std::move(word));
     }
     const std::string program = args[0].substr(args[0].find_last_of('/') + 1);
     const std::vector<std::string> rest(args.begin() + 1, args.end());
@@ -905,15 +1068,10 @@ bool find_exec_one(ShellContext& context,
         return find_exec_printf(rest, outcome);
     }
     if (program == "ls") {
-        const bool long_form = std::ranges::any_of(rest, [](const std::string& word) {
-            return word.starts_with('-') && word.find('l') != std::string::npos;
-        });
-        outcome.output += long_form ? find_ls_line(item, node) : item.shown + "\n";
-        return true;
+        return find_exec_ls(context, options, paths, outcome);
     }
     if (program == "cat") {
-        outcome.output += node.content.substr(0, limits::kMaxPipeBytes);
-        return true;
+        return find_exec_cat(context, paths, outcome);
     }
     if (program == "true") {
         return true;
@@ -922,13 +1080,14 @@ bool find_exec_one(ShellContext& context,
         return false;
     }
     if (program == "test" || program == "[") {
-        return find_exec_test(rest, node);
+        const VfsNode* node = context.vfs.find(context.resolve(paths.front()));
+        return node != nullptr && find_exec_test(rest, *node);
     }
     if (program == "rm") {
-        return context.vfs.remove(context.resolve(item.shown)) == Vfs::RemoveResult::Ok;
+        return find_exec_rm(context, options, paths, outcome);
     }
     if (program == "grep") {
-        return find_exec_grep(rest, item, node, outcome);
+        return find_exec_grep(context, options, paths, outcome);
     }
     // chmod, chown, touch, cp, mv, sh -c and everything else: staged
     // success, no output, nothing executed.
@@ -944,6 +1103,9 @@ struct FindEval {
     bool is_link = false;
     CommandOutcome* outcome = nullptr;
     bool prune = false;
+    /// What the item was, once -delete or -exec rm took it: later
+    /// predicates read this copy, never the freed node.
+    VfsNode gone;
 
     static bool id_matches(int id, const std::string& arg) {
         if (arg.starts_with('+')) {
@@ -953,6 +1115,25 @@ struct FindEval {
             return id < std::stoi(arg.substr(1));
         }
         return id == std::stoi(arg);
+    }
+
+    /// -exec ... ; for this item. Only rm can take the node away, so only
+    /// then is a copy kept for the predicates after it.
+    bool run_exec(const FindExpr& expr) {
+        const std::string& program = expr.exec_argv.front();
+        const bool may_remove = program.substr(program.find_last_of('/') + 1) == "rm";
+        VfsNode before;
+        if (may_remove && node != &gone) {
+            before = *node;
+            before.children.clear();
+        }
+        const bool ran = find_exec_one(*context, expr.exec_argv, {item->shown}, false, *outcome);
+        if (may_remove && node != &gone &&
+            context->vfs.find_link(context->resolve(item->shown)) == nullptr) {
+            gone = std::move(before);
+            node = &gone;
+        }
+        return ran;
     }
 
     bool run_action(const FindExpr& expr) {
@@ -971,11 +1152,25 @@ struct FindEval {
             case Kind::Prune:
                 prune = true;
                 return true;
-            case Kind::Delete:
+            case Kind::Delete: {
+                if (node == &gone) {
+                    return true;
+                }
                 if (is_dir && !node->children.empty()) {
+                    outcome->error +=
+                        "find: cannot delete '" + item->shown + "': Directory not empty\n";
+                    outcome->status = 1;
                     return false;
                 }
-                return context->vfs.remove(context->resolve(item->shown)) == Vfs::RemoveResult::Ok;
+                gone = *node;
+                gone.children.clear();
+                if (!find_remove(*context, item->shown, true, "find: cannot delete ", *outcome)) {
+                    outcome->status = 1;
+                    return false;
+                }
+                node = &gone;
+                return true;
+            }
             case Kind::Exec:
                 if (expr.exec_plus) {
                     for (auto& [queued, paths] : options->exec_plus_queue) {
@@ -987,7 +1182,7 @@ struct FindEval {
                     options->exec_plus_queue.push_back({&expr, {item->shown}});
                     return true;
                 }
-                return find_exec_one(*context, expr.exec_argv, *item, *node, *outcome);
+                return run_exec(expr);
             default:
                 return true;
         }
@@ -1114,7 +1309,7 @@ void find_walk_root(ShellContext& context,
         const bool is_dir = !is_link && link->is_directory;
         bool prune = false;
         if (item.depth >= options.min_depth) {
-            FindEval eval{&context, &options, &item, link, is_dir, is_link, &outcome, false};
+            FindEval eval{&context, &options, &item, link, is_dir, is_link, &outcome, false, {}};
             const bool matched = eval.run(*options.expr);
             prune = eval.prune;
             if (matched && !options.has_action) {
@@ -1148,19 +1343,9 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
         find_walk_root(context, options, root, outcome, visited);
     }
     for (const auto& [expr, paths] : options.exec_plus_queue) {
-        std::vector<std::string> expanded;
-        for (const std::string& word : expr->exec_argv) {
-            if (word == "{}") {
-                expanded.insert(expanded.end(), paths.begin(), paths.end());
-            } else {
-                expanded.push_back(word);
-            }
-        }
-        if (!paths.empty()) {
-            const VfsNode* node = context.vfs.find(context.resolve(paths.front()));
-            static const VfsNode kEmpty;
-            (void)find_exec_one(
-                context, expanded, {paths.front(), 0}, node == nullptr ? kEmpty : *node, outcome);
+        // -exec ... + reports the command's failure in find's own status.
+        if (!paths.empty() && !find_exec_one(context, expr->exec_argv, paths, true, outcome)) {
+            outcome.status = 1;
         }
     }
     return outcome;
