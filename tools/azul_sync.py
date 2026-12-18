@@ -96,6 +96,15 @@ SSH_KEEPALIVE_MISSES = 4
 PULL_TOTAL_SECONDS = 3600
 STATE_VERSION = 2
 SHA256 = re.compile(r"[0-9a-f]{64}")
+# The control files hold one hash per sample, so even a large quarantine
+# keeps them small. The cap is what lets them be read like a sidecar: a
+# regular file, opened without following a symlink or blocking on a FIFO.
+MAX_CONTROL_BYTES = 64 * 1024 * 1024
+# Work factor for the dead-letter password fingerprint. It is deliberately
+# slow: the fingerprint sits beside archives encrypted with that password,
+# and a fast hash of it would be a cheaper way to guess the password than
+# the archive itself is.
+PASSWORD_FINGERPRINT_ITERATIONS = 100_000
 # A sidecar the sensor writes is under half a kilobyte. Anything far past that
 # was not written by it, and is not parsed.
 MAX_SIDECAR_BYTES = 64 * 1024
@@ -321,6 +330,47 @@ def open_regular(path: pathlib.Path, limit: int) -> BinaryIO:
         raise
 
 
+def _note_ignored(local_dir: pathlib.Path) -> None:
+    """Name what push will not look at, once, in aggregate.
+
+    Only the top level is read, and only <sha256>.zip names. A sample copied
+    into a subdirectory, renamed, or upper-cased by whatever moved it used
+    to vanish without a word and the run still ended in success. Ordinary
+    neighbours (the state files, sidecars) are not named: they are expected
+    there, and a note about them every run would teach the operator to skip
+    the notes that matter."""
+    ignored: list[str] = []
+    nested: list[str] = []
+    for entry in sorted(local_dir.iterdir(), key=lambda item: item.name):
+        if entry.is_dir() and not entry.is_symlink():
+            for root, _dirs, files in os.walk(entry):
+                for name in files:
+                    if name.lower().endswith(".zip"):
+                        nested.append(
+                            printable(str(pathlib.Path(root, name).relative_to(local_dir)))
+                        )
+                if len(nested) > 100:
+                    break
+            continue
+        if entry.name.lower().endswith(".zip") and not (
+            entry.name.endswith(".zip") and SHA256.fullmatch(entry.name.removesuffix(".zip"))
+        ):
+            ignored.append(printable(entry.name))
+    if ignored:
+        shown = ", ".join(ignored[:5]) + (", ..." if len(ignored) > 5 else "")
+        print(
+            f"note: ignoring {len(ignored)} file(s) not named <sha256>.zip: {shown}",
+            file=sys.stderr,
+        )
+    if nested:
+        shown = ", ".join(nested[:5]) + (", ..." if len(nested) > 5 else "")
+        print(
+            f"note: ignoring {len(nested)} archive(s) in subdirectories, "
+            f"only the top level is read: {shown}",
+            file=sys.stderr,
+        )
+
+
 def find_samples(local_dir: pathlib.Path) -> tuple[list[Sample], list[tuple[str, str]]]:
     """Archives with a readable sidecar whose hash matches the file name, and
     the archives turned away, with why. One without such a sidecar is not
@@ -329,6 +379,7 @@ def find_samples(local_dir: pathlib.Path) -> tuple[list[Sample], list[tuple[str,
     quarantine that cannot be read does not end in success."""
     samples = []
     rejected: list[tuple[str, str]] = []
+    _note_ignored(local_dir)
     for archive in sorted(local_dir.glob("*.zip")):
         sha = archive.name.removesuffix(".zip")
         if not SHA256.fullmatch(sha):
@@ -564,36 +615,98 @@ def write_durably(path: pathlib.Path, text: str) -> None:
         raise SyncError(f"cannot write {path}: {error.strerror or error}") from error
 
 
-def load_state(path: pathlib.Path, destination: str) -> dict[str, set[str]]:
-    """What has been sent, per dispatcher. A missing file is a first run. A
-    file that cannot be read or does not parse stops the run: taken as empty,
-    it would send everything again without a word.
+def _read_control(path: pathlib.Path, label: str, fix: str) -> str | None:
+    """A control file's text, or None when there is none yet.
 
-    The first format was a bare list of hashes with no destination. It is
-    taken as belonging to the dispatcher of the run that first reads it,
-    which is where those samples went, and said so."""
+    Read the way a sidecar is: a regular file only, no symlink followed, no
+    FIFO to block on, and bytes that are not UTF-8 are the same clean
+    refusal as bytes that are not JSON, not a traceback."""
     try:
-        text = path.read_text(encoding="utf-8")
+        with open_regular(path, MAX_CONTROL_BYTES) as handle:
+            raw = handle.read(MAX_CONTROL_BYTES + 1)
     except FileNotFoundError:
-        return {}
-    except OSError as error:
-        raise SyncError(f"cannot read the state file {path}: {error.strerror}") from error
+        return None
+    except (OSError, SyncError) as error:
+        detail = getattr(error, "strerror", None) or str(error)
+        raise SyncError(f"cannot read {label} {path}: {detail}; {fix}") from error
+    if len(raw) > MAX_CONTROL_BYTES:
+        raise SyncError(f"{label} {path} is over {MAX_CONTROL_BYTES} bytes; {fix}")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SyncError(f"{label} {path} is not UTF-8 text; {fix}") from error
+
+
+def _is_version(value: object, version: int) -> bool:
+    # Exactly the integer: 2.0 and true both compare equal to a version
+    # number in Python, and neither is a file this tool wrote.
+    return type(value) is int and value == version
+
+
+def _load_state(
+    path: pathlib.Path, destination: str, *, adopt_legacy: bool = False
+) -> tuple[dict[str, set[str]], bool]:
+    """What has been sent, per dispatcher, and whether the file was legacy.
+
+    A missing file is a first run. A file that cannot be read or does not
+    parse stops the run: taken as empty, it would send everything again
+    without a word.
+
+    The first format was a bare list of hashes with no destination. It
+    belongs to whichever dispatcher those samples went to, and only the
+    operator knows which: the run that first reads it with a destination
+    named adopts it for that destination. The adoption is written back in
+    the v2 format before anything is skipped or deleted on its strength,
+    because a provisional adoption that lives only in memory is re-decided
+    by the next run, which may name a different dispatcher that never
+    received the samples, and prune would delete the local copies on that
+    guess. When the adoption cannot be recorded the run stops instead of
+    acting on the guess."""
     fix = f"move it aside, or rerun with --resend to send everything to {destination} again"
+    text = _read_control(path, "the state file", fix)
+    if text is None:
+        return {}, False
     try:
         data = json.loads(text)
     except ValueError as error:
         raise SyncError(f"the state file {path} is not valid JSON; {fix}") from error
     legacy = _hashes(data)
     if legacy is not None:
-        print(f"note: state from before destinations were recorded, taken as {destination}")
-        return {destination: legacy}
-    if isinstance(data, dict) and data.get("version") == STATE_VERSION:
+        state = {destination: legacy}
+        if not adopt_legacy:
+            print(
+                f"note: state from before destinations were recorded, taken as "
+                f"{destination} for this read only; it is not recorded yet"
+            )
+            return state, True
+        try:
+            save_state(path, state)
+        except SyncError as error:
+            raise SyncError(
+                f"the state file {path} predates destinations and its adoption as "
+                f"{destination} could not be recorded, so nothing is skipped or "
+                f"deleted on that guess: {error}"
+            ) from error
+        print(
+            f"note: state from before destinations were recorded, taken as "
+            f"{destination} and recorded as such"
+        )
+        return state, True
+    if isinstance(data, dict) and _is_version(data.get("version"), STATE_VERSION):
         recorded = data.get("destinations")
         if isinstance(recorded, dict):
-            state = {key: _hashes(value) for key, value in recorded.items()}
-            if all(isinstance(key, str) for key in state) and None not in state.values():
-                return {key: value for key, value in state.items() if value is not None}
+            parsed: dict[str, set[str] | None] = {
+                key: _hashes(value) for key, value in recorded.items()
+            }
+            if None not in parsed.values():
+                return {key: value for key, value in parsed.items() if value is not None}, False
     raise SyncError(f"the state file {path} is not in a format this tool wrote; {fix}")
+
+
+def load_state(
+    path: pathlib.Path, destination: str, *, adopt_legacy: bool = False
+) -> dict[str, set[str]]:
+    return _load_state(path, destination, adopt_legacy=adopt_legacy)[0]
 
 
 def save_state(path: pathlib.Path, state: dict[str, set[str]]) -> None:
@@ -607,27 +720,31 @@ def save_state(path: pathlib.Path, state: dict[str, set[str]]) -> None:
 def load_dead_letter(path: pathlib.Path) -> dict[str, dict[str, Any]]:
     """Archive failures per sample: attempts, the last error, when. Missing
     is empty; a file that does not parse stops the run, like the state."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    except OSError as error:
-        raise SyncError(f"cannot read the dead-letter file {path}: {error.strerror}") from error
     fix = "move it aside, or rerun with --retry-dead"
+    text = _read_control(path, "the dead-letter file", fix)
+    if text is None:
+        return {}
     try:
         data = json.loads(text)
     except ValueError as error:
         raise SyncError(f"the dead-letter file {path} is not valid JSON; {fix}") from error
-    is_ours = isinstance(data, dict) and data.get("version") == DEAD_LETTER_VERSION
+    is_ours = isinstance(data, dict) and _is_version(data.get("version"), DEAD_LETTER_VERSION)
     samples = data.get("samples") if is_ours else None
     if not isinstance(samples, dict):
         raise SyncError(f"the dead-letter file {path} is not in a format this tool wrote; {fix}")
     for sha, record in samples.items():
+        attempts = record.get("attempts") if isinstance(record, dict) else None
         valid = (
             SHA256.fullmatch(sha)
             and isinstance(record, dict)
-            and isinstance(record.get("attempts"), int)
+            and type(attempts) is int
+            and attempts >= 1
             and isinstance(record.get("error"), str)
+            and all(
+                isinstance(record[key], str)
+                for key in ("first_at", "last_at", "input", "key")
+                if key in record
+            )
         )
         if not valid:
             raise SyncError(f"the dead-letter file {path} has a malformed entry; {fix}")
@@ -643,18 +760,15 @@ def load_pruned(path: pathlib.Path) -> dict[str, str]:
     """The samples prune deleted, and when. Missing is empty; a file that
     does not parse stops the run, since taken as empty it would let pull
     bring every pruned sample back."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    except OSError as error:
-        raise SyncError(f"cannot read the pruned list {path}: {error.strerror}") from error
     fix = "move it aside to let pull bring those samples back"
+    text = _read_control(path, "the pruned list", fix)
+    if text is None:
+        return {}
     try:
         data = json.loads(text)
     except ValueError as error:
         raise SyncError(f"the pruned list {path} is not valid JSON; {fix}") from error
-    is_ours = isinstance(data, dict) and data.get("version") == PRUNED_VERSION
+    is_ours = isinstance(data, dict) and _is_version(data.get("version"), PRUNED_VERSION)
     samples = data.get("samples") if is_ours else None
     if not isinstance(samples, dict) or not all(
         SHA256.fullmatch(sha) and isinstance(when, str) for sha, when in samples.items()
@@ -695,7 +809,11 @@ def prune_samples(
     if older_than_days < 0:
         raise SyncError("--older-than-days cannot be negative")
     destination = destination_key(dispatcher)
-    sent = load_state(local_dir / STATE_FILE, destination).get(destination, set())
+    # A real prune records a legacy adoption before deleting anything on
+    # its strength; a dry run writes nothing, so its list stays conditional
+    # and says so below.
+    state, legacy = _load_state(local_dir / STATE_FILE, destination, adopt_legacy=not dry_run)
+    sent = state.get(destination, set())
     pruned_path = local_dir / PRUNED_FILE
     pruned = load_pruned(pruned_path)
     cutoff = (now or datetime.now(UTC)) - timedelta(days=older_than_days)
@@ -716,6 +834,13 @@ def prune_samples(
         sample.archive.with_name(sample.archive.name + ".json").unlink(missing_ok=True)
         print(f"pruned {sample.sha256[:12]} {name}")
         done += 1
+    if dry_run and legacy and done:
+        print(
+            f"note: that list assumes the legacy state belongs to {destination}; "
+            "a real prune records that adoption before deleting, and a push to "
+            "the dispatcher those samples really went to records it too",
+            file=sys.stderr,
+        )
     return done, kept
 
 
@@ -750,30 +875,120 @@ def push_samples(
     A failure in the archive itself (no readable sidecar, no password that
     opens it, bytes that do not match the hash) will not fix itself on the
     next run. After DEAD_AFTER_ATTEMPTS of them the sample is set aside: it
-    is counted as such and no longer fails the run, until retry_dead clears
-    the list. A failure to deliver (network, HTTP) never sets one aside; and
-    a dispatcher that cannot be reached ends the run at once, rather than
-    being tried once per sample.
+    is counted and named as such and no longer fails the run. It is not
+    forgotten, though: the record carries a fingerprint of the archive, the
+    sidecar and the passwords tried, so fixing the sidecar or the password
+    is noticed and the sample is tried again without retry_dead, which
+    clears the list outright. A failure to deliver (network, HTTP) never
+    sets one aside; and a dispatcher that cannot be reached ends the run at
+    once, rather than being tried once per sample.
+
+    Recording a failure is itself allowed to fail. A dead-letter file that
+    cannot be written (a stray symlink in the temporary's place, a full
+    disk) warns and the run goes on: one sample's bookkeeping must not take
+    the healthy samples after it, or the summary, down with it.
 
     The state is written after every sample, so an interrupted run
     resumes where it stopped instead of publishing a second event for the
     same file. It is kept per dispatcher: a new Azul gets everything. An Azul
     rebuilt at the same address cannot be told apart, so resend forgets what
-    this one was sent and sends it all again."""
+    this one was sent and sends it all again. The forgetting is recorded
+    before anything is sent, so a resend that fails halfway is still a
+    resend on the next run. Resend and retry_dead are also the way past a
+    control file that cannot be trusted, as their error messages say: the
+    file is discarded, and said so, instead of refusing the very command
+    the message told the operator to run."""
     if not local_dir.is_dir():
         raise SyncError(f"{local_dir} is not a directory; nothing to push (pull first?)")
     destination = destination_key(dispatcher)
     state_path = local_dir / STATE_FILE
-    state = load_state(state_path, destination)
+    try:
+        state = load_state(state_path, destination, adopt_legacy=not resend)
+    except SyncError as error:
+        if not resend:
+            raise
+        print(
+            f"note: discarding the unreadable state file for --resend ({error}); "
+            "what other dispatchers were sent is forgotten with it",
+            file=sys.stderr,
+        )
+        state = {}
     if resend:
-        state.pop(destination, None)
+        state[destination] = set()
+        try:
+            save_state(state_path, state)
+        except SyncError as error:
+            print(
+                f"warning: the --resend could not be recorded yet: {error}",
+                file=sys.stderr,
+            )
     sent = state.setdefault(destination, set())
     dead_path = local_dir / DEAD_LETTER_FILE
-    dead = load_dead_letter(dead_path)
+    try:
+        dead = load_dead_letter(dead_path)
+    except SyncError as error:
+        if not retry_dead:
+            raise
+        print(
+            f"note: discarding the unreadable dead-letter file for --retry-dead ({error})",
+            file=sys.stderr,
+        )
+        dead = {}
+        retry_dead = True
     if retry_dead and dead:
         dead.clear()
-        save_dead_letter(dead_path, dead)
+    if retry_dead:
+        try:
+            save_dead_letter(dead_path, dead)
+        except SyncError as error:
+            print(
+                f"warning: the cleared dead-letter list could not be recorded: {error}; "
+                "the next run may set the same samples aside again",
+                file=sys.stderr,
+            )
     counts = {"sent": 0, "skipped": 0, "failed": 0, "set_aside": 0}
+
+    def input_fingerprint(sha: str) -> str:
+        """What the failure was a failure of: the archive as it stands and
+        the sidecar's bytes. Either changing is a reason to try again."""
+        archive = local_dir / f"{sha}.zip"
+        try:
+            info = archive.lstat()
+            stamp = f"{info.st_size}:{info.st_mtime_ns}"
+        except OSError:
+            stamp = "missing"
+        try:
+            with open_regular(archive.with_name(archive.name + ".json"), MAX_SIDECAR_BYTES) as fh:
+                sidecar = hashlib.sha256(fh.read(MAX_SIDECAR_BYTES + 1)).hexdigest()
+        except (OSError, SyncError):
+            sidecar = "unreadable"
+        return f"{stamp}:{sidecar}"
+
+    key_fingerprints: dict[str, str] = {}
+
+    def key_fingerprint(sha: str) -> str:
+        """The passwords tried, fingerprinted slowly (see the work factor
+        beside the constant). A corrected password is a different
+        fingerprint, which is how a set-aside sample notices its cure."""
+        if sha not in key_fingerprints:
+            key_fingerprints[sha] = hashlib.pbkdf2_hmac(
+                "sha256",
+                "\0".join(passwords).encode(),
+                bytes.fromhex(sha),
+                PASSWORD_FINGERPRINT_ITERATIONS,
+                dklen=16,
+            ).hex()
+        return key_fingerprints[sha]
+
+    def record_dead() -> None:
+        try:
+            save_dead_letter(dead_path, dead)
+        except SyncError as error:
+            print(
+                f"warning: the dead-letter list could not be recorded: {error}; "
+                "the run goes on and the next run tries again",
+                file=sys.stderr,
+            )
 
     def archive_failed(sha: str, reason: str) -> None:
         reason = printable(reason)
@@ -781,20 +996,49 @@ def push_samples(
         record["attempts"] += 1
         record["error"] = reason
         record["last_at"] = clock()
-        save_dead_letter(dead_path, dead)
+        record["input"] = input_fingerprint(sha)
+        record["key"] = key_fingerprint(sha)
+        record_dead()
         attempts = f"attempt {record['attempts']} of {DEAD_AFTER_ATTEMPTS}"
         print(f"fail {sha[:12]}: {reason} ({attempts})", file=sys.stderr)
         counts["failed"] += 1
 
     def set_aside(sha: str) -> bool:
-        if sha in dead and dead[sha]["attempts"] >= DEAD_AFTER_ATTEMPTS:
-            counts["set_aside"] += 1
-            return True
-        return False
+        record = dead.get(sha)
+        if record is None or record["attempts"] < DEAD_AFTER_ATTEMPTS:
+            return False
+        current = (input_fingerprint(sha), key_fingerprint(sha))
+        recorded = (record.get("input"), record.get("key"))
+        if None in recorded:
+            # A record from before fingerprints: stamp what stands now, so
+            # the next cure is noticed, and keep the attempts it earned.
+            record["input"], record["key"] = current
+            record_dead()
+        elif recorded != current:
+            print(
+                f"note {sha[:12]}: the archive, its sidecar or the password changed "
+                "since it was set aside; trying again",
+                file=sys.stderr,
+            )
+            del dead[sha]
+            record_dead()
+            return False
+        print(
+            f"note {sha[:12]}: set aside after {record['attempts']} archive "
+            f"failure(s), last: {printable(str(record['error']))}; fix the cause "
+            "and it is retried, or pass --retry-dead",
+            file=sys.stderr,
+        )
+        counts["set_aside"] += 1
+        return True
 
     samples, rejected = find_samples(local_dir)
     for sha, reason in rejected:
-        if sha not in sent and not set_aside(sha):
+        if sha in sent:
+            # Already in Azul; a sidecar broken after the fact does not
+            # un-send it, and it is counted rather than passed over.
+            counts["skipped"] += 1
+        elif not set_aside(sha):
             archive_failed(sha, reason)
     for index, sample in enumerate(samples):
         if sample.sha256 in sent:
@@ -846,7 +1090,10 @@ def push_samples(
                 f"stops here: {error}"
             ) from error
         if dead.pop(sample.sha256, None) is not None:
-            save_dead_letter(dead_path, dead)
+            # The sample is in Azul and recorded there; a dead-letter list
+            # that cannot be rewritten warns instead of killing the run
+            # before the sent line and the samples after it.
+            record_dead()
         print(f"sent {sample.sha256[:12]} {sample.metadata.get('original_name', '')}")
         counts["sent"] += 1
     return Counts(**counts)
