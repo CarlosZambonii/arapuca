@@ -389,11 +389,13 @@ def test_malformed_fields_are_dropped_and_the_sample_still_goes(tmp_path, capsys
     assert "dropped malformed url, sensor, session_id, stored_at" in capsys.readouterr().err
 
 
-def test_a_url_with_userinfo_is_kept_as_the_indicator(tmp_path):
+def test_a_url_with_userinfo_is_stripped_not_kept(tmp_path):
+    # The userinfo may be a credential somebody reused; the indicator is the
+    # host and path, so the credential never reaches Azul or its logs.
     _store(tmp_path, b"creds", extra={"url": "ftp://bot:hunter2@198.51.100.9/x"})
     http = _Dispatcher()
     azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
-    assert http.events[0][2][0]["source"]["references"]["url"] == "ftp://bot:hunter2@198.51.100.9/x"
+    assert http.events[0][2][0]["source"]["references"]["url"] == "ftp://198.51.100.9/x"
 
 
 def test_a_url_with_no_host_or_too_long_is_dropped():
@@ -1183,3 +1185,49 @@ def test_a_rejected_archive_already_sent_counts_as_skipped(tmp_path):
     assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (1, 0, 0, 0)
     (tmp_path / f"{sha}.zip.json").write_text("{broken after the fact")
     assert run(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (0, 1, 0, 0)
+
+
+def test_pull_quotes_the_key_and_checks_the_host_key(tmp_path):
+    key = tmp_path / "my key; rm -rf"
+    command = azul_sync.pull_command("h", 22, key, "/var/lib/q", tmp_path)
+    ssh = command[command.index("-e") + 1]
+    assert f"-i '{key}'" in ssh
+    assert "-o StrictHostKeyChecking=yes" in ssh
+    assert "-F /dev/null" in ssh
+
+
+@pytest.mark.parametrize(
+    "remote_dir",
+    ["relative/path", "/q; rm -rf /", "/q$(id)", "/q`id`", "/../etc", "/q/../etc", "", "/q\nx"],
+)
+def test_pull_refuses_a_remote_dir_that_is_not_a_plain_absolute_path(tmp_path, remote_dir):
+    with pytest.raises(azul_sync.SyncError):
+        azul_sync.pull_command("h", 22, tmp_path / "key", remote_dir, tmp_path)
+
+
+def test_pull_quotes_a_remote_dir_with_a_space(tmp_path):
+    command = azul_sync.pull_command("h", 22, tmp_path / "key", "/var/lib/my dir", tmp_path)
+    assert command[-2] == "h:'/var/lib/my dir/'"
+
+
+def test_pull_hands_rsync_a_minimal_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARAPUCA_QUARANTINE_PASSWORD", "do-not-leak")
+    monkeypatch.setenv("SOME_OTHER_SECRET", "do-not-leak-either")
+    seen = {}
+
+    def rsync(command, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 0
+    assert "ARAPUCA_QUARANTINE_PASSWORD" not in seen["env"]
+    assert "SOME_OTHER_SECRET" not in seen["env"]
+    assert set(seen["env"]) <= {"PATH", "HOME", "LANG", "LC_ALL", "TZ"}
+
+
+def test_a_url_userinfo_is_stripped_before_it_reaches_azul(tmp_path):
+    _store(tmp_path, b"creds2", extra={"url": "ftp://bot:hunter2@198.51.100.9:2121/x"})
+    http = _Dispatcher()
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.events[0][2][0]["source"]["references"]["url"] == "ftp://198.51.100.9:2121/x"

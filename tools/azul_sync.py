@@ -40,6 +40,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -154,8 +155,9 @@ def _clean_name(value: object) -> str | None:
 
 def _clean_url(value: object) -> str | None:
     # Refused rather than cut down: a shortened or filtered URL would be a
-    # different indicator. The userinfo, if any, is kept: it is the
-    # attacker's, and part of the indicator.
+    # different indicator. The one exception is the userinfo, which is
+    # stripped: it may be a credential somebody reused, and the indicator
+    # Azul needs is the host and path, not the password in front of them.
     if (
         not isinstance(value, str)
         or len(value) > MAX_URL_CHARS
@@ -164,9 +166,18 @@ def _clean_url(value: object) -> str | None:
         return None
     try:
         parts = urllib.parse.urlsplit(value)
+        host = parts.hostname
+        port = parts.port
     except ValueError:
         return None
-    return value if URL_SCHEME.fullmatch(parts.scheme) and parts.netloc else None
+    if not URL_SCHEME.fullmatch(parts.scheme) or not parts.netloc or not host:
+        return None
+    if parts.username is None and parts.password is None:
+        return value
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 def _clean_token(value: object) -> str | None:
@@ -229,8 +240,27 @@ def pull_command(
     # A leading dash would reach rsync as an option, not a host.
     if not re.fullmatch(r"[A-Za-z0-9\[_][A-Za-z0-9.:\-\[\]@_]*", host):
         raise SyncError(f"refusing an SSH host with unexpected characters: {host!r}")
+    # The remote directory is handed to a shell on the VPS (rsync runs there
+    # under sudo), so it is validated as a plain absolute path and quoted
+    # besides: either layer alone would do today, and neither is trusted to
+    # be the only one tomorrow, when a scheduler may build these values.
+    remote = remote_dir.rstrip("/")
+    if (
+        not remote.startswith("/")
+        or not re.fullmatch(r"/[A-Za-z0-9 ._/-]*", remote)
+        or ".." in remote.split("/")
+    ):
+        raise SyncError(
+            f"refusing a remote directory that is not a plain absolute path: {remote_dir!r}"
+        )
+    # -F /dev/null: ~/.ssh/config is the operator's interactive setup and may
+    # weaken checking or redirect the connection; this run states its own.
+    # StrictHostKeyChecking=yes fails loudly on an unknown or changed host
+    # key instead of trusting whoever answers first; the operator records
+    # the VPS key in known_hosts once, by hand, before scheduling this.
     ssh = (
-        f"ssh -i {key} -p {port} -o BatchMode=yes"
+        f"ssh -F /dev/null -i {shlex.quote(str(key))} -p {port} -o BatchMode=yes"
+        f" -o StrictHostKeyChecking=yes"
         f" -o ConnectTimeout={SSH_CONNECT_SECONDS}"
         f" -o ServerAliveInterval={SSH_KEEPALIVE_SECONDS}"
         f" -o ServerAliveCountMax={SSH_KEEPALIVE_MISSES}"
@@ -256,7 +286,7 @@ def pull_command(
         "--include=*.zip",
         "--include=*.zip.json",
         "--exclude=*",
-        f"{host}:{remote_dir.rstrip('/')}/",
+        f"{host}:{shlex.quote(remote + '/')}",
         f"{local_dir}/",
     ]
 
@@ -278,12 +308,22 @@ def pull(args: argparse.Namespace) -> int:
             print(f"(with {len(pruned)} pruned sample(s) excluded on stdin)")
         return 0
     excluded = "".join(f"/{sha}.zip\n/{sha}.zip.json\n" for sha in sorted(pruned))
+    # A minimal environment: rsync and ssh need a PATH and a HOME (for
+    # known_hosts), and nothing else this process holds. In particular the
+    # quarantine password, which lives in this environment for push, is not
+    # handed to a subprocess that talks to the network.
+    environment = {
+        name: os.environ[name]
+        for name in ("PATH", "HOME", "LANG", "LC_ALL", "TZ")
+        if name in os.environ
+    }
     try:
         return subprocess.run(
             command,
             check=False,
             timeout=PULL_TOTAL_SECONDS,
             input=excluded.encode() if pruned else None,
+            env=environment,
         ).returncode
     except subprocess.TimeoutExpired as error:
         raise SyncError(f"pull still running after {PULL_TOTAL_SECONDS} s, stopped") from error
