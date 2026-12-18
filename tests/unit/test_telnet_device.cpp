@@ -698,6 +698,7 @@ TEST(TelnetDevice, TheNetworkCommandsFollowTheConfiguredMacAddress) {
     EXPECT_NE(std::string::npos, run(shell, "ifconfig").find("HWaddr 00:12:12:34:56:78"));
     EXPECT_NE(std::string::npos, run(shell, "ip addr").find("link/ether 00:12:12:34:56:78"));
     EXPECT_EQ(std::string::npos, run(shell, "ifconfig").find("5A:8C:4E"));
+    EXPECT_EQ("00:12:12:34:56:78\n", run(shell, "cat /sys/class/net/eth0/address"));
 }
 
 TEST(TelnetDevice, TheNetworkCommandsFollowTheConfiguredDeviceAddress) {

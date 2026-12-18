@@ -63,6 +63,9 @@ TEST(HostPrograms, NetworkCommandsFollowTheConfiguredMacAddress) {
     EXPECT_NE(std::string::npos, ifconfig.output.find("inet6 fe80::4cff:fe11:2233"));
     const auto ip = shell.execute("ip addr");
     EXPECT_NE(std::string::npos, ip.output.find("link/ether 02:00:4c:11:22:33"));
+    // /sys names the same address, not the showcase sensor's.
+    EXPECT_EQ("02:00:4c:11:22:33\n",
+              shell.execute("cat /sys/class/net/ens3/address").output);
 }
 
 TEST(HostPrograms, VersionsMatchUbuntu2204) {

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <ctime>
@@ -1149,6 +1150,21 @@ void recount_variable_bytes(ShellContext& context) {
 
 Shell::Shell(const CommandRegistry& registry, ShellContext context)
     : registry_(&registry), context_(std::move(context)) {
+    // /sys names the same Ethernet address ifconfig and ip print: the
+    // shipped tree carries the showcase sensor's, and a collection
+    // sensor answering with its own MAC in ifconfig and the showcase
+    // one in /sys names two machines in one session. The kernel
+    // prints the address lowercase.
+    if (!context_.mac_address.empty()) {
+        std::string mac = context_.mac_address;
+        std::ranges::transform(mac, mac.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        context_.vfs.set_generated(context_.persona == Persona::Busybox
+                                       ? "/sys/class/net/eth0/address"
+                                       : "/sys/class/net/ens3/address",
+                                   mac + "\n");
+    }
     show_connection(context_);
     seed_persona_memory(context_);
     seed_bash_host(context_);

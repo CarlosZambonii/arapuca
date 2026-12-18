@@ -858,7 +858,12 @@ ShellContext SshService::Session::new_context() const {
     context.terminal_columns = columns_;
     context.terminal_type = terminal_type_;
     context.clock = service_.clock_;
-    context.local_port = service_.port() != 0 ? service_.port() : service_.deps_.config->ssh.port;
+    // The port the attacker dialled, as the Telnet persona announces
+    // 23: the host maps public 22 onto the container's 2222, and a
+    // shell reporting 2222 in SSH_CONNECTION, netstat and
+    // /proc/net/tcp while sshd_config says Port 22 names the mapping,
+    // not the machine. Telemetry keeps the bound port separately.
+    context.local_port = 22;
     // The peer as it was read, empty when it could not be: the shell then
     // names no host, as utmp does, rather than a made up one.
     context.client_address = source_ip_;
