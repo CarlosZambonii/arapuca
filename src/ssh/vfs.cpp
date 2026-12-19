@@ -183,7 +183,10 @@ void collect_paths(VfsNode& node,
                    std::vector<std::pair<std::string, VfsNode*>>& out) {
     out.emplace_back(path, &node);
     for (auto& [name, child] : node.children) {
-        collect_paths(child, path == "/" ? "/" + name : path + "/" + name, out);
+        std::string child_path = path == "/" ? std::string{} : path;
+        child_path += '/';
+        child_path += name;
+        collect_paths(child, child_path, out);
     }
 }
 
@@ -359,6 +362,8 @@ Vfs::Vfs() {
     root_.inode = 2;  // ext4's root
 }
 
+// One load pass over the declared tree, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 Vfs Vfs::from_yaml(const std::string& yaml_text) {
     Vfs vfs;
 
@@ -692,13 +697,13 @@ bool Vfs::create_file(std::string_view absolute_path, std::string content) {
     if (created_ >= kMaxCreatedNodes) {
         return false;
     }
-    // Through a link at the end, the file created is the link's target.
-    const auto target = sink;
-    if (!target) {
+    // Through a link at the end, the file created is the link's target,
+    // which is what the canonical path already names.
+    if (!sink) {
         return false;
     }
     std::string leaf;
-    VfsNode* parent = parent_of(*target, leaf);
+    VfsNode* parent = parent_of(*sink, leaf);
     if (parent == nullptr || leaf.empty()) {
         return false;
     }

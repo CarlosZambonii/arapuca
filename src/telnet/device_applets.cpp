@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -1888,6 +1889,8 @@ WgetTarget wget_target(const std::string& url) {
 /// work (the URLs the capture fetches, the files it leaves); only the words
 /// on stderr are the camera's: a "Connecting to" line and a progress bar
 /// 80 columns wide, with no date and no resolver.
+// One BusyBox wget staging pass, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
                            ShellContext& context,
                            const std::vector<std::string>& argv) {
@@ -1936,10 +1939,11 @@ CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
                 const std::size_t dot = target.host.find('.', start);
                 const std::string piece = target.host.substr(start, dot - start);
                 int value = 0;
-                const auto [end, failure] =
-                    std::from_chars(piece.data(), piece.data() + piece.size(), value);
-                valid_ipv4 = !piece.empty() && failure == std::errc{} &&
-                             end == piece.data() + piece.size() && value <= 255;
+                const char* const piece_end =
+                    std::next(piece.data(), static_cast<std::ptrdiff_t>(piece.size()));
+                const auto [end, failure] = std::from_chars(piece.data(), piece_end, value);
+                valid_ipv4 =
+                    !piece.empty() && failure == std::errc{} && end == piece_end && value <= 255;
                 ++parts;
                 if (dot == std::string::npos) {
                     break;
