@@ -394,4 +394,39 @@ TEST(PersonaRound1, SystemctlSpeaksSystemd) {
     EXPECT_TRUE(contains(sh.execute("service nginx stop").output, "Stopping"));
 }
 
+TEST(PersonaRound1, StatReportsTheFileItWasGiven) {
+    auto sh = make();
+    // The group id is the group's, not the owner's primary gid.
+    EXPECT_EQ("42\n", sh.execute("stat -c %g /etc/shadow").output);
+    EXPECT_TRUE(contains(sh.execute("stat /etc/shadow").output, "Gid: (   42/   shadow)"));
+    // Directory links count subdirectories, not files.
+    (void)sh.execute("mkdir -p /tmp/st/sub; touch /tmp/st/a /tmp/st/b /tmp/st/c");
+    EXPECT_EQ("3\n", sh.execute("stat -c %h /tmp/st").output);
+    // S/T are special bits without execute: %a must not invent x.
+    (void)sh.execute("touch /tmp/st/suid; chmod 4644 /tmp/st/suid");
+    EXPECT_EQ("4644\n", sh.execute("stat -c %a /tmp/st/suid").output);
+    (void)sh.execute("chmod 1755 /tmp/st/sub");
+    EXPECT_EQ("1755\n", sh.execute("stat -c %a /tmp/st/sub").output);
+    // -L follows, -f is the filesystem, -t is terse.
+    (void)sh.execute("ln -s /etc/passwd /tmp/st/link");
+    EXPECT_TRUE(contains(sh.execute("stat /tmp/st/link").output, "symbolic link"));
+    EXPECT_TRUE(contains(sh.execute("stat -L /tmp/st/link").output, "regular file"));
+    EXPECT_TRUE(contains(sh.execute("stat -f /tmp").output, "Type: ext2/ext3"));
+    EXPECT_TRUE(contains(sh.execute("stat -t /etc/passwd").output, "/etc/passwd "));
+    EXPECT_FALSE(contains(sh.execute("stat -t /etc/passwd").output, "File:"));
+    // The format directives a probe uses all answer.
+    const std::string fields =
+        sh.execute("stat -c '%X %Y %Z %b %o %d %f %B %w' /etc/passwd").output;
+    EXPECT_FALSE(contains(fields, "?")) << fields;
+    // Access, Modify and Change are three times, with nanoseconds.
+    const std::string block = sh.execute("stat /etc/passwd").output;
+    EXPECT_FALSE(contains(block, ".000000000")) << block;
+    const std::size_t access = block.find("Access: 2");
+    const std::size_t modify = block.find("Modify: 2");
+    ASSERT_NE(access, std::string::npos) << block;
+    ASSERT_NE(modify, std::string::npos) << block;
+    EXPECT_NE(block.substr(access, 35), block.substr(modify, 35));
+    EXPECT_TRUE(contains(block, "Access: (0644/"));
+}
+
 }  // namespace

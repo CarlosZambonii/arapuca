@@ -2569,6 +2569,7 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
 /// chmod 755: three octal digits, or four with the special bits first.
 std::string octal_mode(char type, std::string_view spec) {
     const std::string_view digits = spec.size() > 3 ? spec.substr(spec.size() - 3) : spec;
+    const int special = spec.size() > 3 ? spec[spec.size() - 4] - '0' : 0;
     std::string result(1, type);
     for (std::size_t pad = digits.size(); pad < 3; ++pad) {
         result += "---";
@@ -2579,6 +2580,15 @@ std::string octal_mode(char type, std::string_view spec) {
         for (std::size_t bit = 0; bit < 3; ++bit) {
             result.push_back((bits & (4 >> bit)) != 0 ? kLetters[bit] : '-');
         }
+    }
+    if ((special & 4) != 0) {
+        result[3] = result[3] == 'x' ? 's' : 'S';
+    }
+    if ((special & 2) != 0) {
+        result[6] = result[6] == 'x' ? 's' : 'S';
+    }
+    if ((special & 1) != 0) {
+        result[9] = result[9] == 'x' ? 't' : 'T';
     }
     return result;
 }
@@ -2614,6 +2624,20 @@ void apply_clause(std::string& mode, std::string_view who, char op, std::string_
                 mode[base + bit] = named ? letter : '-';
             } else if (named) {
                 mode[base + bit] = op == '+' ? letter : '-';
+            }
+        }
+        // s sets setuid/setgid on u/g, t the sticky bit on o (or any
+        // class named with it); the letter shows only with execute.
+        const bool special = (target == 'o' && perms.find('t') != std::string_view::npos) ||
+                             (target != 'o' && perms.find('s') != std::string_view::npos);
+        if (special || op == '=') {
+            const char lower = target == 'o' ? 't' : 's';
+            const char upper = target == 'o' ? 'T' : 'S';
+            const bool execute = mode[base + 2] == 'x' || mode[base + 2] == lower;
+            if (op == '-' || (op == '=' && !special)) {
+                mode[base + 2] = execute ? 'x' : '-';
+            } else if (special) {
+                mode[base + 2] = execute ? lower : upper;
             }
         }
     }

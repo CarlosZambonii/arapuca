@@ -2601,42 +2601,61 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
 
 // --- stat -------------------------------------------------------------------
 
-std::string stat_time(const ShellContext& context, const VfsNode& node) {
+std::int64_t stat_epoch(const VfsNode& node) {
+    if (node.mtime_epoch != 0) {
+        return node.mtime_epoch;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm today{};
+    (void)::gmtime_r(&now, &today);
+    const auto parsed =
+        detail::parse_ls_mtime(node.mtime, today.tm_year + 1900, today.tm_mon + 1, today.tm_mday);
+    if (!parsed) {
+        return 1793610600;  // 2026-11-02 14:30:00 UTC
+    }
+    const auto& [year, month, day, hour, minute] = *parsed;
+    std::tm parts{};
+    parts.tm_year = year - 1900;
+    parts.tm_mon = month - 1;
+    parts.tm_mday = day;
+    parts.tm_hour = hour;
+    parts.tm_min = minute;
+    return ::timegm(&parts);
+}
+
+/// Access and change trail modify by a little, the way a file that is
+/// read and chmodded after it is written does; never past now.
+std::int64_t stat_epoch_kind(const VfsNode& node, int kind) {
+    const std::int64_t modify = stat_epoch(node);
+    if (kind == 1) {
+        return modify;
+    }
+    const std::uint64_t hash = node.inode * 2654435761ULL;
+    const std::int64_t delta = kind == 0 ? static_cast<std::int64_t>(hash % 86400U) + 3600
+                                         : static_cast<std::int64_t>((hash >> 16U) % 3600U) + 60;
+    const std::int64_t now = std::time(nullptr);
+    return std::min(modify + delta, now);
+}
+
+std::string stat_time(const ShellContext& context, const VfsNode& node, int kind = 1) {
     const bool busybox = context.persona == Persona::Busybox;
     const std::int64_t offset = busybox ? 8 * 3600 : 0;
     const char* zone = busybox ? "+0800" : "+0000";
-    std::int64_t epoch = node.mtime_epoch;
-    if (epoch == 0) {
-        const std::time_t local_now = std::time(nullptr) + static_cast<std::time_t>(offset);
-        std::tm today{};
-        (void)::gmtime_r(&local_now, &today);
-        const auto parsed = detail::parse_ls_mtime(
-            node.mtime, today.tm_year + 1900, today.tm_mon + 1, today.tm_mday);
-        if (!parsed) {
-            return busybox ? "2026-11-02 22:30:00.000000000 +0800"
-                           : "2026-11-02 14:30:00.000000000 +0000";
-        }
-        const auto& [year, month, day, hour, minute] = *parsed;
-        return std::format("{:04d}-{:02d}-{:02d} {:02d}:{:02d}:00.000000000 {}",
-                           year,
-                           month,
-                           day,
-                           hour,
-                           minute,
-                           zone);
-    }
-    const std::time_t local = epoch + offset;
+    const std::time_t local = stat_epoch_kind(node, kind) + offset;
     std::tm parts{};
     if (::gmtime_r(&local, &parts) == nullptr) {
         return "1970-01-01 00:00:00.000000000 +0000";
     }
-    return std::format("{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}.000000000 {}",
+    const unsigned nanos = static_cast<unsigned>(
+        (node.inode * 2654435761ULL + static_cast<std::uint64_t>(kind) * 7919U) % 1000000000U);
+    return std::format("{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}.{:09d} {}",
                        parts.tm_year + 1900,
                        parts.tm_mon + 1,
                        parts.tm_mday,
                        parts.tm_hour,
                        parts.tm_min,
                        parts.tm_sec,
+                       nanos,
                        zone);
 }
 
@@ -2647,7 +2666,7 @@ std::string display_mode(const VfsNode& node) {
     return node.mode;
 }
 
-std::string mode_octal(const VfsNode& node) {
+int mode_value(const VfsNode& node) {
     const std::string mode = display_mode(node);
     int value = 0;
     if (mode[3] == 's' || mode[3] == 'S') {
@@ -2659,28 +2678,81 @@ std::string mode_octal(const VfsNode& node) {
     if (mode[9] == 't' || mode[9] == 'T') {
         value += 01000;
     }
-    for (int i = 1; i < 10; ++i) {
-        if (mode[static_cast<std::size_t>(i)] != '-') {
-            value += 1 << (9 - i);
+    // S and T are the special bit without execute; only r, w and
+    // x/s/t carry permission bits.
+    for (int triplet = 0; triplet < 3; ++triplet) {
+        const std::size_t at = 1 + static_cast<std::size_t>(triplet) * 3;
+        int bits = 0;
+        if (mode[at] == 'r') {
+            bits += 4;
         }
+        if (mode[at + 1] == 'w') {
+            bits += 2;
+        }
+        if (mode[at + 2] == 'x' || mode[at + 2] == 's' || mode[at + 2] == 't') {
+            bits += 1;
+        }
+        value += bits << (6 - triplet * 3);
     }
-    return std::format("{:o}", value);
+    return value;
+}
+
+std::string mode_octal(const VfsNode& node) {
+    return std::format("{:o}", mode_value(node));
 }
 
 struct StatArgs {
     std::string format;
     std::vector<std::string> files;
+    bool dereference = false;
+    bool filesystem = false;
+    bool terse = false;
+    std::string error;
 };
 
-StatArgs parse_stat_args(const std::vector<std::string>& argv) {
+StatArgs parse_stat_args(const std::vector<std::string>& argv, bool busybox) {
     StatArgs args;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if ((argv[i] == "-c" || argv[i] == "--format") && i + 1 < argv.size()) {
+        const std::string& word = argv[i];
+        if ((word == "-c" || word == "--format") && i + 1 < argv.size()) {
             args.format = argv[++i];
-        } else if (argv[i].starts_with("--format=")) {
-            args.format = argv[i].substr(9);
-        } else if (!argv[i].starts_with('-')) {
-            args.files.push_back(argv[i]);
+        } else if (word.starts_with("--format=")) {
+            args.format = word.substr(9);
+        } else if (word == "-L" || word == "--dereference") {
+            args.dereference = true;
+        } else if (word == "-f" || word == "--file-system") {
+            args.filesystem = true;
+        } else if (word == "-t" || word == "--terse") {
+            args.terse = true;
+        } else if (word == "--help") {
+            args.error = "help";
+        } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
+            for (std::size_t j = 1; j < word.size(); ++j) {
+                const char flag = word[j];
+                if (flag == 'L') {
+                    args.dereference = true;
+                } else if (flag == 'f') {
+                    args.filesystem = true;
+                } else if (flag == 't') {
+                    args.terse = true;
+                } else if (flag == 'c' && j + 1 < word.size()) {
+                    args.format = word.substr(j + 1);
+                    break;
+                } else if (flag == 'c' && i + 1 < argv.size()) {
+                    args.format = argv[++i];
+                    break;
+                } else if (args.error.empty()) {
+                    args.error = busybox ? "stat: invalid option -- '" + std::string(1, flag) +
+                                               "'\nUsage: stat [-lt] FILE...\n"
+                                         : "stat: invalid option -- '" + std::string(1, flag) +
+                                               "'\nTry 'stat --help' for more information.\n";
+                }
+            }
+        } else if (!word.starts_with('-')) {
+            args.files.push_back(word);
+        } else if (args.error.empty()) {
+            args.error = "stat: unrecognized option '" + word +
+                         "'\nTry 'stat --help' for more information.\n";
         }
     }
     return args;
@@ -2699,7 +2771,24 @@ std::string stat_kind(const VfsNode& shown) {
     if (shown.mode.starts_with('b')) {
         return "block special file";
     }
+    if (shown.mode.starts_with('p')) {
+        return "fifo";
+    }
+    if (shown.mode.starts_with('s')) {
+        return "socket";
+    }
     return "regular file";
+}
+
+int stat_raw_mode(const VfsNode& shown) {
+    const int type = shown.is_link()               ? 0120000
+                     : shown.is_directory          ? 0040000
+                     : shown.mode.starts_with('c') ? 0020000
+                     : shown.mode.starts_with('b') ? 0060000
+                     : shown.mode.starts_with('p') ? 0010000
+                     : shown.mode.starts_with('s') ? 0140000
+                                                   : 0100000;
+    return type + mode_value(shown);
 }
 
 std::string stat_format_line(const ShellContext& context,
@@ -2709,7 +2798,9 @@ std::string stat_format_line(const ShellContext& context,
                              const std::string& mode,
                              const std::string& kind,
                              const Identity& owner,
+                             long long gid,
                              std::size_t links) {
+    const std::size_t blocks = (shown.size() + 511) / 512 * 8;
     std::string line;
     for (std::size_t i = 0; i < format.size(); ++i) {
         if (format[i] != '%' || i + 1 >= format.size()) {
@@ -2719,6 +2810,12 @@ std::string stat_format_line(const ShellContext& context,
         switch (format[++i]) {
             case 'n':
                 line += file;
+                break;
+            case 'N':
+                line += "'" + file + "'";
+                if (shown.is_link()) {
+                    line += " -> '" + shown.link_target + "'";
+                }
                 break;
             case 's':
                 line += std::to_string(shown.size());
@@ -2739,7 +2836,7 @@ std::string stat_format_line(const ShellContext& context,
                 line += std::to_string(owner.uid);
                 break;
             case 'g':
-                line += std::to_string(owner.gid);
+                line += std::to_string(gid);
                 break;
             case 'F':
                 line += kind;
@@ -2750,8 +2847,51 @@ std::string stat_format_line(const ShellContext& context,
             case 'h':
                 line += std::to_string(links);
                 break;
+            case 'x':
+                line += stat_time(context, shown, 0);
+                break;
             case 'y':
-                line += stat_time(context, shown);
+                line += stat_time(context, shown, 1);
+                break;
+            case 'z':
+                line += stat_time(context, shown, 2);
+                break;
+            case 'w':
+                line += "-";
+                break;
+            case 'X':
+                line += std::to_string(stat_epoch_kind(shown, 0));
+                break;
+            case 'Y':
+                line += std::to_string(stat_epoch_kind(shown, 1));
+                break;
+            case 'Z':
+                line += std::to_string(stat_epoch_kind(shown, 2));
+                break;
+            case 'W':
+                line += "0";
+                break;
+            case 'b':
+                line += std::to_string(blocks);
+                break;
+            case 'B':
+                line += "512";
+                break;
+            case 'o':
+                line += "4096";
+                break;
+            case 'd':
+                line += "2049";
+                break;
+            case 'D':
+                line += "801";
+                break;
+            case 'f':
+                line += std::format("{:x}", stat_raw_mode(shown));
+                break;
+            case 't':
+            case 'T':
+                line += "0";
                 break;
             case '%':
                 line += '%';
@@ -2770,61 +2910,113 @@ std::string stat_default_block(const ShellContext& context,
                                const std::string& mode,
                                const std::string& kind,
                                const Identity& owner,
+                               long long gid,
                                std::size_t links) {
+    const bool busybox = context.persona == Persona::Busybox;
     const std::size_t blocks = (shown.size() + 511) / 512 * 8;
-    return std::format(
-        "  File: {}{}\n"
+    std::string out = std::format(
+        "  File: {}{}{}\n"
         "  Size: {:<10} Blocks: {:<10} IO Block: 4096   {}\n"
         "Device: 801h/2049d\tInode: {:<10} Links: {}\n"
-        "Access: ({:>4}/{})  Uid: ({:5}/ {:>8})   Gid: ({:5}/ {:>8})\n"
-        "Access: {}\nModify: {}\nChange: {}\n Birth: -\n",
+        "Access: ({:04o}/{})  Uid: ({:5}/ {:>8})   Gid: ({:5}/ {:>8})\n"
+        "Access: {}\nModify: {}\nChange: {}\n",
+        busybox ? "'" : "",
         file,
-        shown.is_link() ? " -> " + shown.link_target : "",
+        busybox ? "'" + (shown.is_link() ? " -> '" + shown.link_target + "'" : "")
+                : (shown.is_link() ? " -> " + shown.link_target : ""),
         shown.size(),
         blocks,
         kind,
         shown.inode,
         links,
-        mode_octal(shown),
+        mode_value(shown),
         mode,
         owner.uid,
         shown.owner,
-        owner.gid,
+        gid,
         shown.group,
-        stat_time(context, shown),
-        stat_time(context, shown),
-        stat_time(context, shown));
+        stat_time(context, shown, 0),
+        stat_time(context, shown, 1),
+        stat_time(context, shown, 2));
+    if (!busybox) {
+        out += " Birth: -\n";
+    }
+    return out;
 }
 
 void stat_one(ShellContext& context,
               const std::string& file,
-              const std::string& format,
+              const StatArgs& args,
               CommandOutcome& outcome) {
+    const bool busybox = context.persona == Persona::Busybox;
     const VfsNode* link = context.vfs.find_link(context.resolve(file));
     const VfsNode* node = context.find(file);
-    if (link == nullptr) {
-        outcome.error +=
-            "stat: cannot statx '" + file + "': " + context.missing_reason(file) + "\n";
+    if (link == nullptr || (args.dereference && node == nullptr)) {
+        outcome.error += std::string(busybox ? "stat: can't stat '" : "stat: cannot statx '") +
+                         file + "': " + context.missing_reason(file) + "\n";
         outcome.status = 1;
         return;
     }
-    const VfsNode& shown = *link;
+    const VfsNode& shown = args.dereference && node != nullptr ? *node : *link;
+    if (args.filesystem) {
+        outcome.output += std::format(
+            "  File: \"{}\"\n"
+            "    ID: 0        Namelen: 255     Type: ext2/ext3\n"
+            "Block size: 4096       Fundamental block size: 4096\n"
+            "Blocks: Total: 20642048   Free: 11248320   Available: 10190848\n"
+            "Inodes: Total: 5242880    Free: 4912384\n",
+            file);
+        return;
+    }
     const std::string kind = stat_kind(shown);
     const std::string mode = display_mode(shown);
     const Identity owner = identity_for(shown.owner, context.vfs);
-    const std::size_t links = shown.is_directory ? 2 + shown.children.size() : 1;
-    if (!format.empty()) {
-        outcome.output +=
-            stat_format_line(context, format, file, shown, mode, kind, owner, links) + "\n";
-    } else {
-        outcome.output += stat_default_block(context, file, shown, mode, kind, owner, links);
+    const long long gid = group_id_of(context, shown.group);
+    std::size_t links = 1;
+    if (shown.is_directory) {
+        links = 2;
+        for (const auto& [name, child] : shown.children) {
+            if (child.is_directory) {
+                ++links;
+            }
+        }
     }
-    (void)node;
+    if (args.terse) {
+        outcome.output += stat_format_line(context,
+                                           "%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o",
+                                           file,
+                                           shown,
+                                           mode,
+                                           kind,
+                                           owner,
+                                           gid,
+                                           links) +
+                          "\n";
+    } else if (!args.format.empty()) {
+        outcome.output +=
+            stat_format_line(context, args.format, file, shown, mode, kind, owner, gid, links) +
+            "\n";
+    } else {
+        outcome.output += stat_default_block(context, file, shown, mode, kind, owner, gid, links);
+    }
 }
 
 CommandOutcome cmd_stat(ShellContext& context, const std::vector<std::string>& argv) {
     const bool busybox = context.persona == Persona::Busybox;
-    const StatArgs args = parse_stat_args(argv);
+    const StatArgs args = parse_stat_args(argv, busybox);
+    if (args.error == "help") {
+        return ok(
+            "Usage: stat [OPTION]... FILE...\n"
+            "Display file or file system status.\n\n"
+            "  -L, --dereference     follow links\n"
+            "  -f, --file-system     display file system status instead of file status\n"
+            "  -c  --format=FORMAT   use the specified FORMAT instead of the default\n"
+            "  -t, --terse           print the information in terse form\n"
+            "      --help            display this help and exit\n");
+    }
+    if (!args.error.empty()) {
+        return fail(args.error, 1);
+    }
     if (args.files.empty()) {
         return fail(busybox ? "Usage: stat [-lt] FILE...\n"
                             : "stat: missing operand\nTry 'stat --help' for more information.\n",
@@ -2832,7 +3024,7 @@ CommandOutcome cmd_stat(ShellContext& context, const std::vector<std::string>& a
     }
     CommandOutcome outcome;
     for (const std::string& file : args.files) {
-        stat_one(context, file, args.format, outcome);
+        stat_one(context, file, args, outcome);
     }
     return outcome;
 }
