@@ -1840,41 +1840,6 @@ struct WgetTarget {
     std::string name;
 };
 
-/// FNV-1a, 64 bit: the same text gives the same number in every session,
-/// process and build, so a URL fetched twice looks the same both times.
-std::uint64_t stable_hash(std::string_view text) {
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (const char c : text) {
-        hash ^= static_cast<unsigned char>(c);
-        hash *= 1099511628211ULL;
-    }
-    return hash;
-}
-
-/// How long wget says the file is: the length of a typical dropper script,
-/// one per URL. Nothing is fetched while the command runs, so the real
-/// length is not known here.
-std::size_t wget_length(std::string_view url) {
-    return 700 + (stable_hash(url) % 3000U);
-}
-
-/// The address wget says a name resolved to. The camera asks no resolver
-/// (the capture worker resolves the name on its own, later), so each name
-/// gets one address of its own in a block that hosting providers announce,
-/// never a documentation, private or reserved one.
-std::string wget_address(std::string_view host) {
-    static constexpr std::array<unsigned, 10> kFirst = {5, 31, 45, 46, 77, 91, 103, 176, 185, 193};
-    std::string lower(host);
-    std::ranges::transform(
-        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    const std::uint64_t hash = stable_hash(lower);
-    return std::format("{}.{}.{}.{}",
-                       kFirst.at(hash % kFirst.size()),
-                       (hash >> 8U) & 0xFFU,
-                       (hash >> 16U) & 0xFFU,
-                       1 + ((hash >> 24U) % 254U));
-}
-
 WgetTarget wget_target(const std::string& url) {
     WgetTarget target;
     // scheme://host[:port]/path
@@ -1924,7 +1889,17 @@ CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
         plain.push_back(word);
     }
     CommandOutcome outcome = host_wget(context, plain);
-    if (outcome.status != 0 || outcome.urls.empty()) {
+    if (outcome.status != 0) {
+        // BusyBox words for a name that does not resolve; the URL is
+        // still captured, as the host wget recorded it.
+        if (!outcome.urls.empty()) {
+            const WgetTarget target = wget_target(outcome.urls.front());
+            outcome.error = "wget: bad address '" + target.host + "'\n";
+            outcome.status = 1;
+        }
+        return outcome;
+    }
+    if (outcome.urls.empty()) {
         return outcome;
     }
     std::string err;
@@ -1932,8 +1907,9 @@ CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
         const WgetTarget target = wget_target(url);
         const bool numeric = !target.host.empty() &&
                              target.host.find_first_not_of("0123456789.") == std::string::npos;
-        const std::string address = numeric ? target.host : wget_address(target.host);
-        const std::size_t length = wget_length(url);
+        const std::string address =
+            numeric ? target.host : ssh::staged_resolve(context, target.host).value_or(target.host);
+        const std::size_t length = ssh::staged_download_size(url);
         const std::string name = output_name.empty() ? target.name : output_name;
         if (name != "-") {
             (void)context.vfs.set_declared_size(context.resolve(name), length);
