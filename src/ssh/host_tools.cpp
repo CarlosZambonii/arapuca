@@ -3058,6 +3058,9 @@ void stat_one(ShellContext& context,
 CommandOutcome cmd_stat(ShellContext& context, const std::vector<std::string>& argv) {
     const bool busybox = context.persona == Persona::Busybox;
     const StatArgs args = parse_stat_args(argv, busybox);
+    if (args.error == "help" && busybox) {
+        return ok("Usage: stat [-lt] FILE...\n");
+    }
     if (args.error == "help") {
         return ok(
             "Usage: stat [OPTION]... FILE...\n"

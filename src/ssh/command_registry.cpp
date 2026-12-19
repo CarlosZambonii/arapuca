@@ -156,7 +156,7 @@ std::string basename_of(std::string_view path) {
     if (name.empty()) {
         name = "index.html";
     }
-    const auto query = name.find('?');
+    const auto query = name.find_first_of("?#");
     if (query != std::string::npos) {
         name.erase(query);
     }

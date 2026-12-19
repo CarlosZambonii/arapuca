@@ -1161,6 +1161,41 @@ TEST(TelnetDevice, FindAndDuReportWhenThePipeCapCutsThemShort) {
         << sized.error;
 }
 
+TEST(TelnetDevice, WgetFailuresAndNamesAnswerAsBusyBox) {
+    auto shell = make_session();
+    // A save that cannot happen is not a DNS failure.
+    const std::string save =
+        run(shell, "cd /tmp; wget http://203.0.113.9/x/arm -O /no/dir/arm 2>&1; echo $?");
+    EXPECT_NE(save.find("wget: can't open '/no/dir/arm': No such file or directory"),
+              std::string::npos)
+        << save;
+    EXPECT_EQ(save.find("bad address"), std::string::npos) << save;
+    // A name that does not resolve still is.
+    const std::string dns = run(shell, "wget http://no-such-host.invalid/arm 2>&1; echo $?");
+    EXPECT_NE(dns.find("wget: bad address 'no-such-host.invalid'"), std::string::npos) << dns;
+    // Query and fragment are not part of the file name.
+    const std::string queried =
+        run(shell, "cd /tmp; wget 'http://203.0.113.9/x/payload.arm?arch=arm#v2' 2>&1; ls");
+    EXPECT_NE(queried.find("payload.arm"), std::string::npos) << queried;
+    EXPECT_EQ(queried.find("payload.arm?"), std::string::npos) << queried;
+    // A long name is shown whole in the progress line.
+    const std::string long_name = "a-very-long-payload-name.arm";
+    const std::string fetched =
+        run(shell, "cd /tmp; wget http://203.0.113.9/x/" + long_name + " 2>&1");
+    EXPECT_NE(fetched.find(long_name + " 100%"), std::string::npos) << fetched;
+    // An IPv6 literal with a port connects and saves.
+    const std::string v6 =
+        run(shell, "cd /tmp; wget 'http://[2001:db8::1]:8080/x/v6.arm' 2>&1; ls v6.arm");
+    EXPECT_EQ(v6.find("bad address"), std::string::npos) << v6;
+    EXPECT_NE(v6.find("v6.arm"), std::string::npos) << v6;
+    // BusyBox stat: quoted name, no Birth line, its own usage.
+    const std::string stat = run(shell, "stat /bin/busybox");
+    EXPECT_NE(stat.find("File: '/bin/busybox'"), std::string::npos) << stat;
+    EXPECT_EQ(stat.find("Birth:"), std::string::npos) << stat;
+    EXPECT_NE(run(shell, "stat --help 2>&1").find("Usage: stat"), std::string::npos);
+    EXPECT_EQ(run(shell, "stat --help 2>&1").find("GNU"), std::string::npos);
+}
+
 TEST(TelnetDevice, AuditFindingsAnswerAsTheCamera) {
     auto shell = make_session();
     // BusyBox wget: no date, no resolver, the port the URL names.
