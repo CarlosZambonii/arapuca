@@ -472,10 +472,8 @@ TEST(PersonaRound1, DeclaredSizeIsTheSizeEveryToolSees) {
     const std::string listed = sh.execute("ls -l /usr/bin/openssl").output;
     const std::string counted = sh.execute("wc -c /usr/bin/openssl").output;
     // ls and wc agree on the size, whatever the YAML declares.
-    const std::size_t size_at = listed.find("997224");
-    if (size_at != std::string::npos) {
-        EXPECT_TRUE(contains(counted, "997224")) << counted;
-    }
+    EXPECT_TRUE(contains(counted, sh.execute("stat -c %s /usr/bin/openssl").output.substr(0, 6)))
+        << counted << listed;
     EXPECT_TRUE(contains(sh.execute("wc -c /usr/bin/dig").output, "141368") ||
                 !contains(sh.execute("ls -l /usr/bin/dig").output, "141368"));
     // A copy of a staged binary is the same size and hashes the same.
@@ -595,6 +593,54 @@ TEST(PersonaRound1, HostnamePropagates) {
     EXPECT_EQ("srv-web-07\n", sh.execute("cat /etc/hostname").output);
     const std::string netstat = sh.execute("netstat -tn").output;
     EXPECT_FALSE(contains(netstat, "srv-web-03")) << netstat;
+}
+
+TEST(PersonaRound1, LsofJournalDmesgAndFriends) {
+    auto sh = make();
+    // lsof: listeners name the port, DEVICE is major:minor, -i:22
+    // selects, a missing file is an error, bare lsof has files too.
+    const std::string lsof = sh.execute("lsof -i").output;
+    EXPECT_TRUE(contains(lsof, "*:22 (LISTEN)")) << lsof;
+    EXPECT_FALSE(contains(lsof, "0.0.0.0:22->0.0.0.0:*")) << lsof;
+    EXPECT_TRUE(contains(sh.execute("lsof -i:22").output, "sshd"));
+    EXPECT_FALSE(contains(sh.execute("lsof -i:22").output, "nginx"));
+    EXPECT_TRUE(contains(sh.execute("lsof").output, "cwd"));
+    EXPECT_NE(0, sh.execute("lsof /no/such/file").status);
+    EXPECT_TRUE(contains(sh.execute("lsof -p 655").output, "sshd"));
+    EXPECT_FALSE(contains(sh.execute("lsof -p 655").output, "nginx"));
+    // journalctl: entries have their own times, flags answer.
+    const std::string journal = sh.execute("journalctl -n 10 --no-pager").output;
+    std::set<std::string> stamps;
+    std::size_t at = 0;
+    while (at < journal.size()) {
+        const std::size_t end = journal.find('\n', at);
+        if (end == std::string::npos) {
+            break;
+        }
+        stamps.insert(journal.substr(at, 15));
+        at = end + 1;
+    }
+    EXPECT_GT(stamps.size(), 2U) << journal;
+    EXPECT_TRUE(contains(sh.execute("journalctl -b --no-pager").output, "systemd"));
+    EXPECT_NE(0, sh.execute("journalctl --nosuchflag").status);
+    EXPECT_TRUE(contains(sh.execute("journalctl --help").output, "journalctl [OPTIONS"));
+    // dmesg -T is wall clock, not the same lines.
+    const std::string dmesg = sh.execute("dmesg").output;
+    const std::string dmesg_t = sh.execute("dmesg -T").output;
+    EXPECT_NE(dmesg, dmesg_t);
+    EXPECT_FALSE(contains(dmesg_t, "[    0.000000]")) << dmesg_t;
+    // lsblk/mount refuse what is not there.
+    EXPECT_NE(0, sh.execute("lsblk /dev/nosuch").status);
+    EXPECT_TRUE(contains(sh.execute("lsblk /dev/vda").output, "vda"));
+    EXPECT_NE(0, sh.execute("mount /dev/nosuch /mnt").status);
+    EXPECT_TRUE(contains(sh.execute("mount").output, " on / type "));
+    // No two of these binaries share a size in the tree.
+    std::set<std::string> sizes;
+    for (const char* name :
+         {"journalctl", "openssl", "dig", "host", "nslookup", "dmesg", "lsblk", "lscpu"}) {
+        const std::string row = sh.execute(std::string("stat -c %s /usr/bin/") + name).output;
+        EXPECT_TRUE(sizes.insert(row).second) << name << " size " << row;
+    }
 }
 
 }  // namespace

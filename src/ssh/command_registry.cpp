@@ -5934,25 +5934,66 @@ CommandOutcome cmd_dmesg(ShellContext& context, const std::vector<std::string>& 
     if (context.username != "root") {
         return fail("dmesg: read kernel buffer failed: Operation not permitted\n", 1);
     }
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--help") {
+            return ok(
+                "Usage:\n dmesg [options]\n\nOptions:\n"
+                " -T, --ctime         print human-readable timestamps\n"
+                " -t, --notime        don't print any timestamp\n"
+                " -k, --kernel        display kernel messages\n"
+                " -l, --level <list>  restrict to the given levels\n"
+                " -h, --help          display this help\n");
+        }
+        if (word.starts_with('-') && word.size() > 1 && word[1] != '-' &&
+            word.find_first_not_of("-TtkrCw") != std::string::npos) {
+            return fail("dmesg: invalid option -- '" + std::string(1, word[1]) +
+                            "'\nTry 'dmesg --help' for more information.\n",
+                        1);
+        }
+        if (word.starts_with("--") && word != "--ctime" && word != "--notime" &&
+            word != "--kernel" && word != "--follow" && word != "--clear") {
+            return fail("dmesg: unrecognized option '" + word +
+                            "'\nTry 'dmesg --help' for more information.\n",
+                        1);
+        }
+    }
     const auto clock = host_clock(context);
     const double uptime = clock->uptime_seconds();
-    std::string out =
-        "[    0.000000] Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu "
-        "11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP "
-        "Tue Nov 14 13:30:08 UTC 2023\n"
-        "[    0.000000] Command line: BOOT_IMAGE=/boot/vmlinuz-5.15.0-91-generic "
-        "root=UUID=6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5 ro console=tty1 console=ttyS0\n"
-        "[    0.412308] Memory: 3912444K/4194304K available\n"
-        "[    1.284512] EXT4-fs (vda1): mounted filesystem with ordered data mode. Opts: "
-        "(null)\n"
-        "[    2.031447] ens3: renamed from eth0\n";
-    if (has_flag(argv, 'T')) {
-        // -T prints wall clock stamps; the lines are the same.
+    const std::time_t boot = clock->boot_epoch();
+    const bool wall = has_flag(argv, 'T') || has_option(argv, "--ctime");
+    const bool notime = has_flag(argv, 't') || has_option(argv, "--notime");
+    const std::vector<std::pair<double, std::string>> lines = {
+        {0.0,
+         "Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu "
+         "11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP "
+         "Tue Nov 14 13:30:08 UTC 2023"},
+        {0.0,
+         "Command line: BOOT_IMAGE=/boot/vmlinuz-5.15.0-91-generic "
+         "root=UUID=6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5 ro console=tty1 console=ttyS0"},
+        {0.412308, "Memory: 3912444K/4194304K available"},
+        {1.284512, "EXT4-fs (vda1): mounted filesystem with ordered data mode. Opts: (null)"},
+        {2.031447, "ens3: renamed from eth0"},
+        {uptime > 10.0 ? uptime - 5.0 : uptime,
+         "audit: type=1400 audit(0.0:1): apparmor=\"STATUS\" "
+         "operation=\"profile_load\" profile=\"unconfined\""},
+    };
+    std::string out;
+    for (const auto& [offset, text] : lines) {
+        if (notime) {
+            out += text + "\n";
+        } else if (wall) {
+            const std::time_t when = boot + static_cast<std::time_t>(offset);
+            std::tm utc{};
+            std::array<char, 32> stamp{};
+            if (::gmtime_r(&when, &utc) != nullptr) {
+                (void)std::strftime(stamp.data(), stamp.size(), "%a %b %e %H:%M:%S %Y", &utc);
+            }
+            out += "[" + std::string(stamp.data()) + "] " + text + "\n";
+        } else {
+            out += std::format("[{:11.6f}] {}\n", offset, text);
+        }
     }
-    out += std::format(
-        "[{:11.6f}] audit: type=1400 audit(0.0:1): apparmor=\"STATUS\" "
-        "operation=\"profile_load\" profile=\"unconfined\"\n",
-        uptime > 10.0 ? uptime - 5.0 : uptime);
     return ok(out);
 }
 
@@ -5969,14 +6010,37 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
     long lines = 10;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         std::string lines_given;
-        if ((argv[i] == "-u" || argv[i] == "--unit") && i + 1 < argv.size()) {
+        const std::string& word = argv[i];
+        if ((word == "-u" || word == "--unit") && i + 1 < argv.size()) {
             unit = argv[++i];
-        } else if ((argv[i] == "-n" || argv[i] == "--lines") && i + 1 < argv.size()) {
+        } else if (word.starts_with("--unit=")) {
+            unit = word.substr(7);
+        } else if ((word == "-n" || word == "--lines") && i + 1 < argv.size()) {
             lines_given = argv[++i];
-        } else if (argv[i].starts_with("--lines=")) {
-            lines_given = argv[i].substr(8);
-        } else if (argv[i].starts_with("-n") && argv[i].size() > 2) {
-            lines_given = argv[i].substr(2);
+        } else if (word.starts_with("--lines=")) {
+            lines_given = word.substr(8);
+        } else if (word.starts_with("-n") && word.size() > 2) {
+            lines_given = word.substr(2);
+        } else if (word == "--no-pager" || word == "-b" || word == "--boot" || word == "-x" ||
+                   word == "-e" || word == "--reverse" || word == "-r") {
+            // accepted: the same entries, in the order they happened
+        } else if ((word == "--since" || word == "--until" || word == "-p" ||
+                    word == "--priority" || word == "-o" || word == "--output") &&
+                   i + 1 < argv.size()) {
+            ++i;
+        } else if (word == "--help" || word == "-h") {
+            return ok(
+                "journalctl [OPTIONS...] [MATCHES...]\n\n"
+                "Query the journal.\n\n"
+                "  -n --lines=INTEGER      Number of journal entries to show\n"
+                "  -u --unit=UNIT          Show logs from the specified unit\n"
+                "  -b --boot[=ID]          Show current boot or the specified boot\n"
+                "     --no-pager           Do not pipe output into a pager\n"
+                "     --since=DATE         Show entries not older than the specified date\n"
+                "  -f --follow             Follow the journal\n"
+                "  -h --help               Show this help\n");
+        } else if (word.starts_with('-')) {
+            return fail("journalctl: unrecognized option '" + word + "'\n", 1);
         }
         if (!lines_given.empty()) {
             if (lines_given == "all") {
@@ -5995,28 +6059,42 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
     }
     const auto clock = host_clock(context);
     const std::time_t boot = clock->boot_epoch();
-    std::tm utc{};
-    std::array<char, 32> stamp{};
-    if (::gmtime_r(&boot, &utc) != nullptr) {
-        (void)std::strftime(stamp.data(), stamp.size(), "%b %d %H:%M:%S", &utc);
-    }
-    std::vector<std::string> entries = {
-        std::string(stamp.data()) + " " + context.hostname +
-            " systemd[1]: Started OpenBSD Secure Shell server.",
-        std::string(stamp.data()) + " " + context.hostname +
-            " systemd[1]: Started A high performance web server and a reverse proxy server.",
-        std::string(stamp.data()) + " " + context.hostname +
-            " systemd[1]: Started PostgreSQL RDBMS.",
-        std::string(stamp.data()) + " " + context.hostname +
-            " systemd[1]: Reached target Multi-User System.",
+    const auto stamp_at = [](std::time_t when) {
+        std::tm utc{};
+        std::array<char, 32> stamp{};
+        if (::gmtime_r(&when, &utc) != nullptr) {
+            (void)std::strftime(stamp.data(), stamp.size(), "%b %d %H:%M:%S", &utc);
+        }
+        return std::string(stamp.data());
     };
+    const std::vector<std::pair<long, std::string>> staged = {
+        {2, "systemd[1]: systemd 249.11-0ubuntu3.12 running in system mode."},
+        {3, "systemd[1]: Detected virtualization kvm."},
+        {5, "systemd-journald[612]: Journal started"},
+        {8, "systemd[1]: Started Journal Service."},
+        {11, "systemd-udevd[640]: Using default interface naming scheme 'v245'."},
+        {14, "systemd[1]: Started Network Name Resolution."},
+        {17, "systemd[1]: Started Regular background program processing daemon."},
+        {21, "systemd[1]: Started OpenBSD Secure Shell server."},
+        {24, "systemd[1]: Started A high performance web server and a reverse proxy server."},
+        {29, "systemd[1]: Started PostgreSQL RDBMS."},
+        {34, "systemd[1]: Reached target Multi-User System."},
+        {41, "systemd[1]: Startup finished in 3.214s (kernel) + 8.102s (userspace) = 11.316s."},
+    };
+    std::vector<std::string> entries;
     if (!unit.empty()) {
         const Unit* found = find_unit(unit);
         if (found == nullptr) {
             return ok("-- No entries --\n");
         }
-        entries = {std::string(stamp.data()) + " " + context.hostname + " systemd[1]: Started " +
-                   found->description + "."};
+        entries.push_back(stamp_at(boot + 21) + " " + context.hostname + " systemd[1]: Started " +
+                          found->description + ".");
+        entries.push_back(stamp_at(boot + 22) + " " + context.hostname + " " + found->comm + "[" +
+                          std::to_string(found->main_pid) + "]: Server listening.");
+    } else {
+        for (const auto& [offset, text] : staged) {
+            entries.push_back(stamp_at(boot + offset) + " " + context.hostname + " " + text);
+        }
     }
     std::string out;
     const std::size_t first = lines >= 0 && static_cast<std::size_t>(lines) < entries.size()
@@ -6028,7 +6106,34 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
     return ok(out);
 }
 
-CommandOutcome cmd_lsblk(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_lsblk(ShellContext& context, const std::vector<std::string>& argv) {
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--help" || word == "-h") {
+            return ok(
+                "Usage:\n lsblk [options] [<device> ...]\n\n"
+                "List information about block devices.\n\n"
+                " -a, --all            print all devices\n"
+                " -f, --fs             output info about filesystems\n"
+                " -o, --output <list>  output columns\n"
+                " -h, --help           display this help\n");
+        }
+        if (!word.starts_with('-') && word != "/dev/vda" && word != "/dev/vda1" &&
+            context.vfs.find_link(context.resolve(word)) == nullptr) {
+            return fail("lsblk: " + word + ": not a block device\n", 1);
+        }
+        if (word.starts_with('-') && word.size() > 1 && word[1] != '-' &&
+            word.find_first_not_of("-afno") != std::string::npos) {
+            return fail("lsblk: invalid option -- '" + std::string(1, word[1]) + "'\n", 1);
+        }
+    }
+    if (has_flag(argv, 'f')) {
+        return ok(
+            "NAME   FSTYPE FSVER LABEL UUID                                 FSAVAIL FSUSE% "
+            "MOUNTPOINTS\n"
+            "vda\n"
+            "└─vda1 ext4   1.0         6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5   38.4G    47% /\n");
+    }
     return ok(
         "NAME   MAJ:MIN RM  SIZE RO TYPE MOUNTPOINTS\n"
         "vda    254:0    0   79G  0 disk\n"
@@ -6036,17 +6141,99 @@ CommandOutcome cmd_lsblk(ShellContext& /*context*/, const std::vector<std::strin
 }
 
 CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& argv) {
-    const bool internet =
-        std::ranges::any_of(argv, [](const std::string& word) { return word.starts_with("-i"); });
+    bool internet = false;
+    std::string port_filter;
+    std::string user_filter;
+    int pid_filter = -1;
+    std::vector<std::string> files;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.starts_with("-i")) {
+            internet = true;
+            if (word.size() > 2 && word[2] == ':') {
+                port_filter = word.substr(3);
+            }
+        } else if (word.starts_with("-p") && word.size() > 2) {
+            (void)std::from_chars(word.data() + 2, word.data() + word.size(), pid_filter);
+        } else if (word == "-p" && i + 1 < argv.size()) {
+            const std::string& given = argv[++i];
+            (void)std::from_chars(given.data(), given.data() + given.size(), pid_filter);
+        } else if (word.starts_with("-u") && word.size() > 2) {
+            user_filter = word.substr(2);
+        } else if (!word.starts_with('-')) {
+            files.push_back(word);
+        }
+    }
+    for (const std::string& file : files) {
+        if (context.vfs.find_link(context.resolve(file)) == nullptr) {
+            return fail("lsof: status error on " + file + ": No such file or directory\n", 1);
+        }
+    }
     std::string out = "COMMAND  PID     USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n";
+    if (!internet && files.empty()) {
+        // The session's own open files, as a bare lsof lists them.
+        const int shell_pid = context.pid;
+        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}{:<9}{} {}\n",
+                           "bash",
+                           shell_pid,
+                           context.username.substr(0, 7),
+                           "cwd",
+                           "DIR",
+                           "254,1",
+                           4096,
+                           262144,
+                           context.cwd);
+        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}{:<9}{} {}\n",
+                           "bash",
+                           shell_pid,
+                           context.username.substr(0, 7),
+                           "txt",
+                           "REG",
+                           "254,1",
+                           1234376,
+                           262400,
+                           "/usr/bin/bash");
+        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}{:<9}{} {}\n",
+                           "bash",
+                           shell_pid,
+                           context.username.substr(0, 7),
+                           "0u",
+                           "CHR",
+                           "136,0",
+                           "0t0",
+                           3,
+                           "/dev/pts/0");
+    }
     for (const StagedSocket& socket : staged_sockets(context)) {
         if (internet && socket.proto == "unix") {
             continue;
         }
-        const std::string name = socket.proto == "unix"
-                                     ? socket.local
-                                     : socket.local + "->" + socket.remote +
-                                           (socket.state.empty() ? "" : " (" + socket.state + ")");
+        if (pid_filter >= 0 && socket.pid != pid_filter) {
+            continue;
+        }
+        if (!user_filter.empty() && socket.user != user_filter) {
+            continue;
+        }
+        std::string name;
+        if (socket.proto == "unix") {
+            name = socket.local;
+        } else if (socket.state == "LISTEN" || socket.proto == "udp") {
+            std::string local = socket.local;
+            if (local.starts_with("0.0.0.0:")) {
+                local = "*:" + local.substr(8);
+            } else if (local.starts_with("[::]:")) {
+                local = "*:" + local.substr(5);
+            }
+            name = local + (socket.state == "LISTEN" ? " (LISTEN)" : "");
+        } else {
+            name = socket.local + "->" + socket.remote +
+                   (socket.state.empty() ? "" : " (" + socket.state + ")");
+        }
+        if (!port_filter.empty() &&
+            socket.local.substr(socket.local.rfind(':') + 1) != port_filter &&
+            socket.remote.substr(socket.remote.rfind(':') + 1) != port_filter) {
+            continue;
+        }
         out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}0t0      {} {}\n",
                            socket.program.substr(0, 9),
                            socket.pid,
@@ -6055,14 +6242,33 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
                            socket.proto == "tcp6"   ? "IPv6"
                            : socket.proto == "unix" ? "unix"
                                                     : "IPv4",
-                           socket.inode,
+                           socket.proto == "unix" ? "0x0000000000000000" : "0",
                            socket.inode,
                            name);
     }
     return ok(out);
 }
 
-CommandOutcome cmd_mount(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_mount(ShellContext& context, const std::vector<std::string>& argv) {
+    std::vector<std::string> operands;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (!argv[i].starts_with('-')) {
+            operands.push_back(argv[i]);
+        } else if (argv[i] == "-t" && i + 1 < argv.size()) {
+            ++i;
+        }
+    }
+    if (!operands.empty()) {
+        if (context.username != "root") {
+            return fail("mount: only root can use \"--types\" option\n", 1);
+        }
+        if (context.vfs.find_link(context.resolve(operands.front())) == nullptr) {
+            return fail("mount: " + (operands.size() > 1 ? operands[1] : std::string("/mnt")) +
+                            ": special device " + operands.front() + " does not exist.\n",
+                        32);
+        }
+        return ok();
+    }
     const VfsNode* mounts = context.vfs.find("/proc/mounts");
     if (mounts == nullptr) {
         return ok();

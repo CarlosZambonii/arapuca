@@ -771,19 +771,19 @@ root:
           gzip: {type: file, mode: "-rwxr-xr-x", size: 96208, elf: true, mtime: "Mar 23  2022"}
           grep: {type: file, mode: "-rwxr-xr-x", size: 186040, elf: true, mtime: "Mar 23  2022"}
           head: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
-          host: {type: file, mode: "-rwxr-xr-x", size: 141368, elf: true, mtime: "Mar 23  2022"}
+          host: {type: file, mode: "-rwxr-xr-x", size: 98304, elf: true, mtime: "Mar 23  2022"}
           hostname: {type: file, mode: "-rwxr-xr-x", size: 22760, elf: true, mtime: "Mar 23  2022"}
           htop: {type: file, mode: "-rwxr-xr-x", size: 326192, elf: true, mtime: "Mar 23  2022"}
           id: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
-          journalctl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
+          journalctl: {type: file, mode: "-rwxr-xr-x", size: 841368, elf: true, mtime: "Mar 23  2022"}
           kill: {type: file, mode: "-rwxr-xr-x", size: 30952, elf: true, mtime: "Mar 23  2022"}
           last: {type: file, mode: "-rwxr-xr-x", size: 55672, elf: true, mtime: "Mar 23  2022"}
           ln: {type: file, mode: "-rwxr-xr-x", size: 68304, elf: true, mtime: "Mar 23  2022"}
-          lsblk: {type: file, mode: "-rwxr-xr-x", size: 104200, elf: true, mtime: "Mar 23  2022"}
+          lsblk: {type: file, mode: "-rwxr-xr-x", size: 180224, elf: true, mtime: "Mar 23  2022"}
           ls: {type: file, mode: "-rwxr-xr-x", size: 138208, elf: true, mtime: "Mar 23  2022"}
           lsattr: {type: file, mode: "-rwxr-xr-x", size: 14736, elf: true, mtime: "Mar 23  2022"}
           lsof: {type: file, mode: "-rwxr-xr-x", size: 186696, elf: true, mtime: "Mar 23  2022"}
-          lscpu: {type: file, mode: "-rwxr-xr-x", size: 104200, elf: true, mtime: "Mar 23  2022"}
+          lscpu: {type: file, mode: "-rwxr-xr-x", size: 155648, elf: true, mtime: "Mar 23  2022"}
           mawk: {type: file, mode: "-rwxr-xr-x", size: 162104, elf: true, mtime: "Mar 23  2022"}
           md5sum: {type: file, mode: "-rwxr-xr-x", size: 47480, elf: true, mtime: "Mar 23  2022"}
           mkdir: {type: file, mode: "-rwxr-xr-x", size: 72704, elf: true, mtime: "Mar 23  2022"}
@@ -794,8 +794,8 @@ root:
           netstat: {type: file, mode: "-rwxr-xr-x", size: 158760, elf: true, mtime: "Mar 23  2022"}
           nohup: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
           nproc: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
-          nslookup: {type: file, mode: "-rwxr-xr-x", size: 141368, elf: true, mtime: "Mar 23  2022"}
-          openssl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
+          nslookup: {type: file, mode: "-rwxr-xr-x", size: 118784, elf: true, mtime: "Mar 23  2022"}
+          openssl: {type: file, mode: "-rwxr-xr-x", size: 727640, elf: true, mtime: "Mar 23  2022"}
           passwd: {type: file, mode: "-rwsr-xr-x", size: 59976, elf: true, mtime: "Mar 23  2022"}
           perl: {type: file, mode: "-rwxr-xr-x", size: 3807808, elf: true, mtime: "Mar 23  2022"}
           ping: {type: file, mode: "-rwxr-xr-x", size: 77432, elf: true, mtime: "Mar 23  2022"}
