@@ -864,8 +864,11 @@ std::vector<std::string> remembered_roots(const ShellContext& context) {
 std::map<std::string, std::string> remembered_walk(const ShellContext& context) {
     std::map<std::string, std::string> found;
     std::vector<std::pair<std::string, int>> stack;
-    for (const std::string& root : remembered_roots(context)) {
-        stack.emplace_back(root, 0);
+    // Pushed in reverse, so the stack visits the roots in their listed
+    // order: /tmp first, the home last.
+    const std::vector<std::string> roots = remembered_roots(context);
+    for (auto root = roots.rbegin(); root != roots.rend(); ++root) {
+        stack.emplace_back(*root, 0);
     }
     while (!stack.empty() && found.size() < 256) {
         const auto [dir, depth] = stack.back();
@@ -997,7 +1000,19 @@ void harvest_persona_memory(ShellContext& context) {
     if (context.clock == nullptr || context.clock->state() == nullptr) {
         return;
     }
-    const std::map<std::string, std::string> walk = remembered_walk(context);
+    std::map<std::string, std::string> walk = remembered_walk(context);
+    // The walk is bounded: a remembered mark it did not reach is looked up
+    // where it lives, so a session that fills its home cannot have another
+    // visitor's mark taken for deleted.
+    for (const std::string& name : context.remembered_tmp) {
+        if (!walk.contains(name)) {
+            const std::string path = remembered_path(name);
+            if (const VfsNode* node = context.vfs.find_link(path);
+                node != nullptr && !node->is_directory) {
+                walk.emplace(name, path);
+            }
+        }
+    }
     std::vector<core::RememberedFile> upserts;
     std::set<std::string> present;
     for (const auto& [name, path] : walk) {

@@ -531,6 +531,51 @@ TEST(PersonaRound1, RememberedTmpKeepsGroupAndStaysDeleted) {
     std::filesystem::remove_all(dir);
 }
 
+// A session that fills its home past the harvest walk's bound must not
+// erase another visitor's mark that the remembered caps still keep: a
+// remembered file the walk did not reach is looked up, not taken for
+// deleted.
+TEST(PersonaRound1, AFullHomeDoesNotEraseAnotherVisitorsMark) {
+    using arapuca::core::PersonaClock;
+    using arapuca::core::PersonaState;
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-round1-fullhome";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    auto state = std::make_shared<PersonaState>(dir / "state.txt");
+    auto clock = std::make_shared<PersonaClock>(state, "ssh", 443642.0);
+    const auto session = [&] {
+        ShellContext ctx;
+        ctx.username = "root";
+        ctx.cwd = "/root";
+        ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+        ctx.client_address = "203.0.113.7";
+        ctx.client_port = 40000;
+        ctx.interactive = false;
+        ctx.clock = clock;
+        arapuca::ssh::assign_session_pids(ctx, 41122);
+        return Shell(registry(), std::move(ctx));
+    };
+    {
+        auto first = session();
+        (void)first.execute("echo mark > /tmp/.x");
+    }
+    {
+        auto second = session();
+        ASSERT_EQ("mark\n", second.execute("cat /tmp/.x").output);
+        // 252 files of 2060 bytes fill the walk's bound of 256 with the
+        // home's four shipped files, inside the session's write budget. The
+        // remembered byte cap keeps only the newest 15 of them and still
+        // has room for the 5-byte mark, so only the walk could lose it.
+        (void)second.execute(
+            "mkdir /root/kit; yes | head -c 2060 > /root/kit/f0; "
+            "for i in $(seq 1 251); do cp /root/kit/f0 /root/kit/f$i; done");
+        ASSERT_EQ("2060\n", second.execute("stat -c %s /root/kit/f251").output);
+    }
+    auto third = session();
+    EXPECT_EQ("mark\n", third.execute("cat /tmp/.x").output);
+    std::filesystem::remove_all(dir);
+}
+
 TEST(PersonaRound1, LastAndGroupsAnswerTheirArguments) {
     auto sh = make();
     const std::string last = sh.execute("last").output;
