@@ -22,7 +22,7 @@ Config template_config() {
     // parse, not load: load validates, and the template is refused
     // there, which is the point. The values are read here so the
     // guard is checked against the file as shipped.
-    std::ifstream input(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml");
+    const std::ifstream input(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml");
     std::ostringstream buffer;
     buffer << input.rdbuf();
     return Config::parse(buffer.str());
@@ -36,6 +36,8 @@ TEST(PersonaExampleGuard, TheShowcaseDefaultsPass) {
     EXPECT_NO_THROW((void)config.validate_and_clamp());
 }
 
+// Every template field refused on its own, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaExampleGuard, EveryTemplateValueIsRefusedOnItsOwn) {
     const Config example = template_config();
 

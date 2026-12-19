@@ -425,7 +425,7 @@ TEST(HttpAddressAggregates, IdleAddressStartsAgain) {
     arapuca::enrich::HttpAddressAggregates aggregates;
     aggregates.observe("203.0.113.9", 40000, 1, 1, false, false, 0);
     const auto signals =
-        aggregates.observe("203.0.113.9", 40001, 2, 2, false, false, 11 * 60 * 1000);
+        aggregates.observe("203.0.113.9", 40001, 2, 2, false, false, 11LL * 60 * 1000);
     EXPECT_EQ(1U, signals.requests);
     EXPECT_EQ(1U, signals.connections);
 }

@@ -330,6 +330,7 @@ namespace {
 TEST(PersonaState, RememberedCapEvictsOldestAndStaysPerPersona) {
     PersonaState state;
     std::vector<RememberedFile> flood;
+    flood.reserve(40);
     for (int i = 0; i < 40; ++i) {
         // Names in reverse alphabetical order of age: the newest is
         // alphabetically first, so an alphabetical cap would drop it.
@@ -349,6 +350,7 @@ TEST(PersonaState, RememberedCapEvictsOldestAndStaysPerPersona) {
 
     (void)state.update_remembered({{"camera.txt", "c", "root", 10, "telnet"}}, {}, "telnet");
     std::vector<RememberedFile> more;
+    more.reserve(40);
     for (int i = 0; i < 40; ++i) {
         more.push_back({"flood" + std::to_string(i), "y", "root", 1'800'100'000 + i, "ssh"});
     }
@@ -405,6 +407,8 @@ TEST(PersonaState, SessionPidsOnlyMoveForwardAcrossRestarts) {
 
 // A6: the staged login address and port vary by visit, deterministically:
 // the same visit always stages the same pair, later visits move.
+// One staged-login scenario end to end, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaState, StagedLoginVariesByVisit) {
     PersonaState state;
     std::set<std::string> seen;
@@ -425,16 +429,17 @@ TEST(PersonaState, StagedLoginVariesByVisit) {
     state.record_login("deploy", {1'800'000'000, "198.51.100.1", 12345});
     const auto again = state.last_login("deploy");
     ASSERT_TRUE(again.has_value());
-    const std::string pair = again->address + ":" + std::to_string(again->port);
+    const auto record = again.value_or(arapuca::core::LastLogin{});
+    const std::string pair = record.address + ":" + std::to_string(record.port);
     EXPECT_TRUE(seen.contains(pair)) << pair;
     // The auth log line for a visit names the same staged pair the
     // MOTD will: scrubbing keeps an already staged address.
     state.append_auth_log({"Dec 18 01:00:00 srv sshd[1]: Accepted password for deploy from " +
-                           again->address + " port " + std::to_string(again->port) + " ssh2"});
+                           record.address + " port " + std::to_string(record.port) + " ssh2"});
     const auto log = state.auth_log_lines();
     ASSERT_FALSE(log.empty());
-    EXPECT_NE(log.back().find(again->address), std::string::npos) << log.back();
-    EXPECT_NE(log.back().find("port " + std::to_string(again->port)), std::string::npos)
+    EXPECT_NE(log.back().find(record.address), std::string::npos) << log.back();
+    EXPECT_NE(log.back().find("port " + std::to_string(record.port)), std::string::npos)
         << log.back();
 }
 
@@ -657,6 +662,8 @@ TEST(PersonaState, MalformedRecordsOfEveryKindAreSkipped) {
     std::filesystem::remove_all(path.parent_path());
 }
 
+// Every auth-log scrub variant on load, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaState, AuthLogScrubVariantsOnLoad) {
     const auto path = temp_state("scrub-variants");
     const auto authlog = [](const std::string& line) { return "authlog " + b64(line) + "\n"; };
@@ -717,6 +724,8 @@ TEST(PersonaState, AuthLogScrubVariantsOnLoad) {
     std::filesystem::remove_all(path.parent_path());
 }
 
+// Every cap on load checked together, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaState, CapsHoldOnLoad) {
     const auto path = temp_state("caps-on-load");
     std::string text;
@@ -803,16 +812,18 @@ TEST(PersonaState, TotalBytesCapAndDeclaredSizeOnLoad) {
     std::filesystem::remove_all(path.parent_path());
 }
 
+// Every sanitised record checked together, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaState, RememberFilesSanitisesWhatItIsHanded) {
     PersonaState state;
-    RememberedFile bad_owner{"own.txt", "x", "bad owner!", 20};
+    const RememberedFile bad_owner{"own.txt", "x", "bad owner!", 20};
     RememberedFile bad_mode{"mode.txt", "x", "deploy", 21};
     bad_mode.mode = "not a mode";
     RememberedFile dir_mode{"dir", "", "deploy", 22};
     dir_mode.mode = "drwxr-xr-x";
     RememberedFile link_mode{"link", "", "deploy", 23};
     link_mode.mode = "lrwxrwxrwx";
-    RememberedFile bad_persona{"pers.txt", "x", "deploy", 24, "http"};
+    const RememberedFile bad_persona{"pers.txt", "x", "deploy", 24, "http"};
     RememberedFile small_declared{"decl.txt", "hello", "deploy", 25};
     small_declared.declared_size = 1;
     const auto kept = state.remember_files({
@@ -855,6 +866,8 @@ TEST(PersonaState, RememberFilesSanitisesWhatItIsHanded) {
     EXPECT_EQ(by_name("decl.txt").declared_size, 5U);
 }
 
+// Login and auth-log caps through the API, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaState, LoginCapAndAuthLogCapThroughTheApi) {
     PersonaState state;
     for (int i = 0; i < 20; ++i) {
@@ -891,15 +904,16 @@ TEST(PersonaState, LoginCapAndAuthLogCapThroughTheApi) {
     }
 
     std::vector<std::string> lines;
+    lines.reserve(46);
     for (int i = 0; i < 40; ++i) {
         lines.push_back("api line " + std::to_string(i));
     }
-    lines.push_back("");
-    lines.push_back("   ");
-    lines.push_back("\x01\x02");
-    lines.push_back("sshd: Accepted password for ghost from 203.0.113.7 port 1234 ssh2");
-    lines.push_back("sshd: Accepted password from 203.0.113.8 port 1234 ssh2");
-    lines.push_back("plain api line");
+    lines.emplace_back("");
+    lines.emplace_back("   ");
+    lines.emplace_back("\x01\x02");
+    lines.emplace_back("sshd: Accepted password for ghost from 203.0.113.7 port 1234 ssh2");
+    lines.emplace_back("sshd: Accepted password from 203.0.113.8 port 1234 ssh2");
+    lines.emplace_back("plain api line");
     state.append_auth_log(lines);
     const auto log = state.auth_log_lines();
     ASSERT_EQ(log.size(), PersonaState::kMaxAuthLogLines);
@@ -985,7 +999,7 @@ TEST(PersonaState, AnOversizedStateFileIsReadOnlySoFar) {
     const auto path = temp_state("oversized");
     std::string text = "authlog " + b64("early line") + "\n";
     const std::string padding = "# " + std::string(120, 'p') + "\n";
-    while (text.size() < 300 * 1024) {
+    while (text.size() < std::size_t{300} * 1024) {
         text += padding;
     }
     text += "login lateuser 1800000000 203.0.113.7 40000\n";
@@ -1028,14 +1042,14 @@ TEST(PersonaState, EveryByteAndPaddingRoundTrips) {
 TEST(PersonaClock, AClockBackedByState) {
     const auto path = temp_state("clock-state");
     auto state = std::make_shared<PersonaState>(path);
-    arapuca::core::PersonaClock clock(state, "ssh", 1000.0);
+    const arapuca::core::PersonaClock clock(state, "ssh", 1000.0);
     EXPECT_GE(clock.uptime_seconds(), 1000.0);
     EXPECT_LT(clock.uptime_seconds(), 1100.0);
     EXPECT_EQ(clock.persona(), "ssh");
     EXPECT_EQ(clock.state(), state);
     clock.note_uptime();
     // The same persona through a second clock keeps the same boot.
-    arapuca::core::PersonaClock again(state, "ssh", 9999.0);
+    const arapuca::core::PersonaClock again(state, "ssh", 9999.0);
     EXPECT_EQ(again.boot_epoch(), clock.boot_epoch());
     // A fixed clock has no state to note into.
     auto fixed = PersonaClock::fixed("telnet", 50.0, 1'800'000'000);

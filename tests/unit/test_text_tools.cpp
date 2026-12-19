@@ -159,6 +159,8 @@ TEST(TextTools, AwkBreakContinueNextOutsideTheirPlaceAreErrors) {
 // a break no path reaches. nextfile is a statement of its own: in a
 // main rule it skips to the next file, in BEGIN or END it is refused
 // the same way, instead of reading as a variable that does nothing.
+// Every misplaced awk control and nextfile, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(TextTools, AwkMisplacedControlRefusesWithoutOutputAndNextfileWorks) {
     auto sh = make();
     for (const char* program : {"awk 'BEGIN { print 1; break } END { print 2 }'",
@@ -178,7 +180,7 @@ TEST(TextTools, AwkMisplacedControlRefusesWithoutOutputAndNextfileWorks) {
     EXPECT_NE(std::string::npos,
               sh.execute("awk 'BEGIN { nextfile }'").error.find("improper use of nextfile"));
 
-    (void)sh.execute("printf 'a\\nb\\n' > /tmp/f1; printf 'c\\nd\\n' > /tmp/f2");
+    (void)sh.execute(R"(printf 'a\nb\n' > /tmp/f1; printf 'c\nd\n' > /tmp/f2)");
     EXPECT_EQ("a\nc\n", sh.execute("awk '{ print; nextfile }' /tmp/f1 /tmp/f2").output);
     EXPECT_EQ(
         "end\n",

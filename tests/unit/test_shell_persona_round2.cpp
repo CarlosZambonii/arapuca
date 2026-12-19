@@ -243,7 +243,7 @@ TEST(PersonaRound2, FindExecProgramsAnswer) {
     EXPECT_EQ("hi\n", result.output) << result.error;
     result = deploy.execute("find /tmp -maxdepth 0 -exec perl -e 'print 7' \\;");
     EXPECT_EQ("7", result.output) << result.error;
-    result = deploy.execute("perl -e 'print \"x\\n\"'");
+    result = deploy.execute(R"(perl -e 'print "x\n"')");
     EXPECT_EQ("x\n", result.output) << result.error;
     result = deploy.execute("find /tmp -maxdepth 0 -exec kill -0 1 \\; -print");
     EXPECT_EQ("/tmp\n", result.output);
@@ -308,10 +308,10 @@ TEST(PersonaRound2, FindExecShellIsReal) {
     result = deploy.execute("sh -c 'echo $PPID'");
     EXPECT_EQ(shell_pid, result.output);
     deploy.execute("SECRET=hidden");
-    result = deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo \"[$SECRET]\"' \\;");
+    result = deploy.execute(R"(find /tmp -maxdepth 0 -exec sh -c 'echo "[$SECRET]"' \;)");
     EXPECT_EQ("[]\n", result.output);
     deploy.execute("export SHOWN=visible");
-    result = deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo \"[$SHOWN]\"' \\;");
+    result = deploy.execute(R"(find /tmp -maxdepth 0 -exec sh -c 'echo "[$SHOWN]"' \;)");
     EXPECT_EQ("[visible]\n", result.output);
     result = deploy.execute("find /tmp/fd -name a.txt -exec sh -c 'echo $0 $1' name {} \\;");
     EXPECT_EQ("name /tmp/fd/a.txt\n", result.output);
@@ -501,6 +501,8 @@ TEST(PersonaRound2, DownloadsHelpAndOptions) {
 }
 
 // The staged body reads as its extension, not ELF for everything.
+// Every download body by extension, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaRound2, DownloadBodyByExtension) {
     auto deploy = make("deploy");
     const auto body = [&deploy](const std::string& name) {
@@ -792,6 +794,8 @@ TEST(PersonaRound2, SystemctlJournalPsPing) {
 }
 
 // Tree holes and the base commands that were missing.
+// Tree holes and base commands checked together, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaRound2, TreeAndBaseCommands) {
     auto deploy = make("deploy");
     for (const char* path : {"/usr/lib/x86_64-linux-gnu",
@@ -810,7 +814,7 @@ TEST(PersonaRound2, TreeAndBaseCommands) {
     EXPECT_TRUE(contains(deploy.execute("cat /etc/nsswitch.conf").output, "passwd:"));
     EXPECT_TRUE(contains(deploy.execute("ls /etc/ssl/certs").output, "ca-certificates.crt"));
 
-    deploy.execute("printf 'a\\nb\\n' > /tmp/f1; printf 'a\\nc\\n' > /tmp/f2");
+    deploy.execute(R"(printf 'a\nb\n' > /tmp/f1; printf 'a\nc\n' > /tmp/f2)");
     EXPECT_TRUE(contains(deploy.execute("du -sh /tmp").output, "/tmp"));
     EXPECT_TRUE(contains(deploy.execute("getent passwd deploy").output, "deploy:x:1000"));
     EXPECT_TRUE(contains(deploy.execute("getent hosts localhost").output, "127.0.0.1"));
@@ -935,7 +939,10 @@ TEST(PersonaRound2, CheapLows) {
     EXPECT_NE(0, loop.status);
     // loadavg's last field is a plausible pid, not zero.
     std::istringstream load(deploy.execute("cat /proc/loadavg").output);
-    std::string a, b, c, tasks;
+    std::string a;
+    std::string b;
+    std::string c;
+    std::string tasks;
     long long last_pid = 0;
     load >> a >> b >> c >> tasks >> last_pid;
     EXPECT_GT(last_pid, 0);
@@ -945,6 +952,8 @@ TEST(PersonaRound2, CheapLows) {
 // subdirectories, symlinks, the home directory and /dev/shm persist
 // across sessions, and a deletion is remembered too. M8: who shows
 // the current peer, auth.log never carries a real visitor address.
+// Harvest persistence across sessions, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaRound2, HarvestPersistsSubdirLinkHomeAndShm) {
     const auto dir = std::filesystem::temp_directory_path() / "arapuca-round2-harvest";
     std::filesystem::remove_all(dir);

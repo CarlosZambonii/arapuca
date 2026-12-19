@@ -1664,12 +1664,12 @@ TEST(TelnetDevice, SmallAppletsAnswer) {
 // in the camera's zone, not call it a year old.
 TEST(TelnetDevice, StatReadsTheCameraZone) {
     auto shell = make_session();
-    const std::time_t tomorrow_cst = std::time(nullptr) + 8 * 3600 + 86400;
+    const std::time_t tomorrow_cst = std::time(nullptr) + 8L * 3600 + 86400;
     std::tm parts{};
     ASSERT_NE(nullptr, ::gmtime_r(&tomorrow_cst, &parts));
     std::array<char, 32> stamp{};
     ASSERT_GT(std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M", &parts), 0U);
-    shell.context().vfs.set_clock(stamp.data(), tomorrow_cst - 8 * 3600);
+    shell.context().vfs.set_clock(stamp.data(), tomorrow_cst - 8L * 3600);
     ASSERT_TRUE(shell.context().vfs.create_file("/tmp/marca", "x"));
     const std::string shown = run(shell, "stat /tmp/marca");
     EXPECT_NE(std::string::npos,

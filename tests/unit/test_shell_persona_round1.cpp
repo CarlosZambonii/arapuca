@@ -261,6 +261,8 @@ TEST(PersonaRound1, DownloadsStageLikeTheRealTools) {
     EXPECT_TRUE(contains(run("dig +short my_host.example.com"), "."));
 }
 
+// netstat and ss PID hiding for deploy and root, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaRound1, NetstatAndSsHideOtherUsersPids) {
     auto sh = make("deploy");
     auto run = [&](const std::string& line) { return sh.execute(line); };
@@ -283,6 +285,8 @@ TEST(PersonaRound1, NetstatAndSsHideOtherUsersPids) {
     EXPECT_TRUE(contains(root.execute("ss -tlnp").output, "pid=655"));
 }
 
+// Every socket-tool format and flag, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaRound1, SocketToolsFormatsAndFlags) {
     auto sh = make("deploy");
     auto run = [&](const std::string& line) { return sh.execute(line); };
@@ -541,6 +545,8 @@ TEST(PersonaRound1, LastAndGroupsAnswerTheirArguments) {
     EXPECT_TRUE(contains(groups.error, "no such user")) << groups.error;
 }
 
+// Every ping target and flag checked together, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(PersonaRound1, PingAnswersOnlyWhatWouldAnswer) {
     auto sh = make();
     // Reserved and documentation addresses do not answer.

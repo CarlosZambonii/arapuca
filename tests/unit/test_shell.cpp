@@ -808,6 +808,8 @@ TEST(Shell, HeldSudoReplayThatMissesItsOrdinalShowsOutput) {
 // not hold an interpreter slot, and answering a sudo prompt (the
 // wrapped command, and a held line's replay) is never dropped for
 // contention the way an ordinary line can be.
+// One starvation scenario end to end, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(Shell, SleepingSessionsDoNotStarveSudoOrOtherLines) {
     auto held = shell("deploy");
     EXPECT_EQ("[sudo] password for deploy: ", run(held, "sudo whoami | cat; echo held-after"));
