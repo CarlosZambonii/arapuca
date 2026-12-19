@@ -93,12 +93,17 @@ DEAD_AFTER_ATTEMPTS = 3
 # not megabytes. The cap is read, not declared, so a slow drip or an endless
 # body cannot hold the run lock while it arrives.
 MAX_REPLY_BYTES = 256 * 1024
-# Refusals that will be the same tomorrow: bad credentials, no such
-# endpoint, a sample the dispatcher will never take. Retrying them every
-# run fails the run forever and teaches the operator to ignore the alert,
-# so the sample is set aside with the status recorded, like an archive
-# failure, and --retry-dead is the way back once the cause is fixed.
-PERMANENT_STATUSES = frozenset({401, 403, 404, 413, 422})
+# Refusals of this sample that will be the same tomorrow: too large, or
+# unprocessable. Retrying them every run fails the run forever and teaches
+# the operator to ignore the alert, so the sample is set aside with the
+# status recorded, like an archive failure, and --retry-dead is the way
+# back once the cause is fixed.
+PERMANENT_STATUSES = frozenset({413, 422})
+# Refusals of the run, not of the sample: bad credentials or no such
+# endpoint refuse every sample the same way. Setting samples aside for
+# them quarantined the whole backlog in silence behind one wrong
+# password, so these abort the run at the first one and set nothing aside.
+CONFIGURATION_STATUSES = frozenset({401, 403, 404})
 # Consecutive delivery failures that stop a run. A dispatcher that is down
 # or misconfigured fails every sample the same way; trying them all burns
 # the lock for hours and, for permanent refusals, would set the whole
@@ -166,11 +171,43 @@ class SyncError(Exception):
 
 
 class PermanentRefusal(SyncError):
-    """The dispatcher refused in a way retrying will not change."""
+    """The dispatcher refused this sample in a way retrying will not change."""
 
     def __init__(self, message: str, status: int) -> None:
         super().__init__(message)
         self.status = status
+
+
+class ConfigurationRefusal(PermanentRefusal):
+    """The dispatcher refused the run itself: credentials or endpoint.
+
+    Every sample would meet the same answer, so the run aborts and no
+    sample is set aside for a cause that is not its own."""
+
+
+class AmbiguousReply(SyncError):
+    """An answer that does not prove the event was refused.
+
+    A success status with a body that cannot be read as acceptance may
+    still have been accepted, so the journal stays and the run stops
+    rather than erasing the only record and sending the sample again
+    under a new timestamp."""
+
+
+class JournalWriteError(SyncError):
+    """The journal could not be advanced after the dispatcher answered.
+
+    The older journal on disk is still the resume record, so it stays
+    and the run stops; erasing it would resend what may already be in
+    Azul."""
+
+
+class QuotaExceeded(SyncError):
+    """A pull refused or stopped by the transfer quota.
+
+    Its own type so sync can still push what is already local instead
+    of deadlocking: a backlog that never pushes never prunes, and the
+    quota then refuses every later pull too."""
 
 
 @dataclass(frozen=True)
@@ -662,7 +699,9 @@ def check_dispatcher(dispatcher: str, allow_plain_http: bool) -> None:
         )
 
 
-def _reply(response: requests.Response, what: str) -> tuple[int, dict[str, Any]]:
+def _reply(
+    response: requests.Response, what: str, *, deadline_seconds: float = 120.0
+) -> tuple[int, dict[str, Any]]:
     """The dispatcher's JSON answer and its status, or a SyncError that says
     what came back instead. A redirect is not followed, so it lands here
     too: following one would send the sample a second time, to wherever the
@@ -670,8 +709,13 @@ def _reply(response: requests.Response, what: str) -> tuple[int, dict[str, Any]]
 
     The body is read under a cap, chunk by chunk: the answer is metadata,
     and a body that keeps arriving must not hold the run lock while it
-    does. 200, 201 and 204 are successes; 204 carries no body, and the
-    caller decides whether an empty answer proves enough for its step."""
+    does. The cap is bytes and time both: a drip under the byte cap held
+    the lock for as long as it dripped, so the whole answer has a
+    deadline. 200, 201 and 204 are successes; 204 carries no body, and
+    the caller decides whether an empty answer proves enough for its
+    step. An error status is a refusal the dispatcher answered; a
+    success status whose body cannot be read is ambiguous, because the
+    event may have been taken before the answer broke."""
     try:
         if 300 <= response.status_code < 400:
             location = printable(response.headers.get("Location", ""), 200)
@@ -680,15 +724,23 @@ def _reply(response: requests.Response, what: str) -> tuple[int, dict[str, Any]]
             )
         chunks: list[bytes] = []
         total = 0
+        deadline = time.monotonic() + deadline_seconds
         for chunk in response.iter_content(8192):
+            if time.monotonic() > deadline:
+                raise AmbiguousReply(
+                    f"{what}: the answer did not finish within {deadline_seconds:g} s "
+                    "(deadline); whether it was accepted is unknown"
+                )
             total += len(chunk)
             if total > MAX_REPLY_BYTES:
-                raise SyncError(f"{what}: the answer is over {MAX_REPLY_BYTES} bytes")
+                raise AmbiguousReply(f"{what}: the answer is over {MAX_REPLY_BYTES} bytes")
             chunks.append(chunk)
         raw = b"".join(chunks)
         if response.status_code not in (200, 201, 204):
             detail = printable(raw.decode("utf-8", "replace"), 200)
             message = f"{what}: HTTP {response.status_code} {detail}"
+            if response.status_code in CONFIGURATION_STATUSES:
+                raise ConfigurationRefusal(message, response.status_code)
             if response.status_code in PERMANENT_STATUSES:
                 raise PermanentRefusal(message, response.status_code)
             raise SyncError(message)
@@ -697,9 +749,9 @@ def _reply(response: requests.Response, what: str) -> tuple[int, dict[str, Any]]
         try:
             body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as error:
-            raise SyncError(f"{what}: the answer is not JSON") from error
+            raise AmbiguousReply(f"{what}: the answer is not JSON") from error
         if not isinstance(body, dict):
-            raise SyncError(f"{what}: the answer is not a JSON object")
+            raise AmbiguousReply(f"{what}: the answer is not a JSON object")
         return response.status_code, body
     finally:
         response.close()
@@ -728,15 +780,15 @@ def send(
             allow_redirects=False,
             stream=True,
         )
-        _, answer = _reply(upload, "upload refused")
+        _, answer = _reply(upload, "upload refused", deadline_seconds=120)
         found = answer.get("data")
         if not isinstance(found, dict):
-            raise SyncError("upload refused: the answer has no stream metadata")
+            raise AmbiguousReply("upload refused: the answer has no stream metadata")
         stream = found
         if stream.get("sha256") != sample.sha256:
-            raise SyncError("the dispatcher stored a different hash than was sent")
+            raise AmbiguousReply("the dispatcher stored a different hash than was sent")
         if stream.get("size") != len(data):
-            raise SyncError(
+            raise AmbiguousReply(
                 f"the dispatcher stored {stream.get('size')!r} bytes, {len(data)} were sent"
             )
         if on_phase is not None:
@@ -751,7 +803,7 @@ def send(
         allow_redirects=False,
         stream=True,
     )
-    status, answer = _reply(published, "event refused")
+    status, answer = _reply(published, "event refused", deadline_seconds=60)
     # An answer that counts a failure beside the success is not a success,
     # whatever total_ok says; and a bare 204, with no counters to contradict
     # it, is the dispatcher saying the event was taken.
@@ -763,7 +815,12 @@ def send(
         and failures == 0
     )
     if not accepted:
-        raise SyncError(f"event not published: {printable(json.dumps(answer), 200)}")
+        # Counters that count a failure are a refusal the dispatcher
+        # answered. Counters that are absent or unreadable prove
+        # nothing either way, and the journal stays for those.
+        if type(failures) is int and failures > 0:
+            raise SyncError(f"event not published: {printable(json.dumps(answer), 200)}")
+        raise AmbiguousReply(f"event not confirmed: {printable(json.dumps(answer), 200)}")
     if on_phase is not None:
         on_phase("accepted", stream)
 
@@ -811,6 +868,27 @@ def write_durably(path: pathlib.Path, text: str) -> None:
             if staged.is_file() and not staged.is_symlink():
                 staged.unlink()
         raise SyncError(f"cannot write {path}: {error.strerror or error}") from error
+
+
+def _fsync_directory(directory: pathlib.Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unlink_durably(path: pathlib.Path) -> None:
+    """Remove a control file and fsync the directory after it.
+
+    Without the directory fsync a power cut can resurrect a journal or
+    a sent log that was already acted on, and the resurrected record is
+    then replayed as if the removal never happened."""
+    try:
+        path.unlink(missing_ok=True)
+        _fsync_directory(path.parent)
+    except OSError as error:
+        raise SyncError(f"cannot remove {path}: {error.strerror or error}") from error
 
 
 def _read_control(path: pathlib.Path, label: str, fix: str) -> str | None:
@@ -981,6 +1059,9 @@ def append_sent_log(path: pathlib.Path, destination: str, sha256: str, when: str
             os.fsync(fd)
         finally:
             os.close(fd)
+        # The append is durable; the directory entry that names the log
+        # must be too, or a power cut loses the file the fsync covered.
+        _fsync_directory(path.parent)
     except OSError as error:
         raise SyncError(f"cannot append to the sent log {path}: {error.strerror}") from error
 
@@ -1049,15 +1130,31 @@ def load_journal(path: pathlib.Path) -> dict[str, Any] | None:
         data = json.loads(text)
     except ValueError as error:
         raise SyncError(f"the journal {path} is not valid JSON; {fix}") from error
+    stream = data.get("stream") if isinstance(data, dict) else None
+    phase = data.get("phase") if isinstance(data, dict) else None
+    # The stream is checked against the sample it claims to be: a
+    # journal naming another hash, or a size the sample cannot have,
+    # would publish an event for bytes Azul may not hold. The
+    # timestamp is the event's identity on a repost, so it must be
+    # the shape this tool writes.
+    stream_valid = (stream is None and phase == "intent") or (
+        isinstance(stream, dict)
+        and phase in ("uploaded", "accepted")
+        and stream.get("sha256") == data.get("sha256")
+        and type(stream.get("size")) is int
+        and 0 <= stream["size"] <= MAX_SAMPLE_BYTES
+        and (stream.get("file_format") is None or isinstance(stream.get("file_format"), str))
+    )
     valid = (
         isinstance(data, dict)
         and _is_version(data.get("version"), JOURNAL_VERSION)
         and isinstance(data.get("destination"), str)
         and isinstance(data.get("sha256"), str)
         and SHA256.fullmatch(data["sha256"]) is not None
-        and data.get("phase") in ("intent", "uploaded", "accepted")
+        and phase in ("intent", "uploaded", "accepted")
         and isinstance(data.get("timestamp"), str)
-        and (data.get("stream") is None or isinstance(data.get("stream"), dict))
+        and _clean_timestamp(data["timestamp"]) is not None
+        and stream_valid
     )
     if not valid:
         raise SyncError(f"the journal {path} is not in a format this tool wrote; {fix}")
@@ -1241,10 +1338,12 @@ def push_samples(
     forgotten, though: the record carries a fingerprint of the archive, the
     sidecar and the passwords tried, so fixing the sidecar or the password
     is noticed and the sample is tried again without retry_dead, which
-    clears the list outright. A permanent refusal from the dispatcher
-    (PERMANENT_STATUSES) sets the sample aside at once, with the status and
+    clears the list outright. A permanent refusal of the sample itself
+    (PERMANENT_STATUSES) sets it aside at once, with the status and
     destination recorded; a different destination retries it, and
-    retry_dead is the way back after fixing this one. Other delivery
+    retry_dead is the way back after fixing this one. A refusal of the
+    run itself (CONFIGURATION_STATUSES: credentials, endpoint) aborts
+    the run at the first sample and sets nothing aside. Other delivery
     failures never set one aside, but DELIVERY_FAILURE_LIMIT of them in a
     row, an unreachable dispatcher, or the run deadline ends the run
     instead of trying every sample the same way.
@@ -1298,7 +1397,7 @@ def push_samples(
             save_state(state_path, state, sent_at)
             # The log is compacted into the state above; leaving it would
             # resurrect what --resend just forgot.
-            (local_dir / SENT_LOG_FILE).unlink(missing_ok=True)
+            _unlink_durably(local_dir / SENT_LOG_FILE)
         except SyncError as error:
             print(
                 f"warning: the --resend could not be recorded yet: {error}",
@@ -1337,7 +1436,7 @@ def push_samples(
             "note: discarding the journal for --resend; everything is sent again",
             file=sys.stderr,
         )
-        journal_path.unlink(missing_ok=True)
+        _unlink_durably(journal_path)
         journal = None
     if journal is not None:
         if journal["destination"] != destination:
@@ -1356,7 +1455,7 @@ def push_samples(
                 journal["sha256"],
                 str(journal["timestamp"]),
             )
-            journal_path.unlink(missing_ok=True)
+            _unlink_durably(journal_path)
             print(
                 f"note {journal['sha256'][:12]}: accepted by the dispatcher before "
                 "the last run stopped; recorded from the journal, not resent",
@@ -1472,6 +1571,31 @@ def push_samples(
         return True
 
     samples, rejected = find_samples(local_dir)
+    if pending is not None:
+        # The journaled sample goes first, whatever order the rest sort
+        # in: any other sample sent before it would overwrite the
+        # journal and lose the pending event's timestamp and stream,
+        # so its repost would no longer be the identical event. A
+        # pending sample that is no longer here, or is set aside,
+        # stops the run with the journal intact instead of being
+        # silently overwritten by the next sample.
+        pending_index = next(
+            (i for i, sample in enumerate(samples) if sample.sha256 == pending["sha256"]),
+            None,
+        )
+        if pending_index is None:
+            raise SyncError(
+                f"the journal {journal_path} names {str(pending['sha256'])[:12]}, which is "
+                "not a readable sample here any more; restore it or resolve the journal "
+                "by hand, so its record is not overwritten"
+            )
+        if pending["sha256"] in dead:
+            raise SyncError(
+                f"the journal {journal_path} names {str(pending['sha256'])[:12]}, which is "
+                "also set aside in the dead-letter file; resolve one of the two records "
+                "by hand, so neither is silently overwritten"
+            )
+        samples.insert(0, samples.pop(pending_index))
     for sha, reason in rejected:
         if sha in sent:
             # Already in Azul; a sidecar broken after the fact does not
@@ -1526,10 +1650,17 @@ def push_samples(
             phase: str,
             stream: dict[str, Any],
             record: dict[str, Any] = journal_record,
+            sha: str = sample.sha256,
         ) -> None:
             record["phase"] = phase
             record["stream"] = stream
-            save_journal(journal_path, record)
+            try:
+                save_journal(journal_path, record)
+            except SyncError as error:
+                raise JournalWriteError(
+                    f"the dispatcher answered for {sha[:12]} but the journal "
+                    f"could not be advanced to {phase}: {error}"
+                ) from error
 
         def delivery_failed(at: int = index) -> bool:
             """Count one delivery failure; True when the breaker trips."""
@@ -1547,11 +1678,44 @@ def push_samples(
             counts["failed"] += remaining
             return True
 
+        stream = journal_record["stream"] if journal_record["phase"] == "uploaded" else None
+        if stream is not None and stream.get("size") != len(data):
+            raise SyncError(
+                f"the journal {journal_path} records {stream.get('size')!r} bytes stored "
+                f"for {sample.sha256[:12]}, but the archive holds {len(data)}; refusing "
+                "to publish an event for bytes that do not match, journal left in place"
+            )
         try:
-            stream = journal_record["stream"] if journal_record["phase"] == "uploaded" else None
             send(http, dispatcher, sample, data, timestamp, stream=stream, on_phase=on_phase)
+        except ConfigurationRefusal as error:
+            # Answered, and about the run, not the sample: the journal
+            # has nothing to protect, nothing is set aside, and the
+            # rest of the backlog is not tried against the same wall.
+            _unlink_durably(journal_path)
+            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            print(
+                f"stop: the dispatcher refused the run itself "
+                f"({printable(str(error))}); fix the credentials or the endpoint",
+                file=sys.stderr,
+            )
+            print(f"stop: {remaining} sample(s) left for the next run", file=sys.stderr)
+            counts["failed"] += remaining
+            break
+        except (AmbiguousReply, JournalWriteError) as error:
+            # The event may be in Azul and the journal is the only
+            # record of its identity, so it stays and the run stops:
+            # the next sample would overwrite it.
+            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            print(f"stop: {printable(str(error))}", file=sys.stderr)
+            print(
+                f"stop: the journal keeps {sample.sha256[:12]} for the next run; "
+                f"{remaining} sample(s) left",
+                file=sys.stderr,
+            )
+            counts["failed"] += remaining
+            break
         except PermanentRefusal as error:
-            journal_path.unlink(missing_ok=True)
+            _unlink_durably(journal_path)
             record = dead.setdefault(
                 sample.sha256, {"attempts": 0, "error": "", "first_at": clock()}
             )
@@ -1586,7 +1750,7 @@ def push_samples(
         except (SyncError, requests.RequestException, ValueError) as error:
             # A refusal the dispatcher answered: the event was not accepted,
             # so the journal has nothing left to protect.
-            journal_path.unlink(missing_ok=True)
+            _unlink_durably(journal_path)
             print(f"fail {sample.sha256[:12]}: {printable(str(error))}", file=sys.stderr)
             if delivery_failed():
                 break
@@ -1595,13 +1759,15 @@ def push_samples(
             # The barrier: whatever one archive does, it fails alone. Without
             # this, an error nobody foresaw ends the run on the same sample
             # every time, and nothing after it in the list is ever sent. The
-            # journal stays, since where it failed is by definition unknown.
+            # journal stays, since where it failed is by definition unknown,
+            # and the run stops there: the next sample would overwrite it.
             name = type(error).__name__
             detail = printable(str(error))
+            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
             print(f"fail {sample.sha256[:12]}: unexpected {name}: {detail}", file=sys.stderr)
-            if delivery_failed():
-                break
-            continue
+            print(f"stop: {remaining} sample(s) left for the next run", file=sys.stderr)
+            counts["failed"] += remaining
+            break
         finally:
             data = b""
         consecutive_failures = 0
@@ -1618,7 +1784,7 @@ def push_samples(
                 f"{sample.sha256[:12]} was sent but could not be recorded, so the run "
                 f"stops here: {error}"
             ) from error
-        journal_path.unlink(missing_ok=True)
+        _unlink_durably(journal_path)
         if dead.pop(sample.sha256, None) is not None:
             # The sample is in Azul and recorded there; a dead-letter list
             # that cannot be rewritten warns instead of killing the run
@@ -1630,7 +1796,7 @@ def push_samples(
     # failure here loses nothing: the log stays and the next run merges it.
     try:
         save_state(state_path, state, sent_at)
-        (local_dir / SENT_LOG_FILE).unlink(missing_ok=True)
+        _unlink_durably(local_dir / SENT_LOG_FILE)
     except SyncError as error:
         print(
             f"warning: the state could not be compacted: {error}; "
