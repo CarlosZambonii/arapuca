@@ -59,7 +59,7 @@ TEST(ShellContext, ASessionShowsItsOwnPids) {
     // pid are the session's own.
     const std::string loadavg = run(sh, "cat /proc/loadavg");
     EXPECT_TRUE(loadavg.starts_with("0.")) << loadavg;
-    EXPECT_TRUE(loadavg.ends_with(" 1/187 52380\n")) << loadavg;
+    EXPECT_TRUE(loadavg.ends_with(" 1/188 52380\n")) << loadavg;
 }
 
 // H11: a foreground program takes the next pid in bash too, not just in

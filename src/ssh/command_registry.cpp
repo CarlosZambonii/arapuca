@@ -354,6 +354,20 @@ std::string render_listing(const ShellContext& context,
                            const std::vector<ListedEntry>& entries,
                            bool listing) {
     std::string out;
+    const bool inode = has_flag(argv, 'i');
+    std::size_t inode_width = 0;
+    if (inode) {
+        for (const auto& entry : entries) {
+            inode_width = std::max(inode_width, std::to_string(entry.node->inode).size());
+        }
+    }
+    const auto with_inode = [&](const ListedEntry& entry, const std::string& text) {
+        if (!inode) {
+            return text;
+        }
+        const std::string number = std::to_string(entry.node->inode);
+        return std::string(inode_width - number.size(), ' ') + number + " " + text;
+    };
     if (has_flag(argv, 'l')) {
         if (listing) {
             std::size_t blocks = 0;
@@ -362,15 +376,16 @@ std::string render_listing(const ShellContext& context,
             }
             out += "total " + std::to_string(blocks) + "\n";
         }
-        for (const auto& line : long_lines(entries, has_flag(argv, 'h'))) {
-            out += line + "\n";
+        const auto lines = long_lines(entries, has_flag(argv, 'h'));
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            out += with_inode(entries[i], lines[i]) + "\n";
         }
         return out;
     }
     std::vector<std::string> names;
     names.reserve(entries.size());
     for (const auto& entry : entries) {
-        names.push_back(entry.name);
+        names.push_back(with_inode(entry, entry.name));
     }
     if (has_flag(argv, '1') || (!context.output_is_terminal && !has_flag(argv, 'C'))) {
         for (const auto& name : names) {
@@ -991,6 +1006,8 @@ struct LiveProcess {
     std::string start;
     double mem_percent = 0.0;
     std::string cpu_time = "0:00";
+    int ppid = 1;
+    std::string stime;  ///< ps -ef's STIME, fuller than aux's START
 };
 
 /// The processes that actually exist in this session: the sshd that owns
@@ -1008,6 +1025,7 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
     const double uptime = clock->uptime_seconds();
     // procps shows the start date once a process is a day old.
     std::string boot_start = start;
+    std::string boot_stime = start;
     {
         const std::time_t boot = clock->boot_epoch();
         std::tm utc{};
@@ -1015,6 +1033,9 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
             std::ostringstream out;
             out << std::put_time(&utc, uptime >= 86400.0 ? "%b%d" : "%H:%M");
             boot_start = out.str();
+            std::ostringstream full;
+            full << std::put_time(&utc, uptime >= 86400.0 ? "%b%d" : "%H:%M");
+            boot_stime = full.str();
         }
     }
     const auto cpu_time = [uptime](double rate) {
@@ -1037,7 +1058,9 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                              process.state,
                              boot_start,
                              percent(process.rss),
-                             cpu_time(process.cpu_rate)});
+                             cpu_time(process.cpu_rate),
+                             process.ppid,
+                             boot_stime});
     }
     processes.push_back({"root",
                          context.parent_pid,
@@ -1049,7 +1072,9 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          "Ss",
                          start,
                          percent(6980),
-                         "0:00"});
+                         "0:00",
+                         655,
+                         start});
     processes.push_back({context.username,
                          context.pid,
                          "-bash",
@@ -1060,7 +1085,9 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          "Ss",
                          start,
                          percent(3120),
-                         "0:00"});
+                         "0:00",
+                         context.parent_pid,
+                         start});
     for (const ShellContext::Daemon& daemon : context.daemons) {
         std::string command = daemon.cmdline;
         std::ranges::replace(command, '\0', ' ');
@@ -1080,7 +1107,9 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                              "S",
                              start,
                              percent(2048),
-                             "0:00"});
+                             "0:00",
+                             context.pid,
+                             start});
     }
     const int self_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
     processes.push_back({context.username,
@@ -1093,12 +1122,42 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          self_state,
                          start,
                          percent(3120),
-                         "0:00"});
+                         "0:00",
+                         context.pid,
+                         start});
     std::ranges::sort(processes, {}, &LiveProcess::pid);
     return processes;
 }
 
 CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool full = has_option(argv, "-ef") || (has_option(argv, "-e") && has_flag(argv, 'f')) ||
+                      has_option(argv, "auxf");
+    if (full) {
+        // ps -ef: the System V format, PPID and all. STIME is the boot
+        // for a daemon and the login for the session, as procps shows.
+        std::ostringstream out;
+        out << "UID          PID    PPID  C STIME TTY          TIME CMD\n";
+        for (const LiveProcess& process : live_processes(context, join_words(argv), "R+")) {
+            const long long cpu_seconds = [&] {
+                const std::size_t colon = process.cpu_time.rfind(':');
+                return colon == std::string::npos
+                           ? 0LL
+                           : std::stoll(process.cpu_time.substr(0, colon)) * 60 +
+                                 std::stoll(process.cpu_time.substr(colon + 1));
+            }();
+            out << std::format("{:<9}{:>7}{:>7}  0 {:>5} {:<9}{:02d}:{:02d}:{:02d} {}\n",
+                               process.user,
+                               process.pid,
+                               process.ppid,
+                               process.stime,
+                               process.tty,
+                               cpu_seconds / 3600,
+                               (cpu_seconds / 60) % 60,
+                               cpu_seconds % 60,
+                               process.command);
+        }
+        return ok(out.str());
+    }
     if (has_flag(argv, 'a') || has_option(argv, "aux") || has_flag(argv, 'e')) {
         std::ostringstream out;
         out << "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n";
@@ -1449,8 +1508,10 @@ const std::vector<KnownProgram>& known_programs() {
         {"date", "/usr/bin/date", "man1/date.1.gz"},
         {"dd", "/usr/bin/dd", "man1/dd.1.gz"},
         {"df", "/usr/bin/df", "man1/df.1.gz"},
+        {"dig", "/usr/bin/dig", "man1/dig.1.gz"},
         {"dir", "/usr/bin/dir", "man1/dir.1.gz"},
         {"dirname", "/usr/bin/dirname", "man1/dirname.1.gz"},
+        {"dmesg", "/usr/bin/dmesg", "man1/dmesg.1.gz"},
         {"docker", "/usr/bin/docker", ""},
         {"echo", "/usr/bin/echo", "man1/echo.1.gz"},
         {"egrep", "/usr/bin/egrep", "man1/egrep.1.gz"},
@@ -1463,8 +1524,12 @@ const std::vector<KnownProgram>& known_programs() {
         {"gcc", "/usr/bin/gcc", "man1/gcc.1.gz"},
         {"gcc-11", "/usr/bin/gcc-11", "man1/gcc-11.1.gz"},
         {"git", "/usr/bin/git", "man1/git.1.gz"},
+        {"groups", "/usr/bin/groups", "man1/groups.1.gz"},
+        {"gunzip", "/usr/bin/gunzip", "man1/gunzip.1.gz"},
+        {"gzip", "/usr/bin/gzip", "man1/gzip.1.gz"},
         {"grep", "/usr/bin/grep", "man1/grep.1.gz"},
         {"head", "/usr/bin/head", "man1/head.1.gz"},
+        {"host", "/usr/bin/host", "man1/host.1.gz"},
         {"hostname", "/usr/bin/hostname", "man1/hostname.1.gz"},
         {"htop", "/usr/bin/htop", "man1/htop.1.gz"},
         {"id", "/usr/bin/id", "man1/id.1.gz"},
@@ -1473,20 +1538,27 @@ const std::vector<KnownProgram>& known_programs() {
         {"iptables", "/usr/sbin/iptables", "man8/iptables.8.gz"},
         {"iptables-legacy", "/usr/sbin/iptables-legacy", "man8/iptables-legacy.8.gz"},
         {"iptables-nft", "/usr/sbin/iptables-nft", "man8/iptables-nft.8.gz"},
+        {"journalctl", "/usr/bin/journalctl", "man1/journalctl.1.gz"},
         {"kill", "/usr/bin/kill", "man1/kill.1.gz"},
+        {"last", "/usr/bin/last", "man1/last.1.gz"},
         {"ln", "/usr/bin/ln", "man1/ln.1.gz"},
+        {"lsblk", "/usr/bin/lsblk", "man8/lsblk.8.gz"},
         {"ls", "/usr/bin/ls", "man1/ls.1.gz"},
         {"lsattr", "/usr/bin/lsattr", "man1/lsattr.1.gz"},
+        {"lsof", "/usr/bin/lsof", "man8/lsof.8.gz"},
         {"lscpu", "/usr/bin/lscpu", "man1/lscpu.1.gz"},
         {"mawk", "/usr/bin/mawk", "man1/mawk.1.gz"},
         {"md5sum", "/usr/bin/md5sum", "man1/md5sum.1.gz"},
         {"mkdir", "/usr/bin/mkdir", "man1/mkdir.1.gz"},
+        {"mount", "/usr/bin/mount", "man8/mount.8.gz"},
         {"mv", "/usr/bin/mv", "man1/mv.1.gz"},
+        {"nslookup", "/usr/bin/nslookup", "man1/nslookup.1.gz"},
         {"nc", "/usr/bin/nc", "man1/nc.1.gz"},
         {"nc.openbsd", "/usr/bin/nc.openbsd", "man1/nc.openbsd.1.gz"},
         {"netstat", "/usr/bin/netstat", "man8/netstat.8.gz"},
         {"nohup", "/usr/bin/nohup", "man1/nohup.1.gz"},
         {"nproc", "/usr/bin/nproc", "man1/nproc.1.gz"},
+        {"openssl", "/usr/bin/openssl", "man1/openssl.1.gz"},
         {"passwd", "/usr/bin/passwd", "man1/passwd.1.gz"},
         {"perl", "/usr/bin/perl", "man1/perl.1.gz"},
         {"ping", "/usr/bin/ping", "man8/ping.8.gz"},
@@ -1495,8 +1567,10 @@ const std::vector<KnownProgram>& known_programs() {
         {"pwd", "/usr/bin/pwd", "man1/pwd.1.gz"},
         {"python3", "/usr/bin/python3", "man1/python3.1.gz"},
         {"python3.10", "/usr/bin/python3.10", "man1/python3.10.1.gz"},
+        {"readlink", "/usr/bin/readlink", "man1/readlink.1.gz"},
         {"rev", "/usr/bin/rev", "man1/rev.1.gz"},
         {"rm", "/usr/bin/rm", "man1/rm.1.gz"},
+        {"route", "/usr/sbin/route", "man8/route.8.gz"},
         {"scp", "/usr/bin/scp", "man1/scp.1.gz"},
         {"sed", "/usr/bin/sed", "man1/sed.1.gz"},
         {"seq", "/usr/bin/seq", "man1/seq.1.gz"},
@@ -1840,39 +1914,211 @@ CommandOutcome cmd_lsattr(ShellContext& context, const std::vector<std::string>&
     return outcome;
 }
 
+/// A URL as wget and curl read it: scheme, host, port and path, with
+/// the defaults each scheme carries.
+struct StagedUrl {
+    std::string scheme;
+    std::string host;
+    int port = 80;
+    bool explicit_port = false;
+    std::string path = "/";
+    bool numeric = false;
+};
+
+StagedUrl parse_url(const std::string& url) {
+    StagedUrl out;
+    const std::size_t scheme_end = url.find("://");
+    out.scheme = scheme_end == std::string::npos ? "http" : url.substr(0, scheme_end);
+    std::string_view rest =
+        std::string_view(url).substr(scheme_end == std::string::npos ? 0 : scheme_end + 3);
+    const std::size_t slash = rest.find('/');
+    std::string_view authority = rest.substr(0, slash);
+    if (slash != std::string_view::npos) {
+        out.path = std::string(rest.substr(slash));
+    }
+    if (const std::size_t at = authority.rfind('@'); at != std::string_view::npos) {
+        authority.remove_prefix(at + 1);
+    }
+    out.port = out.scheme == "https" ? 443 : out.scheme == "ftp" ? 21 : 80;
+    if (authority.starts_with('[')) {
+        const std::size_t close = authority.find(']');
+        out.host = std::string(authority.substr(1, close - 1));
+        out.numeric = true;
+        if (close != std::string_view::npos && close + 1 < authority.size() &&
+            authority[close + 1] == ':') {
+            out.port = std::stoi(std::string(authority.substr(close + 2)));
+            out.explicit_port = true;
+        }
+        return out;
+    }
+    if (const std::size_t colon = authority.rfind(':'); colon != std::string_view::npos) {
+        const std::string_view digits = authority.substr(colon + 1);
+        if (!digits.empty() && digits.find_first_not_of("0123456789") == std::string_view::npos) {
+            out.port = std::stoi(std::string(digits));
+            out.explicit_port = true;
+            authority = authority.substr(0, colon);
+        }
+    }
+    out.host = std::string(authority);
+    std::array<int, 4> bytes{};
+    out.numeric = [&] {
+        std::size_t start = 0;
+        for (int part = 0; part < 4; ++part) {
+            const std::size_t dot = out.host.find('.', start);
+            const std::string piece = out.host.substr(start, dot - start);
+            if (piece.empty() || piece.find_first_not_of("0123456789") != std::string::npos ||
+                std::stoi(piece) > 255 || (part < 3 && dot == std::string::npos) ||
+                (part == 3 && dot != std::string::npos)) {
+                return false;
+            }
+            bytes.at(static_cast<std::size_t>(part)) = std::stoi(piece);
+            start = dot + 1;
+        }
+        return true;
+    }();
+    return out;
+}
+
+/// The persona's wall clock as wget stamps it, live.
+std::string wget_stamp() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+    std::array<char, 32> stamp{};
+    if (::gmtime_r(&now, &utc) != nullptr &&
+        std::strftime(stamp.data(), stamp.size(), "%Y-%m-%d %H:%M:%S", &utc) > 0) {
+        return stamp.data();
+    }
+    return "2026-11-02 06:31:04";
+}
+
+/// A byte count as wget's Length line rounds it: 1894 (1.8K).
+std::string wget_human(std::size_t bytes) {
+    if (bytes < 1024) {
+        return std::to_string(bytes);
+    }
+    const double kib = static_cast<double>(bytes) / 1024.0;
+    if (kib < 1024.0) {
+        return std::format("{:.1f}K", kib);
+    }
+    return std::format("{:.1f}M", kib / 1024.0);
+}
+
+std::string content_type_of(const std::string& name) {
+    if (name.ends_with(".html") || name.ends_with(".htm")) {
+        return "text/html";
+    }
+    if (name.ends_with(".txt") || name.ends_with(".sh")) {
+        return "text/plain";
+    }
+    if (name.ends_with(".json")) {
+        return "application/json";
+    }
+    return "application/octet-stream";
+}
+
+/// Save a staged download where the tool was told, refusing the places
+/// a real one refuses. Empty on success, else wget's or curl's reason.
+std::string save_download(ShellContext& context, const std::string& name, const std::string& body) {
+    const std::string resolved = context.resolve(name);
+    const std::string path = context.vfs.canonical(resolved, true).value_or(resolved);
+    const VfsNode* existing = context.vfs.find(path);
+    if (existing != nullptr && existing->is_directory) {
+        return "Is a directory";
+    }
+    const std::size_t slash = path.rfind('/');
+    const std::string parent = slash == 0 ? "/" : path.substr(0, slash);
+    if (context.vfs.find(parent) == nullptr) {
+        return "No such file or directory";
+    }
+    if (!may_write(context, path)) {
+        return "Permission denied";
+    }
+    if (!context.create_file(path, body)) {
+        return "Permission denied";
+    }
+    return {};
+}
+
 /// wget and curl are the reason the capture engine exists. The URL is recorded
 /// and handed upward. Nothing is fetched here: the download happens later, on
-/// a worker thread, with its own timeouts, size caps and address checks.
+/// a worker thread, with its own timeouts, size caps and address checks. The
+/// answer the attacker reads is staged from the URL itself: its host, the
+/// address the persona's resolver gives it, the live date, and a file whose
+/// size is the announced one.
 CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
-    std::string url;
+    if (has_option(argv, "--version")) {
+        return ok(
+            "GNU Wget 1.21.2 built on linux-gnu.\n\n"
+            "+digest +https +ipv6 +iri +large-file -metalink +nls +ntlm +opie +psl +ssl/openssl\n\n"
+            "Wgetrc:\n    /etc/wgetrc (system)\n"
+            "Compile:\n    gcc -DHAVE_CONFIG_H -DSYSTEM_WGETRC=\"/etc/wgetrc\" "
+            "-DLOCALEDIR=\"/usr/share/locale\" -I. -I../lib -O2\n"
+            "Link:\n    gcc -O2 -o wget\n");
+    }
+    std::vector<std::string> urls;
     std::string output_name;
     bool quiet = false;
+    bool no_verbose = false;
+    bool spider = false;
+    bool server_response = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if ((word == "-O" || word == "--output-document") && i + 1 < argv.size()) {
-            output_name = argv[++i];
-            continue;
-        }
-        if (word.starts_with("-O") && word.size() > 2) {
-            output_name = word.substr(2);
-            continue;
-        }
-        if (word.starts_with("--output-document=")) {
-            output_name = word.substr(18);
-            continue;
-        }
-        if (word == "-q" || word == "--quiet" || word == "-nv" || word == "--no-verbose") {
+        const auto value_of = [&](std::string_view option) -> std::optional<std::string> {
+            if (word == option && i + 1 < argv.size()) {
+                return argv[++i];
+            }
+            if (word.starts_with(option) && word.size() > option.size() && option.size() == 2) {
+                return word.substr(2);
+            }
+            if (word.starts_with(std::string(option) + "=")) {
+                return word.substr(option.size() + 1);
+            }
+            return std::nullopt;
+        };
+        if (const auto value = value_of("-O")) {
+            output_name = *value;
+        } else if (const auto long_value = value_of("--output-document")) {
+            output_name = *long_value;
+        } else if (word == "-q" || word == "--quiet") {
             quiet = true;
-            continue;
-        }
-        if (looks_like_url(word)) {
-            url = word;
-            outcome.urls.push_back(url);
+        } else if (word == "-nv" || word == "--no-verbose") {
+            no_verbose = true;
+        } else if (word == "--spider") {
+            spider = true;
+        } else if (word == "-S" || word == "--server-response") {
+            server_response = true;
+        } else if (looks_like_url(word)) {
+            urls.push_back(word);
+            outcome.urls.push_back(word);
+        } else if (word.starts_with('-') && word.size() > 1) {
+            // An option whose value is the next word: consume it so a
+            // header or user agent is never read as a URL.
+            static constexpr std::array<std::string_view, 12> kValued = {"-U",
+                                                                         "--user-agent",
+                                                                         "--header",
+                                                                         "-T",
+                                                                         "--timeout",
+                                                                         "-t",
+                                                                         "--tries",
+                                                                         "-P",
+                                                                         "--directory-prefix",
+                                                                         "-o",
+                                                                         "--output-file",
+                                                                         "-a"};
+            if (std::ranges::find(kValued, word) != kValued.end() && i + 1 < argv.size()) {
+                ++i;
+            } else if (word.find('q') != std::string::npos && word[1] != '-') {
+                quiet = true;  // -qO-, -qOfile and friends
+                if (const std::size_t at = word.find('O');
+                    at != std::string::npos && at + 1 < word.size()) {
+                    output_name = word.substr(at + 1);
+                }
+            }
         }
     }
 
-    if (url.empty()) {
+    if (urls.empty()) {
         outcome.error =
             "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\n"
             "Try `wget --help' for more options.\n";
@@ -1880,64 +2126,294 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         return outcome;
     }
 
-    // The body is not available here: the capture engine fetches it later,
-    // in isolation. The file exists, empty, so ls, chmod and ./file work.
-    const bool to_stdout = output_name == "-";
-    const std::string name = output_name.empty() ? basename_of(url) : output_name;
-    if (!to_stdout) {
-        (void)context.create_file(context.resolve(name), "");
+    for (const std::string& url : urls) {
+        const StagedUrl target = parse_url(url);
+        const std::string stamp = wget_stamp();
+        std::string err;
+        if (!quiet && !no_verbose) {
+            err += "--" + stamp + "--  " + url + "\n";
+        }
+        std::optional<std::string> address;
+        if (target.numeric) {
+            address = target.host;
+        } else {
+            address = staged_resolve(context, target.host);
+            if (!quiet && !no_verbose) {
+                err += "Resolving " + target.host + " (" + target.host + ")... ";
+                err += address ? *address + "\n" : "failed: Name or service not known.\n";
+            }
+        }
+        if (!address) {
+            if (!quiet) {
+                err += "wget: unable to resolve host address \u2018" + target.host + "\u2019\n";
+            }
+            outcome.error += err;
+            outcome.status = 4;
+            continue;
+        }
+        if (!quiet && !no_verbose) {
+            if (target.numeric) {
+                err += std::format("Connecting to {}:{}... connected.\n", target.host, target.port);
+            } else {
+                err += std::format("Connecting to {} ({})|{}|:{}... connected.\n",
+                                   target.host,
+                                   target.host,
+                                   *address,
+                                   target.port);
+            }
+            err += "HTTP request sent, awaiting response... 200 OK\n";
+            if (server_response) {
+                err += "  HTTP/1.1 200 OK\n  Content-Type: " + content_type_of(basename_of(url)) +
+                       "\n";
+            }
+        }
+        const std::string body = staged_download_body(url);
+        const std::size_t length = body.size();
+        const bool to_stdout = output_name == "-";
+        std::string name = output_name.empty() ? basename_of(url) : output_name;
+        if (!to_stdout && output_name.empty()) {
+            // A name already here is kept: the new copy is name.1.
+            std::string candidate = name;
+            for (int suffix = 1;
+                 context.vfs.find(context.resolve(candidate)) != nullptr && suffix < 100;
+                 ++suffix) {
+                candidate = name + "." + std::to_string(suffix);
+            }
+            name = candidate;
+        }
+        if (!spider && !to_stdout) {
+            if (const std::string problem = save_download(context, name, body); !problem.empty()) {
+                if (!quiet) {
+                    err += name + ": " + problem + "\n";
+                }
+                outcome.error += err;
+                outcome.status = 1;
+                continue;
+            }
+        }
+        if (to_stdout) {
+            outcome.output += body;
+        }
+        if (quiet) {
+            continue;
+        }
+        // A plausible rate for the size, and the time it implies.
+        const std::uint64_t hash = staged_download_size(url) * 2654435761ULL;
+        const double rate_mib = 2.0 + static_cast<double>(hash % 3800U) / 100.0;
+        const double seconds = static_cast<double>(length) / (rate_mib * 1024.0 * 1024.0);
+        if (no_verbose) {
+            err += std::format("{} URL:{} [{}/{}] -> \"{}\" [1]\n",
+                               stamp,
+                               url,
+                               length,
+                               length,
+                               to_stdout ? "-" : name);
+            outcome.error += err;
+            continue;
+        }
+        err += std::format("Length: {} ({}) [{}]\n",
+                           length,
+                           wget_human(length),
+                           content_type_of(basename_of(url)));
+        err += "Saving to: '" +
+               (spider      ? std::string("unspecified")
+                : to_stdout ? std::string("STDOUT")
+                            : name) +
+               "'\n\n";
+        if (!spider) {
+            std::string shown = to_stdout ? "-" : basename_of(name);
+            shown.resize(std::max<std::size_t>(shown.size(), 20), ' ');
+            err += std::format("{} 100%[===================>] {:>7}  --.-KB/s    in {:.3f}s\n\n",
+                               shown,
+                               wget_human(length),
+                               seconds);
+            err += std::format("{} ({:.1f} MB/s) - '{}' saved [{}/{}]\n\n",
+                               stamp,
+                               rate_mib,
+                               to_stdout ? "-" : name,
+                               length,
+                               length);
+        }
+        outcome.error += err;
     }
-
-    if (quiet) {
-        return outcome;
-    }
-    // wget writes its progress to standard error, so `wget ... 2>/dev/null`
-    // is silent and `wget -O- ... | sh` pipes only the body.
-    std::ostringstream out;
-    out << "--2026-11-02 06:31:04--  " << url << "\n"
-        << "Resolving host... 198.51.100.9\n"
-        << "Connecting to host|198.51.100.9|:80... connected.\n"
-        << "HTTP request sent, awaiting response... 200 OK\n"
-        << "Length: 1894 (1.8K) [application/octet-stream]\n"
-        << "Saving to: '" << (to_stdout ? std::string("STDOUT") : name) << "'\n\n"
-        << (to_stdout ? std::string("-") : name)
-        << "      100%[===================>]   1.85K  --.-KB/s    in 0s\n\n"
-        << "2026-11-02 06:31:04 (112 MB/s) - '" << (to_stdout ? std::string("-") : name)
-        << "' saved [1894/1894]\n\n";
-    outcome.error = out.str();
     return outcome;
 }
 
 CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
-    std::string url;
+    if (has_option(argv, "--version") || has_option(argv, "-V")) {
+        return ok(
+            "curl 7.81.0 (x86_64-pc-linux-gnu) libcurl/7.81.0 OpenSSL/3.0.2 zlib/1.2.11 "
+            "brotli/1.0.9 zstd/1.4.8 libidn2/2.3.2 libpsl/0.21.0 (+libidn2/2.3.2) "
+            "libssh/0.9.6/openssl/zlib nghttp2/1.43.0 librtmp/2.3 OpenLDAP/2.5.16\n"
+            "Release-Date: 2022-01-05\n"
+            "Protocols: dict file ftp ftps gopher gophers http https imap imaps ldap ldaps mqtt "
+            "pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp\n"
+            "Features: alt-svc AsynchDNS brotli GSS-API HSTS HTTP2 HTTPS-proxy IDN IPv6 Kerberos "
+            "Largefile libz NTLM NTLM_WB PSL SPNEGO SSL TLS-SRP UnixSockets zstd\n");
+    }
+    std::vector<std::string> urls;
+    std::string output_name;
+    bool remote_name = false;
+    bool silent = false;
+    bool show_error = false;
+    bool verbose = false;
+    bool head_only = false;
+    std::string write_out;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if (looks_like_url(argv[i])) {
-            url = argv[i];
-            outcome.urls.push_back(url);
+        const std::string& word = argv[i];
+        if ((word == "-o" || word == "--output") && i + 1 < argv.size()) {
+            output_name = argv[++i];
+        } else if (word.starts_with("-o") && word.size() > 2 && word[1] != '-') {
+            output_name = word.substr(2);
+        } else if (word.starts_with("--output=")) {
+            output_name = word.substr(9);
+        } else if ((word == "-w" || word == "--write-out") && i + 1 < argv.size()) {
+            write_out = argv[++i];
+        } else if (looks_like_url(word)) {
+            urls.push_back(word);
+            outcome.urls.push_back(word);
+        } else if (word.starts_with('-') && word.size() > 1 && word[1] != '-') {
+            // A cluster such as -sSL or -fsSL: read the letters, and
+            // stop at one that takes the rest as its value.
+            for (std::size_t at = 1; at < word.size(); ++at) {
+                const char flag = word[at];
+                if (flag == 'O') {
+                    remote_name = true;
+                } else if (flag == 's') {
+                    silent = true;
+                } else if (flag == 'S') {
+                    show_error = true;
+                } else if (flag == 'v') {
+                    verbose = true;
+                } else if (flag == 'I') {
+                    head_only = true;
+                } else if (flag == 'o' && at + 1 < word.size()) {
+                    output_name = word.substr(at + 1);
+                    break;
+                } else if (std::string_view("HAdXeubm").find(flag) != std::string_view::npos) {
+                    if (at + 1 >= word.size() && i + 1 < argv.size()) {
+                        ++i;  // its value is the next word
+                    }
+                    break;
+                }
+            }
+        } else if (word == "--silent") {
+            silent = true;
+        } else if (word == "--verbose") {
+            verbose = true;
+        } else if (word == "--head") {
+            head_only = true;
+        } else if (word.starts_with('-')) {
+            static constexpr std::array<std::string_view, 8> kValued = {"--header",
+                                                                        "--user-agent",
+                                                                        "--data",
+                                                                        "--request",
+                                                                        "--user",
+                                                                        "--max-time",
+                                                                        "--connect-timeout",
+                                                                        "--retry"};
+            if (std::ranges::find(kValued, word) != kValued.end() && i + 1 < argv.size()) {
+                ++i;
+            }
         }
     }
 
-    if (url.empty()) {
+    if (urls.empty()) {
         outcome.error = "curl: try 'curl --help' for more information\n";
         outcome.status = 2;
         return outcome;
     }
 
-    // -o and -O write a file, anything else writes to stdout, where a real
-    // curl would print the body. Printing nothing is closer to a small script
-    // than printing something invented.
-    if (has_flag(argv, 'O') || has_flag(argv, 'o')) {
-        const std::string name = basename_of(url);
-        (void)context.create_file(context.resolve(name), "");
-        if (!has_flag(argv, 's')) {
-            outcome.error =
-                "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  "
-                "Current\n"
-                "                                 Dload  Upload   Total   Spent    Left  "
-                "Speed\n"
-                "100  1894  100  1894    0     0  41234      0 --:--:-- --:--:-- --:--:-- "
-                "42088\n";
+    for (const std::string& url : urls) {
+        const StagedUrl target = parse_url(url);
+        const std::optional<std::string> address =
+            target.numeric ? std::optional(target.host) : staged_resolve(context, target.host);
+        if (!address) {
+            if (verbose) {
+                outcome.error +=
+                    "* Could not resolve host: " + target.host + "\n* Closing connection 0\n";
+            }
+            if (!silent || show_error) {
+                outcome.error += "curl: (6) Could not resolve host: " + target.host + "\n";
+            }
+            outcome.status = 6;
+            continue;
+        }
+        const std::string body = staged_download_body(url);
+        const std::string name = !output_name.empty() ? output_name
+                                 : remote_name        ? basename_of(url)
+                                                      : std::string();
+        if (verbose) {
+            outcome.error += std::format(
+                "*   Trying {}:{}...\n"
+                "* Connected to {} ({}) port {} (#0)\n"
+                "> {} {} HTTP/1.1\n"
+                "> Host: {}{}\n"
+                "> User-Agent: curl/7.81.0\n"
+                "> Accept: */*\n"
+                ">\n"
+                "< HTTP/1.1 200 OK\n"
+                "< Content-Type: {}\n"
+                "< Content-Length: {}\n"
+                "<\n",
+                *address,
+                target.port,
+                target.host,
+                *address,
+                target.port,
+                head_only ? "HEAD" : "GET",
+                target.path,
+                target.host,
+                target.explicit_port ? ":" + std::to_string(target.port) : "",
+                content_type_of(basename_of(url)),
+                body.size());
+        }
+        if (head_only) {
+            outcome.output +=
+                std::format("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n",
+                            content_type_of(basename_of(url)),
+                            body.size());
+        } else if (!name.empty()) {
+            if (const std::string problem = save_download(context, name, body); !problem.empty()) {
+                if (!silent || show_error) {
+                    outcome.error += "curl: (23) Failure writing output to destination\n";
+                }
+                outcome.status = 23;
+                continue;
+            }
+            if (!silent && !verbose) {
+                const std::uint64_t hash = staged_download_size(url) * 2654435761ULL;
+                const long speed = 2000000L + static_cast<long>(hash % 38000000U);
+                outcome.error += std::format(
+                    "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  "
+                    "Current\n"
+                    "                                 Dload  Upload   Total   Spent    Left  "
+                    "Speed\n"
+                    "100 {:>5}  100 {:>5}    0     0 {:>6}      0 --:--:-- --:--:-- --:--:-- "
+                    "{:>6}\n",
+                    body.size(),
+                    body.size(),
+                    speed,
+                    speed);
+            }
+        } else {
+            outcome.output += body;
+        }
+        if (verbose) {
+            outcome.error += "* Connection #0 to host " + target.host + " left intact\n";
+        }
+        if (!write_out.empty()) {
+            std::string shown = write_out;
+            for (std::size_t at = shown.find("%{http_code}"); at != std::string::npos;
+                 at = shown.find("%{http_code}")) {
+                shown.replace(at, 12, "200");
+            }
+            for (std::size_t at = shown.find("\\n"); at != std::string::npos;
+                 at = shown.find("\\n", at + 1)) {
+                shown.replace(at, 2, "\n");
+            }
+            outcome.output += shown;
         }
     }
     return outcome;
@@ -2408,32 +2884,356 @@ std::string padded(std::string text, std::size_t width) {
     return text;
 }
 
-/// The attacker's own connection is the one established line, as it is on
-/// a real host.
-CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& /*argv*/) {
-    const std::string local = "10.0.3.14:" + std::to_string(context.local_port);
-    const std::string remote = context.client_address + ":" + std::to_string(context.client_port);
-    const bool ipv4_peer =
-        !context.client_address.empty() && context.client_address.find(':') == std::string::npos;
-    return ok(
-        "Active Internet connections (servers and established)\n"
-        "Proto Recv-Q Send-Q Local Address           Foreign Address         State\n"
-        "tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN\n"
-        "tcp        0      0 127.0.0.1:5432          0.0.0.0:*               LISTEN\n"
-        "tcp        0      0 127.0.0.1:8000          0.0.0.0:*               LISTEN\n"
-        "tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN\n" +
-        // The port the attacker came in on is listening too.
-        (context.local_port == 22
-             ? std::string()
-             : "tcp        0      0 " +
-                   padded("0.0.0.0:" + std::to_string(context.local_port), 23) +
-                   " 0.0.0.0:*               LISTEN\n") +
-        // An IPv4 peer only, as /proc/net/tcp has it: an IPv6 one would be a
-        // tcp6 line to a host address these hosts do not have.
-        (ipv4_peer ? "tcp        0    312 " + padded(local, 23) + " " + padded(remote, 23) +
-                         " ESTABLISHED\n"
-                   : std::string()) +
-        "tcp6       0      0 :::22                   :::*                    LISTEN\n");
+/// netstat and ss read their arguments over the one socket table:
+/// -t/-u/-x pick the protocol, -l the listeners, -a both, neither the
+/// established, -n numbers instead of names, -p the owning process.
+/// Each speaks its own format: netstat's columns for netstat, ss's
+/// for ss, never one in the other's clothes.
+struct SocketQuery {
+    bool tcp = false;
+    bool udp = false;
+    bool unix_sockets = false;
+    bool listening = false;
+    bool all = false;
+    bool numeric = false;
+    bool programs = false;
+    bool route = false;
+};
+
+SocketQuery parse_socket_query(const std::vector<std::string>& argv) {
+    SocketQuery query;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--tcp") {
+            query.tcp = true;
+        } else if (word == "--udp") {
+            query.udp = true;
+        } else if (word == "--unix") {
+            query.unix_sockets = true;
+        } else if (word == "--listening") {
+            query.listening = true;
+        } else if (word == "--all") {
+            query.all = true;
+        } else if (word == "--numeric") {
+            query.numeric = true;
+        } else if (word == "--programs" || word == "--processes") {
+            query.programs = true;
+        } else if (word == "--route") {
+            query.route = true;
+        } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
+            for (const char flag : word.substr(1)) {
+                switch (flag) {
+                    case 't':
+                        query.tcp = true;
+                        break;
+                    case 'u':
+                        query.udp = true;
+                        break;
+                    case 'x':
+                        query.unix_sockets = true;
+                        break;
+                    case 'w':
+                        query.tcp = true;
+                        query.udp = true;
+                        break;
+                    case 'l':
+                        query.listening = true;
+                        break;
+                    case 'a':
+                        query.all = true;
+                        break;
+                    case 'n':
+                        query.numeric = true;
+                        break;
+                    case 'p':
+                        query.programs = true;
+                        break;
+                    case 'r':
+                        query.route = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+    }
+    return query;
+}
+
+bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool any_protocol) {
+    const bool protocol = !any_protocol || (socket.proto.starts_with("tcp") && query.tcp) ||
+                          (socket.proto == "udp" && query.udp) ||
+                          (socket.proto == "unix" && query.unix_sockets);
+    if (!protocol) {
+        return false;
+    }
+    if (query.all) {
+        return true;
+    }
+    if (query.listening) {
+        return socket.state == "LISTEN" || socket.proto == "udp" || socket.proto == "unix";
+    }
+    return socket.state == "ESTABLISHED";
+}
+
+/// An endpoint as netstat prints it without -n: the service name for a
+/// known port, the host name for the persona's own addresses.
+std::string named_endpoint(const std::string& endpoint, bool numeric) {
+    if (numeric) {
+        return endpoint;
+    }
+    const std::size_t colon = endpoint.rfind(':');
+    if (colon == std::string::npos) {
+        return endpoint;
+    }
+    std::string host = endpoint.substr(0, colon);
+    const std::string port = endpoint.substr(colon + 1);
+    static const std::map<std::string, std::string, std::less<>> kServices = {
+        {"22", "ssh"},
+        {"53", "domain"},
+        {"80", "http"},
+        {"5432", "postgresql"},
+    };
+    static const std::map<std::string, std::string, std::less<>> kHosts = {
+        {"10.0.3.14", "srv-web-03"},
+        {"127.0.0.1", "localhost"},
+        {"127.0.0.53", "localhost"},
+    };
+    if (const auto found = kHosts.find(host); found != kHosts.end()) {
+        host = found->second;
+    }
+    const auto service = kServices.find(port);
+    return host + ":" + (service == kServices.end() ? port : service->second);
+}
+
+CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& argv) {
+    const SocketQuery query = parse_socket_query(argv);
+    if (query.route) {
+        return ok(
+            "Kernel IP routing table\n"
+            "Destination     Gateway         Genmask         Flags Metric Ref    Use Iface\n"
+            "0.0.0.0         10.0.3.1        0.0.0.0         UG    100    0        0 ens3\n"
+            "10.0.3.0        0.0.0.0         255.255.255.0   U     0      0        0 ens3\n");
+    }
+    const bool any_protocol = query.tcp || query.udp || query.unix_sockets;
+    const auto sockets = staged_sockets(context);
+    std::string out;
+    const bool want_inet = !any_protocol || query.tcp || query.udp;
+    if (want_inet) {
+        const char* scope = query.all         ? "servers and established"
+                            : query.listening ? "only servers"
+                                              : "w/o servers";
+        out += std::string("Active Internet connections (") + scope + ")\n";
+        out += "Proto Recv-Q Send-Q Local Address           Foreign Address         State";
+        out += query.programs ? "       PID/Program name\n" : "\n";
+        for (const StagedSocket& socket : sockets) {
+            if (socket.proto == "unix" || !socket_wanted(socket, query, any_protocol)) {
+                continue;
+            }
+            out += std::format("{:<5}{:>7}{:>7} {:<23} {:<23} {}",
+                               socket.proto,
+                               0,
+                               socket.send_queue,
+                               named_endpoint(socket.local, query.numeric),
+                               named_endpoint(socket.remote, query.numeric),
+                               socket.state);
+            if (query.programs) {
+                out += std::format(
+                    "{}{}/{}", socket.state.empty() ? "       " : " ", socket.pid, socket.program);
+            }
+            out += "\n";
+        }
+    }
+    if (query.unix_sockets || query.all) {
+        const char* scope = query.all ? "servers and established" : "only servers";
+        out += std::string("Active UNIX domain sockets (") + scope + ")\n";
+        out += "Proto RefCnt Flags       Type       State         I-Node   Path\n";
+        for (const StagedSocket& socket : sockets) {
+            if (socket.proto != "unix" || !socket_wanted(socket, query, any_protocol)) {
+                continue;
+            }
+            out += std::format("unix  2      [ ACC ]     {:<10} LISTENING     {:<8} {}\n",
+                               socket.stream ? "STREAM" : "DGRAM",
+                               socket.inode,
+                               socket.local);
+        }
+    }
+    if (query.programs && context.username != "root") {
+        out +=
+            "(Not all processes could be identified, non-owned process info\n"
+            " will not be shown, you would have to be root to see it all.)\n";
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& argv) {
+    SocketQuery query = parse_socket_query(argv);
+    const bool any_protocol = query.tcp || query.udp || query.unix_sockets;
+    if (!any_protocol && !query.listening && !query.all) {
+        // Bare ss: every established socket, unix included.
+        query.all = false;
+    }
+    const auto sockets = staged_sockets(context);
+    std::vector<const StagedSocket*> shown;
+    for (const StagedSocket& socket : sockets) {
+        bool wanted = socket_wanted(socket, query, any_protocol);
+        if (!any_protocol && !query.listening && !query.all && socket.proto == "unix") {
+            wanted = true;  // bare ss lists the unix sockets too
+        }
+        if (wanted) {
+            shown.push_back(&socket);
+        }
+    }
+    const bool netid = !any_protocol || (query.tcp && query.udp) || query.unix_sockets;
+    std::string out;
+    if (netid) {
+        out += "Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port";
+    } else if (query.udp && !query.tcp) {
+        out += "Recv-Q Send-Q Local Address:Port  Peer Address:Port";
+    } else {
+        out += "State  Recv-Q Send-Q Local Address:Port  Peer Address:Port";
+    }
+    out += query.programs ? "Process\n" : "\n";
+    for (const StagedSocket* socket : shown) {
+        const std::string state = socket->state == "ESTABLISHED" ? "ESTAB"
+                                  : socket->state == "LISTEN"    ? "LISTEN"
+                                  : socket->proto == "udp"       ? "UNCONN"
+                                                                 : "LISTEN";
+        const std::string local =
+            socket->proto == "unix" ? socket->local : named_endpoint(socket->local, query.numeric);
+        const std::string remote =
+            socket->proto == "unix" ? "*" : named_endpoint(socket->remote, query.numeric);
+        if (netid) {
+            out += std::format(
+                "{:<6}{:<7}{:>6} {:>6} {:<21} {:<17}",
+                socket->proto == "unix" ? (socket->stream ? "u_str" : "u_dgr") : socket->proto,
+                state,
+                0,
+                socket->send_queue,
+                local,
+                remote);
+        } else if (query.udp && !query.tcp) {
+            out += std::format("{:>6} {:>6} {:<21} {:<17}", 0, socket->send_queue, local, remote);
+        } else {
+            out += std::format(
+                "{:<7}{:>6} {:>6} {:<21} {:<17}", state, 0, socket->send_queue, local, remote);
+        }
+        if (query.programs) {
+            out += std::format("users:((\"{}\",pid={},fd={}))",
+                               socket->program,
+                               socket->pid,
+                               socket->proto == "unix" ? 5 : 3);
+        }
+        out += "\n";
+    }
+    return ok(out);
+}
+
+/// The interface counters, read from the same /proc/net/dev the shell
+/// refreshes before each command: ifconfig and the file agree, and
+/// both advance with the persona's uptime.
+struct InterfaceCounters {
+    std::uint64_t rx_bytes = 0;
+    std::uint64_t rx_packets = 0;
+    std::uint64_t tx_bytes = 0;
+    std::uint64_t tx_packets = 0;
+};
+
+InterfaceCounters interface_counters(const ShellContext& context, const std::string& name) {
+    InterfaceCounters counters;
+    const VfsNode* dev = context.vfs.find("/proc/net/dev");
+    if (dev == nullptr) {
+        return counters;
+    }
+    std::istringstream in(dev->content);
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+        std::string iface = line.substr(0, colon);
+        iface.erase(0, iface.find_first_not_of(' '));
+        if (iface != name) {
+            continue;
+        }
+        std::istringstream fields(line.substr(colon + 1));
+        std::uint64_t skip = 0;
+        fields >> counters.rx_bytes >> counters.rx_packets >> skip >> skip >> skip >> skip >>
+            skip >> skip >> counters.tx_bytes >> counters.tx_packets;
+        break;
+    }
+    return counters;
+}
+
+std::string human_bytes(std::uint64_t bytes) {
+    if (bytes < 1024) {
+        return std::format("{} B", bytes);
+    }
+    const double kib = static_cast<double>(bytes) / 1024.0;
+    if (kib < 1024.0) {
+        return std::format("{:.1f} KB", kib);
+    }
+    const double mib = kib / 1024.0;
+    if (mib < 1024.0) {
+        return std::format("{:.1f} MB", mib);
+    }
+    return std::format("{:.1f} GB", mib / 1024.0);
+}
+
+std::string link_local_of(const std::string& mac);
+
+CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string>& argv) {
+    const auto targets = operands(argv);
+    const bool want_ens3 = targets.empty() || targets.front() == "ens3" || targets.front() == "-a";
+    const bool want_lo = targets.empty() || targets.front() == "lo" || targets.front() == "-a";
+    if (!want_ens3 && !want_lo) {
+        return fail(targets.front() + ": error fetching interface information: Device not found\n",
+                    1);
+    }
+    std::string out;
+    if (want_ens3) {
+        const InterfaceCounters counters = interface_counters(context, "ens3");
+        out += std::format(
+            "ens3: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n"
+            "        inet 10.0.3.14  netmask 255.255.255.0  broadcast 10.0.3.255\n"
+            "        inet6 {}  prefixlen 64  scopeid 0x20<link>\n"
+            "        ether {}  txqueuelen 1000  (Ethernet)\n"
+            "        RX packets {}  bytes {} ({})\n"
+            "        RX errors 0  dropped 0  overruns 0  frame 0\n"
+            "        TX packets {}  bytes {} ({})\n"
+            "        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0\n",
+            link_local_of(context.mac_address),
+            context.mac_address.empty() ? "02:00:17:09:92:67" : context.mac_address,
+            counters.rx_packets,
+            counters.rx_bytes,
+            human_bytes(counters.rx_bytes),
+            counters.tx_packets,
+            counters.tx_bytes,
+            human_bytes(counters.tx_bytes));
+    }
+    if (want_lo) {
+        const InterfaceCounters counters = interface_counters(context, "lo");
+        if (!out.empty()) {
+            out += "\n";
+        }
+        out += std::format(
+            "lo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n"
+            "        inet 127.0.0.1  netmask 255.0.0.0\n"
+            "        inet6 ::1  prefixlen 128  scopeid 0x10<host>\n"
+            "        loop  txqueuelen 1000  (Local Loopback)\n"
+            "        RX packets {}  bytes {} ({})\n"
+            "        RX errors 0  dropped 0  overruns 0  frame 0\n"
+            "        TX packets {}  bytes {} ({})\n"
+            "        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0\n",
+            counters.rx_packets,
+            counters.rx_bytes,
+            human_bytes(counters.rx_bytes),
+            counters.tx_packets,
+            counters.tx_bytes,
+            human_bytes(counters.tx_bytes));
+    }
+    return ok(out);
 }
 
 /// The link local address a MAC address implies, modified EUI-64: the
@@ -2476,24 +3276,6 @@ std::string link_local_of(const std::string& mac) {
     return std::format("fe80::{:x}:{:x}:{:x}:{:x}", first, second, third, fourth);
 }
 
-CommandOutcome cmd_ifconfig(ShellContext& context, const std::vector<std::string>& /*argv*/) {
-    return ok(
-        "ens3: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n"
-        "        inet 10.0.3.14  netmask 255.255.255.0  broadcast 10.0.3.255\n"
-        "        inet6 " +
-        link_local_of(context.mac_address) +
-        "  prefixlen 64  scopeid 0x20<link>\n"
-        "        ether " +
-        (context.mac_address.empty() ? "02:00:17:09:92:67" : context.mac_address) +
-        "  txqueuelen 1000  (Ethernet)\n"
-        "        RX packets 8824119  bytes 2914884012 (2.9 GB)\n"
-        "        TX packets 7120043  bytes 1884221904 (1.8 GB)\n"
-        "\n"
-        "lo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n"
-        "        inet 127.0.0.1  netmask 255.0.0.0\n"
-        "        loop  txqueuelen 1000  (Local Loopback)\n");
-}
-
 CommandOutcome cmd_ip(ShellContext& context, const std::vector<std::string>& argv) {
     const bool route = std::any_of(argv.begin() + 1, argv.end(), [](const std::string& a) {
         return a == "r" || a == "route";
@@ -2503,14 +3285,52 @@ CommandOutcome cmd_ip(ShellContext& context, const std::vector<std::string>& arg
             "default via 10.0.3.1 dev ens3 proto dhcp src 10.0.3.14 metric 100\n"
             "10.0.3.0/24 dev ens3 proto kernel scope link src 10.0.3.14\n");
     }
-    return ok(
-        "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default\n"
+    const bool stats = has_flag(argv, 's');
+    std::string out =
+        "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default "
+        "qlen 1000\n"
+        "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n"
         "    inet 127.0.0.1/8 scope host lo\n"
-        "2: ens3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP\n"
+        "       valid_lft forever preferred_lft forever\n"
+        "    inet6 ::1/128 scope host\n"
+        "       valid_lft forever preferred_lft forever\n";
+    if (stats) {
+        const InterfaceCounters lo = interface_counters(context, "lo");
+        out += std::format(
+            "    RX: bytes  packets  errors  dropped  overrun mcast   \n"
+            "    {:<10} {:<8} 0       0        0       0       \n"
+            "    TX: bytes  packets  errors  dropped  carrier collsns \n"
+            "    {:<10} {:<8} 0       0        0       0       \n",
+            lo.rx_bytes,
+            lo.rx_packets,
+            lo.tx_bytes,
+            lo.tx_packets);
+    }
+    out +=
+        "2: ens3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP group "
+        "default qlen 1000\n"
         "    link/ether " +
         (context.mac_address.empty() ? "02:00:17:09:92:67" : context.mac_address) +
         " brd ff:ff:ff:ff:ff:ff\n"
-        "    inet 10.0.3.14/24 brd 10.0.3.255 scope global dynamic ens3\n");
+        "    inet 10.0.3.14/24 brd 10.0.3.255 scope global dynamic ens3\n"
+        "       valid_lft 86398sec preferred_lft 86398sec\n"
+        "    inet6 " +
+        link_local_of(context.mac_address) +
+        "/64 scope link\n"
+        "       valid_lft forever preferred_lft forever\n";
+    if (stats) {
+        const InterfaceCounters ens3 = interface_counters(context, "ens3");
+        out += std::format(
+            "    RX: bytes  packets  errors  dropped  overrun mcast   \n"
+            "    {:<10} {:<8} 0       0        0       0       \n"
+            "    TX: bytes  packets  errors  dropped  carrier collsns \n"
+            "    {:<10} {:<8} 0       0        0       0       \n",
+            ens3.rx_bytes,
+            ens3.rx_packets,
+            ens3.tx_bytes,
+            ens3.tx_packets);
+    }
+    return ok(out);
 }
 
 CommandOutcome cmd_apt(ShellContext& context, const std::vector<std::string>& argv) {
@@ -2538,35 +3358,43 @@ CommandOutcome cmd_apt(ShellContext& context, const std::vector<std::string>& ar
     return ok("apt 2.4.11 (amd64)\n");
 }
 
+struct Unit {
+    const char* name;
+    const char* description;
+    int main_pid;
+    const char* comm;
+    int tasks;
+};
+
+constexpr std::array<Unit, 7> kUnits = {{
+    {"ssh", "OpenBSD Secure Shell server", 655, "sshd", 1},
+    {"nginx", "A high performance web server and a reverse proxy server", 735, "nginx", 2},
+    {"postgresql", "PostgreSQL RDBMS", 748, "postgres", 7},
+    {"cron", "Regular background program processing daemon", 720, "cron", 1},
+    {"systemd-journald", "Journal Service", 612, "systemd-journal", 1},
+    {"systemd-resolved", "Network Name Resolution", 628, "systemd-resolve", 1},
+    {"systemd-udevd", "Rule-based Manager for Device Events and Files", 640, "systemd-udevd", 1},
+}};
+
+/// The unit a name means: sshd is ssh.service's other name on Ubuntu,
+/// and service(8) and systemctl must agree about it.
+const Unit* find_unit(std::string name) {
+    if (name.ends_with(".service")) {
+        name.resize(name.size() - 8);
+    }
+    if (name == "sshd") {
+        name = "ssh";
+    }
+    for (const Unit& unit : kUnits) {
+        if (name == unit.name) {
+            return &unit;
+        }
+    }
+    return nullptr;
+}
+
 CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string action = argv.size() > 1 ? argv[1] : std::string();
-
-    struct Unit {
-        const char* name;
-        const char* description;
-        int main_pid;
-        const char* comm;
-        int tasks;
-    };
-
-    static constexpr std::array<Unit, 5> kUnits = {{
-        {"ssh", "OpenBSD Secure Shell server", 655, "sshd", 1},
-        {"nginx", "A high performance web server and a reverse proxy server", 735, "nginx", 2},
-        {"postgresql", "PostgreSQL RDBMS", 748, "postgres", 7},
-        {"cron", "Regular background program processing daemon", 720, "cron", 1},
-        {"systemd-journald", "Journal Service", 612, "systemd-journal", 1},
-    }};
-    const auto find_unit = [](std::string name) -> const Unit* {
-        if (name.ends_with(".service")) {
-            name.resize(name.size() - 8);
-        }
-        for (const Unit& unit : kUnits) {
-            if (name == unit.name) {
-                return &unit;
-            }
-        }
-        return nullptr;
-    };
     if (action == "status" && argv.size() > 2) {
         const Unit* unit = find_unit(argv[2]);
         if (unit == nullptr) {
@@ -2607,22 +3435,76 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
         }
         return ok("active\n");
     }
-    if (action == "list-units" || action == "list-unit-files") {
-        return ok(
-            "UNIT FILE                 STATE    VENDOR PRESET\n"
-            "ssh.service               enabled  enabled\n"
-            "nginx.service             enabled  enabled\n"
-            "postgresql.service        enabled  enabled\n"
-            "cron.service              enabled  enabled\n");
+    if (action == "is-enabled" && argv.size() > 2) {
+        if (find_unit(argv[2]) == nullptr) {
+            return fail("Failed to get unit file state for " + argv[2] +
+                            (argv[2].ends_with(".service") ? "" : ".service") +
+                            ": No such file or directory\n",
+                        1);
+        }
+        return ok("enabled\n");
+    }
+    if (action == "list-units" || action == "list-unit-files" || action.empty()) {
+        std::string out = "UNIT FILE                 STATE    VENDOR PRESET\n";
+        for (const Unit& unit : kUnits) {
+            out += std::format("{:<26}enabled  enabled\n", std::string(unit.name) + ".service");
+        }
+        out += "\n" + std::to_string(kUnits.size()) + " unit files listed.\n";
+        return ok(out);
+    }
+    if ((action == "start" || action == "stop" || action == "restart" || action == "reload") &&
+        argv.size() > 2) {
+        if (find_unit(argv[2]) == nullptr) {
+            return fail("Failed to " + action + " " + argv[2] +
+                            (argv[2].ends_with(".service") ? "" : ".service") + ": Unit " +
+                            argv[2] + (argv[2].ends_with(".service") ? "" : ".service") +
+                            " not found.\n",
+                        5);
+        }
+        if (context.username != "root") {
+            return fail(
+                "Failed to " + action + " " + argv[2] + ": Interactive authentication required.\n",
+                1);
+        }
+        return ok();
     }
     return ok();
 }
 
-CommandOutcome cmd_service(ShellContext& /*context*/, const std::vector<std::string>& argv) {
-    if (argv.size() >= 3) {
-        return ok(" * " + argv[1] + " is running\n");
+CommandOutcome cmd_service(ShellContext& context, const std::vector<std::string>& argv) {
+    if (argv.size() >= 2 && argv[1] == "--status-all") {
+        std::string out;
+        for (const Unit& unit : kUnits) {
+            out += std::format(" [ + ]  {}\n", unit.name);
+        }
+        return ok(out);
     }
-    return ok();
+    if (argv.size() < 3) {
+        return fail(
+            "Usage: service < option > | --status-all | [ service_name [ command | "
+            "--full-restart ] ]\n",
+            1);
+    }
+    const Unit* unit = find_unit(argv[1]);
+    if (unit == nullptr) {
+        return fail(argv[1] + ": unrecognized service\n", 1);
+    }
+    const std::string& action = argv[2];
+    if (action == "status") {
+        // The init script names the daemon, not the unit: sshd.
+        const std::string shown = std::string(unit->name) == "ssh" ? "sshd" : unit->name;
+        return ok(" * " + shown + " is running\n");
+    }
+    if (action == "start" || action == "stop" || action == "restart" || action == "reload") {
+        if (context.username != "root") {
+            return fail(" * " + std::string(unit->name) + ": Permission denied\n", 1);
+        }
+        return ok(" * " + std::string(action == "stop" ? "Stopping" : "Starting") + " " +
+                  unit->description + " " + unit->name + "\n   ...done.\n");
+    }
+    return fail(
+        "Usage: /etc/init.d/" + std::string(unit->name) + " {start|stop|restart|reload|status}\n",
+        1);
 }
 
 CommandOutcome cmd_su(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
@@ -2674,24 +3556,126 @@ CommandOutcome cmd_export(ShellContext& context, const std::vector<std::string>&
     return ok();
 }
 
-CommandOutcome cmd_hostname(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+CommandOutcome cmd_hostname(ShellContext& context, const std::vector<std::string>& argv) {
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-I" || word == "--all-ip-addresses") {
+            return ok("10.0.3.14 " + link_local_of(context.mac_address) + " \n");
+        }
+        if (word == "-i" || word == "--ip-address") {
+            return ok("10.0.3.14\n");
+        }
+        if (word == "-f" || word == "--fqdn" || word == "--long") {
+            return ok(context.hostname + "\n");
+        }
+        if (word == "-s" || word == "--short") {
+            return ok(context.hostname.substr(0, context.hostname.find('.')) + "\n");
+        }
+        if (word == "-d" || word == "--domain") {
+            const std::size_t dot = context.hostname.find('.');
+            return ok(dot == std::string::npos ? "\n" : context.hostname.substr(dot + 1) + "\n");
+        }
+        if (word == "-A" || word == "--all-fqdns") {
+            return ok(context.hostname + " \n");
+        }
+        if (!word.starts_with('-')) {
+            if (context.username != "root") {
+                return fail("hostname: you must be root to change the host name\n", 1);
+            }
+            context.hostname = word;
+            return ok();
+        }
+    }
     return ok(context.hostname + "\n");
 }
 
-CommandOutcome cmd_date(ShellContext& /*context*/, const std::vector<std::string>& argv) {
-    std::string format = "%a %b %e %T UTC %Y";
-    for (const auto& word : argv) {
+/// date, with the format letters GNU date has that put_time does not:
+/// %s the epoch, %N nanoseconds (and %3N/%6N/%9N), %:z the zone with
+/// its colon. The clock is the persona's live one, so two dates in a
+/// line with a sleep between them differ.
+CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string format;
+    bool iso = false;
+    bool rfc = false;
+    std::optional<std::int64_t> at_epoch;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
         if (word.starts_with('+')) {
             format = word.substr(1);
+        } else if (word == "-u" || word == "--utc" || word == "--universal") {
+            // The persona is UTC already.
+        } else if (word == "-R" || word == "--rfc-email" || word == "--rfc-2822") {
+            rfc = true;
+        } else if (word.starts_with("-I") || word.starts_with("--iso-8601")) {
+            iso = true;
+        } else if ((word == "-d" || word == "--date") && i + 1 < argv.size()) {
+            const std::string& when = argv[++i];
+            if (when.starts_with('@')) {
+                at_epoch = std::stoll(when.substr(1));
+            } else if (when == "now") {
+                at_epoch = std::time(nullptr);
+            }
+        } else if (word.starts_with("--date=@")) {
+            at_epoch = std::stoll(word.substr(8));
         }
     }
-    const auto now = std::time(nullptr);
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t seconds =
+        at_epoch ? static_cast<std::time_t>(*at_epoch) : std::chrono::system_clock::to_time_t(now);
+    const long nanos =
+        at_epoch ? 0
+                 : static_cast<long>(
+                       std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch())
+                           .count() %
+                       1000000000LL);
     std::tm utc{};
-    if (::gmtime_r(&now, &utc) == nullptr) {
+    if (::gmtime_r(&seconds, &utc) == nullptr) {
         return fail("date: cannot read the clock\n");
     }
+    if (rfc && format.empty()) {
+        format = "%a, %d %b %Y %H:%M:%S +0000";
+    }
+    if (iso && format.empty()) {
+        format = "%Y-%m-%dT%H:%M:%S+00:00";
+    }
+    if (format.empty()) {
+        format = "%a %b %e %T UTC %Y";
+    }
+    // Expand the letters put_time lacks first, then let it do the rest.
+    std::string expanded;
+    for (std::size_t i = 0; i < format.size(); ++i) {
+        if (format[i] != '%' || i + 1 >= format.size()) {
+            expanded += format[i];
+            continue;
+        }
+        const char next = format[i + 1];
+        if (next == 's') {
+            expanded += std::to_string(static_cast<std::int64_t>(seconds));
+            ++i;
+        } else if (next == 'N') {
+            expanded += std::format("{:09d}", nanos);
+            ++i;
+        } else if ((next == '3' || next == '6' || next == '9') && i + 2 < format.size() &&
+                   format[i + 2] == 'N') {
+            const int digits = next - '0';
+            expanded += std::format("{:09d}", nanos).substr(0, static_cast<std::size_t>(digits));
+            i += 2;
+        } else if (next == ':' && i + 2 < format.size() && format[i + 2] == 'z') {
+            expanded += "+00:00";
+            i += 2;
+        } else if (next == 'z') {
+            expanded += "+0000";
+            ++i;
+        } else if (next == 'Z') {
+            expanded += "UTC";
+            ++i;
+        } else {
+            expanded += format[i];
+        }
+    }
     std::ostringstream output;
-    output << std::put_time(&utc, format.c_str()) << '\n';
+    output << std::put_time(&utc, expanded.c_str()) << '\n';
+    (void)context;
     return ok(output.str());
 }
 
@@ -3689,6 +4673,406 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
     return outcome;
 }
 
+// --- the rest of the first minute -------------------------------------------
+// The commands a probe tries next, staged from the same facts the
+// rest of the shell answers with: the resolver, the socket table, the
+// process table, the boot epoch.
+
+std::string dns_target(const std::vector<std::string>& argv, std::string& server) {
+    std::string target;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.starts_with('@')) {
+            server = word.substr(1);
+        } else if (word == "-t" || word == "-q" || word == "-type" || word == "-class") {
+            ++i;
+        } else if (!word.starts_with('-') && !word.starts_with('+')) {
+            if (target.empty()) {
+                target = word;
+            } else if (server.empty()) {
+                server = word;
+            }
+        }
+    }
+    return target;
+}
+
+CommandOutcome cmd_nslookup(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string server;
+    const std::string target = dns_target(argv, server);
+    if (target.empty()) {
+        return ok("Server:\t\t127.0.0.53\nAddress:\t127.0.0.53#53\n\n");
+    }
+    std::string out = "Server:\t\t127.0.0.53\nAddress:\t127.0.0.53#53\n\n";
+    const auto address = staged_resolve(context, target);
+    if (!address) {
+        out += "** server can't find " + target + ": NXDOMAIN\n";
+        return fail(out, 1);
+    }
+    out += "Non-authoritative answer:\nName:\t" + target + "\nAddress: " + *address + "\n";
+    return ok(out);
+}
+
+CommandOutcome cmd_dig(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string server;
+    const std::string target = dns_target(argv, server);
+    const bool short_form = has_option(argv, "+short");
+    if (target.empty()) {
+        return ok("; <<>> DiG 9.18.18-0ubuntu0.22.04.2-Ubuntu <<>>\n;; global options: +cmd\n");
+    }
+    const auto address = staged_resolve(context, target);
+    if (short_form) {
+        return address ? ok(*address + "\n") : ok();
+    }
+    const std::string stamp = wget_stamp();
+    std::string out =
+        "; <<>> DiG 9.18.18-0ubuntu0.22.04.2-Ubuntu <<>> " + target +
+        "\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: " +
+        (address ? "NOERROR" : "NXDOMAIN") +
+        ", id: 42137\n;; flags: qr rd ra; QUERY: 1, ANSWER: " + (address ? "1" : "0") +
+        ", AUTHORITY: 0, ADDITIONAL: 1\n\n;; OPT PSEUDOSECTION:\n; EDNS: version: 0, flags:; "
+        "udp: 65494\n;; QUESTION SECTION:\n;" +
+        target + ".\t\t\tIN\tA\n";
+    if (address) {
+        out += "\n;; ANSWER SECTION:\n" + target + ".\t\t300\tIN\tA\t" + *address + "\n";
+    }
+    out +=
+        "\n;; Query time: 12 msec\n;; SERVER: 127.0.0.53#53(127.0.0.53) (UDP)\n;; WHEN: " + stamp +
+        " UTC\n;; MSG SIZE  rcvd: 55\n";
+    return ok(out);
+}
+
+CommandOutcome cmd_host(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string server;
+    const std::string target = dns_target(argv, server);
+    if (target.empty()) {
+        return fail(
+            "Usage: host [-aCdlnrsTwv] [-c class] [-N ndots] [-R number] [-t type] "
+            "[-W time] [-m flag] [-4] [-6] {name} [server]\n",
+            1);
+    }
+    const auto address = staged_resolve(context, target);
+    if (!address) {
+        CommandOutcome outcome;
+        outcome.output = "Host " + target + " not found: 3(NXDOMAIN)\n";
+        outcome.status = 1;
+        return outcome;
+    }
+    return ok(target + " has address " + *address + "\n");
+}
+
+CommandOutcome cmd_dmesg(ShellContext& context, const std::vector<std::string>& argv) {
+    if (context.username != "root") {
+        return fail("dmesg: read kernel buffer failed: Operation not permitted\n", 1);
+    }
+    const auto clock = host_clock(context);
+    const double uptime = clock->uptime_seconds();
+    std::string out =
+        "[    0.000000] Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu "
+        "11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP "
+        "Tue Nov 14 13:30:08 UTC 2023\n"
+        "[    0.000000] Command line: BOOT_IMAGE=/boot/vmlinuz-5.15.0-91-generic "
+        "root=UUID=6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5 ro console=tty1 console=ttyS0\n"
+        "[    0.412308] Memory: 3912444K/4194304K available\n"
+        "[    1.284512] EXT4-fs (vda1): mounted filesystem with ordered data mode. Opts: "
+        "(null)\n"
+        "[    2.031447] ens3: renamed from eth0\n";
+    if (has_flag(argv, 'T')) {
+        // -T prints wall clock stamps; the lines are the same.
+    }
+    out += std::format(
+        "[{:11.6f}] audit: type=1400 audit(0.0:1): apparmor=\"STATUS\" "
+        "operation=\"profile_load\" profile=\"unconfined\"\n",
+        uptime > 10.0 ? uptime - 5.0 : uptime);
+    return ok(out);
+}
+
+CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::string>& argv) {
+    if (context.username != "root" && !identity_of(context).in_group("adm")) {
+        return fail(
+            "Hint: You are currently not seeing messages from other users and the "
+            "system.\n      Users in groups 'adm', 'systemd-journal' can see all "
+            "messages.\nNo journal files were opened due to insufficient "
+            "permissions.\n",
+            1);
+    }
+    std::string unit;
+    long lines = 10;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if ((argv[i] == "-u" || argv[i] == "--unit") && i + 1 < argv.size()) {
+            unit = argv[++i];
+        } else if ((argv[i] == "-n" || argv[i] == "--lines") && i + 1 < argv.size()) {
+            lines = std::stol(argv[++i]);
+        } else if (argv[i].starts_with("-n") && argv[i].size() > 2) {
+            lines = std::stol(argv[i].substr(2));
+        }
+    }
+    const auto clock = host_clock(context);
+    const std::time_t boot = clock->boot_epoch();
+    std::tm utc{};
+    std::array<char, 32> stamp{};
+    if (::gmtime_r(&boot, &utc) != nullptr) {
+        (void)std::strftime(stamp.data(), stamp.size(), "%b %d %H:%M:%S", &utc);
+    }
+    std::vector<std::string> entries = {
+        std::string(stamp.data()) + " " + context.hostname +
+            " systemd[1]: Started OpenBSD Secure Shell server.",
+        std::string(stamp.data()) + " " + context.hostname +
+            " systemd[1]: Started A high performance web server and a reverse proxy server.",
+        std::string(stamp.data()) + " " + context.hostname +
+            " systemd[1]: Started PostgreSQL RDBMS.",
+        std::string(stamp.data()) + " " + context.hostname +
+            " systemd[1]: Reached target Multi-User System.",
+    };
+    if (!unit.empty()) {
+        const Unit* found = find_unit(unit);
+        if (found == nullptr) {
+            return ok("-- No entries --\n");
+        }
+        entries = {std::string(stamp.data()) + " " + context.hostname + " systemd[1]: Started " +
+                   found->description + "."};
+    }
+    std::string out;
+    const std::size_t first = lines >= 0 && static_cast<std::size_t>(lines) < entries.size()
+                                  ? entries.size() - static_cast<std::size_t>(lines)
+                                  : 0;
+    for (std::size_t i = first; i < entries.size(); ++i) {
+        out += entries[i] + "\n";
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_lsblk(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+    return ok(
+        "NAME   MAJ:MIN RM  SIZE RO TYPE MOUNTPOINTS\n"
+        "vda    254:0    0   79G  0 disk\n"
+        "└─vda1 254:1    0   79G  0 part /\n");
+}
+
+CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool internet =
+        std::ranges::any_of(argv, [](const std::string& word) { return word.starts_with("-i"); });
+    std::string out = "COMMAND  PID     USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n";
+    for (const StagedSocket& socket : staged_sockets(context)) {
+        if (internet && socket.proto == "unix") {
+            continue;
+        }
+        const std::string name = socket.proto == "unix"
+                                     ? socket.local
+                                     : socket.local + "->" + socket.remote +
+                                           (socket.state.empty() ? "" : " (" + socket.state + ")");
+        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}0t0      {} {}\n",
+                           socket.program.substr(0, 9),
+                           socket.pid,
+                           socket.user.substr(0, 7),
+                           socket.proto == "unix" ? "5u" : "3u",
+                           socket.proto == "tcp6"   ? "IPv6"
+                           : socket.proto == "unix" ? "unix"
+                                                    : "IPv4",
+                           socket.inode,
+                           socket.inode,
+                           name);
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_mount(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+    const VfsNode* mounts = context.vfs.find("/proc/mounts");
+    if (mounts == nullptr) {
+        return ok();
+    }
+    std::string out;
+    std::istringstream in(mounts->content);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream fields(line);
+        std::string source;
+        std::string target;
+        std::string type;
+        std::string options;
+        if (fields >> source >> target >> type >> options) {
+            out += source + " on " + target + " type " + type + " (" + options + ")\n";
+        }
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_last(ShellContext& context, const std::vector<std::string>& /*argv*/) {
+    const std::time_t login = std::chrono::system_clock::to_time_t(context.login_time);
+    std::tm utc{};
+    std::array<char, 32> stamp{};
+    if (::gmtime_r(&login, &utc) != nullptr) {
+        (void)std::strftime(stamp.data(), stamp.size(), "%a %b %e %H:%M", &utc);
+    }
+    const auto clock = host_clock(context);
+    const std::time_t boot = clock->boot_epoch();
+    std::array<char, 32> boot_stamp{};
+    if (::gmtime_r(&boot, &utc) != nullptr) {
+        (void)std::strftime(boot_stamp.data(), boot_stamp.size(), "%a %b %e %H:%M:%S %Y", &utc);
+    }
+    return ok(
+        std::format("{:<9}pts/0        {:<17}{}   still logged in\n"
+                    "deploy   pts/0        10.0.3.9         Mon Nov  2 03:11 - 03:42  "
+                    "(00:31)\n\nwtmp begins {}\n",
+                    context.username,
+                    context.client_address,
+                    stamp.data(),
+                    boot_stamp.data()));
+}
+
+CommandOutcome cmd_groups(ShellContext& context, const std::vector<std::string>& argv) {
+    const std::string user = argv.size() > 1 ? argv[1] : context.username;
+    const Identity identity = identity_for(user, context.vfs);
+    std::string out = argv.size() > 1 ? user + " : " : "";
+    for (std::size_t i = 0; i < identity.groups.size(); ++i) {
+        out += (i == 0 ? "" : " ") + identity.groups[i].second;
+    }
+    return ok(out + "\n");
+}
+
+CommandOutcome cmd_gzip(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool decompress = argv.front() == "gunzip" || has_flag(argv, 'd');
+    const bool to_stdout = has_flag(argv, 'c');
+    CommandOutcome outcome;
+    for (const std::string& file : operands(argv)) {
+        const VfsNode* node = context.find(file);
+        if (node == nullptr || node->is_directory) {
+            outcome.error += argv.front() + ": " + file + ": No such file or directory\n";
+            outcome.status = 1;
+            continue;
+        }
+        if (decompress) {
+            if (!file.ends_with(".gz")) {
+                outcome.error += "gzip: " + file + ": unknown suffix -- ignored\n";
+                outcome.status = 1;
+                continue;
+            }
+            const std::string name = file.substr(0, file.size() - 3);
+            if (to_stdout) {
+                outcome.output += node->content.size() > 18 ? node->content.substr(18) : "";
+            } else if (context.create_file(
+                           context.resolve(name),
+                           node->content.size() > 18 ? node->content.substr(18) : std::string())) {
+                (void)context.vfs.remove(context.resolve(file));
+            }
+            continue;
+        }
+        // A gzip header, the name, and the content: file(1) and a
+        // later gunzip both read it back.
+        std::string packed = std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 10);
+        packed += file.substr(file.rfind('/') + 1);
+        packed += '\0';
+        packed += node->content;
+        if (to_stdout) {
+            outcome.output += packed;
+        } else if (context.create_file(context.resolve(file + ".gz"), packed)) {
+            (void)context.vfs.remove(context.resolve(file));
+        } else {
+            outcome.error += "gzip: " + file + ".gz: Permission denied\n";
+            outcome.status = 1;
+        }
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_openssl(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    const std::string action = argv.size() > 1 ? argv[1] : std::string();
+    if (action == "version") {
+        return ok(has_flag(argv, 'a')
+                      ? "OpenSSL 3.0.2 15 Mar 2022 (Library: OpenSSL 3.0.2 15 Mar 2022)\n"
+                        "built on: reproducible build, date unspecified\n"
+                        "platform: debian-amd64\n"
+                        "OPENSSLDIR: \"/usr/lib/ssl\"\n"
+                      : "OpenSSL 3.0.2 15 Mar 2022 (Library: OpenSSL 3.0.2 15 Mar 2022)\n");
+    }
+    if (action == "rand") {
+        long count = 16;
+        bool hex = has_flag(argv, 'x') || has_option(argv, "-hex");
+        for (std::size_t i = 2; i < argv.size(); ++i) {
+            if (argv[i] == "-hex") {
+                hex = true;
+            } else if (argv[i].find_first_not_of("0123456789") == std::string::npos) {
+                count = std::stol(argv[i]);
+            }
+        }
+        count = std::clamp(count, 0L, 4096L);
+        std::string out;
+        std::uint64_t state =
+            0x9E3779B97F4A7C15ULL ^ static_cast<std::uint64_t>(std::time(nullptr));
+        for (long i = 0; i < count; ++i) {
+            state ^= state << 13U;
+            state ^= state >> 7U;
+            state ^= state << 17U;
+            const auto byte = static_cast<char>(state & 0xFFU);
+            if (hex) {
+                out += std::format("{:02x}", static_cast<unsigned char>(byte));
+            } else {
+                out += byte;
+            }
+        }
+        return ok(out + (hex ? "\n" : ""));
+    }
+    if (action == "s_client") {
+        return fail(
+            "CONNECTED(00000003)\n---\nno peer certificate available\n---\n"
+            "No client certificate CA names sent\n---\nSSL handshake has read 0 bytes "
+            "and written 0 bytes\nVerification: OK\n---\n",
+            1);
+    }
+    if (action.empty()) {
+        return ok("OpenSSL> ");
+    }
+    return fail("openssl:Error: '" + action + "' is an invalid command.\n", 1);
+}
+
+CommandOutcome cmd_route(ShellContext& /*context*/, const std::vector<std::string>& /*argv*/) {
+    return ok(
+        "Kernel IP routing table\n"
+        "Destination     Gateway         Genmask         Flags Metric Ref    Use Iface\n"
+        "default         10.0.3.1        0.0.0.0         UG    100    0        0 ens3\n"
+        "10.0.3.0        0.0.0.0         255.255.255.0   U     0      0        0 ens3\n");
+}
+
+CommandOutcome cmd_readlink(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool canonical = has_flag(argv, 'f') || has_flag(argv, 'e') || has_flag(argv, 'm');
+    CommandOutcome outcome;
+    for (const std::string& file : operands(argv)) {
+        const std::string path = context.resolve(file);
+        const VfsNode* link = context.vfs.find_link(path);
+        if (link == nullptr) {
+            outcome.status = 1;
+            continue;
+        }
+        if (canonical) {
+            const auto resolved = context.vfs.canonical(path, true);
+            if (!resolved) {
+                outcome.status = 1;
+                continue;
+            }
+            // /proc/self names the command reading it, as the kernel
+            // resolves it: exe is the program, cwd the directory.
+            if (*resolved == "/proc/self/exe" || file == "/proc/self/exe") {
+                outcome.output += "/usr/bin/readlink\n";
+            } else if (*resolved == "/proc/self/cwd" || file == "/proc/self/cwd") {
+                outcome.output += context.cwd + "\n";
+            } else {
+                outcome.output += *resolved + "\n";
+            }
+            continue;
+        }
+        if (link->is_link()) {
+            std::string target = link->link_target;
+            if (file == "/proc/self/cwd") {
+                target = context.cwd;
+            }
+            outcome.output += target + "\n";
+        } else {
+            outcome.status = 1;
+        }
+    }
+    return outcome;
+}
+
 CommandOutcome cmd_interpreter(ShellContext& /*context*/, const std::vector<std::string>& argv) {
     // python, perl and friends. Script content is never run, and a quiet exit
     // is what a short script usually looks like from the outside.
@@ -3735,7 +5119,7 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("touch", cmd_touch);
     registry.add("crontab", cmd_crontab);
     registry.add("netstat", cmd_netstat);
-    registry.add("ss", cmd_netstat);
+    registry.add("ss", cmd_ss);
     registry.add("ifconfig", cmd_ifconfig);
     registry.add("ip", cmd_ip);
     registry.add("apt", cmd_apt);
@@ -3754,6 +5138,21 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("nproc", cmd_nproc);
     registry.add("w", cmd_w);
     registry.add("who", cmd_w);
+    registry.add("nslookup", cmd_nslookup);
+    registry.add("dig", cmd_dig);
+    registry.add("host", cmd_host);
+    registry.add("dmesg", cmd_dmesg);
+    registry.add("journalctl", cmd_journalctl);
+    registry.add("lsblk", cmd_lsblk);
+    registry.add("lsof", cmd_lsof);
+    registry.add("mount", cmd_mount);
+    registry.add("last", cmd_last);
+    registry.add("groups", cmd_groups);
+    registry.add("gzip", cmd_gzip);
+    registry.add("gunzip", cmd_gzip);
+    registry.add("openssl", cmd_openssl);
+    registry.add("route", cmd_route);
+    registry.add("readlink", cmd_readlink);
     registry.add("grep", cmd_grep);
     registry.add("egrep", cmd_grep);
     registry.add("fgrep", cmd_grep);

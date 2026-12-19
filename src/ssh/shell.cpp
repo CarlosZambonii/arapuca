@@ -14,6 +14,7 @@
 #include <ranges>
 #include <semaphore>
 #include <span>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -503,19 +504,19 @@ bool may_list(const ShellContext& context, std::string_view path) {
 const std::vector<SystemProcess>& host_system_processes() {
     static const std::vector<SystemProcess> kProcesses = {
         {"root", 1, "/sbin/init", "systemd", 169452, 13240, "Ss", 0.00004},
-        {"root", 2, "[kthreadd]", "kthreadd", 0, 0, "S", 0.0},
-        {"root", 3, "[rcu_gp]", "rcu_gp", 0, 0, "I", 0.0},
-        {"root", 4, "[rcu_par_gp]", "rcu_par_gp", 0, 0, "I", 0.0},
-        {"root", 10, "[kworker/0:0H-events_highpri]", "kworker/0:0H", 0, 0, "I", 0.0},
-        {"root", 12, "[mm_percpu_wq]", "mm_percpu_wq", 0, 0, "I", 0.0},
-        {"root", 13, "[ksoftirqd/0]", "ksoftirqd/0", 0, 0, "S", 0.00001},
-        {"root", 14, "[rcu_sched]", "rcu_sched", 0, 0, "I", 0.00002},
-        {"root", 15, "[migration/0]", "migration/0", 0, 0, "S", 0.0},
-        {"root", 17, "[cpuhp/0]", "cpuhp/0", 0, 0, "S", 0.0},
-        {"root", 18, "[cpuhp/1]", "cpuhp/1", 0, 0, "S", 0.0},
-        {"root", 19, "[migration/1]", "migration/1", 0, 0, "S", 0.0},
-        {"root", 20, "[ksoftirqd/1]", "ksoftirqd/1", 0, 0, "S", 0.00001},
-        {"root", 21, "[kworker/1:0H-events_highpri]", "kworker/1:0H", 0, 0, "I", 0.0},
+        {"root", 2, "[kthreadd]", "kthreadd", 0, 0, "S", 0.0, 0},
+        {"root", 3, "[rcu_gp]", "rcu_gp", 0, 0, "I", 0.0, 2},
+        {"root", 4, "[rcu_par_gp]", "rcu_par_gp", 0, 0, "I", 0.0, 2},
+        {"root", 10, "[kworker/0:0H-events_highpri]", "kworker/0:0H", 0, 0, "I", 0.0, 2},
+        {"root", 12, "[mm_percpu_wq]", "mm_percpu_wq", 0, 0, "I", 0.0, 2},
+        {"root", 13, "[ksoftirqd/0]", "ksoftirqd/0", 0, 0, "S", 0.00001, 2},
+        {"root", 14, "[rcu_sched]", "rcu_sched", 0, 0, "I", 0.00002, 2},
+        {"root", 15, "[migration/0]", "migration/0", 0, 0, "S", 0.0, 2},
+        {"root", 17, "[cpuhp/0]", "cpuhp/0", 0, 0, "S", 0.0, 2},
+        {"root", 18, "[cpuhp/1]", "cpuhp/1", 0, 0, "S", 0.0, 2},
+        {"root", 19, "[migration/1]", "migration/1", 0, 0, "S", 0.0, 2},
+        {"root", 20, "[ksoftirqd/1]", "ksoftirqd/1", 0, 0, "S", 0.00001, 2},
+        {"root", 21, "[kworker/1:0H-events_highpri]", "kworker/1:0H", 0, 0, "I", 0.0, 2},
         {"root",
          612,
          "/lib/systemd/systemd-journald",
@@ -524,6 +525,14 @@ const std::vector<SystemProcess>& host_system_processes() {
          11236,
          "Ss",
          0.00003},
+        {"systemd-resolve",
+         628,
+         "/lib/systemd/systemd-resolved",
+         "systemd-resolve",
+         21632,
+         7120,
+         "Ss",
+         0.00002},
         {"root", 640, "/lib/systemd/systemd-udevd", "systemd-udevd", 21804, 6240, "Ss", 0.00001},
         {"root",
          655,
@@ -542,7 +551,7 @@ const std::vector<SystemProcess>& host_system_processes() {
          6248,
          "Ss",
          0.00002},
-        {"www-data", 736, "nginx: worker process", "nginx", 55612, 8120, "S", 0.0002},
+        {"www-data", 736, "nginx: worker process", "nginx", 55612, 8120, "S", 0.0002, 735},
         {"postgres",
          748,
          "/usr/lib/postgresql/14/bin/postgres -D /var/lib/postgresql/14/main -c "
@@ -559,7 +568,8 @@ const std::vector<SystemProcess>& host_system_processes() {
          412368,
          18432,
          "Ss",
-         0.00005},
+         0.00005,
+         748},
         {"postgres",
          761,
          "postgres: 14/main: background writer",
@@ -567,8 +577,17 @@ const std::vector<SystemProcess>& host_system_processes() {
          412368,
          16896,
          "Ss",
-         0.00003},
-        {"postgres", 762, "postgres: 14/main: walwriter", "postgres", 412368, 15488, "Ss", 0.00002},
+         0.00003,
+         748},
+        {"postgres",
+         762,
+         "postgres: 14/main: walwriter",
+         "postgres",
+         412368,
+         15488,
+         "Ss",
+         0.00002,
+         748},
         {"postgres",
          763,
          "postgres: 14/main: autovacuum launcher",
@@ -576,7 +595,8 @@ const std::vector<SystemProcess>& host_system_processes() {
          412368,
          14976,
          "Ss",
-         0.00001},
+         0.00001,
+         748},
         {"postgres",
          764,
          "postgres: 14/main: stats collector",
@@ -584,7 +604,8 @@ const std::vector<SystemProcess>& host_system_processes() {
          412368,
          14336,
          "Ss",
-         0.00001},
+         0.00001,
+         748},
         {"postgres",
          765,
          "postgres: 14/main: logical replication launcher",
@@ -592,7 +613,8 @@ const std::vector<SystemProcess>& host_system_processes() {
          412368,
          14208,
          "Ss",
-         0.0},
+         0.0,
+         748},
         {"deploy", 812, "node /opt/app/server.js", "node", 912384, 68416, "Sl", 0.0004},
     };
     return kProcesses;
@@ -616,7 +638,7 @@ void refresh_host_clock(ShellContext& context) {
     if (::gmtime_r(&now, &utc) != nullptr) {
         std::array<char, 32> stamp{};
         if (std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M", &utc) > 0) {
-            context.vfs.set_clock(stamp.data());
+            context.vfs.set_clock(stamp.data(), static_cast<std::int64_t>(now));
         }
     }
     const double idle = uptime * 1.993;
@@ -625,7 +647,7 @@ void refresh_host_clock(ShellContext& context) {
     const int last_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
     context.vfs.set_generated(
         "/proc/loadavg",
-        std::format("{:.2f} {:.2f} {:.2f} 1/187 {}\n", loads[0], loads[1], loads[2], last_pid));
+        std::format("{:.2f} {:.2f} {:.2f} 1/188 {}\n", loads[0], loads[1], loads[2], last_pid));
     // Network counters grow with uptime at the rate the shipped snapshot
     // implies, so ifconfig and /proc/net/dev move between visits.
     const auto counter = [uptime](double per_second) {
@@ -669,7 +691,10 @@ std::string ls_stamp(std::int64_t epoch, Persona persona) {
 }
 
 std::int64_t epoch_of_ls_stamp(const std::string& stamp, Persona persona) {
-    const std::time_t now = std::time(nullptr);
+    // "Today" in the persona's zone: the camera is CST (UTC+8), so its
+    // early morning is still yesterday in UTC and a stamp from it is
+    // not last year's.
+    const std::time_t now = std::time(nullptr) + (persona == Persona::Busybox ? 8 * 3600 : 0);
     std::tm today{};
     if (::gmtime_r(&now, &today) == nullptr) {
         return now;
@@ -706,9 +731,19 @@ void seed_persona_memory(ShellContext& context) {
         if (context.vfs.find_link(path) != nullptr) {
             continue;
         }
-        context.vfs.set_clock(ls_stamp(file.mtime_epoch, context.persona));
+        context.vfs.set_clock(ls_stamp(file.mtime_epoch, context.persona), file.mtime_epoch);
         if (context.vfs.create_file(path, file.content)) {
             (void)context.vfs.set_owner(path, file.owner, file.owner);
+            if (!file.mode.empty()) {
+                (void)context.vfs.set_mode(path, file.mode);
+            }
+            if (file.inode != 0) {
+                (void)context.vfs.set_inode(path, static_cast<std::size_t>(file.inode));
+            }
+            if (file.declared_size > file.content.size()) {
+                (void)context.vfs.set_declared_size(path,
+                                                    static_cast<std::size_t>(file.declared_size));
+            }
             context.remembered_tmp.insert(file.name);
         }
     }
@@ -726,10 +761,12 @@ void seed_persona_memory(ShellContext& context) {
         (void)std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M:%S", &parts);
     }
     // Never the real peer: this log is read by the next visitor. The
-    // state rewrites the address to the user's staged LAN workstation;
-    // the placeholder here keeps the real address out of the line
-    // even before that rewrite.
-    const std::string address = "10.0.3.9";
+    // login is recorded first and the staged pair it was given is the
+    // one the log line names, so the next MOTD and this line agree.
+    state->record_login(context.username, {now, "10.0.3.9", context.client_port});
+    const auto staged = state->last_login(context.username);
+    const std::string address = staged ? staged->address : "10.0.3.9";
+    const std::uint16_t port = staged ? staged->port : context.client_port;
     state->append_auth_log(
         {std::format("{} {} sshd[{}]: Accepted password for {} from {} port {} ssh2",
                      stamp.data(),
@@ -737,13 +774,12 @@ void seed_persona_memory(ShellContext& context) {
                      context.parent_pid,
                      context.username,
                      address,
-                     context.client_port),
+                     port),
          std::format("{} {} sshd[{}]: pam_unix(sshd:session): session opened for user {}",
                      stamp.data(),
                      context.hostname,
                      context.parent_pid,
                      context.username)});
-    state->record_login(context.username, {now, address, context.client_port});
     const VfsNode* log = context.vfs.find("/var/log/auth.log");
     if (log != nullptr && !log->is_directory) {
         std::string content = log->content;
@@ -770,10 +806,22 @@ void harvest_persona_memory(ShellContext& context) {
             continue;
         }
         present.insert(name);
-        upserts.push_back({name,
-                           node->content.substr(0, core::PersonaState::kMaxRememberedFileBytes),
-                           node->owner,
-                           epoch_of_ls_stamp(node->mtime, context.persona)});
+        core::RememberedFile file{name,
+                                  node->content,
+                                  node->owner,
+                                  node->mtime_epoch != 0
+                                      ? node->mtime_epoch
+                                      : epoch_of_ls_stamp(node->mtime, context.persona),
+                                  {},
+                                  {},
+                                  0,
+                                  0,
+                                  0};
+        file.mode = node->mode;
+        file.inode = node->inode;
+        file.declared_size = node->size();
+        file.order = node->mtime_order;
+        upserts.push_back(std::move(file));
     }
     std::set<std::string> removals;
     for (const std::string& name : context.remembered_tmp) {
@@ -927,6 +975,252 @@ std::optional<std::string> proc_net_address(std::string_view dotted) {
     return hex(bytes[3], 2) + hex(bytes[2], 2) + hex(bytes[1], 2) + hex(bytes[0], 2);
 }
 
+namespace {
+
+std::uint64_t staged_hash64(std::string_view text) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const char c : text) {
+        hash ^= static_cast<unsigned char>(c);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+bool plausible_domain(std::string_view name) {
+    if (name.size() < 4 || name.size() > 253 || name.find('.') == std::string_view::npos) {
+        return false;
+    }
+    std::string_view tld = name.substr(name.rfind('.') + 1);
+    if (tld.size() < 2 || std::ranges::any_of(tld, [](char c) { return c < 'a' || c > 'z'; })) {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 6> kReserved = {
+        "invalid", "example", "test", "local", "localhost", "internal"};
+    if (std::ranges::find(kReserved, tld) != kReserved.end()) {
+        return false;
+    }
+    std::size_t start = 0;
+    while (start <= name.size()) {
+        const std::size_t dot = name.find('.', start);
+        const std::string_view label = name.substr(start, dot - start);
+        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
+            std::ranges::any_of(label, [](char c) {
+                return !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-';
+            })) {
+            return false;
+        }
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    return true;
+}
+
+}  // namespace
+
+}  // namespace
+
+std::optional<std::string> staged_resolve(const ShellContext& context, std::string_view name) {
+    std::string lower(name);
+    std::ranges::transform(
+        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.ends_with('.')) {
+        lower.pop_back();
+    }
+    if (lower == "localhost") {
+        return "127.0.0.1";
+    }
+    const VfsNode* hosts = context.vfs.find("/etc/hosts");
+    if (hosts != nullptr && !hosts->is_directory) {
+        std::istringstream in(hosts->content);
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream fields(line);
+            std::string address;
+            if (!(fields >> address) || address.starts_with('#')) {
+                continue;
+            }
+            std::string alias;
+            while (fields >> alias) {
+                std::string alias_lower = alias;
+                std::ranges::transform(alias_lower, alias_lower.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                if (alias_lower == lower && address.find(':') == std::string::npos) {
+                    return address;
+                }
+            }
+        }
+    }
+    static const std::map<std::string, std::string, std::less<>> kPublic = {
+        {"example.com", "93.184.215.14"},
+        {"google.com", "142.250.72.14"},
+        {"cloudflare.com", "104.16.132.229"},
+        {"one.one.one.one", "1.1.1.1"},
+        {"archive.ubuntu.com", "91.189.91.83"},
+        {"security.ubuntu.com", "91.189.91.83"},
+    };
+    if (const auto found = kPublic.find(lower); found != kPublic.end()) {
+        return found->second;
+    }
+    if (!plausible_domain(lower)) {
+        return std::nullopt;
+    }
+    // One address of its own in a block hosting providers announce,
+    // never a documentation, private or reserved one.
+    static constexpr std::array<unsigned, 10> kFirst = {5, 31, 45, 46, 77, 91, 103, 176, 185, 193};
+    const std::uint64_t hash = staged_hash64(lower);
+    return std::format("{}.{}.{}.{}",
+                       kFirst.at(hash % kFirst.size()),
+                       (hash >> 8U) & 0xFFU,
+                       (hash >> 16U) & 0xFFU,
+                       1 + ((hash >> 24U) % 254U));
+}
+
+std::size_t staged_download_size(std::string_view url) {
+    return 700 + staged_hash64(url) % 3000U;
+}
+
+std::string staged_download_body(std::string_view url) {
+    const std::size_t size = staged_download_size(url);
+    std::string path(url);
+    if (const std::size_t query = path.find('?'); query != std::string::npos) {
+        path.resize(query);
+    }
+    const bool script = path.ends_with(".sh") || path.ends_with(".py") || path.ends_with(".pl") ||
+                        path.ends_with(".txt") || path.ends_with(".html") || path.ends_with('/') ||
+                        path.find('/', path.find("://") + 3) == std::string::npos;
+    std::string body;
+    if (script) {
+        body = path.ends_with(".py") ? "#!/usr/bin/env python3\n" : "#!/bin/sh\n";
+        // Comment padding to the announced size: a script a probe
+        // cats reads as one, and there is nothing in it to run.
+        while (body.size() < size) {
+            const std::size_t room = size - body.size();
+            if (room == 1) {
+                body += '\n';
+                break;
+            }
+            const std::size_t line = std::min<std::size_t>(room, 72);
+            body += '#';
+            body.append(line - 2, '-');
+            body += '\n';
+        }
+        return body;
+    }
+    // An ELF header and padding, as a staged binary.
+    body.assign(size, '\0');
+    const std::array<char, 20> header = {'\x7f', 'E', 'L', 'F', 2, 1, 1, 0, 0,  0,
+                                         0,      0,   0,   0,   0, 0, 2, 0, 62, 0};
+    std::copy(header.begin(), header.end(), body.begin());
+    return body;
+}
+
+std::vector<StagedSocket> staged_sockets(const ShellContext& context) {
+    std::vector<StagedSocket> sockets = {
+        {"tcp", "0.0.0.0:22", "0.0.0.0:*", "LISTEN", 655, "sshd", "root", 18342, 0, true},
+        {"tcp",
+         "127.0.0.53:53",
+         "0.0.0.0:*",
+         "LISTEN",
+         628,
+         "systemd-resolve",
+         "systemd-resolve",
+         17153,
+         0,
+         true},
+        {"tcp",
+         "127.0.0.1:5432",
+         "0.0.0.0:*",
+         "LISTEN",
+         748,
+         "postgres",
+         "postgres",
+         21877,
+         0,
+         true},
+        {"tcp", "127.0.0.1:8000", "0.0.0.0:*", "LISTEN", 812, "node", "deploy", 22410, 0, true},
+        {"tcp", "0.0.0.0:80", "0.0.0.0:*", "LISTEN", 735, "nginx", "root", 19021, 0, true},
+    };
+    if (context.local_port != 22) {
+        sockets.push_back({"tcp",
+                           "0.0.0.0:" + std::to_string(context.local_port),
+                           "0.0.0.0:*",
+                           "LISTEN",
+                           655,
+                           "sshd",
+                           "root",
+                           18343,
+                           0,
+                           true});
+    }
+    const bool ipv4_peer =
+        !context.client_address.empty() && context.client_address.find(':') == std::string::npos;
+    if (ipv4_peer) {
+        const std::uint64_t queue =
+            staged_hash64(context.client_address + ":" + std::to_string(context.client_port) + ":" +
+                          std::to_string(context.parent_pid)) %
+            1460U;
+        sockets.push_back({"tcp",
+                           "10.0.3.14:" + std::to_string(context.local_port),
+                           context.client_address + ":" + std::to_string(context.client_port),
+                           "ESTABLISHED",
+                           context.parent_pid,
+                           "sshd",
+                           "root",
+                           841207,
+                           queue,
+                           true});
+    }
+    sockets.push_back({"tcp6", ":::22", ":::*", "LISTEN", 655, "sshd", "root", 18344, 0, true});
+    sockets.push_back({"udp",
+                       "127.0.0.53:53",
+                       "0.0.0.0:*",
+                       "",
+                       628,
+                       "systemd-resolve",
+                       "systemd-resolve",
+                       17154,
+                       0,
+                       false});
+    sockets.push_back({"unix",
+                       "/run/systemd/journal/syslog",
+                       "",
+                       "",
+                       612,
+                       "systemd-journal",
+                       "root",
+                       16321,
+                       0,
+                       false});
+    sockets.push_back({"unix",
+                       "/run/systemd/journal/stdout",
+                       "",
+                       "",
+                       612,
+                       "systemd-journal",
+                       "root",
+                       16322,
+                       0,
+                       true});
+    sockets.push_back(
+        {"unix", "/run/systemd/notify", "", "", 1, "systemd", "root", 15210, 0, false});
+    sockets.push_back({"unix",
+                       "/var/run/postgresql/.s.PGSQL.5432",
+                       "",
+                       "",
+                       748,
+                       "postgres",
+                       "postgres",
+                       21880,
+                       0,
+                       true});
+    return sockets;
+}
+
+namespace {
+
 /// The attacker's own connection, in the places a real host shows it. An
 /// IPv4 peer reached through an IPv6 socket is written as plain IPv4. The
 /// address is kept as it is: who, last and SSH_CLIENT name the real peer.
@@ -976,28 +1270,73 @@ void show_connection(ShellContext& context) {
         context.vfs.set_generated("/proc/net/tcp", table);
         return;
     }
-    context.vfs.set_generated(
-        "/proc/net/tcp",
-        std::string(
-            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
-            "timeout inode                                                     \n"
-            "   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0     "
-            "   "
-            "0 18342 1 0000000000000000 100 0 0 10 0                     \n"
-            "   1: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000   106     "
-            "   "
-            "0 21877 1 0000000000000000 100 0 0 10 0                     \n"
-            "   2: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000     "
-            "   "
-            "0 22410 1 0000000000000000 100 0 0 10 0                     \n"
-            "   3: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0     "
-            "   "
-            "0 19021 1 0000000000000000 100 0 0 10 0                     \n") +
-            (remote ? "   4: 0E03000A:" + hex(context.local_port, 4) + " " + *remote + ":" +
-                          hex(context.client_port, 4) +
-                          " 01 00000138:00000000 01:00000014 00000000     0        0 841207 4 "
-                          "0000000000000000 20 4 30 10 -1                   \n"
-                    : std::string()));
+    // /proc/net/{tcp,tcp6,udp,unix} from the one socket table netstat
+    // and ss read, so the four tell the same story.
+    const auto proc_line = [&context](int slot, const StagedSocket& socket) {
+        const auto split = [](const std::string& endpoint) {
+            const std::size_t colon = endpoint.rfind(':');
+            return std::pair{endpoint.substr(0, colon), endpoint.substr(colon + 1)};
+        };
+        const auto [local_host, local_port] = split(socket.local);
+        const auto [remote_host, remote_port] = split(socket.remote);
+        const auto address = [](const std::string& host, bool v6) {
+            if (v6) {
+                return std::string(32, '0');
+            }
+            return proc_net_address(host).value_or("00000000");
+        };
+        const bool v6 = socket.proto == "tcp6";
+        const std::string state = socket.state == "LISTEN"        ? "0A"
+                                  : socket.state == "ESTABLISHED" ? "01"
+                                                                  : "07";
+        const int uid = identity_for(socket.user, context.vfs).uid;
+        std::string line = std::format(
+            "{:4}: {}:{} {}:{} {} {:08X}:00000000 {} 00000000 {:5}        0 {} {} "
+            "0000000000000000 100 0 0 10 {}",
+            slot,
+            address(local_host, v6),
+            hex(static_cast<unsigned>(std::stoi(local_port)), 4),
+            address(remote_host == "*" ? "0.0.0.0" : remote_host, v6),
+            hex(remote_port == "*" ? 0U : static_cast<unsigned>(std::stoi(remote_port)), 4),
+            state,
+            socket.send_queue,
+            socket.state == "ESTABLISHED" ? "01:00000014" : "00:00000000",
+            uid,
+            socket.inode,
+            socket.state == "ESTABLISHED" ? 4 : 1,
+            socket.state == "ESTABLISHED" ? -1 : 0);
+        line.resize(149, ' ');
+        return line + "\n";
+    };
+    const std::string header =
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+        "timeout inode                                                     \n";
+    std::string tcp = header;
+    std::string tcp6 = header;
+    std::string udp = header;
+    std::string unix_table = "Num       RefCount Protocol Flags    Type St Inode Path\n";
+    int tcp_slot = 0;
+    int tcp6_slot = 0;
+    int udp_slot = 0;
+    for (const StagedSocket& socket : staged_sockets(context)) {
+        if (socket.proto == "tcp") {
+            tcp += proc_line(tcp_slot++, socket);
+        } else if (socket.proto == "tcp6") {
+            tcp6 += proc_line(tcp6_slot++, socket);
+        } else if (socket.proto == "udp") {
+            udp += proc_line(udp_slot++, socket);
+        } else {
+            unix_table += std::format("ffff{:012x}: 00000002 00000000 00010000 {:04d} 01 {} {}\n",
+                                      socket.inode * 2654435761ULL & 0xFFFFFFFFFFFFULL,
+                                      socket.stream ? 1 : 2,
+                                      socket.inode,
+                                      socket.local);
+        }
+    }
+    context.vfs.set_generated("/proc/net/tcp", tcp);
+    context.vfs.set_generated("/proc/net/tcp6", tcp6);
+    context.vfs.set_generated("/proc/net/udp", udp);
+    context.vfs.set_generated("/proc/net/unix", unix_table);
 }
 
 /// The live Ubuntu host behind a bash session: a clock that moves
@@ -1039,7 +1378,7 @@ void seed_bash_host(ShellContext& context) {
                             : std::string_view(process.state).front(),
                         process.pid,
                         process.pid,
-                        process.pid == 1 ? 0 : 1,
+                        process.ppid,
                         owner.uid,
                         owner.uid,
                         owner.uid,

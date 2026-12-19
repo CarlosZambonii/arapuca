@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -73,7 +74,7 @@ TEST(HostFiles, LiveCommandsReadTheSession) {
     EXPECT_NE(aux.find("node /opt/app/server.js"), std::string::npos);
 
     const std::string top = sh.execute("top").output;
-    EXPECT_NE(top.find("Tasks: 31 total"), std::string::npos);
+    EXPECT_NE(top.find("Tasks: 32 total"), std::string::npos);
     EXPECT_NE(top.find("MiB Mem :   3935.9 total"), std::string::npos);
     EXPECT_NE(top.find("systemd"), std::string::npos);
     EXPECT_NE(top.find("postgres"), std::string::npos);
@@ -259,7 +260,7 @@ TEST(HostFiles, MergedUsrIsMadeOfLinks) {
     EXPECT_EQ("lrwxrwxrwx 1 root root 4 Mar 23  2022 /usr/bin/sh -> dash\n",
               run("ls -l /usr/bin/sh"));
     EXPECT_EQ("yes\n", run("[ \"$(ls /bin)\" = \"$(ls /usr/bin/)\" ] && echo yes"));
-    EXPECT_EQ("95\n", run("ls /bin/ | wc -l"));
+    EXPECT_EQ("109\n", run("ls /bin/ | wc -l"));
     // A loader reads the ELF header of a common program to choose which
     // architecture to fetch: x86-64 here, as uname -m says.
     EXPECT_EQ("f0VMRgIBAQAAAAAAAAAAAAMAPgA=\n", run("head -c 20 /bin/echo | base64"));
@@ -349,9 +350,12 @@ TEST(HostFiles, TheAttackerSeesTheirOwnConnection) {
     // slow build (ASan, TSan) turned 0.03s into 0.04s.
     EXPECT_EQ("root     pts/0    203.0.113.9      06:30    0.00s  0.03s  0.00s -bash\n",
               sh.execute("w | tail -1").output);
-    EXPECT_EQ("tcp        0    312 10.0.3.14:22            203.0.113.9:40000       ESTABLISHED\n",
-              sh.execute("netstat -tnp | grep ESTAB").output);
-    EXPECT_EQ("   4: 0E03000A:0016 097100CB:9C40 01\n",
+    const std::string established = sh.execute("netstat -tnp | grep ESTAB").output;
+    EXPECT_NE(established.find("10.0.3.14:22"), std::string::npos) << established;
+    EXPECT_NE(established.find("203.0.113.9:40000"), std::string::npos) << established;
+    EXPECT_NE(established.find("ESTABLISHED"), std::string::npos) << established;
+    EXPECT_NE(established.find("/sshd"), std::string::npos) << established;
+    EXPECT_EQ("   5: 0E03000A:0016 097100CB:9C40 01\n",
               sh.execute("grep ' 01 ' /proc/net/tcp | cut -c1-36").output);
     EXPECT_EQ("root     pts/0        2026-11-02 06:30 (203.0.113.9)\n", sh.execute("who").output);
 }
@@ -381,22 +385,25 @@ TEST(HostFiles, LsFillsTheTerminalAsGnuLsDoes) {
     // Each expected text is GNU ls 9.4's own output for the same names.
     auto sh = with_terminal(80);
     EXPECT_EQ(
-        "apt\t  date\t   git\t     nc.openbsd  seq\t    tr\n"
-        "apt-get   dd\t   grep      netstat\t sh\t    tty\n"
-        "awk\t  df\t   head      nohup\t sha256sum  uname\n"
-        "base64\t  dir\t   hostname  nproc\t sleep\t    uniq\n"
-        "basename  dirname  htop      passwd\t sort\t    uptime\n"
-        "bash\t  docker   id\t     perl\t ss\t    w\n"
-        "cat\t  echo\t   kill      ping\t ssh\t    wc\n"
-        "chattr\t  egrep    ln\t     printenv\t stat\t    wget\n"
-        "chmod\t  env\t   ls\t     ps\t\t su\t    whereis\n"
-        "chown\t  expr\t   lsattr    pwd\t sudo\t    which\n"
-        "clear\t  fgrep    lscpu     python3\t systemctl  which.debianutils\n"
-        "cp\t  file\t   mawk      python3.10  tail\t    who\n"
-        "crontab   find\t   md5sum    rev\t tar\t    whoami\n"
-        "curl\t  free\t   mkdir     rm\t\t tee\t    xargs\n"
-        "cut\t  gcc\t   mv\t     scp\t top\t    yes\n"
-        "dash\t  gcc-11   nc\t     sed\t touch\n",
+        "apt\t  dig\t   gzip        mv\t   scp\t      tty\n"
+        "apt-get   dir\t   head        nc\t   sed\t      uname\n"
+        "awk\t  dirname  host        nc.openbsd  seq\t      uniq\n"
+        "base64\t  dmesg    hostname    netstat\t   sh\t      uptime\n"
+        "basename  docker   htop        nohup\t   sha256sum  w\n"
+        "bash\t  echo\t   id\t       nproc\t   sleep      wc\n"
+        "cat\t  egrep    journalctl  nslookup    sort       wget\n"
+        "chattr\t  env\t   kill        openssl\t   ss\t      whereis\n"
+        "chmod\t  expr\t   last        passwd\t   ssh\t      which\n"
+        "chown\t  fgrep    ln\t       perl\t   stat       which.debianutils\n"
+        "clear\t  file\t   ls\t       ping\t   su\t      who\n"
+        "cp\t  find\t   lsattr      printenv    sudo       whoami\n"
+        "crontab   free\t   lsblk       ps\t   systemctl  xargs\n"
+        "curl\t  gcc\t   lscpu       pwd\t   tail       yes\n"
+        "cut\t  gcc-11   lsof        python3\t   tar\n"
+        "dash\t  git\t   mawk        python3.10  tee\n"
+        "date\t  grep\t   md5sum      readlink    top\n"
+        "dd\t  groups   mkdir       rev\t   touch\n"
+        "df\t  gunzip   mount       rm\t   tr\n",
         sh.execute("ls /usr/bin").output);
     EXPECT_EQ("yes\n", sh.execute("[ -t 1 ] && echo yes").output);
     EXPECT_EQ("apt\n", sh.execute("ls /usr/bin | head -1").output);
@@ -492,10 +499,11 @@ TEST(HostFilesReview, TelnetPortListens) {
     context.interactive = false;
     context.local_port = 23;
     Shell sh(kRegistry, std::move(context));
-    EXPECT_EQ(
-        "tcp        0      0 0.0.0.0:23              0.0.0.0:*               LISTEN\n"
-        "tcp        0    312 10.0.3.14:23            198.51.100.23:51234     ESTABLISHED\n",
-        sh.execute("netstat -tn | grep ':23 '").output);
+    const std::string port23 = sh.execute("netstat -tan | grep ':23 '").output;
+    EXPECT_NE(port23.find("0.0.0.0:23"), std::string::npos) << port23;
+    EXPECT_NE(port23.find("LISTEN"), std::string::npos) << port23;
+    EXPECT_NE(port23.find("198.51.100.23:51234"), std::string::npos) << port23;
+    EXPECT_NE(port23.find("ESTABLISHED"), std::string::npos) << port23;
 }
 
 TEST(HostFilesReview, AnIpv6OrUnknownPeerIsNotReplaced) {
@@ -689,6 +697,290 @@ TEST(HostFiles, SystemctlNamesTheUnitAskedFor) {
                   .find("Unit no-such-unit.service could not be found."));
     EXPECT_EQ("active\ninactive\n",
               run("systemctl is-active nginx; systemctl is-active no-such-unit"));
+}
+
+}  // namespace
+
+namespace {
+
+// Casa Viva follow-up, front A: the tells the bigger audit left open.
+// wget and curl answer with the persona's live date, the host and
+// address the URL names, and a file whose size is the announced one.
+TEST(HostFiles, WgetAnswersWithTheLiveDateAndTheUrlHost) {
+    auto sh = make();
+    const std::string today = sh.execute("date '+%Y-%m-%d'").output;
+    const auto result = sh.execute("cd /tmp && wget http://example.com/x.sh");
+    EXPECT_EQ(0, result.status) << result.error;
+    EXPECT_NE(std::string::npos, result.error.find("--" + today.substr(0, 10) + " "))
+        << result.error;
+    EXPECT_NE(std::string::npos,
+              result.error.find("Resolving example.com (example.com)... 93.184.215.14"))
+        << result.error;
+    EXPECT_NE(std::string::npos,
+              result.error.find("Connecting to example.com (example.com)|93.184.215.14|:80... "
+                                "connected."))
+        << result.error;
+    EXPECT_EQ(std::string::npos, result.error.find("198.51.100.9")) << result.error;
+    EXPECT_EQ(std::string::npos, result.error.find("2026-11-02")) << result.error;
+    // The announced length is the saved file's size, and it is not empty.
+    const std::size_t at = result.error.find("Length: ");
+    ASSERT_NE(std::string::npos, at) << result.error;
+    const long announced = std::stol(result.error.substr(at + 8));
+    EXPECT_GT(announced, 0);
+    EXPECT_EQ(std::to_string(announced) + "\n", sh.execute("stat -c %s /tmp/x.sh").output);
+    EXPECT_NE(std::string::npos,
+              result.error.find("saved [" + std::to_string(announced) + "/" +
+                                std::to_string(announced) + "]"))
+        << result.error;
+    // The capture engine still hears about the URL.
+    ASSERT_EQ(1U, result.urls.size());
+    EXPECT_EQ("http://example.com/x.sh", result.urls[0]);
+}
+
+TEST(HostFiles, WgetAndCurlFailLikeTheRealOnesOnABadHost) {
+    auto sh = make();
+    const auto bad = sh.execute("wget http://no-such-host.invalid/x.sh; echo rc=$?");
+    EXPECT_NE(std::string::npos, bad.output.find("rc=4")) << bad.output << bad.error;
+    EXPECT_NE(std::string::npos,
+              bad.error.find("Resolving no-such-host.invalid (no-such-host.invalid)... failed: "
+                             "Name or service not known."))
+        << bad.error;
+    EXPECT_NE(std::string::npos, bad.error.find("unable to resolve host address")) << bad.error;
+    EXPECT_EQ("", sh.execute("ls /tmp/x.sh 2>/dev/null").output);
+
+    const auto curl_bad = sh.execute("curl http://no-such-host.invalid/x; echo rc=$?");
+    EXPECT_NE(std::string::npos, curl_bad.output.find("rc=6")) << curl_bad.output;
+    EXPECT_NE(std::string::npos,
+              curl_bad.error.find("curl: (6) Could not resolve host: no-such-host.invalid"))
+        << curl_bad.error;
+}
+
+TEST(HostFiles, WgetToAnIpUrlNamesThatIp) {
+    auto sh = make();
+    const auto result = sh.execute("cd /tmp && wget http://203.0.113.55:8080/a.bin");
+    EXPECT_EQ(0, result.status) << result.error;
+    EXPECT_EQ(std::string::npos, result.error.find("Resolving")) << result.error;
+    EXPECT_NE(std::string::npos, result.error.find("Connecting to 203.0.113.55:8080... connected."))
+        << result.error;
+    EXPECT_GT(std::stoi(sh.execute("stat -c %s /tmp/a.bin").output), 0);
+}
+
+TEST(HostFiles, CurlVerboseAndVersionsAnswer) {
+    auto sh = make();
+    const auto verbose = sh.execute("curl -v http://example.com/x.sh -o /tmp/x.sh");
+    EXPECT_EQ(0, verbose.status) << verbose.error;
+    EXPECT_NE(std::string::npos, verbose.error.find("Trying 93.184.215.14:80...")) << verbose.error;
+    EXPECT_NE(std::string::npos,
+              verbose.error.find("* Connected to example.com (93.184.215.14) port 80"))
+        << verbose.error;
+    EXPECT_NE(std::string::npos, verbose.error.find("> GET /x.sh HTTP/1.1")) << verbose.error;
+    EXPECT_NE(std::string::npos, verbose.error.find("< HTTP/1.1 200 OK")) << verbose.error;
+    EXPECT_GT(std::stoi(sh.execute("stat -c %s /tmp/x.sh").output), 0);
+
+    EXPECT_TRUE(run("curl --version").starts_with("curl 7.81.0 "));
+    EXPECT_TRUE(run("wget --version").starts_with("GNU Wget 1.21.2 "));
+    // The same URL stages the same size through both tools.
+    auto other = make();
+    (void)other.execute("cd /tmp && wget -q http://example.com/x.sh");
+    EXPECT_EQ(sh.execute("stat -c %s /tmp/x.sh").output,
+              other.execute("stat -c %s /tmp/x.sh").output);
+}
+
+// netstat and ss read their arguments: -tn is the established session,
+// -tln the listeners, -tulpn both protocols with the owning process,
+// and ss speaks ss, not netstat.
+TEST(HostFiles, NetstatAndSsReadTheirArguments) {
+    auto sh = make();
+    const std::string established = sh.execute("netstat -tn").output;
+    EXPECT_NE(std::string::npos, established.find("ESTABLISHED")) << established;
+    EXPECT_EQ(std::string::npos, established.find("LISTEN")) << established;
+    EXPECT_TRUE(established.starts_with("Active Internet connections (w/o servers)\n"))
+        << established;
+
+    const std::string listening = sh.execute("netstat -tln").output;
+    EXPECT_NE(std::string::npos, listening.find("0.0.0.0:22")) << listening;
+    EXPECT_NE(std::string::npos, listening.find("LISTEN")) << listening;
+    EXPECT_EQ(std::string::npos, listening.find("ESTABLISHED")) << listening;
+    EXPECT_TRUE(listening.starts_with("Active Internet connections (only servers)\n")) << listening;
+
+    const std::string both = sh.execute("netstat -tulpn").output;
+    EXPECT_NE(std::string::npos, both.find("udp")) << both;
+    EXPECT_NE(std::string::npos, both.find("127.0.0.53:53")) << both;
+    EXPECT_NE(std::string::npos, both.find("655/sshd")) << both;
+    EXPECT_NE(std::string::npos, both.find("735/nginx")) << both;
+    EXPECT_NE(std::string::npos, both.find("PID/Program name")) << both;
+
+    const std::string unix_rows = sh.execute("netstat -xln").output;
+    EXPECT_NE(std::string::npos, unix_rows.find("Active UNIX domain sockets")) << unix_rows;
+    EXPECT_NE(std::string::npos, unix_rows.find("/var/run/postgresql/.s.PGSQL.5432")) << unix_rows;
+    EXPECT_EQ(std::string::npos, unix_rows.find("ESTABLISHED")) << unix_rows;
+
+    const std::string ss_listening = sh.execute("ss -tlnp").output;
+    EXPECT_TRUE(ss_listening.starts_with("State")) << ss_listening;
+    EXPECT_NE(std::string::npos, ss_listening.find("LISTEN")) << ss_listening;
+    EXPECT_NE(std::string::npos, ss_listening.find("0.0.0.0:22")) << ss_listening;
+    EXPECT_NE(std::string::npos, ss_listening.find("users:((\"sshd\",pid=655")) << ss_listening;
+    EXPECT_EQ(std::string::npos, ss_listening.find("Active Internet")) << ss_listening;
+
+    const std::string ss_established = sh.execute("ss -tn").output;
+    EXPECT_NE(std::string::npos, ss_established.find("ESTAB")) << ss_established;
+    EXPECT_EQ(std::string::npos, ss_established.find("LISTEN")) << ss_established;
+
+    const std::string ss_both = sh.execute("ss -tulpn").output;
+    EXPECT_TRUE(ss_both.starts_with("Netid")) << ss_both;
+    EXPECT_NE(std::string::npos, ss_both.find("udp")) << ss_both;
+    EXPECT_NE(std::string::npos, ss_both.find("UNCONN")) << ss_both;
+
+    // The tables a bot can cat tell the same story.
+    EXPECT_NE(std::string::npos, sh.execute("cat /proc/net/udp").output.find(":0035"));
+    EXPECT_NE(std::string::npos, sh.execute("cat /proc/net/unix").output.find(".s.PGSQL.5432"));
+    EXPECT_NE(std::string::npos, sh.execute("cat /proc/net/tcp6").output.find(":0016"));
+}
+
+// find -exec stages the programs a probe runs: sh -c prints, chmod
+// changes the mode, cp and mv move files in the tree, and a program
+// that does not exist fails with 127.
+TEST(HostFiles, FindExecStagesShChmodCpMv) {
+    auto sh = make();
+    EXPECT_EQ(
+        "oi /etc/passwd\n",
+        sh.execute("find /etc -maxdepth 1 -name passwd -exec sh -c 'echo oi $1' sh {} \\;").output);
+    EXPECT_EQ("x\n",
+              sh.execute("find /etc -maxdepth 1 -name passwd -exec sh -c 'echo x' \\;").output);
+    (void)sh.execute("echo hi > /tmp/f.sh");
+    (void)sh.execute("find /tmp -maxdepth 1 -name f.sh -exec chmod 777 {} \\;");
+    EXPECT_EQ("777\n", sh.execute("stat -c %a /tmp/f.sh").output);
+    (void)sh.execute("find /tmp -maxdepth 1 -name f.sh -exec cp {} /tmp/g.sh \\;");
+    EXPECT_EQ("hi\n", sh.execute("cat /tmp/g.sh").output);
+    (void)sh.execute("find /tmp -maxdepth 1 -name g.sh -exec mv {} /tmp/h.sh \\;");
+    EXPECT_EQ("", sh.execute("ls /tmp/g.sh 2>/dev/null").output);
+    EXPECT_EQ("hi\n", sh.execute("cat /tmp/h.sh").output);
+    const auto missing =
+        sh.execute("find /etc -maxdepth 1 -name passwd -exec no-such-tool-xyz {} \\; ; echo rc=$?");
+    EXPECT_NE(std::string::npos, missing.output.find("rc=127")) << missing.output;
+    EXPECT_NE(std::string::npos,
+              missing.error.find("find: 'no-such-tool-xyz': No such file or directory"))
+        << missing.error;
+}
+
+// The A8 battery: the small commands a probe tries in the first
+// minute answer as the persona, not as a frozen snapshot.
+TEST(HostFiles, SmallBatteryAnswers) {
+    auto sh = make();
+    EXPECT_EQ("10.0.3.14\n", sh.execute("hostname -i").output);
+    EXPECT_TRUE(sh.execute("hostname -I").output.starts_with("10.0.3.14 "));
+    EXPECT_EQ("srv-web-03\n", sh.execute("hostname").output);
+
+    const std::string epoch_nanos = sh.execute("date +%s%N").output;
+    EXPECT_EQ(20U, epoch_nanos.size()) << epoch_nanos;  // 19 digits and the newline
+    EXPECT_EQ(std::string::npos, epoch_nanos.find_first_not_of("0123456789\n")) << epoch_nanos;
+
+    const std::string ef = sh.execute("ps -ef").output;
+    EXPECT_TRUE(ef.starts_with("UID          PID    PPID  C STIME TTY          TIME CMD\n")) << ef;
+    EXPECT_NE(std::string::npos, ef.find("/sbin/init")) << ef;
+    EXPECT_NE(std::string::npos, ef.find("ps -ef")) << ef;
+    EXPECT_NE(ef, sh.execute("ps aux").output);
+
+    EXPECT_NE(std::string::npos,
+              sh.execute("systemctl status sshd").output.find("ssh.service - OpenBSD"));
+    EXPECT_EQ("active\n", sh.execute("systemctl is-active sshd").output);
+    EXPECT_EQ(" * sshd is running\n", sh.execute("service ssh status").output);
+    EXPECT_EQ(" * sshd is running\n", sh.execute("service sshd status").output);
+    const auto unknown_service = sh.execute("service no-such status; echo rc=$?");
+    EXPECT_NE(std::string::npos, unknown_service.output.find("rc=1")) << unknown_service.output;
+    EXPECT_NE(
+        std::string::npos,
+        (unknown_service.output + unknown_service.error).find("no-such: unrecognized service"))
+        << unknown_service.output << unknown_service.error;
+
+    // ifconfig's counters are /proc/net/dev's counters.
+    const std::string dev = sh.execute("grep ens3 /proc/net/dev").output;
+    const std::string ifconfig = sh.execute("ifconfig ens3").output;
+    std::istringstream fields(dev.substr(dev.find(':') + 1));
+    std::string rx_bytes;
+    std::string rx_packets;
+    fields >> rx_bytes >> rx_packets;
+    // The counters advance between the two commands, as a live
+    // interface's do; they agree to within a second's traffic.
+    const std::size_t rx_at = ifconfig.find("RX packets ");
+    ASSERT_NE(std::string::npos, rx_at) << ifconfig;
+    std::istringstream shown(ifconfig.substr(rx_at));
+    std::string word;
+    long long shown_packets = 0;
+    long long shown_bytes = 0;
+    shown >> word >> word >> shown_packets >> word >> shown_bytes;
+    EXPECT_LE(std::llabs(shown_bytes - std::stoll(rx_bytes)), 20000) << ifconfig << dev;
+    EXPECT_LE(std::llabs(shown_packets - std::stoll(rx_packets)), 100) << ifconfig << dev;
+
+    // /proc/self has the basic entries, naming the command reading them.
+    EXPECT_NE(std::string::npos,
+              sh.execute("cat /proc/self/cmdline | tr '\\0' ' '").output.find("cat "));
+    EXPECT_EQ("/root\n", sh.execute("readlink /proc/self/cwd").output);
+    EXPECT_NE(std::string::npos,
+              sh.execute("readlink /proc/self/exe").output.find("/usr/bin/readlink"));
+    EXPECT_NE(std::string::npos,
+              sh.execute("cat /proc/self/environ | tr '\\0' '\\n'").output.find("USER=root"));
+    EXPECT_NE(std::string::npos, sh.execute("ls /proc/self/fd").output.find("0"));
+    EXPECT_NE(std::string::npos, sh.execute("cat /proc/self/stat").output.find("(cat)"));
+
+    // DNS tools resolve the same staged addresses wget does.
+    EXPECT_NE(std::string::npos,
+              sh.execute("nslookup example.com").output.find("Address: 93.184.215.14"));
+    EXPECT_EQ("93.184.215.14\n", sh.execute("dig +short example.com").output);
+    EXPECT_EQ("example.com has address 93.184.215.14\n", sh.execute("host example.com").output);
+    const auto nxdomain = sh.execute("host no-such-host.invalid; echo rc=$?");
+    EXPECT_NE(std::string::npos, nxdomain.output.find("not found: 3(NXDOMAIN)")) << nxdomain.output;
+    EXPECT_NE(std::string::npos, nxdomain.output.find("rc=1")) << nxdomain.output;
+    EXPECT_EQ("/usr/bin/nslookup\n/usr/bin/dig\n/usr/bin/host\n",
+              sh.execute("which nslookup dig host").output);
+}
+
+// sleep waits, within its cap, and the clock moves inside one line.
+TEST(HostFiles, SleepWaitsAndTheClockMoves) {
+    auto sh = make();
+    const auto started = std::chrono::steady_clock::now();
+    const std::string out = sh.execute("date +%s; sleep 1; date +%s").output;
+    const double waited =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_GE(waited, 0.9);
+    std::istringstream lines(out);
+    long first = 0;
+    long second = 0;
+    lines >> first >> second;
+    EXPECT_GE(second - first, 1);
+    // A background sleep does not hold the shell.
+    const auto bg_started = std::chrono::steady_clock::now();
+    (void)sh.execute("sleep 30 &");
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - bg_started).count(),
+              2.0);
+}
+
+// ping's times drift between calls instead of repeating one frozen
+// sequence, and stay in a plausible range for the target.
+TEST(HostFiles, PingTimesDrift) {
+    auto sh = make();
+    const std::string first = sh.execute("ping -c 3 8.8.8.8").output;
+    (void)sh.execute("sleep 1");
+    const std::string second = sh.execute("ping -c 3 8.8.8.8").output;
+    EXPECT_NE(first, second);
+    EXPECT_NE(std::string::npos, first.find("64 bytes from 8.8.8.8: icmp_seq=1"));
+    EXPECT_NE(std::string::npos, first.find("0% packet loss"));
+}
+
+// Inodes are real numbers, stable for the same file across sessions.
+TEST(HostFiles, InodesAreNonZeroAndStable) {
+    const std::string first = run("stat -c %i /etc/passwd");
+    EXPECT_NE("0\n", first);
+    EXPECT_EQ(first, run("stat -c %i /etc/passwd"));
+    auto sh = make();
+    (void)sh.execute("touch /tmp/marca");
+    const std::string made = sh.execute("stat -c %i /tmp/marca").output;
+    EXPECT_NE("0\n", made);
+    EXPECT_EQ(made, sh.execute("stat -c %i /tmp/marca").output);
+    EXPECT_NE(made, sh.execute("stat -c %i /etc/passwd").output);
+    // find -ls and ls -i agree with stat.
+    EXPECT_NE(std::string::npos,
+              sh.execute("ls -i /etc/passwd").output.find(first.substr(0, first.size() - 1)));
 }
 
 }  // namespace

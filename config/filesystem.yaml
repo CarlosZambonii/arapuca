@@ -198,6 +198,7 @@ root:
           www-data:x:33:
           shadow:x:42:
           ssl-cert:x:112:postgres
+          systemd-resolve:x:103:
           postgres:x:113:
           docker:x:998:
           deploy:x:1000:
@@ -222,6 +223,7 @@ root:
           sys:x:3:3:sys:/dev:/usr/sbin/nologin
           sync:x:4:65534:sync:/bin:/bin/sync
           www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
+          systemd-resolve:x:101:103:systemd Resolver:/:/usr/sbin/nologin
           sshd:x:105:65534::/run/sshd:/usr/sbin/nologin
           postgres:x:106:113:PostgreSQL administrator:/var/lib/postgresql:/bin/bash
           deploy:x:1000:1000:deploy,,,:/home/deploy:/bin/bash
@@ -509,7 +511,7 @@ root:
         content: "443642.71 884213.54\n"
       loadavg:
         type: file
-        content: "0.08 0.12 0.09 1/187 41190\n"
+        content: "0.08 0.12 0.09 1/188 41190\n"
       version:
         type: file
         content: "Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023\n"
@@ -548,6 +550,23 @@ root:
             type: file
           status:
             type: file
+          cmdline:
+            type: file
+          environ:
+            type: file
+          stat:
+            type: file
+          maps:
+            type: file
+          exe: {type: link, target: "/usr/bin/cat"}
+          cwd: {type: link, target: "/root"}
+          root: {type: link, target: "/"}
+          fd:
+            type: dir
+            children:
+              "0": {type: link, target: "/dev/pts/0"}
+              "1": {type: link, target: "/dev/pts/0"}
+              "2": {type: link, target: "/dev/pts/0"}
       net:
         type: dir
         children:
@@ -560,6 +579,15 @@ root:
           dev:
             type: file
             content: "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo:48211630  402117    0    0    0     0          0         0 48211630  402117    0    0    0     0       0          0\n  ens3:2914884012 8824119    0    0    0     0          0         0 1884221904 7120043    0    0    0     0       0          0\n"
+          tcp6:
+            type: file
+            content: "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+          udp:
+            type: file
+            content: "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+          unix:
+            type: file
+            content: "Num       RefCount Protocol Flags    Type St Inode Path\n"
   root:
     type: dir
     mode: "drwx------"
@@ -722,8 +750,10 @@ root:
           date: {type: file, mode: "-rwxr-xr-x", size: 104960, elf: true, mtime: "Mar 23  2022"}
           dd: {type: file, mode: "-rwxr-xr-x", size: 76848, elf: true, mtime: "Mar 23  2022"}
           df: {type: file, mode: "-rwxr-xr-x", size: 88672, elf: true, mtime: "Mar 23  2022"}
+          dig: {type: file, mode: "-rwxr-xr-x", size: 141368, elf: true, mtime: "Mar 23  2022"}
           dir: {type: file, mode: "-rwxr-xr-x", size: 138208, elf: true, mtime: "Mar 23  2022"}
           dirname: {type: file, mode: "-rwxr-xr-x", size: 35328, elf: true, mtime: "Mar 23  2022"}
+          dmesg: {type: file, mode: "-rwxr-xr-x", size: 104200, elf: true, mtime: "Mar 23  2022"}
           docker: {type: file, mode: "-rwxr-xr-x", size: 52883224, elf: true, mtime: "Mar 23  2022"}
           echo: {type: file, mode: "-rwxr-xr-x", size: 35120, elf: true, mtime: "Mar 23  2022"}
           egrep: {type: file, mode: "-rwxr-xr-x", size: 28, content: "#!/bin/sh\nexec grep -E \"$@\"\n", mtime: "Mar 23  2022"}
@@ -736,25 +766,36 @@ root:
           gcc: {type: link, target: "gcc-11", mtime: "Mar 23  2022"}
           "gcc-11": {type: file, mode: "-rwxr-xr-x", size: 928584, elf: true, mtime: "Mar 23  2022"}
           git: {type: file, mode: "-rwxr-xr-x", size: 3958272, elf: true, mtime: "Mar 23  2022"}
+          groups: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          gunzip: {type: link, target: "gzip", mtime: "Mar 23  2022"}
+          gzip: {type: file, mode: "-rwxr-xr-x", size: 96208, elf: true, mtime: "Mar 23  2022"}
           grep: {type: file, mode: "-rwxr-xr-x", size: 186040, elf: true, mtime: "Mar 23  2022"}
           head: {type: file, mode: "-rwxr-xr-x", size: 43432, elf: true, mtime: "Mar 23  2022"}
+          host: {type: file, mode: "-rwxr-xr-x", size: 141368, elf: true, mtime: "Mar 23  2022"}
           hostname: {type: file, mode: "-rwxr-xr-x", size: 22760, elf: true, mtime: "Mar 23  2022"}
           htop: {type: file, mode: "-rwxr-xr-x", size: 326192, elf: true, mtime: "Mar 23  2022"}
           id: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          journalctl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
           kill: {type: file, mode: "-rwxr-xr-x", size: 30952, elf: true, mtime: "Mar 23  2022"}
+          last: {type: file, mode: "-rwxr-xr-x", size: 55672, elf: true, mtime: "Mar 23  2022"}
           ln: {type: file, mode: "-rwxr-xr-x", size: 68304, elf: true, mtime: "Mar 23  2022"}
+          lsblk: {type: file, mode: "-rwxr-xr-x", size: 104200, elf: true, mtime: "Mar 23  2022"}
           ls: {type: file, mode: "-rwxr-xr-x", size: 138208, elf: true, mtime: "Mar 23  2022"}
           lsattr: {type: file, mode: "-rwxr-xr-x", size: 14736, elf: true, mtime: "Mar 23  2022"}
+          lsof: {type: file, mode: "-rwxr-xr-x", size: 186696, elf: true, mtime: "Mar 23  2022"}
           lscpu: {type: file, mode: "-rwxr-xr-x", size: 104200, elf: true, mtime: "Mar 23  2022"}
           mawk: {type: file, mode: "-rwxr-xr-x", size: 162104, elf: true, mtime: "Mar 23  2022"}
           md5sum: {type: file, mode: "-rwxr-xr-x", size: 47480, elf: true, mtime: "Mar 23  2022"}
           mkdir: {type: file, mode: "-rwxr-xr-x", size: 72704, elf: true, mtime: "Mar 23  2022"}
+          mount: {type: file, mode: "-rwxr-xr-x", size: 137736, elf: true, mtime: "Mar 23  2022"}
           mv: {type: file, mode: "-rwxr-xr-x", size: 137544, elf: true, mtime: "Mar 23  2022"}
           nc: {type: link, target: "/etc/alternatives/nc", mtime: "Mar 23  2022"}
           "nc.openbsd": {type: file, mode: "-rwxr-xr-x", size: 35048, elf: true, mtime: "Mar 23  2022"}
           netstat: {type: file, mode: "-rwxr-xr-x", size: 158760, elf: true, mtime: "Mar 23  2022"}
           nohup: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
           nproc: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
+          nslookup: {type: file, mode: "-rwxr-xr-x", size: 141368, elf: true, mtime: "Mar 23  2022"}
+          openssl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
           passwd: {type: file, mode: "-rwsr-xr-x", size: 59976, elf: true, mtime: "Mar 23  2022"}
           perl: {type: file, mode: "-rwxr-xr-x", size: 3807808, elf: true, mtime: "Mar 23  2022"}
           ping: {type: file, mode: "-rwxr-xr-x", size: 77432, elf: true, mtime: "Mar 23  2022"}
@@ -763,6 +804,7 @@ root:
           pwd: {type: file, mode: "-rwxr-xr-x", size: 35320, elf: true, mtime: "Mar 23  2022"}
           python3: {type: link, target: "python3.10", mtime: "Mar 23  2022"}
           "python3.10": {type: file, mode: "-rwxr-xr-x", size: 5904904, elf: true, mtime: "Mar 23  2022"}
+          readlink: {type: file, mode: "-rwxr-xr-x", size: 39304, elf: true, mtime: "Mar 23  2022"}
           rev: {type: file, mode: "-rwxr-xr-x", size: 14728, elf: true, mtime: "Mar 23  2022"}
           rm: {type: file, mode: "-rwxr-xr-x", size: 59912, elf: true, mtime: "Mar 23  2022"}
           scp: {type: file, mode: "-rwxr-xr-x", size: 109912, elf: true, mtime: "Mar 23  2022"}
@@ -817,6 +859,7 @@ root:
           "iptables-legacy": {type: file, mode: "-rwxr-xr-x", size: 99208, elf: true, mtime: "Mar 23  2022"}
           "iptables-nft": {type: link, target: "xtables-nft-multi", mtime: "Mar 23  2022"}
           "xtables-nft-multi": {type: file, mode: "-rwxr-xr-x", size: 228720, elf: true, mtime: "Mar 23  2022"}
+          route: {type: file, mode: "-rwxr-xr-x", size: 80264, elf: true, mtime: "Mar 23  2022"}
           service: {type: file, mode: "-rwxr-xr-x", size: 9126, content: "#!/bin/sh\n", mtime: "Mar 23  2022"}
           useradd: {type: file, mode: "-rwxr-xr-x", size: 137736, elf: true, mtime: "Mar 23  2022"}
       share:
@@ -847,8 +890,10 @@ root:
                   "date.1.gz": {type: file, size: 6060, gzip: true, mtime: "Mar 23  2022"}
                   "dd.1.gz": {type: file, size: 4142, gzip: true, mtime: "Mar 23  2022"}
                   "df.1.gz": {type: file, size: 4216, gzip: true, mtime: "Mar 23  2022"}
+                  "dig.1.gz": {type: file, size: 5200, gzip: true, mtime: "Mar 23  2022"}
                   "dir.1.gz": {type: file, size: 2545, gzip: true, mtime: "Mar 23  2022"}
                   "dirname.1.gz": {type: file, size: 5974, gzip: true, mtime: "Mar 23  2022"}
+                  "dmesg.1.gz": {type: file, size: 4100, gzip: true, mtime: "Mar 23  2022"}
                   "echo.1.gz": {type: file, size: 6097, gzip: true, mtime: "Mar 23  2022"}
                   "egrep.1.gz": {type: file, size: 4389, gzip: true, mtime: "Mar 23  2022"}
                   "env.1.gz": {type: file, size: 2915, gzip: true, mtime: "Mar 23  2022"}
@@ -860,12 +905,18 @@ root:
                   "gcc-11.1.gz": {type: file, size: 7170, gzip: true, mtime: "Mar 23  2022"}
                   "gcc.1.gz": {type: file, size: 1879, gzip: true, mtime: "Mar 23  2022"}
                   "git.1.gz": {type: file, size: 2730, gzip: true, mtime: "Mar 23  2022"}
+                  "groups.1.gz": {type: file, size: 2100, gzip: true, mtime: "Mar 23  2022"}
+                  "gunzip.1.gz": {type: file, size: 3600, gzip: true, mtime: "Mar 23  2022"}
+                  "gzip.1.gz": {type: file, size: 3600, gzip: true, mtime: "Mar 23  2022"}
                   "grep.1.gz": {type: file, size: 6652, gzip: true, mtime: "Mar 23  2022"}
                   "head.1.gz": {type: file, size: 5616, gzip: true, mtime: "Mar 23  2022"}
+                  "host.1.gz": {type: file, size: 4300, gzip: true, mtime: "Mar 23  2022"}
                   "hostname.1.gz": {type: file, size: 4673, gzip: true, mtime: "Mar 23  2022"}
                   "htop.1.gz": {type: file, size: 7133, gzip: true, mtime: "Mar 23  2022"}
                   "id.1.gz": {type: file, size: 4327, gzip: true, mtime: "Mar 23  2022"}
+                  "journalctl.1.gz": {type: file, size: 6800, gzip: true, mtime: "Mar 23  2022"}
                   "kill.1.gz": {type: file, size: 6578, gzip: true, mtime: "Mar 23  2022"}
+                  "last.1.gz": {type: file, size: 3900, gzip: true, mtime: "Mar 23  2022"}
                   "ln.1.gz": {type: file, size: 4808, gzip: true, mtime: "Mar 23  2022"}
                   "ls.1.gz": {type: file, size: 4993, gzip: true, mtime: "Mar 23  2022"}
                   "lsattr.1.gz": {type: file, size: 3384, gzip: true, mtime: "Mar 23  2022"}
@@ -874,10 +925,12 @@ root:
                   "md5sum.1.gz": {type: file, size: 7053, gzip: true, mtime: "Mar 23  2022"}
                   "mkdir.1.gz": {type: file, size: 4537, gzip: true, mtime: "Mar 23  2022"}
                   "mv.1.gz": {type: file, size: 5141, gzip: true, mtime: "Mar 23  2022"}
+                  "nslookup.1.gz": {type: file, size: 4600, gzip: true, mtime: "Mar 23  2022"}
                   "nc.1.gz": {type: file, size: 4475, gzip: true, mtime: "Mar 23  2022"}
                   "nc.openbsd.1.gz": {type: file, size: 3816, gzip: true, mtime: "Mar 23  2022"}
                   "nohup.1.gz": {type: file, size: 5240, gzip: true, mtime: "Mar 23  2022"}
                   "nproc.1.gz": {type: file, size: 4944, gzip: true, mtime: "Mar 23  2022"}
+                  "openssl.1.gz": {type: file, size: 7200, gzip: true, mtime: "Mar 23  2022"}
                   "passwd.1.gz": {type: file, size: 3088, gzip: true, mtime: "Mar 23  2022"}
                   "perl.1.gz": {type: file, size: 6837, gzip: true, mtime: "Mar 23  2022"}
                   "printenv.1.gz": {type: file, size: 5524, gzip: true, mtime: "Mar 23  2022"}
@@ -885,6 +938,7 @@ root:
                   "pwd.1.gz": {type: file, size: 2989, gzip: true, mtime: "Mar 23  2022"}
                   "python3.1.gz": {type: file, size: 5567, gzip: true, mtime: "Mar 23  2022"}
                   "python3.10.1.gz": {type: file, size: 4858, gzip: true, mtime: "Mar 23  2022"}
+                  "readlink.1.gz": {type: file, size: 2600, gzip: true, mtime: "Mar 23  2022"}
                   "rev.1.gz": {type: file, size: 3063, gzip: true, mtime: "Mar 23  2022"}
                   "rm.1.gz": {type: file, size: 4993, gzip: true, mtime: "Mar 23  2022"}
                   "scp.1.gz": {type: file, size: 2804, gzip: true, mtime: "Mar 23  2022"}
@@ -925,8 +979,12 @@ root:
                   "ifconfig.8.gz": {type: file, size: 3970, gzip: true, mtime: "Mar 23  2022"}
                   "ip.8.gz": {type: file, size: 5030, gzip: true, mtime: "Mar 23  2022"}
                   "iptables.8.gz": {type: file, size: 4525, gzip: true, mtime: "Mar 23  2022"}
+                  "lsblk.8.gz": {type: file, size: 4800, gzip: true, mtime: "Mar 23  2022"}
+                  "lsof.8.gz": {type: file, size: 9100, gzip: true, mtime: "Mar 23  2022"}
                   "netstat.8.gz": {type: file, size: 1528, gzip: true, mtime: "Mar 23  2022"}
+                  "mount.8.gz": {type: file, size: 7600, gzip: true, mtime: "Mar 23  2022"}
                   "ping.8.gz": {type: file, size: 6844, gzip: true, mtime: "Mar 23  2022"}
+                  "route.8.gz": {type: file, size: 3900, gzip: true, mtime: "Mar 23  2022"}
                   "service.8.gz": {type: file, size: 6862, gzip: true, mtime: "Mar 23  2022"}
                   "ss.8.gz": {type: file, size: 5511, gzip: true, mtime: "Mar 23  2022"}
                   "sudo.8.gz": {type: file, size: 1392, gzip: true, mtime: "Mar 23  2022"}

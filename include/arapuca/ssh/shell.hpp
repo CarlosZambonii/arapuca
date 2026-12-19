@@ -320,6 +320,12 @@ struct ShellContext {
     /// The port the attacker connected to: 22 for SSH, 23 for Telnet.
     std::uint16_t local_port = 22;
     /// The name of the command now being run, which /proc/self/comm shows.
+    /// True while a background job runs: it does not hold the shell,
+    /// so a sleep in one does not wait.
+    bool in_background = false;
+    /// Seconds of real waiting this line has already spent in sleep,
+    /// against the per-line cap.
+    double slept_this_line = 0.0;
     std::string current_command;
     /// The pid /proc/self/status last named: the same command run again
     /// takes a new pid, so the status is rewritten even when the name is
@@ -451,6 +457,9 @@ struct SystemProcess {
     const char* state = "Ss";
     /// CPU seconds per second of uptime, for the TIME column.
     double cpu_rate = 0.0;
+    /// The parent `ps -ef` shows: 1 for a daemon, 2 for a kernel
+    /// thread, the master for a worker.
+    int ppid = 1;
 };
 
 [[nodiscard]] const std::vector<SystemProcess>& host_system_processes();
@@ -474,6 +483,46 @@ void seed_persona_memory(ShellContext& context);
 /// PersonaState enforces. Called after each command, so a mark survives
 /// however the session ends.
 void harvest_persona_memory(ShellContext& context);
+
+/// Resolve a name the way the persona can, staged: /etc/hosts first,
+/// then the public names a resolver would know, then a deterministic
+/// public address for any other plausible domain. Nothing for a name
+/// no resolver would answer: a bad label, a one-letter or reserved
+/// TLD, a single label /etc/hosts does not name. No socket is opened;
+/// wget, curl, ping and the DNS tools all read this one answer, so
+/// they cannot disagree about where a host is.
+[[nodiscard]] std::optional<std::string> staged_resolve(const ShellContext& context,
+                                                        std::string_view name);
+
+/// The size a staged download of `url` announces and saves: one size
+/// per URL, the same through wget, curl and the camera's wget, so the
+/// Length line and the file on disk always agree.
+[[nodiscard]] std::size_t staged_download_size(std::string_view url);
+/// The staged body of that download, exactly that size: a script for
+/// a script name, an ELF header and padding for the rest. Data only;
+/// nothing here is ever run (invariant S1).
+[[nodiscard]] std::string staged_download_body(std::string_view url);
+
+/// One socket the persona holds, as netstat, ss, lsof and
+/// /proc/net/{tcp,tcp6,udp,unix} all read it: one table, so the four
+/// cannot disagree about what listens where or who owns it.
+struct StagedSocket {
+    std::string proto;   ///< tcp, tcp6, udp or unix
+    std::string local;   ///< 0.0.0.0:22, :::22, or a unix path
+    std::string remote;  ///< 0.0.0.0:* or the peer
+    std::string state;   ///< LISTEN, ESTABLISHED, or empty for udp/unix
+    int pid = 0;
+    std::string program;  ///< sshd, nginx, ...
+    std::string user;
+    std::uint64_t inode = 0;
+    std::uint64_t send_queue = 0;
+    bool stream = true;  ///< unix: stream or datagram
+};
+
+/// The persona's sockets: the listeners behind its daemons and this
+/// session's own established connection. The Bash persona only; the
+/// camera builds its own from /proc.
+[[nodiscard]] std::vector<StagedSocket> staged_sockets(const ShellContext& context);
 
 struct CommandOutcome {
     /// What the command writes to standard output.
