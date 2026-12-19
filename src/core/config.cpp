@@ -9,8 +9,8 @@
 #include <fstream>
 #include <initializer_list>
 #include <sstream>
-#include <string>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
