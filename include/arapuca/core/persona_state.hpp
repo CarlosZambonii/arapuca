@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -43,7 +44,7 @@ struct RememberedFile {
     std::string persona = "ssh";
     /// The mode `ls -l` showed, so a mark chmodded 777 is still 777 on
     /// the next visit. Empty keeps the default a new file gets.
-    std::string mode{};
+    std::string mode;
     /// The inode it had, so stat does not renumber a returning mark.
     /// Zero: the filesystem assigns one when it is seeded.
     std::uint64_t inode = 0;
@@ -55,7 +56,7 @@ struct RememberedFile {
     /// tie: the cap evicts by this and the mtime, never by name.
     std::uint64_t order = 0;
     /// The group ls -l showed; empty keeps the owner's name.
-    std::string group{};
+    std::string group;
 };
 
 /// The last successful login of one user, for the MOTD and auth.log.
@@ -163,6 +164,15 @@ private:
 
     void load();
     void load_line(const std::string& line);
+    // One helper per state-file record kind, each reading the fields
+    // after the kind word. A malformed record is skipped, never fatal:
+    // the file is a cache of a persona, not a contract.
+    void load_persona_line(std::istream& fields);
+    void load_tmpfile3_line(std::istream& fields);
+    void load_tmpfile2_line(std::istream& fields);
+    void load_tmpfile_line(std::istream& fields);
+    void load_authlog_line(std::istream& fields);
+    void load_login_line(std::istream& fields);
     void save_locked();
     Persona& persona_locked(const std::string& name, double initial_uptime, std::int64_t now);
 

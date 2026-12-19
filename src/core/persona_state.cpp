@@ -304,136 +304,159 @@ void PersonaState::load_line(const std::string& line) {
         return;
     }
     if (kind == "persona") {
-        std::string name;
-        std::string boot;
-        std::string accesses;
-        std::string last_uptime;
-        std::string next_pid;
-        if (fields >> name >> boot >> accesses >> last_uptime && plain_name(name, 32)) {
-            Persona persona;
-            persona.boot_epoch = parse_i64(boot);
-            persona.accesses = parse_u64(accesses);
-            persona.last_uptime = std::max<std::int64_t>(0, parse_i64(last_uptime));
-            if (fields >> next_pid) {
-                const auto claimed = parse_i64(next_pid);
-                persona.next_session_pid =
-                    claimed >= 30000 && claimed <= 4194303 ? static_cast<int>(claimed) : 0;
-            }
-            personas_[name] = persona;
-        }
+        load_persona_line(fields);
     } else if (kind == "tmpfile3") {
-        // tmpfile3 persona name64 mtime owner group mode64 inode declared order content64
-        std::string persona;
-        std::string name64;
-        std::string mtime;
-        std::string owner;
-        std::string group;
-        std::string mode64;
-        std::string inode;
-        std::string declared;
-        std::string order;
-        std::string encoded;
-        if (fields >> persona >> name64 >> mtime >> owner >> group >> mode64 >> inode >> declared >>
-                order >> encoded &&
-            (persona == "ssh" || persona == "telnet") && plain_name(owner, 32) &&
-            plain_name(group, 32)) {
-            const auto name = base64_decode(name64, 160);
-            const auto mode =
-                mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
-            auto content = encoded == "-" ? std::optional<std::string>("")
-                                          : base64_decode(encoded, kMaxRememberedFileBytes);
-            if (name && plain_file_name(*name) && mode && plain_mode(*mode) && content) {
-                RememberedFile file{
-                    *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}};
-                file.group = group;
-                file.mode = *mode;
-                file.inode = parse_u64(inode);
-                file.declared_size = parse_u64(declared);
-                file.order = parse_u64(order);
-                remembered_.push_back(std::move(file));
-            }
-        }
+        load_tmpfile3_line(fields);
     } else if (kind == "tmpfile2") {
-        // tmpfile2 persona name64 mtime owner mode64 inode declared order content64
-        std::string persona;
-        std::string name64;
-        std::string mtime;
-        std::string owner;
-        std::string mode64;
-        std::string inode;
-        std::string declared;
-        std::string order;
-        std::string encoded;
-        if (fields >> persona >> name64 >> mtime >> owner >> mode64 >> inode >> declared >> order >>
-                encoded &&
-            (persona == "ssh" || persona == "telnet") && plain_name(owner, 32)) {
-            const auto name = base64_decode(name64, 160);
-            const auto mode =
-                mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
-            auto content = encoded == "-" ? std::optional<std::string>("")
-                                          : base64_decode(encoded, kMaxRememberedFileBytes);
-            if (name && plain_file_name(*name) && mode && plain_mode(*mode) && content) {
-                RememberedFile file{
-                    *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}};
-                file.group = owner;
-                file.mode = *mode;
-                file.inode = parse_u64(inode);
-                file.declared_size = parse_u64(declared);
-                file.order = parse_u64(order);
-                remembered_.push_back(std::move(file));
-            }
-        }
+        load_tmpfile2_line(fields);
     } else if (kind == "tmpfile") {
-        std::string persona;
-        std::string name;
-        std::string mtime;
-        std::string owner;
-        std::string encoded;
-        if (fields >> persona >> name >> mtime >> owner >> encoded &&
-            (persona == "ssh" || persona == "telnet") && plain_name(name, 64) &&
-            plain_name(owner, 32)) {
-            if (auto content = base64_decode(encoded, kMaxRememberedFileBytes)) {
-                remembered_.push_back(
-                    {name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}});
-            }
-        }
+        load_tmpfile_line(fields);
     } else if (kind == "authlog") {
-        std::string encoded;
-        if (fields >> encoded) {
-            if (auto decoded = base64_decode(encoded, kMaxAuthLogLineBytes)) {
-                const std::string clean = one_line(*decoded, kMaxAuthLogLineBytes);
-                if (!clean.empty()) {
-                    std::int64_t epoch = 0;
-                    const std::size_t from = clean.find(" from ");
-                    const std::size_t for_at =
-                        from == std::string::npos ? std::string::npos : clean.rfind(" for ", from);
-                    if (for_at != std::string::npos) {
-                        const std::string user = clean.substr(for_at + 5, from - (for_at + 5));
-                        if (const auto login = last_logins_.find(user);
-                            login != last_logins_.end()) {
-                            epoch = login->second.epoch;
-                        }
+        load_authlog_line(fields);
+    } else if (kind == "login") {
+        load_login_line(fields);
+    }
+}
+
+void PersonaState::load_persona_line(std::istream& fields) {
+    std::string name;
+    std::string boot;
+    std::string accesses;
+    std::string last_uptime;
+    std::string next_pid;
+    if (fields >> name >> boot >> accesses >> last_uptime && plain_name(name, 32)) {
+        Persona persona;
+        persona.boot_epoch = parse_i64(boot);
+        persona.accesses = parse_u64(accesses);
+        persona.last_uptime = std::max<std::int64_t>(0, parse_i64(last_uptime));
+        if (fields >> next_pid) {
+            const auto claimed = parse_i64(next_pid);
+            persona.next_session_pid =
+                claimed >= 30000 && claimed <= 4194303 ? static_cast<int>(claimed) : 0;
+        }
+        personas_[name] = persona;
+    }
+}
+
+void PersonaState::load_tmpfile3_line(std::istream& fields) {
+    // tmpfile3 persona name64 mtime owner group mode64 inode declared order content64
+    std::string persona;
+    std::string name64;
+    std::string mtime;
+    std::string owner;
+    std::string group;
+    std::string mode64;
+    std::string inode;
+    std::string declared;
+    std::string order;
+    std::string encoded;
+    if (fields >> persona >> name64 >> mtime >> owner >> group >> mode64 >> inode >> declared >>
+            order >> encoded &&
+        (persona == "ssh" || persona == "telnet") && plain_name(owner, 32) &&
+        plain_name(group, 32)) {
+        const auto name = base64_decode(name64, 160);
+        const auto mode =
+            mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
+        auto content = encoded == "-" ? std::optional<std::string>("")
+                                      : base64_decode(encoded, kMaxRememberedFileBytes);
+        if (name && plain_file_name(*name) && mode && plain_mode(*mode) && content) {
+            RememberedFile file{
+                *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}};
+            file.group = group;
+            file.mode = *mode;
+            file.inode = parse_u64(inode);
+            file.declared_size = parse_u64(declared);
+            file.order = parse_u64(order);
+            remembered_.push_back(std::move(file));
+        }
+    }
+}
+
+void PersonaState::load_tmpfile2_line(std::istream& fields) {
+    // tmpfile2 persona name64 mtime owner mode64 inode declared order content64
+    std::string persona;
+    std::string name64;
+    std::string mtime;
+    std::string owner;
+    std::string mode64;
+    std::string inode;
+    std::string declared;
+    std::string order;
+    std::string encoded;
+    if (fields >> persona >> name64 >> mtime >> owner >> mode64 >> inode >> declared >> order >>
+            encoded &&
+        (persona == "ssh" || persona == "telnet") && plain_name(owner, 32)) {
+        const auto name = base64_decode(name64, 160);
+        const auto mode =
+            mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
+        auto content = encoded == "-" ? std::optional<std::string>("")
+                                      : base64_decode(encoded, kMaxRememberedFileBytes);
+        if (name && plain_file_name(*name) && mode && plain_mode(*mode) && content) {
+            RememberedFile file{
+                *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}};
+            file.group = owner;
+            file.mode = *mode;
+            file.inode = parse_u64(inode);
+            file.declared_size = parse_u64(declared);
+            file.order = parse_u64(order);
+            remembered_.push_back(std::move(file));
+        }
+    }
+}
+
+void PersonaState::load_tmpfile_line(std::istream& fields) {
+    std::string persona;
+    std::string name;
+    std::string mtime;
+    std::string owner;
+    std::string encoded;
+    if (fields >> persona >> name >> mtime >> owner >> encoded &&
+        (persona == "ssh" || persona == "telnet") && plain_name(name, 64) &&
+        plain_name(owner, 32)) {
+        if (auto content = base64_decode(encoded, kMaxRememberedFileBytes)) {
+            remembered_.push_back(
+                {name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}});
+        }
+    }
+}
+
+void PersonaState::load_authlog_line(std::istream& fields) {
+    std::string encoded;
+    if (fields >> encoded) {
+        if (auto decoded = base64_decode(encoded, kMaxAuthLogLineBytes)) {
+            const std::string clean = one_line(*decoded, kMaxAuthLogLineBytes);
+            if (!clean.empty()) {
+                std::int64_t epoch = 0;
+                const std::size_t from = clean.find(" from ");
+                const std::size_t for_at =
+                    from == std::string::npos ? std::string::npos : clean.rfind(" for ", from);
+                if (for_at != std::string::npos) {
+                    const std::string user = clean.substr(for_at + 5, from - (for_at + 5));
+                    if (const auto login = last_logins_.find(user); login != last_logins_.end()) {
+                        epoch = login->second.epoch;
                     }
-                    auth_log_.push_back(scrub_auth_line(clean, epoch));
                 }
+                auth_log_.push_back(scrub_auth_line(clean, epoch));
             }
         }
-    } else if (kind == "login") {
-        std::string user;
-        std::string epoch;
-        std::string address;
-        std::string port;
-        if (fields >> user >> epoch >> address >> port && plain_name(user, 32) &&
-            plain_address(address)) {
-            (void)address;
-            (void)port;
-            const std::int64_t when = parse_i64(epoch);
-            // The stored address is staged already; recomputing from
-            // the epoch keeps a state file written before the staging
-            // from showing a real peer, and names the same pair.
-            last_logins_[user] = {
-                when, staged_login_address(user, when), staged_login_port(user, when)};
-        }
+    }
+}
+
+void PersonaState::load_login_line(std::istream& fields) {
+    std::string user;
+    std::string epoch;
+    std::string address;
+    std::string port;
+    if (fields >> user >> epoch >> address >> port && plain_name(user, 32) &&
+        plain_address(address)) {
+        (void)address;
+        (void)port;
+        const std::int64_t when = parse_i64(epoch);
+        // The stored address is staged already; recomputing from
+        // the epoch keeps a state file written before the staging
+        // from showing a real peer, and names the same pair.
+        last_logins_[user] = {
+            when, staged_login_address(user, when), staged_login_port(user, when)};
     }
 }
 
