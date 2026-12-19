@@ -1,11 +1,9 @@
 #include <arapuca/capture/virustotal.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/util/private_file.hpp>
 #include <arapuca/util/redaction.hpp>
 
 #include <curl/curl.h>
-
-#include <fcntl.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -127,27 +125,12 @@ void RateLimiter::persist_locked() const {
                               "\n";
     // Written in place it was truncated first, so a crash mid write left an
     // empty file, load() started from zero, and the day's budget was spent a
-    // second time against the key.
-    const std::string temporary = state_file_.string() + ".tmp";
-    bool ok = false;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-    const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd >= 0) {
-        ok = ::write(fd, state.data(), state.size()) == static_cast<ssize_t>(state.size()) &&
-             ::fsync(fd) == 0;
-        ok = (::close(fd) == 0) && ok;
-    }
-    std::error_code error;
-    if (ok) {
-        std::filesystem::rename(temporary, state_file_, error);
-    }
-    if (!ok || error) {
-        std::filesystem::remove(temporary, error);
-        if (!persist_warned_) {
-            persist_warned_ = true;
-            core::log().warn("could not persist the VirusTotal rate limit state to {}",
-                             state_file_.string());
-        }
+    // second time against the key. Staged under a unique private name and
+    // renamed, for the same reason and against a planted temporary.
+    if (!util::write_private_file_atomically(state_file_, state) && !persist_warned_) {
+        persist_warned_ = true;
+        core::log().warn("could not persist the VirusTotal rate limit state to {}",
+                         state_file_.string());
     }
 }
 

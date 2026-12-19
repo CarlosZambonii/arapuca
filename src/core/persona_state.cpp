@@ -1,8 +1,6 @@
 #include <arapuca/core/logging.hpp>
 #include <arapuca/core/persona_state.hpp>
-
-#include <fcntl.h>
-#include <unistd.h>
+#include <arapuca/util/private_file.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -10,7 +8,6 @@
 #include <cmath>
 #include <fstream>
 #include <ranges>
-#include <span>
 #include <sstream>
 #include <system_error>
 
@@ -304,32 +301,12 @@ void PersonaState::save_locked() {
     if (!dir.empty()) {
         std::filesystem::create_directories(dir, ec);
     }
-    // Write beside the target and rename over it, private from the first
-    // byte: the file holds attacker-chosen content and login addresses.
-    const std::filesystem::path temp = path_.string() + ".tmp";
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    bool ok = fd >= 0;
-    if (ok) {
-        std::size_t written = 0;
-        while (written < text.size()) {
-            const ssize_t count =
-                ::write(fd, std::span(text).subspan(written).data(), text.size() - written);
-            if (count <= 0) {
-                ok = false;
-                break;
-            }
-            written += static_cast<std::size_t>(count);
-        }
-        ok = ok && ::fsync(fd) == 0;
-        ok = ::close(fd) == 0 && ok;
-    }
-    if (ok) {
-        std::filesystem::rename(temp, path_, ec);
-        ok = !ec;
-    }
+    // Staged beside the target under a unique name, private from the
+    // first byte, and renamed over it: the file holds attacker-chosen
+    // content and login addresses, and a fixed temporary name could be
+    // pre-planted readable or as a link.
+    const bool ok = util::write_private_file_atomically(path_, text);
     if (!ok) {
-        std::filesystem::remove(temp, ec);
         persistent_ = false;
         if (!save_failed_) {
             save_failed_ = true;

@@ -1157,14 +1157,35 @@ void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int
     if (!path.parent_path().empty()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
+    // libssh creates the file with the process umask, 0644 in practice,
+    // and the chmod afterwards left a window where the private key was
+    // world readable. Creating it 0600 first closes the window: the
+    // export truncates the file and keeps its mode. O_EXCL also refuses
+    // a link planted at the path instead of writing through it.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (descriptor < 0) {
+        // Another start created it between the check above and here:
+        // a regular file is that key, anything else is planted.
+        std::error_code status_error;
+        if (std::filesystem::is_regular_file(std::filesystem::symlink_status(path, status_error))) {
+            return;
+        }
+        throw SshError("cannot create the SSH host key at " + path.string());
+    }
+    (void)::close(descriptor);
     ssh_key key = nullptr;
     if (ssh_pki_generate(type, bits, &key) != SSH_OK || key == nullptr) {
+        std::filesystem::remove(path, ec);
         throw SshError("cannot generate an SSH host key");
     }
     const int result =
         ssh_pki_export_privkey_file(key, nullptr, nullptr, nullptr, path.string().c_str());
     ssh_key_free(key);
     if (result != SSH_OK) {
+        // An empty file left behind would be read as an existing key on
+        // the next start and never regenerated.
+        std::filesystem::remove(path, ec);
         throw SshError("cannot write the SSH host key to " + path.string());
     }
     std::filesystem::permissions(
@@ -1172,6 +1193,10 @@ void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int
         std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
         std::filesystem::perm_options::replace,
         ec);
+    if (ec) {
+        std::filesystem::remove(path, ec);
+        throw SshError("cannot set the SSH host key at " + path.string() + " to mode 0600");
+    }
     core::log().info("generated a new SSH host key at {}", path.string());
 }
 

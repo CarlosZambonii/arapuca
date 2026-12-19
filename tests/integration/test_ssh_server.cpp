@@ -342,6 +342,11 @@ TEST(SshServer, GeneratesAHostKeyOnFirstRun) {
 
     EXPECT_NO_THROW({ arapuca::ssh::SshService::ensure_host_key(path); });
     ASSERT_TRUE(std::filesystem::exists(path));
+    // Private from creation, not chmodded private after a readable
+    // window: no group or other bits on a fresh key.
+    const auto mode = std::filesystem::status(path).permissions();
+    EXPECT_EQ(std::filesystem::perms::none,
+              mode & (std::filesystem::perms::group_all | std::filesystem::perms::others_all));
 
     // A stable fingerprint across restarts matters: a changed host key makes
     // an attacker's client print a warning and the attacker leave.
@@ -368,6 +373,28 @@ TEST(SshServer, AnExistingHostKeyIsMadePrivate) {
     EXPECT_EQ(std::filesystem::perms::none,
               mode & (std::filesystem::perms::group_all | std::filesystem::perms::others_all));
     std::filesystem::remove_all(path.parent_path());
+}
+
+// A link planted where the host key will be generated is refused, not
+// written through: the key must not land in a file someone else chose.
+TEST(SshServer, APlantedHostKeyLinkIsRefused) {
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-key-planted";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto victim = dir / "victim";
+    {
+        std::ofstream out(victim);
+        out << "keep me\n";
+    }
+    std::filesystem::create_symlink(dir / "nowhere", dir / "host_key");
+    EXPECT_THROW(
+        { arapuca::ssh::SshService::ensure_host_key(dir / "host_key"); }, arapuca::ssh::SshError);
+    EXPECT_FALSE(std::filesystem::exists(dir / "nowhere"));
+    std::ifstream in(victim);
+    std::string kept;
+    std::getline(in, kept);
+    EXPECT_EQ("keep me", kept);
+    std::filesystem::remove_all(dir);
 }
 
 // One connection cannot try passwords for ever: after the cap the server
