@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace arapuca::enrich {
@@ -156,6 +158,12 @@ struct AgentCompatibility {
 /// agent, and equally compatible with a person changing tools mid hunt.
 struct HttpSignals {
     std::size_t requests = 0;
+    /// TCP connections the requests arrived on. The service aggregates by
+    /// source address over a window, because an agent opening a connection
+    /// per request is the default, not the exception; the count rides
+    /// along so the reason can say the evidence spans connections, which
+    /// a shared address can merge from strangers.
+    std::size_t connections = 1;
     std::size_t distinct_user_agents = 0;
     std::size_t distinct_paths = 0;
     /// A tool user agent (curl, a scripting library) and a browser one on
@@ -165,6 +173,41 @@ struct HttpSignals {
 };
 
 [[nodiscard]] AgentCompatibility http_agent_compatibility(const HttpSignals& signals);
+
+/// Per-address HTTP aggregates over a sliding idle window, across
+/// connections. An agent opening a connection per request never
+/// accumulated anything within one connection, so the enumeration was
+/// invisible; aggregating by address makes it visible, at the declared
+/// cost that a shared address can merge strangers, which the connection
+/// count in the signals exposes. Bounded: at most `cap` addresses, the
+/// oldest evicted first, and each aggregate caps its hashes and gaps.
+class HttpAddressAggregates {
+public:
+    explicit HttpAddressAggregates(std::size_t cap = 4096) : cap_(cap) {}
+
+    /// Fold one request in and return the address's running signals.
+    /// User agents and paths arrive hashed: the counts are the signal.
+    HttpSignals observe(const std::string& address, int port, std::size_t user_agent_hash,
+                        std::size_t path_hash, bool tool_user_agent, bool browser_user_agent,
+                        std::int64_t now_ms);
+
+    [[nodiscard]] std::size_t size() const { return entries_.size(); }
+
+private:
+    struct Entry {
+        std::int64_t last_seen_ms = 0;
+        std::size_t requests = 0;
+        std::unordered_set<std::size_t> user_agents;
+        std::unordered_set<std::size_t> paths;
+        std::unordered_set<int> ports;
+        std::vector<std::int64_t> gaps;
+        bool tool_user_agent = false;
+        bool browser_user_agent = false;
+    };
+
+    std::size_t cap_;
+    std::unordered_map<std::string, Entry> entries_;
+};
 
 /// Helpers exposed for the tests, and because a dashboard query sometimes
 /// wants the same numbers.
