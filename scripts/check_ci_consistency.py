@@ -111,7 +111,11 @@ def check_cosign_version(root: pathlib.Path) -> list[str]:
     problems: list[str] = []
     versions: dict[str, str] = {}
     for home, pattern in homes.items():
-        match = re.search(pattern, (root / home).read_text(encoding="utf-8"))
+        path = root / home
+        if not path.is_file():
+            problems.append(f"no cosign version found in {home} (file missing)")
+            continue
+        match = re.search(pattern, path.read_text(encoding="utf-8"))
         if match is None:
             problems.append(f"no cosign version found in {home}")
         else:
@@ -124,13 +128,17 @@ def check_cosign_version(root: pathlib.Path) -> list[str]:
 
 def check_docker_paths(root: pathlib.Path) -> list[str]:
     """Every Dockerfile COPY source is in the pull request path filter."""
-    dockerfile = (root / "deploy/docker/Dockerfile").read_text(encoding="utf-8")
+    dockerfile_path = root / "deploy/docker/Dockerfile"
+    workflow_path = root / ".github/workflows/docker.yml"
+    if not dockerfile_path.is_file() or not workflow_path.is_file():
+        return ["Dockerfile or docker.yml missing; cannot check PR paths"]
+    dockerfile = dockerfile_path.read_text(encoding="utf-8")
     sources: set[str] = set()
     for line in dockerfile.splitlines():
         match = re.match(r"COPY\s+(?!\-\-from=)(.+?)\s+\S+\s*$", line)
         if match:
             sources.update(match.group(1).split())
-    workflow = (root / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+    workflow = workflow_path.read_text(encoding="utf-8")
     block = re.search(r"pull_request:\n(?:.*\n)*?\s+paths:\n((?:\s+- \".*\"\n)+)", workflow)
     if block is None:
         return ["no pull_request paths found in docker.yml"]
@@ -140,8 +148,7 @@ def check_docker_paths(root: pathlib.Path) -> list[str]:
         expected = source + "**" if source.endswith("/") else source
         if expected not in listed:
             problems.append(
-                f"Dockerfile COPYs {source} but docker.yml pull_request "
-                f"paths has no {expected}"
+                f"Dockerfile COPYs {source} but docker.yml pull_request paths has no {expected}"
             )
     return problems
 

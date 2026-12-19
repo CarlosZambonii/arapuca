@@ -20,7 +20,20 @@ def _tree(tmp_path, *, lock_version="1.0", workflow_pin="1.0", nightly=("alpha",
     )
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
-    (workflows / "ci.yml").write_text(f"run: pip install widget=={workflow_pin}\n")
+    (workflows / "ci.yml").write_text(
+        f"run: pip install widget=={workflow_pin}\ncosign-release: v1.0.0\n"
+    )
+    (workflows / "docker.yml").write_text(
+        "on:\n  pull_request:\n    paths:\n"
+        '      - "src/**"\n      - "config/**"\n'
+        "cosign-release: v1.0.0\n"
+    )
+    ansible = tmp_path / "deploy" / "ansible"
+    ansible.mkdir(parents=True)
+    (ansible / "site.yml").write_text('arapuca_cosign_version: "v1.0.0"\n')
+    docker = tmp_path / "deploy" / "docker"
+    docker.mkdir(parents=True)
+    (docker / "Dockerfile").write_text("COPY src/ /src/\nCOPY config/ /config/\n")
     matrix = "".join(f"          - {target}\n" for target in nightly)
     (workflows / "fuzz-nightly.yml").write_text(f"        target:\n{matrix}")
     fuzz = tmp_path / "tests" / "fuzz"
