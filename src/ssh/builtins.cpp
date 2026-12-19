@@ -2999,8 +2999,29 @@ bool terminates(std::size_t signal) {
     }
 }
 
-/// Drop the background job a fatal signal reached. True when one matched.
-bool end_job(ShellContext& context, std::int64_t pid) {
+std::int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+bool job_running(const ShellContext::BackgroundJob& job) {
+    return !job.terminated && job.finish_at_ms > steady_now_ms();
+}
+
+/// End the background job a fatal signal reached: it stays in the
+/// table, terminated, so wait reports 128+signal. True when matched.
+bool end_job(ShellContext& context, std::int64_t pid, std::size_t signal = 15) {
+    for (auto& entry : context.background_jobs) {
+        if (entry.second.pid == pid && job_running(entry.second)) {
+            entry.second.terminated = true;
+            entry.second.status = 128 + static_cast<int>(signal);
+            entry.second.finish_at_ms = steady_now_ms();
+            return true;
+        }
+    }
+    // A job that already finished is a zombie until reported: the
+    // signal reaches it and the table forgets it.
     return std::erase_if(context.background_jobs,
                          [pid](const auto& entry) { return entry.second.pid == pid; }) > 0;
 }
@@ -3530,9 +3551,12 @@ int Interpreter::b_disown(Args& argv, Io& io) {
         keep = keep || argv[i].find('h') != std::string::npos;
     }
     if (i == argv.size() && (all || running)) {
-        // Every job here has finished, so -r alone finds none to take.
-        if (all && !running && !keep) {
-            jobs.clear();
+        if (!keep) {
+            if (all && !running) {
+                jobs.clear();
+            } else {
+                std::erase_if(jobs, [](const auto& entry) { return job_running(entry.second); });
+            }
         }
         return 0;
     }
@@ -3578,7 +3602,10 @@ std::string Interpreter::job_line(int id,
                                   const ShellContext::BackgroundJob& job,
                                   char mark,
                                   bool long_form) const {
-    const std::string state = job.status == 0 ? "Done" : std::format("Exit {}", job.status);
+    const std::string state = job_running(job)  ? "Running"
+                              : job.terminated  ? std::format("Terminated")
+                              : job.status == 0 ? "Done"
+                                                : std::format("Exit {}", job.status);
     if (!dash()) {
         // "[%d]%c " then, with -l, "%5d", then the state in 24 columns.
         const std::string lead =
@@ -3611,11 +3638,10 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
     };
     const bool print_pids = has_flag('p');
     const bool long_form = has_flag('l');
-    // Every job here has finished: -r lists none of them, and -n and -s
-    // only what changed or stopped, which a reported job has not.
-    if (has_flag('r') || has_flag('s')) {
-        return 0;
+    if (has_flag('s')) {
+        return 0;  // nothing here is stopped
     }
+    const bool running_only = has_flag('r');
     auto& jobs = ctx_->background_jobs;
     const int current = jobs.empty() ? 0 : jobs.rbegin()->first;
     const int previous = jobs.size() < 2 ? 0 : std::prev(jobs.end(), 2)->first;
@@ -3636,8 +3662,13 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
     std::vector<int> reported;
     if (i == argv.size()) {
         for (const auto& entry : jobs) {
+            if (running_only && !job_running(entry.second)) {
+                continue;
+            }
             print_job(entry);
-            reported.push_back(entry.first);
+            if (!job_running(entry.second)) {
+                reported.push_back(entry.first);
+            }
         }
     }
     int status = 0;
@@ -3647,7 +3678,9 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
             status = no_such_job("jobs", argv[i], io);
         } else {
             print_job(*job);
-            reported.push_back(job->first);
+            if (!job_running(job->second)) {
+                reported.push_back(job->first);
+            }
         }
     }
     // A finished job is dropped once it has been reported, -p aside.
@@ -3684,7 +3717,21 @@ int Interpreter::b_fg(Args& argv, Io& io) {
         }
         const std::string spec = argv.size() > 1 ? argv[1] : "%+";
         if (const auto job = find_job(spec); job != ctx_->background_jobs.end()) {
-            // Every job here has finished by the time fg or bg could reach it.
+            if (name == "bg") {
+                err(io, job_line(job->first, job->second, '+', false));
+                return 0;
+            }
+            if (job_running(job->second)) {
+                err(io, job->second.command + "\n");
+                const std::int64_t remaining = job->second.finish_at_ms - steady_now_ms();
+                if (remaining > 0) {
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+                }
+                const int status = job->second.status;
+                ctx_->background_jobs.erase(job);
+                return status;
+            }
             ctx_->background_jobs.erase(job);
             err(io, builtin_prefix(name) + "job has terminated\n");
             return 1;
@@ -3748,6 +3795,13 @@ int Interpreter::wait_next(const Args& argv,
     if (chosen == jobs.end()) {
         return 127;
     }
+    if (job_running(chosen->second)) {
+        const std::int64_t remaining = chosen->second.finish_at_ms - steady_now_ms();
+        if (remaining > 0) {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+        }
+    }
     const int status = chosen->second.status;
     if (!pid_variable.empty()) {
         (void)set_var(pid_variable, std::to_string(chosen->second.pid), io);
@@ -3762,6 +3816,13 @@ std::pair<int, bool> Interpreter::wait_id(const std::string& word,
     if (const auto job = find_job(word); job != ctx_->background_jobs.end()) {
         if (!pid_variable.empty()) {
             (void)set_var(pid_variable, std::to_string(job->second.pid), io);
+        }
+        if (job_running(job->second)) {
+            const std::int64_t remaining = job->second.finish_at_ms - steady_now_ms();
+            if (remaining > 0) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+            }
         }
         // Waiting reaps the job, as in bash: a second wait for the same
         // job is "no such job", not a second report of its status.
@@ -3801,6 +3862,17 @@ int Interpreter::b_wait(Args& argv, Io& io) {
     }
     if (i == argv.size() && !ctx_->background_jobs.empty()) {
         // wait with no id waits for them all, reaps them and returns 0.
+        std::int64_t latest = 0;
+        for (const auto& entry : ctx_->background_jobs) {
+            if (job_running(entry.second)) {
+                latest = std::max(latest, entry.second.finish_at_ms);
+            }
+        }
+        const std::int64_t remaining = latest - steady_now_ms();
+        if (remaining > 0) {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+        }
         ctx_->background_jobs.clear();
         return 0;
     }
@@ -3972,7 +4044,7 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
             telnet::stop_device_daemon(*ctx_, pid)) {
             continue;
         }
-        if (terminates(signal) && end_job(*ctx_, pid)) {
+        if (terminates(signal) && end_job(*ctx_, pid, signal)) {
             continue;
         }
         const bool background = std::ranges::any_of(
@@ -4125,8 +4197,13 @@ int Interpreter::b_kill(Args& argv, Io& io) {
         }
         any = true;
         if (word.starts_with('%')) {
-            err(io, prefix() + "kill: " + word + ": no such job\n");
-            status = 1;
+            const auto job = find_job(word);
+            if (job == ctx_->background_jobs.end()) {
+                err(io, prefix() + "kill: " + word + ": no such job\n");
+                status = 1;
+            } else if (terminates(signal)) {
+                (void)end_job(*ctx_, job->second.pid, signal);
+            }
             continue;
         }
         if (!is_integer(word)) {
@@ -4137,7 +4214,7 @@ int Interpreter::b_kill(Args& argv, Io& io) {
         const std::int64_t pid = to_integer(word);
         // A fatal signal to a job ends it, so `jobs` and `wait` stop
         // reporting it. kill used to validate the pid and change nothing.
-        if (terminates(signal) && end_job(*ctx_, pid)) {
+        if (terminates(signal) && end_job(*ctx_, pid, signal)) {
             continue;
         }
         const bool background =
@@ -4347,7 +4424,12 @@ int Interpreter::run_nohup(Args rest, Io& io) {
     const int status = dispatch(std::move(rest), redirected, line_);
     const std::string path = ctx_->resolve("nohup.out");
     if (can_write(path) && account(captured.size())) {
-        (void)ctx_->vfs.write_file(path, captured, true);
+        const VfsNode* existing = ctx_->vfs.find(path);
+        const std::string before =
+            existing != nullptr && !existing->is_directory ? existing->content : std::string();
+        // Through the context, so a new nohup.out belongs to the user
+        // who ran nohup, not to root.
+        (void)ctx_->create_file(path, before + captured);
     }
     (void)account();
     return status;
@@ -4666,6 +4748,7 @@ struct XargsOptions {
     char delimiter = 0;
     bool no_run_if_empty = false;
     bool trace = false;
+    std::string arg_file;   ///< -a: read items from this file
     std::size_t first = 0;  ///< where the command starts in argv
 };
 
@@ -4725,6 +4808,12 @@ bool xargs_flag(const std::vector<std::string>& argv, std::size_t& i, XargsOptio
         options.no_run_if_empty = true;
     } else if (word == "-t" || word == "--verbose") {
         options.trace = true;
+    } else if ((word == "-a" || word == "--arg-file") && has_value) {
+        options.arg_file = argv[++i];
+    } else if (word.starts_with("--arg-file=")) {
+        options.arg_file = word.substr(11);
+    } else if (word.starts_with("-a") && word.size() > 2) {
+        options.arg_file = word.substr(2);
     } else {
         return false;
     }
@@ -4926,7 +5015,14 @@ int Interpreter::b_xargs(Args& argv, Io& io) {
         command.emplace_back("echo");
     }
     std::string input;
-    if (io.input) {
+    if (!options.arg_file.empty()) {
+        const VfsNode* node = ctx_->vfs.find(ctx_->resolve(options.arg_file));
+        if (node == nullptr || node->is_directory) {
+            err(io, "xargs: " + options.arg_file + ": No such file or directory\n");
+            return 1;
+        }
+        input = node->staged_content(1U << 20U);
+    } else if (io.input) {
         input = std::string(io.input->rest());
         io.input->pos = io.input->data.size();
     }
@@ -5073,10 +5169,12 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
             micros ? std::strtod(argv[i].c_str(), nullptr) / 1000000.0 : duration_seconds(argv[i]);
     }
     const double requested_ms = std::min(total * 1000.0, 1e15);
-    slept_ms_ =
-        std::min<std::uint64_t>(kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(requested_ms));
     if (ctx_->in_background) {
-        return 0;  // a background job does not hold the shell
+        // A background job does not hold the shell; its sleep sets
+        // when the job ends, and time never sees it.
+        job_sleep_ms_ = std::min<std::uint64_t>(
+            kMaxSleptMs, job_sleep_ms_ + static_cast<std::uint64_t>(requested_ms));
+        return 0;
     }
     // The wait is real, so the clock moves inside the line, but capped:
     // 15 seconds for one sleep, 30 for the line, and a wrapping
@@ -5090,6 +5188,9 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
         wait = std::min(wait, *timeout_budget_);
         cut_off = true;
     }
+    // time reports what was waited, capped or cut off, not the ask.
+    slept_ms_ =
+        std::min<std::uint64_t>(kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(wait * 1000.0));
     if (wait > 0.0) {
         // The wait itself interprets nothing, so it parks without
         // holding an interpreter slot; rejoining the queue behind

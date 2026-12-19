@@ -191,6 +191,11 @@ struct ShellContext {
         int status;
         /// The command as jobs prints it.
         std::string command;
+        /// Steady-clock millisecond when the job ends; a job whose
+        /// sleep has not run out is Running until then. 0: finished.
+        std::int64_t finish_at_ms = 0;
+        /// Ended by a signal: status is 128+signal.
+        bool terminated = false;
     };
 
     std::map<int, BackgroundJob> background_jobs;

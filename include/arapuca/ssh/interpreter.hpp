@@ -879,6 +879,9 @@ private:
     /// What sleep would have slept, for time to report; a year at most.
     static constexpr std::uint64_t kMaxSleptMs = 365ULL * 86400 * 1000;
     std::uint64_t slept_ms_ = 0;
+    /// Sleep asked for inside the background job now starting: it
+    /// sets when the job ends instead of holding the shell.
+    std::uint64_t job_sleep_ms_ = 0;
     /// Seconds a wrapping `timeout` allows the command to sleep before
     /// it is cut off with status 124. Empty: no timeout wraps it.
     std::optional<double> timeout_budget_;

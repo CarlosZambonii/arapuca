@@ -634,6 +634,8 @@ int Interpreter::run_background(const Node& job, Io& io) {
     }
     const util::ScopedValue job_scope(job_pid_, job.kind == Node::Kind::Simple ? *job_pid : 0);
     const util::ScopedValue background_scope(ctx_->in_background, true);
+    const std::uint64_t saved_job_sleep = job_sleep_ms_;
+    job_sleep_ms_ = 0;
     int job_status = 0;
     try {
         job_status = execute(job, io);
@@ -648,6 +650,8 @@ int Interpreter::run_background(const Node& job, Io& io) {
         throw;
     }
     restore(std::move(saved));
+    const std::uint64_t job_sleep = job_sleep_ms_;
+    job_sleep_ms_ = saved_job_sleep;
     ctx_->last_background_pid = *job_pid;
     if (ctx_->pid_lease != nullptr) {
         (void)ctx_->pid_lease->claim(*job_pid);
@@ -659,8 +663,19 @@ int Interpreter::run_background(const Node& job, Io& io) {
     // follow the highest one in use.
     const int id = ctx_->background_jobs.empty() ? 1 : ctx_->background_jobs.rbegin()->first + 1;
     ctx_->next_job_id = id + 1;
-    ctx_->background_jobs.emplace(id,
-                                  ShellContext::BackgroundJob{*job_pid, job_status, job_text(job)});
+    const std::int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+    ctx_->background_jobs.emplace(
+        id,
+        ShellContext::BackgroundJob{
+            *job_pid,
+            job_status,
+            job_text(job),
+            job_sleep == 0 ? 0
+                           : now_ms + static_cast<std::int64_t>(
+                                          std::min<std::uint64_t>(job_sleep, 3600000ULL)),
+            false});
     // bash and BusyBox ash on a terminal both announce the job; a telnetd
     // login has one. dash only runs scripts here.
     if (ctx_->interactive && depth_ == 0 &&

@@ -675,3 +675,46 @@ TEST(PersonaRound2, LsofSelectorsAndColumns) {
     EXPECT_TRUE(contains(out, "txt")) << out;
     EXPECT_TRUE(contains(out, bash_size.substr(0, bash_size.size() - 1))) << out << bash_size;
 }
+
+// A background sleep is Running until it ends; kill %1 ends it and
+// wait reports 128+signal; time reports what was waited, not asked.
+TEST(PersonaRound2, JobsRunKillWaitAndTime) {
+    auto deploy = make("deploy");
+    deploy.execute("sleep 30 &");
+    std::string out = deploy.execute("jobs").output;
+    EXPECT_TRUE(contains(out, "Running")) << out;
+    EXPECT_FALSE(contains(out, "Done")) << out;
+    out = deploy.execute("jobs -r").output;
+    EXPECT_TRUE(contains(out, "Running")) << out;
+    auto result = deploy.execute("kill %1; wait %1; echo $?");
+    EXPECT_EQ("143\n", result.output) << result.error;
+    out = deploy.execute("jobs").output;
+    EXPECT_EQ("", out) << out;
+
+    deploy.execute("sleep 0.2 &");
+    result = deploy.execute("wait %1; echo $?");
+    EXPECT_EQ("0\n", result.output) << result.error;
+
+    // time of a capped sleep: the cap is 15s for one sleep, but a
+    // timeout cutting it to 0.2s is what was waited.
+    result = deploy.execute("time timeout 0.2 sleep 30");
+    EXPECT_TRUE(contains(result.error, "real\t0m0.")) << result.error;
+    EXPECT_FALSE(contains(result.error, "0m30")) << result.error;
+    EXPECT_FALSE(contains(result.error, "0m15")) << result.error;
+}
+
+// xargs -a reads its items from a file; nohup.out belongs to the user.
+TEST(PersonaRound2, XargsArgFileAndNohupOwner) {
+    auto deploy = make("deploy");
+    deploy.execute("printf 'one two\\nthree\\n' > /tmp/items.txt");
+    EXPECT_EQ("one two three\n", deploy.execute("xargs -a /tmp/items.txt echo").output);
+    EXPECT_EQ("one two three\n", deploy.execute("xargs --arg-file=/tmp/items.txt echo").output);
+    auto result = deploy.execute("xargs -a /tmp/nope.txt echo");
+    EXPECT_NE(0, result.status);
+    EXPECT_TRUE(contains(result.error, "No such file")) << result.error;
+
+    deploy.execute("nohup echo hello");
+    const std::string listing = deploy.execute("ls -l nohup.out").output;
+    EXPECT_TRUE(contains(listing, "deploy")) << listing;
+    EXPECT_FALSE(contains(listing, "root")) << listing;
+}

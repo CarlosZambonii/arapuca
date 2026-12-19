@@ -93,7 +93,7 @@ TEST(ShellBuiltins, KillWithAnInvalidSignalIsAnError) {
     // echo are builtins and took no pid, so the job is the first child.
     EXPECT_EQ("[1] 41190\nbash: kill: FOO: invalid signal specification\n1\n",
               run(sh, "sleep 30 & kill -s FOO $!; echo $?"));
-    EXPECT_EQ("[1]+  Done                    sleep 30\n", run(sh, "jobs"));
+    EXPECT_EQ("[1]+  Running                 sleep 30\n", run(sh, "jobs"));
 }
 
 TEST(ShellBuiltins, UlimitHardLimitsDifferFromTheSoftOnes) {
@@ -196,7 +196,9 @@ TEST(ShellBuiltins, TestOReportsEverySetOOption) {
 TEST(ShellBuiltins, JobsNamesTheCommandAndForgetsAReportedJob) {
     auto sh = bash_shell();
     (void)run(sh, "sleep 1 &");
-    EXPECT_EQ("[1]+  Done                    sleep 1\n", run(sh, "jobs"));
+    EXPECT_EQ("[1]+  Running                 sleep 1\n", run(sh, "jobs"));
+    EXPECT_EQ("[1]+  Running                 sleep 1\n", run(sh, "jobs"));
+    (void)run(sh, "wait %1");
     EXPECT_EQ("", run(sh, "jobs"));
     (void)run(sh, "false &");
     const std::string listed = run(sh, "jobs -l");
@@ -208,7 +210,7 @@ TEST(ShellBuiltins, DisownTakesItsOptions) {
     auto sh = bash_shell();
     (void)run(sh, "sleep 1 &");
     EXPECT_EQ("", run(sh, "disown -h"));
-    EXPECT_EQ("[1]+  Done                    sleep 1\n", run(sh, "jobs"));  // -h keeps it
+    EXPECT_EQ("[1]+  Running                 sleep 1\n", run(sh, "jobs"));  // -h keeps it
     const auto bad = sh.execute("disown -x");
     EXPECT_EQ(2, bad.status);
     EXPECT_EQ(
