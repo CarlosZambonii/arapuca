@@ -290,9 +290,41 @@ void PersonaState::load_line(const std::string& line) {
             if (fields >> next_pid) {
                 const auto claimed = parse_i64(next_pid);
                 persona.next_session_pid =
-                    claimed >= 30000 && claimed <= 89999 ? static_cast<int>(claimed) : 0;
+                    claimed >= 30000 && claimed <= 4194303 ? static_cast<int>(claimed) : 0;
             }
             personas_[name] = persona;
+        }
+    } else if (kind == "tmpfile3") {
+        // tmpfile3 persona name64 mtime owner group mode64 inode declared order content64
+        std::string persona;
+        std::string name64;
+        std::string mtime;
+        std::string owner;
+        std::string group;
+        std::string mode64;
+        std::string inode;
+        std::string declared;
+        std::string order;
+        std::string encoded;
+        if (fields >> persona >> name64 >> mtime >> owner >> group >> mode64 >> inode >> declared >>
+                order >> encoded &&
+            (persona == "ssh" || persona == "telnet") && plain_name(owner, 32) &&
+            plain_name(group, 32)) {
+            const auto name = base64_decode(name64, 64);
+            const auto mode =
+                mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
+            auto content = encoded == "-" ? std::optional<std::string>("")
+                                          : base64_decode(encoded, kMaxRememberedFileBytes);
+            if (name && plain_file_name(*name) && mode && plain_mode(*mode) && content) {
+                RememberedFile file{
+                    *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}};
+                file.group = group;
+                file.mode = *mode;
+                file.inode = parse_u64(inode);
+                file.declared_size = parse_u64(declared);
+                file.order = parse_u64(order);
+                remembered_.push_back(std::move(file));
+            }
         }
     } else if (kind == "tmpfile2") {
         // tmpfile2 persona name64 mtime owner mode64 inode declared order content64
@@ -315,7 +347,8 @@ void PersonaState::load_line(const std::string& line) {
                                           : base64_decode(encoded, kMaxRememberedFileBytes);
             if (name && plain_file_name(*name) && mode && plain_mode(*mode) && content) {
                 RememberedFile file{
-                    *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0};
+                    *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}};
+                file.group = owner;
                 file.mode = *mode;
                 file.inode = parse_u64(inode);
                 file.declared_size = parse_u64(declared);
@@ -334,7 +367,7 @@ void PersonaState::load_line(const std::string& line) {
             plain_name(owner, 32)) {
             if (auto content = base64_decode(encoded, kMaxRememberedFileBytes)) {
                 remembered_.push_back(
-                    {name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0});
+                    {name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0, {}});
             }
         }
     } else if (kind == "authlog") {
@@ -395,8 +428,9 @@ void PersonaState::save_locked() {
         out << "authlog " << base64_encode(line) << '\n';
     }
     for (const RememberedFile& file : remembered_) {
-        out << "tmpfile2 " << file.persona << ' ' << base64_encode(file.name) << ' '
+        out << "tmpfile3 " << file.persona << ' ' << base64_encode(file.name) << ' '
             << file.mtime_epoch << ' ' << file.owner << ' '
+            << (file.group.empty() ? file.owner : file.group) << ' '
             << (file.mode.empty() ? "-" : base64_encode(file.mode)) << ' ' << file.inode << ' '
             << file.declared_size << ' ' << file.order << ' '
             << (file.content.empty() ? "-" : base64_encode(file.content)) << '\n';
@@ -592,8 +626,9 @@ std::vector<RememberedFile> PersonaState::update_remembered(std::vector<Remember
     std::vector<RememberedFile> kept = cap_remembered(std::move(merged));
     const auto same = [](const RememberedFile& a, const RememberedFile& b) {
         return a.name == b.name && a.content == b.content && a.owner == b.owner &&
-               a.mtime_epoch == b.mtime_epoch && a.persona == b.persona && a.mode == b.mode &&
-               a.inode == b.inode && a.declared_size == b.declared_size && a.order == b.order;
+               a.group == b.group && a.mtime_epoch == b.mtime_epoch && a.persona == b.persona &&
+               a.mode == b.mode && a.inode == b.inode && a.declared_size == b.declared_size &&
+               a.order == b.order;
     };
     if (!std::ranges::equal(kept, remembered_, same)) {
         remembered_ = kept;
@@ -618,7 +653,17 @@ void PersonaState::append_auth_log(const std::vector<std::string>& lines) {
     for (const std::string& line : lines) {
         const std::string clean = one_line(line, kMaxAuthLogLineBytes);
         if (!clean.empty()) {
-            auth_log_.push_back(scrub_auth_line(clean));
+            std::int64_t epoch = 0;
+            const std::size_t from = clean.find(" from ");
+            const std::size_t for_at =
+                from == std::string::npos ? std::string::npos : clean.rfind(" for ", from);
+            if (for_at != std::string::npos) {
+                const std::string user = clean.substr(for_at + 5, from - (for_at + 5));
+                if (const auto login = last_logins_.find(user); login != last_logins_.end()) {
+                    epoch = login->second.epoch;
+                }
+            }
+            auth_log_.push_back(scrub_auth_line(clean, epoch));
         }
     }
     if (auth_log_.size() > kMaxAuthLogLines) {
@@ -664,8 +709,8 @@ int PersonaState::claim_session_pid(const std::string& persona, int step) {
     }
     const int claimed = entry.next_session_pid;
     int next = claimed + std::clamp(step, 1, 1000);
-    if (next > 89999) {
-        next = 30000 + (next - 90000);
+    if (next > 4194303) {
+        next = 30000 + (next - 4194304);
     }
     entry.next_session_pid = next;
     save_locked();

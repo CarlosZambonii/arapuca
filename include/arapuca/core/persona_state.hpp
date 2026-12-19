@@ -51,6 +51,8 @@ struct RememberedFile {
     /// Recency order within the remembered set, for files whose mtimes
     /// tie: the cap evicts by this and the mtime, never by name.
     std::uint64_t order = 0;
+    /// The group ls -l showed; empty keeps the owner's name.
+    std::string group{};
 };
 
 /// The last successful login of one user, for the MOTD and auth.log.

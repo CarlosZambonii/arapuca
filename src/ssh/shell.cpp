@@ -45,6 +45,9 @@ std::optional<int> ShellContext::allocate_pid() {
                                 [candidate](const Daemon& d) { return d.pid == candidate; }) ||
             (pid_lease != nullptr && pid_lease->held_by_other(candidate));
         if (!taken) {
+            if (pid_lease != nullptr) {
+                (void)pid_lease->claim(candidate);
+            }
             return candidate;
         }
     }
@@ -720,6 +723,11 @@ std::int64_t epoch_of_ls_stamp(const std::string& stamp, Persona persona) {
 
 }  // namespace
 
+std::string remembered_snapshot(const VfsNode& node) {
+    return node.owner + "\0" + node.group + "\0" + node.mode + "\0" + std::to_string(node.size()) +
+           "\0" + node.content;
+}
+
 void seed_persona_memory(ShellContext& context) {
     if (context.clock == nullptr || context.clock->state() == nullptr) {
         return;
@@ -733,7 +741,8 @@ void seed_persona_memory(ShellContext& context) {
         }
         context.vfs.set_clock(ls_stamp(file.mtime_epoch, context.persona), file.mtime_epoch);
         if (context.vfs.create_file(path, file.content)) {
-            (void)context.vfs.set_owner(path, file.owner, file.owner);
+            (void)context.vfs.set_owner(
+                path, file.owner, file.group.empty() ? file.owner : file.group);
             if (!file.mode.empty()) {
                 (void)context.vfs.set_mode(path, file.mode);
             }
@@ -745,6 +754,9 @@ void seed_persona_memory(ShellContext& context) {
                                                     static_cast<std::size_t>(file.declared_size));
             }
             context.remembered_tmp.insert(file.name);
+            if (const VfsNode* seeded = context.vfs.find_link(path)) {
+                context.remembered_tmp_seen[file.name] = remembered_snapshot(*seeded);
+            }
         }
     }
     if (context.persona != Persona::Bash) {
@@ -806,6 +818,11 @@ void harvest_persona_memory(ShellContext& context) {
             continue;
         }
         present.insert(name);
+        if (const auto seen = context.remembered_tmp_seen.find(name);
+            seen != context.remembered_tmp_seen.end() &&
+            seen->second == remembered_snapshot(*node)) {
+            continue;  // unchanged here: another session's delete stands
+        }
         core::RememberedFile file{name,
                                   node->content,
                                   node->owner,
@@ -816,8 +833,10 @@ void harvest_persona_memory(ShellContext& context) {
                                   {},
                                   0,
                                   0,
-                                  0};
+                                  0,
+                                  {}};
         file.mode = node->mode;
+        file.group = node->group;
         file.inode = node->inode;
         file.declared_size = node->size();
         file.order = node->mtime_order;
@@ -835,6 +854,13 @@ void harvest_persona_memory(ShellContext& context) {
     for (const core::RememberedFile& file : kept) {
         if (present.contains(file.name)) {
             context.remembered_tmp.insert(file.name);
+        }
+    }
+    // What is here now is what this session has seen, kept or not.
+    context.remembered_tmp_seen.clear();
+    for (const std::string& name : present) {
+        if (const VfsNode* node = context.vfs.find_link("/tmp/" + name)) {
+            context.remembered_tmp_seen[name] = remembered_snapshot(*node);
         }
     }
 }
@@ -2343,6 +2369,13 @@ void assign_session_pids(ShellContext& context, int sshd_pid) {
     // shell's own pid is skipped by allocate_pid itself. Without this, a
     // wrap of the allocation could hand the sshd's pid to a child.
     context.reserved_pids = {sshd_pid};
+    // Hold this session's pids against the other live sessions, as
+    // the device persona does: two shells must not show one pid.
+    if (context.pid_lease == nullptr) {
+        context.pid_lease = std::make_shared<PidLease>();
+    }
+    (void)context.pid_lease->claim(context.parent_pid);
+    (void)context.pid_lease->claim(context.pid);
     for (const SystemProcess& process : host_system_processes()) {
         context.reserved_pids.push_back(process.pid);
     }

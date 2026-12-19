@@ -300,6 +300,11 @@ struct ShellContext {
     /// memory, so the service can tell a mark the attacker deleted from
     /// one that was never there.
     std::set<std::string> remembered_tmp;
+    /// What each remembered /tmp file looked like when this session
+    /// was handed it (or last harvested it): harvest only upserts a
+    /// file this session actually changed, so a mark another session
+    /// deleted is not resurrected by this one still holding it.
+    std::map<std::string, std::string> remembered_tmp_seen;
 
     /// This session's share of the process wide budget for files written,
     /// variables and function bodies.

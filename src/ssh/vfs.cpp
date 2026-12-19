@@ -273,6 +273,29 @@ bool append_normalized(std::vector<std::string_view>& parts, std::string_view pa
 
 }  // namespace
 
+std::string VfsNode::staged_content(std::size_t limit) const {
+    const std::size_t wanted = std::min(size(), limit);
+    if (content.size() >= wanted) {
+        return content.substr(0, wanted);
+    }
+    std::string out = content;
+    out.resize(wanted);
+    // Deterministic bytes after the header, seeded by the header and
+    // the declared size so a copy hashes like the original.
+    std::uint64_t state = 1469598103934665603ULL ^ declared_size;
+    for (const char c : content) {
+        state = (state ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+    }
+    state |= 1ULL;
+    for (std::size_t i = content.size(); i < wanted; ++i) {
+        state ^= state << 13U;
+        state ^= state >> 7U;
+        state ^= state << 17U;
+        out[i] = static_cast<char>(state >> 32U);
+    }
+    return out;
+}
+
 std::size_t VfsNode::size() const {
     if (is_directory) {
         return 4096;

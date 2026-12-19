@@ -90,8 +90,8 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
             outcome.error += missing_file_error(context, tool, file, "Permission denied");
             outcome.status = tool == "sed" || tool == "awk" || tool == "sort" ? 2 : 1;
         } else {
-            sources.push_back({file, node->content});
-            total += node->content.size();
+            sources.push_back({file, node->staged_content(limits::kMaxToolInputBytes * 32)});
+            total += sources.back().text.size();
         }
     }
     return sources;

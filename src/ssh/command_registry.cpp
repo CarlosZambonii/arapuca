@@ -782,7 +782,7 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
             outcome.status = 1;
             continue;
         }
-        append(node->content);
+        append(node->staged_content(limits::kMaxPipeBytes));
     }
     if (has_flag(argv, 'n')) {
         std::string numbered;
@@ -6072,31 +6072,90 @@ CommandOutcome cmd_mount(ShellContext& context, const std::vector<std::string>& 
     return ok(out);
 }
 
-CommandOutcome cmd_last(ShellContext& context, const std::vector<std::string>& /*argv*/) {
-    const std::time_t login = std::chrono::system_clock::to_time_t(context.login_time);
-    std::tm utc{};
-    std::array<char, 32> stamp{};
-    if (::gmtime_r(&login, &utc) != nullptr) {
-        (void)std::strftime(stamp.data(), stamp.size(), "%a %b %e %H:%M", &utc);
+CommandOutcome cmd_last(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string filter;
+    long limit = -1;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if ((word == "-n" || word == "--limit") && i + 1 < argv.size()) {
+            const std::string& given = argv[++i];
+            long parsed = 0;
+            if (std::from_chars(given.data(), given.data() + given.size(), parsed).ec ==
+                std::errc{}) {
+                limit = parsed;
+            }
+        } else if (word.starts_with("-n") && word.size() > 2) {
+            long parsed = 0;
+            const std::string_view given = std::string_view(word).substr(2);
+            if (std::from_chars(given.data(), given.data() + given.size(), parsed).ec ==
+                std::errc{}) {
+                limit = parsed;
+            }
+        } else if (!word.starts_with('-')) {
+            filter = word;
+        }
     }
+    const auto stamp_of = [](std::time_t when, bool full) {
+        std::tm utc{};
+        std::array<char, 40> stamp{};
+        if (::gmtime_r(&when, &utc) != nullptr) {
+            (void)std::strftime(
+                stamp.data(), stamp.size(), full ? "%a %b %e %H:%M:%S %Y" : "%a %b %e %H:%M", &utc);
+        }
+        return std::string(stamp.data());
+    };
+    const auto time_of = [](std::time_t when) {
+        std::tm utc{};
+        std::array<char, 16> stamp{};
+        if (::gmtime_r(&when, &utc) != nullptr) {
+            (void)std::strftime(stamp.data(), stamp.size(), "%H:%M", &utc);
+        }
+        return std::string(stamp.data());
+    };
+    const std::time_t login = std::chrono::system_clock::to_time_t(context.login_time);
     const auto clock = host_clock(context);
     const std::time_t boot = clock->boot_epoch();
-    std::array<char, 32> boot_stamp{};
-    if (::gmtime_r(&boot, &utc) != nullptr) {
-        (void)std::strftime(boot_stamp.data(), boot_stamp.size(), "%a %b %e %H:%M:%S %Y", &utc);
+    std::vector<std::string> rows;
+    if (filter.empty() || filter == context.username) {
+        rows.push_back(std::format("{:<9}pts/0        {:<17}{}   still logged in\n",
+                                   context.username,
+                                   context.client_address,
+                                   stamp_of(login, false)));
     }
-    return ok(
-        std::format("{:<9}pts/0        {:<17}{}   still logged in\n"
-                    "deploy   pts/0        10.0.3.9         Mon Nov  2 03:11 - 03:42  "
-                    "(00:31)\n\nwtmp begins {}\n",
-                    context.username,
-                    context.client_address,
-                    stamp.data(),
-                    boot_stamp.data()));
+    // The previous visit sits between the boot and this login, never
+    // before the wtmp it is read from.
+    if ((filter.empty() || filter == "deploy") && login - boot > 7200) {
+        const std::time_t previous = boot + (login - boot) / 2;
+        rows.push_back(std::format("deploy   pts/0        10.0.3.9         {} - {}  (00:31)\n",
+                                   stamp_of(previous, false),
+                                   time_of(previous + 1860)));
+    }
+    if (filter.empty() || filter == "reboot") {
+        rows.push_back(std::format("reboot   system boot  5.15.0-91-generic {}   still running\n",
+                                   stamp_of(boot, false)));
+    }
+    std::string out;
+    long shown = 0;
+    for (const std::string& row : rows) {
+        if (limit >= 0 && shown >= limit) {
+            break;
+        }
+        out += row;
+        ++shown;
+    }
+    out += "\nwtmp begins " + stamp_of(boot, true) + "\n";
+    return ok(out);
 }
 
 CommandOutcome cmd_groups(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string user = argv.size() > 1 ? argv[1] : context.username;
+    const VfsNode* passwd = context.vfs.find("/etc/passwd");
+    const bool known =
+        passwd != nullptr && (passwd->content.starts_with(user + ":") ||
+                              passwd->content.find("\n" + user + ":") != std::string::npos);
+    if (!known) {
+        return fail("groups: ‘" + user + "’: no such user\n", 1);
+    }
     const Identity identity = identity_for(user, context.vfs);
     std::string out = argv.size() > 1 ? user + " : " : "";
     for (std::size_t i = 0; i < identity.groups.size(); ++i) {

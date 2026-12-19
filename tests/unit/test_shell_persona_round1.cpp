@@ -466,4 +466,79 @@ TEST(PersonaRound1, PsFormatsAndSelection) {
     EXPECT_NE(0, sh.execute("ps -Z").status);
 }
 
+TEST(PersonaRound1, DeclaredSizeIsTheSizeEveryToolSees) {
+    auto sh = make();
+    const std::string listed = sh.execute("ls -l /usr/bin/openssl").output;
+    const std::string counted = sh.execute("wc -c /usr/bin/openssl").output;
+    // ls and wc agree on the size, whatever the YAML declares.
+    const std::size_t size_at = listed.find("997224");
+    if (size_at != std::string::npos) {
+        EXPECT_TRUE(contains(counted, "997224")) << counted;
+    }
+    EXPECT_TRUE(contains(sh.execute("wc -c /usr/bin/dig").output, "141368") ||
+                !contains(sh.execute("ls -l /usr/bin/dig").output, "141368"));
+    // A copy of a staged binary is the same size and hashes the same.
+    (void)sh.execute("cp /usr/bin/dig /tmp/digcopy");
+    EXPECT_EQ(sh.execute("md5sum /usr/bin/dig").output.substr(0, 32),
+              sh.execute("md5sum /tmp/digcopy").output.substr(0, 32));
+    EXPECT_TRUE(contains(sh.execute("wc -c /tmp/digcopy").output,
+                         sh.execute("wc -c /usr/bin/dig").output.substr(0, 6)));
+    // cat reads more than the ELF header.
+    EXPECT_GT(sh.execute("cat /usr/bin/dig | wc -c").output.size(), 2U);
+    EXPECT_FALSE(contains(sh.execute("cat /usr/bin/dig | wc -c").output, "64\n"));
+}
+
+TEST(PersonaRound1, RememberedTmpKeepsGroupAndStaysDeleted) {
+    using arapuca::core::PersonaClock;
+    using arapuca::core::PersonaState;
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-round1-state";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    auto state = std::make_shared<PersonaState>(dir / "state.txt");
+    auto clock = std::make_shared<PersonaClock>(state, "ssh", 443642.0);
+    const auto session = [&] {
+        ShellContext ctx;
+        ctx.username = "root";
+        ctx.cwd = "/root";
+        ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+        ctx.client_address = "203.0.113.7";
+        ctx.client_port = 40000;
+        ctx.interactive = false;
+        ctx.clock = clock;
+        arapuca::ssh::assign_session_pids(ctx, 41122);
+        return Shell(registry(), std::move(ctx));
+    };
+    {
+        auto first = session();
+        (void)first.execute("echo mark > /tmp/mark; chown root:adm /tmp/mark");
+    }
+    auto second = session();
+    EXPECT_TRUE(contains(second.execute("ls -l /tmp/mark").output, "root adm"))
+        << second.execute("ls -l /tmp/mark").output;
+    // A third session deletes the mark; the second, still open and
+    // harvesting after every command, must not resurrect it.
+    {
+        auto third = session();
+        (void)third.execute("rm /tmp/mark");
+    }
+    (void)second.execute("true");
+    auto fourth = session();
+    EXPECT_EQ("", fourth.execute("ls /tmp/mark 2>/dev/null").output);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(PersonaRound1, LastAndGroupsAnswerTheirArguments) {
+    auto sh = make();
+    const std::string last = sh.execute("last").output;
+    EXPECT_TRUE(contains(last, "still logged in")) << last;
+    EXPECT_TRUE(contains(last, "wtmp begins")) << last;
+    EXPECT_FALSE(contains(last, "Mon Nov  2 03:11")) << last;
+    EXPECT_TRUE(contains(sh.execute("last reboot").output, "reboot"));
+    EXPECT_FALSE(contains(sh.execute("last nosuchuser").output, "still logged in"));
+    EXPECT_TRUE(contains(sh.execute("groups deploy").output, "deploy"));
+    const auto groups = sh.execute("groups nosuchuser");
+    EXPECT_NE(0, groups.status);
+    EXPECT_TRUE(contains(groups.error, "no such user")) << groups.error;
+}
+
 }  // namespace

@@ -16,12 +16,11 @@ namespace arapuca::ssh {
 
 struct TextSource {
     std::string name;  ///< as given, or "-" for standard input
-    std::string_view text;
+    std::string text;  ///< owned: a staged binary's bytes are built on read
 };
 
 /// The inputs for `files`, or standard input when it is empty. Errors go to
-/// `outcome` as "<tool>: <name>: No such file or directory". The views point
-/// into `context`, so they live as long as the call.
+/// `outcome` as "<tool>: <name>: No such file or directory".
 [[nodiscard]] std::vector<TextSource> gather_sources(const ShellContext& context,
                                                      const std::vector<std::string>& files,
                                                      std::string_view tool,

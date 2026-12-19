@@ -1308,7 +1308,7 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         } else if (!may_read(*ctx_, ctx_->vfs.canonical(path, true).value_or(path))) {
             return open_failure(scope, target, "Permission denied", true);
         } else {
-            input->data = file->content.substr(0, limits::kMaxPipeBytes);
+            input->data = file->staged_content(limits::kMaxPipeBytes);
             input->path = path;
         }
     }
@@ -1558,7 +1558,7 @@ void Interpreter::seed_exec_fds(Io& io) {
                 if (record->path != "/dev/null" && record->path != "/dev/zero") {
                     if (const VfsNode* file = ctx_->vfs.find(record->path);
                         file != nullptr && !file->is_directory) {
-                        input->data = file->content.substr(0, limits::kMaxPipeBytes);
+                        input->data = file->staged_content(limits::kMaxPipeBytes);
                     }
                 }
                 input->pos = std::min(record->offset, input->data.size());

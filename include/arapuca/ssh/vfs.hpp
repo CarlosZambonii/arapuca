@@ -57,6 +57,12 @@ struct VfsNode {
 
     [[nodiscard]] std::size_t size() const;
 
+    /// The bytes a reader gets: the content, extended deterministically
+    /// to the declared size when the content is only a staged header,
+    /// so ls, wc, cat and a copy all agree on the file. At most `limit`
+    /// bytes are built.
+    [[nodiscard]] std::string staged_content(std::size_t limit) const;
+
     [[nodiscard]] bool is_link() const {
         return !link_target.empty();
     }
