@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -127,6 +128,37 @@ bool valid_duration(std::string_view text) {
     errno = 0;
     const double parsed = std::strtod(number.c_str(), &end);
     return end != nullptr && *end == '\0' && errno == 0 && parsed >= 0 && std::isfinite(parsed);
+}
+
+/// A duration as seconds: 2, 0.5, 1m, inf.
+double duration_seconds(std::string_view text) {
+    if (text == "inf" || text == "infinity") {
+        return std::numeric_limits<double>::infinity();
+    }
+    std::string number(text);
+    double scale = 1.0;
+    if (!number.empty()) {
+        switch (number.back()) {
+            case 'm':
+                scale = 60.0;
+                number.pop_back();
+                break;
+            case 'h':
+                scale = 3600.0;
+                number.pop_back();
+                break;
+            case 'd':
+                scale = 86400.0;
+                number.pop_back();
+                break;
+            case 's':
+                number.pop_back();
+                break;
+            default:
+                break;
+        }
+    }
+    return std::strtod(number.c_str(), nullptr) * scale;
 }
 
 /// The value of a `set -o` option name, as `set -o` lists it and `test -o`
@@ -4540,6 +4572,7 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
             return *refused;
         }
     }
+    std::optional<double> budget;
     if (self == "timeout" && i < argv.size()) {
         if (!valid_duration(argv[i])) {
             err(io,
@@ -4547,6 +4580,7 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
                     "'\nTry 'timeout --help' for more information.\n");
             return 125;
         }
+        budget = duration_seconds(argv[i]);
         ++i;
     } else if (self == "timeout") {
         return wrapper_missing(self, io);
@@ -4561,6 +4595,11 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
     }
     // The kernel keeps a niceness between -20 and 19.
     const util::ScopedValue nice_scope(niceness_, std::clamp(niceness_ + adjustment, -20, 19));
+    std::optional<double> scoped_budget = timeout_budget_;
+    if (budget) {
+        scoped_budget = scoped_budget ? std::min(*scoped_budget, *budget) : budget;
+    }
+    const util::ScopedValue budget_scope(timeout_budget_, scoped_budget);
     return dispatch(std::move(rest), io, line_);
 }
 
@@ -4981,38 +5020,46 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
             return 1;
         }
     }
-    // The session does not wait, but the time it would have slept is kept
-    // for time to report. GNU sleep adds its operands up.
+    // GNU sleep adds its operands up; usleep counts microseconds.
+    const bool micros = argv.front().ends_with("usleep");
+    double total = 0.0;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        std::string number = argv[i];
-        double scale = 1000;
-        if (number == "inf" || number == "infinity") {
-            slept_ms_ = kMaxSleptMs;
-            continue;
-        }
-        if (const char unit = number.back();
-            std::string_view("smhd").find(unit) != std::string_view::npos) {
-            switch (unit) {
-                case 'm':
-                    scale = 60000;
-                    break;
-                case 'h':
-                    scale = 3600000;
-                    break;
-                case 'd':
-                    scale = 86400000;
-                    break;
-                default:
-                    scale = 1000;
-                    break;
-            }
-            number.pop_back();
-        }
-        const double ms = std::strtod(number.c_str(), nullptr) * scale;
-        slept_ms_ = std::min<std::uint64_t>(
-            kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(std::min(ms, 1e15)));
+        total +=
+            micros ? std::strtod(argv[i].c_str(), nullptr) / 1000000.0 : duration_seconds(argv[i]);
     }
-    return 0;
+    const double requested_ms = std::min(total * 1000.0, 1e15);
+    slept_ms_ =
+        std::min<std::uint64_t>(kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(requested_ms));
+    if (ctx_->in_background) {
+        return 0;  // a background job does not hold the shell
+    }
+    // The wait is real, so the clock moves inside the line, but capped:
+    // 15 seconds for one sleep, 30 for the line, and a wrapping
+    // timeout cuts it off sooner with status 124.
+    constexpr double kMaxWaitSeconds = 15.0;
+    constexpr double kMaxLineWaitSeconds = 30.0;
+    double wait = std::min(
+        {total, kMaxWaitSeconds, std::max(0.0, kMaxLineWaitSeconds - ctx_->slept_this_line)});
+    bool cut_off = false;
+    if (timeout_budget_ && total > *timeout_budget_) {
+        wait = std::min(wait, *timeout_budget_);
+        cut_off = true;
+    }
+    if (wait > 0.0) {
+        if (deadline_ != std::chrono::steady_clock::time_point::max()) {
+            deadline_ += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(wait));
+        }
+        std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        ctx_->slept_this_line += wait;
+        // Waiting is not shell work: give the session budget back.
+        ctx_->shell_time -= std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::duration<double>(wait));
+        if (ctx_->shell_time.count() < 0) {
+            ctx_->shell_time = std::chrono::nanoseconds{0};
+        }
+    }
+    return cut_off ? 124 : 0;
 }
 
 int Interpreter::b_time(Args& argv, Io& io) {

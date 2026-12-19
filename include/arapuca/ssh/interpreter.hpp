@@ -284,7 +284,7 @@ private:
     int dispatch(Args argv, Io& io, std::size_t line);
     int call_function(const ShellContext::Function& function, Args argv, Io& io, std::size_t line);
     int run_handler(const CommandHandler& handler, const Args& argv, Io& io, std::size_t line);
-    void refresh_proc_self(std::string_view program);
+    void refresh_proc_self(const Args& argv);
     int apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io);
     int run_path(const std::string& path, Args argv, Io& io, std::size_t line);
     /// On a device, whether the file at `resolved` is the BusyBox binary:
@@ -852,6 +852,9 @@ private:
     /// What sleep would have slept, for time to report; a year at most.
     static constexpr std::uint64_t kMaxSleptMs = 365ULL * 86400 * 1000;
     std::uint64_t slept_ms_ = 0;
+    /// Seconds a wrapping `timeout` allows the command to sleep before
+    /// it is cut off with status 124. Empty: no timeout wraps it.
+    std::optional<double> timeout_budget_;
     std::size_t loop_depth_ = 0;
     std::size_t function_depth_ = 0;
     std::size_t source_depth_ = 0;

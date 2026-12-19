@@ -14,6 +14,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <new>
@@ -292,6 +293,7 @@ std::string Interpreter::prefix(std::size_t line) const {
 }
 
 int Interpreter::run(std::string_view source, std::string_view stdin_data) {
+    ctx_->slept_this_line = 0.0;
     const auto tree = script::parse(source, dialect_);
 
     Io io;
@@ -617,6 +619,7 @@ int Interpreter::run_background(const Node& job, Io& io) {
         return 1;
     }
     const util::ScopedValue job_scope(job_pid_, job.kind == Node::Kind::Simple ? *job_pid : 0);
+    const util::ScopedValue background_scope(ctx_->in_background, true);
     int job_status = 0;
     try {
         job_status = execute(job, io);
@@ -1756,17 +1759,13 @@ void Interpreter::builtin_fatal(Io& io, std::string_view name, const std::string
 
 /// /proc/self is the process that reads it, so its files are written for
 /// each command just before it runs: `cat /proc/self/comm` answers cat.
-void Interpreter::refresh_proc_self(std::string_view program) {
+void Interpreter::refresh_proc_self(const Args& argv) {
     if (ctx_->before_command) {
         ctx_->before_command(*ctx_);
     }
-    std::string comm(basename_of(program));
+    std::string comm(basename_of(argv.front()));
     comm.resize(std::min<std::size_t>(comm.size(), 15));  // TASK_COMM_LEN less the NUL
     const int pid = ctx_->command_pid != 0 ? ctx_->command_pid : ctx_->next_pid;
-    if (ctx_->current_command == comm && ctx_->persona != Persona::Busybox &&
-        ctx_->current_command_pid == pid) {
-        return;
-    }
     ctx_->current_command = comm;
     ctx_->current_command_pid = pid;
     // The device's /proc/self is a link to the command's own /proc/<pid>,
@@ -1812,6 +1811,43 @@ void Interpreter::refresh_proc_self(std::string_view program) {
             "SpeculationIndirectBranch:\tconditional enabled\nCpus_allowed:\t3\n"
             "Cpus_allowed_list:\t0-1\nMems_allowed:\t00000000,00000001\nMems_allowed_list:\t0\n"
             "voluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n");
+    std::string cmdline;
+    for (const std::string& word : argv) {
+        cmdline += word;
+        cmdline += '\0';
+    }
+    ctx_->vfs.set_generated("/proc/self/cmdline", cmdline);
+    std::string environ;
+    for (const auto& [name, value] : ctx_->env) {
+        environ += name + "=" + value;
+        environ += '\0';
+    }
+    ctx_->vfs.set_generated("/proc/self/environ", environ);
+    const std::string exe = command_path(argv.front());
+    ctx_->vfs.add_generated("/proc/self/exe", "", exe.empty() ? "/usr/bin/" + comm : exe);
+    ctx_->vfs.add_generated("/proc/self/cwd", "", ctx_->cwd);
+    ctx_->vfs.add_generated("/proc/self/root", "", "/");
+    ctx_->vfs.set_generated(
+        "/proc/self/stat",
+        std::format("{} ({}) R {} {} {} 34816 {} 4194304 120 0 0 0 0 0 0 0 20 0 1 0 {} "
+                    "5812224 262144 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
+                    pid,
+                    comm,
+                    ctx_->pid,
+                    pid,
+                    ctx_->pid,
+                    pid,
+                    pid));
+    ctx_->vfs.set_generated(
+        "/proc/self/maps",
+        "00400000-0040c000 r--p 00000000 08:01 262145                     " +
+            (exe.empty() ? "/usr/bin/" + comm : exe) +
+            "\n7f0000000000-7f0000021000 r--p 00000000 08:01 262200                     "
+            "/usr/lib/x86_64-linux-gnu/libc.so.6\n"
+            "7ffd00000000-7ffd00021000 rw-p 00000000 00:00 0                          [stack]\n");
+    for (int fd = 0; fd < 3; ++fd) {
+        ctx_->vfs.add_generated("/proc/self/fd/" + std::to_string(fd), "", "/dev/pts/0");
+    }
 }
 
 int Interpreter::run_handler(const CommandHandler& handler,
@@ -1854,7 +1890,7 @@ int Interpreter::run_handler(const CommandHandler& handler,
     };
     const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,
                                                                                 remove_process);
-    refresh_proc_self(argv.front());
+    refresh_proc_self(argv);
     CommandOutcome outcome;
     try {
         outcome = handler(*ctx_, argv);
