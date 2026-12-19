@@ -233,5 +233,7 @@ First public release: the sensor is live on a public address and collecting.
   a committed corpus, clang-tidy, and a CI check that fails the build if a
   process spawning primitive appears anywhere in the sources.
 
-[Unreleased]: https://github.com/CarlosZambonii/arapuca/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/CarlosZambonii/arapuca/releases/tag/v0.1.0
+<!-- No tag has been cut yet, so the version headings above carry no
+     compare or release links: the links that used to sit here pointed
+     at a v0.1.0 tag and release that do not exist. Add the links back
+     in the commit that cuts the first tag. -->

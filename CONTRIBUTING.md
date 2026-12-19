@@ -8,12 +8,13 @@ repository is demonstrating.
 ## Run the gates before you push
 
 ```bash
-./scripts/verify.sh          # everything CI runs, locally, in one command
+./scripts/verify.sh          # the local gate, most of CI, in one command
 ./scripts/verify.sh quick    # format, debug build and tests only
 ./scripts/coverage.sh        # line and branch coverage, with an HTML report
 ```
 
-`verify.sh` is the whole gate: formatting, the no execution check, the text
+`verify.sh` is the local gate (CodeQL, the container build and
+the signed-image check stay in CI): formatting, the no execution check, the text
 rules, a debug build and tests, a release build and tests, AddressSanitizer
 and UndefinedBehaviorSanitizer, ThreadSanitizer, and clang-tidy. It takes a
 while. It takes less time than a CI round trip.

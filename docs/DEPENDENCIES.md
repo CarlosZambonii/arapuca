@@ -16,10 +16,14 @@ sudo apt-get install -y --no-install-recommends \
     libssh-dev libyaml-cpp-dev libmaxminddb-dev
 ```
 
-Optional, for the static analysis and sanitizer presets:
+Optional, for the static analysis and sanitizer presets. The version is
+pinned by package name, clang 18, in CI and in the fuzz campaign alike: a
+newer clang lays the code out differently under clang-format, reports
+different clang-tidy findings, and fuzzes with a different runtime.
 
 ```bash
-sudo apt-get install -y --no-install-recommends clang clang-tidy clang-format
+sudo apt-get install -y --no-install-recommends \
+    clang-18 clang-tidy-18 clang-format-18 libclang-rt-18-dev
 ```
 
 | Package | Noble version | Used for | First needed in |

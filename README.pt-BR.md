@@ -65,6 +65,51 @@ a partir da máquina do próprio operador.
 e um classificador que decide se a sessão é bot ou provável humano pelo ritmo
 da digitação.
 
+## Casa Viva: uma persona que vive no tempo
+
+Os três serviços são uma máquina com memória, não três scripts. Cada
+sensor apresenta uma persona: machine-id, endereços MAC, segredos
+isca e contadores do server-status vêm da configuração dele, e o
+estado que deve andar com o relógio anda. Época de boot, uptime,
+load averages, o contador de acessos HTTP, os últimos logins SSH e
+um punhado curado de arquivos em `/tmp` persistem em
+`persona-state.txt` ao lado da chave de host SSH (modo 0600,
+escrito por rename), então um restart não reinicia a história e uma
+marca deixada em `/tmp` continua lá no próximo login. Conteúdo
+lembrado é só dado: volta para o filesystem falso e nunca é
+executado.
+
+O shell responde às sondas que os bots usam para distinguir uma
+máquina real de uma isca: `find`, `ping`, `stat` e `file` funcionam
+no host SSH (o ping é encenado, os vizinhos da história respondem e
+nenhum socket é aberto), o `sudo` segue o grupo sudo com o prompt
+de senha antes de o comando rodar, e `/etc/shadow` e `/root`
+continuam fechados para não-root em toda ferramenta que lê arquivo.
+No fio, o serviço SSH apresenta as listas de algoritmos e a ordem
+do OpenSSH 8.9 no Ubuntu 22.04, com chaves de host RSA e ECDSA ao
+lado da ed25519; por baixo continua sendo libssh, um limite
+conhecido, não uma promessa de identidade byte a byte. Logins que
+falham e respostas de comando carregam atrasos pequenos e
+limitados, nas faixas que os programas reais mostram, diferentes
+por persona, para as duas personas não dividirem uma única
+assinatura de latência.
+
+As sessões também recebem o rótulo `agent_compatible` quando o
+formato delas (pausas deliberadas, comandos longos ou narrados, sem
+edição de linha) é compatível com um agente LLM dirigindo o shell.
+Compatível, não detectado: uma pessoa colando comandos longos num
+ritmo deliberado pode ganhar o rótulo, e ele é uma dica de triagem
+ao lado da classificação bot ou humano, nunca no lugar dela.
+
+O sensor público é uma vitrine (showcase): declarado, linkado da
+página do projeto, vestindo de propósito a identidade publicada
+neste repositório. Um segundo sensor rodando para coletar não pode
+vestir o mesmo rosto, então gera os próprios valores de persona e
+mantém a configuração preenchida fora do git.
+[`docs/SHOWCASE-AND-COLLECTION.md`](docs/SHOWCASE-AND-COLLECTION.md)
+é o checklist, e o daemon recusa subir com os valores de persona de
+exemplo do template de coleta.
+
 ## Arquitetura
 
 No Telnet, o Arapuca simula uma câmera embarcada com BusyBox ash. Cada sessão tem uma tabela de processos, um `/proc` e um estado de rede simulados.
@@ -353,7 +398,10 @@ docs/                         schema de eventos, deploy, dependências
 
 ## Critérios de qualidade
 
-Para rodar localmente tudo que o CI roda:
+Para rodar localmente o portão local, a maior parte do que o CI
+roda, num comando só. CodeQL, o build do contêiner e a checagem da
+imagem assinada ficam no CI, onde estão o registry e a identidade
+OIDC:
 
 ```bash
 ./scripts/verify.sh          # formatação, os dois tipos de build, sanitizers, clang-tidy
