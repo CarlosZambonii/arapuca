@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 
 #include <chrono>
 #include <filesystem>
@@ -216,6 +217,102 @@ TEST_F(SinkTest, ASingleLineLargerThanTheCapIsStillWritten) {
     EXPECT_EQ(1U, sink.written());
     EXPECT_EQ(0U, sink.quota_dropped());
     EXPECT_EQ(1U, read_lines().size());
+}
+
+// A rotation that fails after the file was let go used to kill the
+// sink for good: file_ stayed null and write() never tried to reopen,
+// so one transient failure silenced the log until restart. The sink
+// keeps its descriptor across a failed rotation and reopens on write
+// once the path is back.
+TEST_F(SinkTest, FailedRotationDoesNotKillTheSink) {
+    JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, 1024);
+    for (int i = 0; i < 3; ++i) {
+        sink.write(make_event("command-" + std::to_string(i)));
+    }
+    sink.flush();
+
+    // The directory vanishes under the sink, replaced by a file: the
+    // rotation rename and the reopen both fail.
+    const auto moved = dir_.string() + "-moved";
+    std::filesystem::rename(dir_, moved);
+    { std::ofstream blocker(dir_); }
+    for (int i = 0; i < 30; ++i) {
+        sink.write(make_event("during-outage-" + std::to_string(i)));
+    }
+
+    std::filesystem::remove(dir_);
+    std::filesystem::rename(moved, dir_);
+    sink.write(make_event("recovered"));
+    sink.flush();
+
+    bool found = false;
+    for (const std::string& line : read_lines()) {
+        if (line.find("recovered") != std::string::npos) {
+            found = true;
+        }
+    }
+    const auto rotated = path_.string() + ".1";
+    if (std::filesystem::exists(rotated)) {
+        std::ifstream input(rotated);
+        std::string line;
+        while (std::getline(input, line)) {
+            if (line.find("recovered") != std::string::npos) {
+                found = true;
+            }
+        }
+    }
+    EXPECT_TRUE(found) << "the sink never wrote again after the failed rotation";
+}
+
+// Rotating must not widen the log's mode: a 0600 log rotated under a
+// 0022 umask used to come back 0644. What the rotation discards, the
+// previous rotated file, is counted instead of vanishing silently.
+TEST_F(SinkTest, RotationKeepsTheModeAndCountsWhatItDiscards) {
+    const mode_t old_umask = ::umask(0022);
+    std::filesystem::create_directories(dir_);
+    {
+        std::ofstream previous(path_.string() + ".1");
+        previous << std::string(5000, 'x') << "\n";
+    }
+    {
+        JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, 1024);
+        std::filesystem::permissions(
+            path_,
+            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+            std::filesystem::perm_options::replace);
+        for (int i = 0; i < 50 && sink.rotations() == 0; ++i) {
+            sink.write(make_event("command-" + std::to_string(i)));
+        }
+        ASSERT_EQ(1U, sink.rotations());
+        EXPECT_GE(sink.rotation_discarded_bytes(), 5001U);
+        const auto mode = std::filesystem::status(path_).permissions();
+        EXPECT_EQ(std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, mode);
+    }
+    ::umask(old_umask);
+}
+
+// A symlink where the rotated file would land is not replaced: the
+// rotation is refused and counted, the link and its target stand.
+TEST_F(SinkTest, RotationRefusesToReplaceASymlink) {
+    std::filesystem::create_directories(dir_);
+    const auto victim = dir_ / "victim";
+    {
+        std::ofstream out(victim);
+        out << "keep me\n";
+    }
+    std::filesystem::create_symlink(victim, path_.string() + ".1");
+    JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, 1024);
+    for (int i = 0; i < 50; ++i) {
+        sink.write(make_event("command-" + std::to_string(i)));
+    }
+    sink.flush();
+    EXPECT_EQ(0U, sink.rotations());
+    EXPECT_GT(sink.quota_dropped(), 0U);
+    EXPECT_TRUE(std::filesystem::is_symlink(path_.string() + ".1"));
+    std::ifstream input(victim);
+    std::string kept;
+    std::getline(input, kept);
+    EXPECT_EQ("keep me", kept);
 }
 
 TEST_F(SinkTest, FlushesAutomaticallyAfterTheConfiguredCount) {

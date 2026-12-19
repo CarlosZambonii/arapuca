@@ -289,6 +289,16 @@ TEST(ConfigClamp, EventLogSizeCeilingIsEnforcedAndZeroRefused) {
 
     Config zero = Config::parse("events:\n  max_bytes: 0\n");
     EXPECT_THROW({ (void)zero.validate_and_clamp(); }, ConfigError);
+
+    // A cap smaller than a few events is a self-inflicted denial of
+    // telemetry: every event rotates and discards the last. It is
+    // raised to the compiled floor, with the same warning a ceiling
+    // clamp gets.
+    Config tiny = Config::parse("events:\n  max_bytes: 128\n");
+    const auto raised = tiny.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMinEventLogBytes, tiny.events.max_bytes);
+    ASSERT_FALSE(raised.empty());
+    EXPECT_NE(std::string::npos, raised.front().find("events.max_bytes"));
 }
 
 TEST(ConfigClamp, PerIpLimitCannotExceedTheGlobalLimit) {

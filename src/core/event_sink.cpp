@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -54,11 +55,22 @@ JsonlFileSink::~JsonlFileSink() {
     }
 }
 
-bool JsonlFileSink::open_locked() {
+bool JsonlFileSink::open_locked(bool preserve_mode) {
     const std::filesystem::path parent = path_.parent_path();
     if (!parent.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(parent, ec);
+    }
+
+    // The mode of the file being replaced, read from the descriptor
+    // held so a path swapped under the sink cannot choose it.
+    std::optional<mode_t> mode;
+    if (preserve_mode && file_) {
+        struct stat info {};
+
+        if (::fstat(::fileno(file_.get()), &info) == 0) {
+            mode = info.st_mode & 07777;
+        }
     }
 
     // Append mode, so a concurrent reader such as the New Relic agent and a
@@ -69,10 +81,17 @@ bool JsonlFileSink::open_locked() {
     if (!next) {
         return false;
     }
+    if (mode && ::fchmod(::fileno(next.get()), *mode) != 0) {
+        // Keeping the old descriptor beats serving the log at a wider
+        // mode than the one it had.
+        log().error("setting the event log mode after rotation failed");
+        return false;
+    }
     if (file_) {
         flush_locked();
     }
     file_.swap(next);
+    needs_reopen_ = false;
 
     // What is already in the file counts against the cap: a log left
     // oversized by a previous run rotates on the first write, not
@@ -87,9 +106,32 @@ bool JsonlFileSink::open_locked() {
 
 bool JsonlFileSink::rotate_locked() {
     flush_locked();
-    file_.reset();
-    std::error_code error;
     const std::filesystem::path rotated = path_.string() + ".1";
+    // What the rename would discard, and whether it may: a symlink or
+    // anything else that is not a regular file where the rotated log
+    // lands is not replaced. The link an operator planted, or one
+    // planted for them, stands, and the caller drops and counts.
+    std::uint64_t discarded = 0;
+    std::error_code status_error;
+    const auto rotated_status = std::filesystem::symlink_status(rotated, status_error);
+    if (!status_error && std::filesystem::exists(rotated_status)) {
+        if (!std::filesystem::is_regular_file(rotated_status)) {
+            if (quota_dropped_ % 1000 == 0) {
+                log().error("rotating the event log refused: {} is not a regular file",
+                            rotated.string());
+            }
+            return false;
+        }
+        const auto size = std::filesystem::file_size(rotated, status_error);
+        if (!status_error) {
+            discarded = size;
+        }
+    }
+    // The descriptor is not let go before the rename: it follows the
+    // inode to the rotated name, so a rename or reopen that fails
+    // leaves the sink writing to a real file instead of holding
+    // nothing and dropping every event until restart.
+    std::error_code error;
     std::filesystem::rename(path_, rotated, error);
     if (error) {
         // Keep writing to the log that is there rather than lose the
@@ -98,13 +140,16 @@ bool JsonlFileSink::rotate_locked() {
         if (quota_dropped_ % 1000 == 0) {
             log().error("rotating the event log failed: {}", error.message());
         }
-        (void)open_locked();
         return false;
     }
-    if (!open_locked()) {
+    rotation_discarded_bytes_ += discarded;
+    if (!open_locked(true)) {
         if (quota_dropped_ % 1000 == 0) {
             log().error("reopening the event log after rotation failed");
         }
+        // The log is renamed aside and the descriptor points at it;
+        // the next write retries opening the replacement.
+        needs_reopen_ = true;
         return false;
     }
     ++rotations_;
@@ -115,9 +160,27 @@ void JsonlFileSink::write(const Event& event) {
     const std::string line = event.to_jsonl();
 
     const std::lock_guard<std::mutex> lock(mutex_);
-    if (!file_) {
-        ++write_failures_;
-        return;
+    if (!file_ || needs_reopen_) {
+        // One failed rotation or reopen must not silence the sink
+        // until restart: opening the path again is retried here, on
+        // the write that needs it.
+        const bool completing_rotation = needs_reopen_;
+        if (!open_locked(true)) {
+            if (completing_rotation) {
+                ++quota_dropped_;
+                if (quota_dropped_ == 1 || quota_dropped_ % 1000 == 0) {
+                    log().error(
+                        "event log still cannot be reopened after rotation, {} event(s) dropped",
+                        quota_dropped_);
+                }
+            } else {
+                ++write_failures_;
+            }
+            return;
+        }
+        if (completing_rotation) {
+            ++rotations_;
+        }
     }
 
     // The size cap. A single line larger than the cap is still written
@@ -167,6 +230,9 @@ void JsonlFileSink::write(const Event& event) {
 }
 
 void JsonlFileSink::flush_locked() {
+    if (!file_) {
+        return;
+    }
     // last_flush_ moves on either way, so a failing disk is retried once per
     // interval rather than on every event. since_flush_ is cleared only on
     // success: it is what tells flush_if_due there is still something in the
@@ -219,6 +285,11 @@ std::uint64_t JsonlFileSink::rotations() const {
 std::uint64_t JsonlFileSink::quota_dropped() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return quota_dropped_;
+}
+
+std::uint64_t JsonlFileSink::rotation_discarded_bytes() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return rotation_discarded_bytes_;
 }
 
 void FanOutSink::add(std::unique_ptr<EventSink> sink) {

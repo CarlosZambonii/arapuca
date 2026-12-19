@@ -136,6 +136,7 @@ arapuca::core::Event make_lifecycle_event(arapuca::core::EventBus& bus,
         event.detail["write_failures"] = sink->write_failures();
         event.detail["event_log_rotations"] = sink->rotations();
         event.detail["event_log_quota_dropped"] = sink->quota_dropped();
+        event.detail["event_log_rotation_discarded_bytes"] = sink->rotation_discarded_bytes();
     }
     return event;
 }
