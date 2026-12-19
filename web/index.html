@@ -99,7 +99,7 @@
     </div>
 
     <div class="stats" id="stats"></div>
-    <p class="legend-note" id="samples-note" data-i18n-html="samplesNote" hidden>The samples themselves are never published. The <a href="https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv" target="_blank" rel="noopener">public hash feed</a> lists the SHA-256 of each captured sample.</p>
+    <p class="legend-note" id="samples-note" data-i18n-html="samplesNote" hidden>The samples themselves are never published. The <a href="https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv" target="_blank" rel="noopener">public hash feed</a> lists the SHA-256 of the samples captured in the last day; the daily snapshots in iocs/ hold the days before.</p>
 
     <div class="invite">
       <h2 data-i18n="inviteTitle">Try to get in</h2>
@@ -290,10 +290,10 @@
       Everything on this page was recorded by the sensor itself. Source
       addresses are shown with the host part masked: addresses get reused, and
       carrier grade NAT means one address can stand for thousands of people.
-      Passwords are shown in full because they are what is being sprayed at
-      the internet rather than anybody's secret. Captured samples are held
-      encrypted and read only, are never published, and are copied only into
-      the project's own private analysis system.
+      Only common passwords tried from at least five addresses are shown in
+      full; the rest are withheld. Captured samples are held encrypted and
+      read only, are never published, and only their hashes are looked up on
+      VirusTotal.
     </p>
     <p class="credit">
       <span data-i18n="geoCredit">IP geolocation data by </span><a

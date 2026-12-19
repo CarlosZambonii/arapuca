@@ -81,6 +81,14 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"event_type IN ('ssh.session_end', 'telnet.session_end') "
     f"AND command_count >= {MIN_COMMANDS_FOR_VERDICT} AND classification = 'unknown' "
     f"FACET classification_reason LIMIT 5 {{window}}",
+    # The agent-compatible axis has no other consumer: without this list
+    # the label is telemetry nobody reads. One row per session (or HTTP
+    # connection aggregate), with the reasons, for a person to review.
+    agent_sessions=f"SELECT latest(agent_score) AS score, latest(agent_reason) AS reason, "
+    f"latest(command_count) AS commands, latest(session_request_count) AS requests "
+    f"FROM Log WHERE {SCOPE} AND agent_compatible IS TRUE "
+    f"AND event_type IN ('ssh.session_end', 'telnet.session_end', 'http.request') "
+    f"FACET session_id, service LIMIT 25 {{window}}",
 )
 
 
@@ -164,6 +172,27 @@ def change(current: int, previous: int) -> str:
         return "about the same as the week before"
     direction = "up" if delta > 0 else "down"
     return f"{direction} {abs(delta):.0f}% on the week before"
+
+
+def agent_session_lines(rows: list[dict[str, Any]]) -> list[str]:
+    if not rows:
+        return ["_None this week._"]
+    lines = [
+        "| Session | Protocol | Score | Commands/requests | Why |",
+        "|---|---|---:|---:|---|",
+    ]
+    for row in rows:
+        facet_value = row.get("facet")
+        names = facet_value if isinstance(facet_value, list) else [facet_value, ""]
+        session = escaped(str(names[0] or ""))
+        service = escaped(str(names[1] if len(names) > 1 else ""))
+        score = float(row.get("score") or 0)
+        volume = int(row.get("commands") or row.get("requests") or 0)
+        reason = escaped(str(row.get("reason") or ""))
+        lines.append(f"| `{session}` | {service} | {score:.2f} | {volume:,} | {reason} |")
+    if len(rows) >= 25:
+        lines += ["", "The list is capped at 25; there may be more."]
+    return lines
 
 
 def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: str = "") -> str:
@@ -274,6 +303,16 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         "Why the remaining long sessions stayed `unknown`:",
         "",
         table(results["undecided"], "reason", "sessions"),
+        "",
+        "### Agent-compatible sessions",
+        "",
+        "Sessions whose rhythm and narration are compatible with an LLM agent",
+        "driving the shell, listed for review. Compatible is not a detection:",
+        "a person pasting long commands at a deliberate pace earns the same",
+        "label, and an agent that does not narrate earns none. There is no",
+        "labelled ground truth behind the score, so no precision is claimed.",
+        "",
+        *agent_session_lines(results.get("agent_sessions") or []),
         "",
         "## Decoy files taken",
         "",

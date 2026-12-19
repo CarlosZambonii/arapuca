@@ -256,3 +256,28 @@ def test_build_names_what_vanished_when_a_table_is_empty():
         "**10 download attempts refused** by the address policy "
         "(down 50% on the week before)" in report
     )
+
+
+def test_report_lists_agent_compatible_sessions_for_review():
+    results = _results(
+        agent_sessions=[
+            {
+                "facet": ["01JBQ3ABCDEF", "ssh"],
+                "score": 0.85,
+                "reason": "2 narrating commands, median gap 3000ms is a deliberate pace",
+                "commands": 12,
+            }
+        ]
+    )
+    report = weekly_report.build(results, _results(), "2026-W50")
+    assert "Agent-compatible sessions" in report
+    assert "01JBQ3ABCDEF" in report
+    assert "2 narrating commands" in report
+    # Compatible, never detected: the report must not claim an agent.
+    assert "not a detection" in report
+
+
+def test_report_says_when_no_session_was_agent_compatible():
+    report = weekly_report.build(_results(agent_sessions=[]), _results(), "2026-W50")
+    assert "Agent-compatible sessions" in report
+    assert "None this week" in report

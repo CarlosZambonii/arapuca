@@ -56,18 +56,18 @@
       disclaimer: "Tudo nesta p\u00e1gina foi registrado pelo pr\u00f3prio sensor. Os " +
                   "endere\u00e7os de origem aparecem com a parte de host mascarada: " +
                   "endere\u00e7os s\u00e3o reaproveitados, e o CGNAT faz um endere\u00e7o " +
-                  "representar milhares de pessoas. As senhas aparecem inteiras porque " +
-                  "s\u00e3o o que est\u00e1 sendo jogado na internet, n\u00e3o segredo de " +
-                  "ningu\u00e9m. As amostras capturadas ficam cifradas e somente leitura, " +
-                  "nunca s\u00e3o publicadas, e s\u00f3 s\u00e3o copiadas para o sistema " +
-                  "privado de an\u00e1lise do pr\u00f3prio projeto.",
+                  "representar milhares de pessoas. S\u00f3 senhas comuns, tentadas de " +
+                  "pelo menos cinco endere\u00e7os, aparecem inteiras; o resto fica " +
+                  "oculto. As amostras capturadas ficam cifradas e somente leitura, " +
+                  "nunca s\u00e3o publicadas, e s\u00f3 o hash delas \u00e9 consultado no " +
+                  "VirusTotal.",
 
       /* dynamic */
       statEvents: "eventos registrados",
       statAddresses: "endere\u00e7os \u00fanicos",
       statCountries: "pa\u00edses",
       statSamples: "amostras capturadas",
-      samplesNote: "As amostras em si nunca s\u00e3o publicadas. O <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">feed p\u00fablico de hashes</a> lista o SHA-256 de cada amostra capturada.",
+      samplesNote: "As amostras em si nunca s\u00e3o publicadas. O <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">feed p\u00fablico de hashes</a> lista o SHA-256 das amostras capturadas no \u00faltimo dia; os snapshots di\u00e1rios em iocs/ guardam os dias anteriores.",
       statusLive: "dados recentes",
       statusStale: "dados atrasados",
       statusPending: "dados indisponíveis",
@@ -76,6 +76,7 @@
          normal state, not a failure. */
       updateCadence: "atualizado algumas vezes ao dia",
       collectingFor: "coletando h\u00e1 ",
+      collectingForAtLeast: "coletando h\u00e1 pelo menos ",
       dayOne: "1 dia",
       dayMany: " dias",
       collectingToday: "coletando desde hoje",
@@ -220,12 +221,13 @@
     statAddresses: "unique addresses",
     statCountries: "countries",
     statSamples: "samples captured",
-    samplesNote: "The samples themselves are never published. The <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">public hash feed</a> lists the SHA-256 of each captured sample.",
+    samplesNote: "The samples themselves are never published. The <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">public hash feed</a> lists the SHA-256 of the samples captured in the last day; the daily snapshots in iocs/ hold the days before.",
     statusLive: "recent data",
     statusStale: "data delayed",
     statusPending: "data unavailable",
     updateCadence: "updated a few times a day",
     collectingFor: "collecting for ",
+    collectingForAtLeast: "collecting for at least ",
     dayOne: "1 day",
     dayMany: " days",
     collectingToday: "collecting since today",
@@ -1118,7 +1120,11 @@
       topCountry = Math.max(topCountry, eventsOf(country));
     });
 
-    var origins = (data.origins || []).slice(0, 60);
+    /* Origins from a single attacker carry no city or coordinates (the
+       export withholds them); they are listed by country, not drawn. */
+    var origins = (data.origins || []).filter(function (origin) {
+      return typeof origin.lat === "number" && typeof origin.lon === "number";
+    }).slice(0, 60);
     var sensor = data.sensor_location || null;
     var topOrigin = origins.reduce(function (max, o) { return Math.max(max, eventsOf(o)); }, 1);
 
@@ -2089,7 +2095,7 @@
      figure "15 attackers" means little without the window it was gathered in;
      a sensor that has been public three days and a sensor public three months
      are different claims, and this line is which one it is. */
-  function renderUptime(since) {
+  function renderUptime(since, exact) {
     var holder = el("uptime");
     if (!since) { holder.textContent = ""; return; }
     var start = new Date(since);
@@ -2098,7 +2104,10 @@
     if (days <= 0) {
       holder.textContent = t("collectingToday");
     } else {
-      holder.textContent = t("collectingFor") + (days === 1 ? t("dayOne") : days + t("dayMany"));
+      /* Without an operator-recorded start, collecting_since is the
+         earliest retained event: a lower bound, and the page says so. */
+      holder.textContent = t(exact ? "collectingFor" : "collectingForAtLeast") +
+        (days === 1 ? t("dayOne") : days + t("dayMany"));
     }
   }
 
@@ -2469,7 +2478,7 @@
     el("window-note").textContent = t("windowPrefix") + (data.window === "30 days" || !data.window ? t("days30") : data.window);
 
     renderFreshness(data);
-    renderUptime(data.collecting_since);
+    renderUptime(data.collecting_since, data.collecting_since_exact);
 
     if (!data.totals.events) {
       renderEmpty();
@@ -2495,7 +2504,7 @@
     }));
     renderRank("cities", (data.origins || []).slice(0, 12).map(function (origin) {
       return {
-        label: origin.city + ", " + countryName(origin),
+        label: origin.city ? origin.city + ", " + countryName(origin) : countryName(origin),
         value: eventsOf(origin),
         key: originKey(origin)
       };

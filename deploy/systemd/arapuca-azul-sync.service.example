@@ -1,0 +1,28 @@
+# Example only: copy to ~/.config/systemd/user/arapuca-azul-sync.service,
+# fill in the paths and host, then enable the timer. Nothing in this
+# repository activates it.
+#
+# The quarantine password is read from an environment file that only the
+# operator can read (chmod 600), never from the unit itself:
+#   ARAPUCA_QUARANTINE_PASSWORD=...
+#   ARAPUCA_SSH_HOST=ubuntu@<vps>
+[Unit]
+Description=Copy Arapuca quarantine samples into the private Azul instance
+After=network-online.target
+Wants=network-online.target
+# Alert on failure: point this at a unit that notifies the operator
+# (mail, a webhook, a chat bot). Without it a broken sync is silent.
+#OnFailure=arapuca-azul-sync-alert.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/arapuca/azul-sync.env
+WorkingDirectory=%h/arapuca
+ExecStart=%h/arapuca/.venv/bin/python tools/azul_sync.py sync --dispatcher http://127.0.0.1:8111
+# A run that cannot finish should not overlap the next timer tick; the
+# tool's own lock already refuses a second run, this bounds the first.
+TimeoutStartSec=2h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/arapuca

@@ -39,10 +39,16 @@ from nerdgraph import DEFAULT_SENSOR, ApiSettings, run_nrql, settings_from_envir
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
 
-# The classifier gives no verdict below this many commands; see
-# kMinimumCommandsForVerdict in include/arapuca/enrich/session_classifier.hpp.
-# The same floor as tools/weekly_report.py, so the two count the same thing.
-MIN_COMMANDS_FOR_VERDICT = 3
+# The events that make an address an attacker rather than a visitor. A
+# session start or an HTTP page fetch is a visit, and the showcase page
+# invites visits; an auth attempt, a command, a login attempt or a capture
+# is the attack. The IoC feed and the origin map count only these. The
+# operator's own addresses are excluded from every query by
+# ARAPUCA_EXCLUDED_SOURCES (see nerdgraph.exclusion_clause).
+ATTACK_EVENTS = (
+    "'ssh.auth_attempt', 'telnet.auth_attempt', 'ssh.command', "
+    "'telnet.command', 'http.login_attempt', 'capture.download'"
+)
 
 # Distinct source addresses that must have tried a password before the page
 # shows it. One address is one visitor's guess; several is a spray.
@@ -297,7 +303,8 @@ QUERIES = {
     # resolves to the same place.
     "origins": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
     f"latest(geo.latitude) AS lat, latest(geo.longitude) AS lon "
-    f"FROM Log WHERE {SCOPE} AND geo.city IS NOT NULL AND geo.city != '' "
+    f"FROM Log WHERE {SCOPE} AND event_type IN ({ATTACK_EVENTS}) "
+    f"AND geo.city IS NOT NULL AND geo.city != '' "
     f"FACET geo.city, geo.country_iso, geo.country LIMIT 60 SINCE 30 days ago",
     # How many events the map can actually draw. The page states the gap
     # rather than letting the counters and the map quietly disagree.
@@ -316,15 +323,6 @@ QUERIES = {
     f"FROM Log WHERE {SCOPE} AND "
     f"event_type IN ('ssh.command', 'telnet.command') AND since_prev_ms IS NOT NULL "
     f"FACET session_id LIMIT 40 SINCE 30 days ago",
-    # How the classifier's verdicts fall out, for sessions long enough to
-    # carry one. The same query tools/weekly_report.py runs for the week, so
-    # the page and the report agree about whether the classifier is deciding
-    # at all: a week of nothing but `unknown` here is a classifier that never
-    # decides, not a quiet sensor.
-    "classification": f"SELECT count(*) AS sessions FROM Log WHERE {SCOPE} AND "
-    f"event_type IN ('ssh.session_end', 'telnet.session_end') "
-    f"AND command_count >= {MIN_COMMANDS_FOR_VERDICT} "
-    f"FACET service, classification SINCE 30 days ago",
 }
 
 
@@ -551,7 +549,10 @@ def build(
     sensor: dict[str, Any] | None,
     sessions: list[dict[str, Any]] | None = None,
     sensor_name: str = "",
+    collecting_since: str = "",
+    now: datetime | None = None,
 ) -> dict[str, Any]:
+    generated = now or datetime.now(tz=UTC)
     totals = (results["totals"] or [{}])[0]
     captures = (results["captures"] or [{}])[0]
 
@@ -632,9 +633,13 @@ def build(
         address = mask(str(row.get("src_ip") or ""))
         if not address:
             continue
+        # Minute precision: a second-exact timestamp confirms a visitor's
+        # own attempt almost in real time, and the feed reads the same
+        # without it.
+        at = iso_timestamp(row.get("timestamp"))
         recent.append(
             {
-                "at": iso_timestamp(row.get("timestamp")),
+                "at": at[:16] + ":00Z" if len(at) == 20 else at,
                 "ip": address,
                 "country": row.get("geo.country_iso") or "",
                 "kind": row.get("event_type") or "",
@@ -653,15 +658,20 @@ def build(
         lat, lon = row.get("lat"), row.get("lon")
         if lat is None or lon is None:
             continue
+        attackers = int(row.get("attackers") or 0)
+        # One attacker in a city: the city and its coordinates narrow that
+        # address well past its masked /24, so only the country is
+        # published and the map does not draw the point.
+        single = attackers < 2
         origins.append(
             {
-                "city": names[0],
+                "city": "" if single else names[0],
                 "iso2": names[1].upper(),
                 "country": names[2] if len(names) > 2 else names[1],
-                "lat": float(lat),
-                "lon": float(lon),
+                "lat": None if single else float(lat),
+                "lon": None if single else float(lon),
                 "events": int(row.get("events") or 0),
-                "attackers": int(row.get("attackers") or 0),
+                "attackers": attackers,
             }
         )
     origins.sort(key=lambda item: item["events"], reverse=True)
@@ -669,7 +679,13 @@ def build(
     located = int((results["located"] or [{}])[0].get("located") or 0)
     classified = int((results.get("classified") or [{}])[0].get("classified") or 0)
     first = (results["first_event"] or [{}])[0].get("first")
-    collecting_since = iso_timestamp(first) if first else ""
+    # The earliest retained event is a lower bound, not the start: telemetry
+    # retention clips it, and a sensor collecting since November read as
+    # "30 days" forever. The operator's configured date, when given, is
+    # the truth; otherwise the bound is labelled as one.
+    collecting_exact = bool(collecting_since)
+    if not collecting_since:
+        collecting_since = iso_timestamp(first) if first else ""
 
     # A command carries the technique the sensor mapped it to, when it mapped
     # one. The facet is [command, id, name], and a command the rules did not
@@ -724,42 +740,29 @@ def build(
         "tries",
     )
 
-    def series(key: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "at": iso_timestamp(row.get("beginTimeSeconds", 0) * 1000),
-                "count": int(row.get("count") or 0),
-            }
-            for row in results[key]
-            if row.get("beginTimeSeconds")
-        ]
+    def series(key: str, bucket_seconds: int) -> list[dict[str, Any]]:
+        # Buckets are calendar aligned (see pin_window), so the last one is
+        # today, or this hour, and still filling: marked partial instead of
+        # reading as a quiet day.
+        out = []
+        for row in results[key]:
+            if not row.get("beginTimeSeconds"):
+                continue
+            begin = int(row["beginTimeSeconds"])
+            out.append(
+                {
+                    "at": iso_timestamp(begin * 1000),
+                    "count": int(row.get("count") or 0),
+                    "partial": begin + bucket_seconds > generated.timestamp(),
+                }
+            )
+        return out
 
-    daily = series("daily")
-    hourly = series("hourly")
-
-    # The classifier's verdicts, for sessions long enough to carry one. A
-    # facet row is [service, classification]; a row that is not a pair is a
-    # query that came back short and is dropped rather than guessed at. Empty
-    # is a legitimate answer here, a sensor with no long sessions yet, so
-    # this is not one of the sections sanity_problems() requires.
-    classification: list[dict[str, Any]] = []
-    for row in results["classification"]:
-        names = facet(row)
-        if len(names) < 2:
-            continue
-        classification.append(
-            {
-                "service": names[0],
-                "classification": names[1],
-                "sessions": int(row.get("sessions") or 0),
-            }
-        )
+    daily = series("daily", 86_400)
+    hourly = series("hourly", 3_600)
 
     return {
-        "generated_at": datetime.now(tz=UTC)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z"),
+        "generated_at": generated.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "window": "30 days",
         # Which sensor these figures are from, so a second sensor's file can
         # never be mistaken for this one's.
@@ -788,6 +791,7 @@ def build(
         "origins": origins,
         "located_events": located,
         "collecting_since": collecting_since,
+        "collecting_since_exact": collecting_exact,
         "passwords": passwords,
         "usernames": _aggregate(
             [
@@ -803,7 +807,6 @@ def build(
         "recent": recent[:30],
         "daily": daily,
         "hourly": hourly,
-        "classification": classification,
         "sessions": sessions or [],
         # The busiest one on its own as well. The page and this file deploy
         # together, but the data does not: a freshly deployed page can be read
@@ -831,7 +834,6 @@ REQUIRED_RESULTS = (
     "recent",
     "daily",
     "hourly",
-    "classification",
     "top_sessions",
     "first_event",
 )
@@ -902,7 +904,15 @@ def pin_window(query: str, now_ms: int) -> str:
     def fixed(match: re.Match[str]) -> str:
         amount = int(match.group(1))
         unit_ms = 86_400_000 if match.group(2).startswith("day") else 3_600_000
-        return f"SINCE {now_ms - amount * unit_ms} UNTIL {now_ms}"
+        start = now_ms - amount * unit_ms
+        if "TIMESERIES" in query:
+            # Calendar buckets, not buckets aligned to the export's clock:
+            # a "day" column spanning two dates, ending at the export
+            # minute, reads as a day and is not one. The window covers the
+            # current partial bucket plus amount-1 whole ones before it.
+            bucket_start = now_ms - now_ms % unit_ms
+            start = bucket_start - (amount - 1) * unit_ms
+        return f"SINCE {start} UNTIL {now_ms}"
 
     return _RELATIVE_SINCE.sub(fixed, query)
 
@@ -958,7 +968,31 @@ def main() -> int:
         print("ignoring an invalid sensor location", file=sys.stderr)
 
     sessions = collect_sessions(api, results)
-    payload = build(results, sensor, sessions, sensor_name=arguments.sensor)
+    # The true start of collection, when the operator knows it: the
+    # earliest retained event only bounds it (see build()).
+    collecting_since = os.environ.get("ARAPUCA_COLLECTING_SINCE", "").strip()
+    if collecting_since:
+        try:
+            parsed = datetime.fromisoformat(collecting_since.replace("Z", "+00:00"))
+        except ValueError:
+            print(
+                f"ignoring an invalid ARAPUCA_COLLECTING_SINCE: {collecting_since!r}",
+                file=sys.stderr,
+            )
+            collecting_since = ""
+        else:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            collecting_since = (
+                parsed.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            )
+    payload = build(
+        results,
+        sensor,
+        sessions,
+        sensor_name=arguments.sensor,
+        collecting_since=collecting_since,
+    )
 
     problems = sanity_problems(payload)
     if problems and not arguments.allow_empty:

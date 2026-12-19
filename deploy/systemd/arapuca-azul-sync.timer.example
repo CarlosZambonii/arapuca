@@ -1,0 +1,14 @@
+# Example only: copy to ~/.config/systemd/user/arapuca-azul-sync.timer
+# beside the service, then: systemctl --user enable --now arapuca-azul-sync.timer
+[Unit]
+Description=Run the Arapuca to Azul sync hourly
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+# Spread the start so a reboot does not align every sensor's pull.
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
