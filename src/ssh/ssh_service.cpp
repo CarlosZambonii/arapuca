@@ -17,6 +17,8 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -1023,7 +1025,14 @@ bool SshService::Session::handle_editor_step(const EditorStep& step,
         return false;
     }
     if (step.event == LineEvent::Interrupt) {
+        const bool at_sudo_prompt = !shell_->context().pending_sudo.empty();
         shell_->cancel_pending_sudo();
+        if (at_sudo_prompt) {
+            // Echo was off at the prompt, so the interrupt echoed
+            // nothing and the prompt line is still open: end it, as
+            // sudo does, instead of gluing the shell prompt to it.
+            send("\r\n");
+        }
         send(shell_->prompt());
         return true;
     }
@@ -1039,6 +1048,16 @@ void SshService::Session::interactive() {
     const auto previous_login = service_.clock_->state()->last_login(username_);
     ShellContext context = new_context();
     shell_ = std::make_unique<Shell>(*service_.deps_.registry, std::move(context));
+    // However the session ends, a line held at its sudo prompt keeps
+    // what ran before it: cancelling adopts the prefix state and
+    // harvests its /tmp files into the persona memory. A disconnect
+    // at the prompt used to drop both with the session.
+    const std::unique_ptr<Shell, std::function<void(Shell*)>> abandon_held(
+        shell_.get(), [](Shell* shell) {
+            if (!shell->context().pending_sudo.empty()) {
+                shell->cancel_pending_sudo();
+            }
+        });
     // The up arrow recalls what this session already ran. The history
     // lives in the shell, so the editor reads it live; the shell outlives
     // the session, and with it the pointer.
@@ -1139,17 +1158,48 @@ namespace {
 
 void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int bits) {
     std::error_code ec;
-    if (std::filesystem::exists(path, ec)) {
-        std::filesystem::permissions(
-            path,
-            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-            std::filesystem::perm_options::replace,
-            ec);
-        if (ec) {
-            core::log().warn(
-                "cannot set the SSH host key at {} to mode 0600: {}", path.string(), ec.message());
+    const auto existing = std::filesystem::symlink_status(path, ec);
+    if (!ec && std::filesystem::exists(existing)) {
+        // Only a regular file is an existing key. A symlink, even to
+        // a regular file, is refused: accepting it chmodded the
+        // target and served a key someone else chose. The descriptor
+        // pins the inode, so the mode is set on the file that was
+        // checked, not on whatever the path names by then.
+        if (!std::filesystem::is_regular_file(existing)) {
+            throw SshError("the SSH host key at " + path.string() + " is not a regular file");
         }
-        return;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+        const int descriptor = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (descriptor < 0) {
+            throw SshError("cannot open the SSH host key at " + path.string());
+        }
+
+        struct stat info {};
+
+        const bool stat_ok = ::fstat(descriptor, &info) == 0;
+        if (!stat_ok || !S_ISREG(info.st_mode)) {
+            (void)::close(descriptor);
+            throw SshError("the SSH host key at " + path.string() + " is not a regular file");
+        }
+        if (info.st_size == 0) {
+            // Left empty by a crash between create and export: it
+            // would be read as an existing key for ever and the
+            // import would fail every start. Regenerate it below.
+            (void)::close(descriptor);
+            std::filesystem::remove(path, ec);
+            if (ec) {
+                throw SshError("cannot remove the empty SSH host key at " + path.string());
+            }
+        } else {
+            // A key that cannot be made private is not served
+            // readable with a warning; the start fails instead.
+            const bool chmod_ok = ::fchmod(descriptor, 0600) == 0;
+            (void)::close(descriptor);
+            if (!chmod_ok) {
+                throw SshError("cannot set the SSH host key at " + path.string() + " to mode 0600");
+            }
+            return;
+        }
     }
     if (!path.parent_path().empty()) {
         std::filesystem::create_directories(path.parent_path(), ec);
