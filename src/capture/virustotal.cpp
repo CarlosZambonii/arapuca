@@ -23,7 +23,6 @@ bool is_hex_sha256(const std::string& value) {
            });
 }
 
-
 /// A count out of untrusted JSON, clamped before any narrowing: the fuzz
 /// smoke fed `790e+10` as a stat and nlohmann's value<int> converted the
 /// double out of range, which is undefined behaviour, not a big number.
@@ -245,8 +244,7 @@ VtReport parse_file_report(const nlohmann::json& body) {
         report.detections = json_count(stats, "malicious") + json_count(stats, "suspicious");
         report.total_engines = report.detections + json_count(stats, "undetected") +
                                json_count(stats, "harmless") + json_count(stats, "timeout") +
-                               json_count(stats, "type-unsupported") +
-                               json_count(stats, "failure");
+                               json_count(stats, "type-unsupported") + json_count(stats, "failure");
     }
 
     if (attributes.contains("popular_threat_classification")) {
