@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <format>
 #include <initializer_list>
 #include <regex>
@@ -1615,4 +1616,23 @@ TEST(TelnetDevice, SmallAppletsAnswer) {
     for (const char* applet : {"ping", "stat", "clear", "tty"}) {
         EXPECT_NE(std::string::npos, list.find(std::string("\n") + applet + "\n")) << applet;
     }
+}
+
+// A7: the camera's clock is CST (UTC+8), so a file stamped in its
+// early morning is still yesterday in UTC. stat must read the stamp
+// in the camera's zone, not call it a year old.
+TEST(TelnetDevice, StatReadsTheCameraZone) {
+    auto shell = make_session();
+    const std::time_t tomorrow_cst = std::time(nullptr) + 8 * 3600 + 86400;
+    std::tm parts{};
+    ASSERT_NE(nullptr, ::gmtime_r(&tomorrow_cst, &parts));
+    std::array<char, 32> stamp{};
+    ASSERT_GT(std::strftime(stamp.data(), stamp.size(), "%b %e %H:%M", &parts), 0U);
+    shell.context().vfs.set_clock(stamp.data(), tomorrow_cst - 8 * 3600);
+    ASSERT_TRUE(shell.context().vfs.create_file("/tmp/marca", "x"));
+    const std::string shown = run(shell, "stat /tmp/marca");
+    EXPECT_NE(std::string::npos,
+              shown.find("Modify: " + std::to_string(parts.tm_year + 1900) + "-"))
+        << shown;
+    EXPECT_NE(std::string::npos, shown.find("+0800")) << shown;
 }

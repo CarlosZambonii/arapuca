@@ -5,9 +5,8 @@
 // ping is staged, never sent: no socket is opened (invariant S1's
 // neighbour rule). The neighbours the persona's story names answer, the
 // rest of its LAN does not, and a public address answers the way a host
-// with working egress would. The reply times are a deterministic function
-// of the target, so two sessions pinging the same neighbour see the same
-// host.
+// with working egress would. The reply times drift with the persona's
+// uptime, so two runs do not print identical times.
 #include <arapuca/core/limits.hpp>
 #include <arapuca/ssh/pattern.hpp>
 #include <arapuca/ssh/shell.hpp>
@@ -67,39 +66,6 @@ bool parse_ipv4(std::string_view text, std::array<int, 4>& bytes) {
         start = dot + 1;
     }
     return true;
-}
-
-/// Resolve a name the way the persona can: /etc/hosts, then a couple of
-/// public names a resolver would know. Nothing leaves the process.
-std::optional<std::string> resolve_name(const ShellContext& context, const std::string& name) {
-    const VfsNode* hosts = context.vfs.find("/etc/hosts");
-    if (hosts != nullptr && !hosts->is_directory) {
-        std::istringstream in(hosts->content);
-        std::string line;
-        while (std::getline(in, line)) {
-            std::istringstream fields(line);
-            std::string address;
-            if (!(fields >> address)) {
-                continue;
-            }
-            std::string alias;
-            while (fields >> alias) {
-                if (alias == name) {
-                    return address;
-                }
-            }
-        }
-    }
-    static const std::map<std::string, std::string, std::less<>> kPublic = {
-        {"example.com", "93.184.215.14"},
-        {"google.com", "142.250.72.14"},
-        {"cloudflare.com", "104.16.132.229"},
-        {"one.one.one.one", "1.1.1.1"},
-    };
-    if (const auto found = kPublic.find(name); found != kPublic.end()) {
-        return found->second;
-    }
-    return std::nullopt;
 }
 
 struct PingArgs {
@@ -177,6 +143,11 @@ PingStage stage_ping(const ShellContext& context,
     for (const char c : address) {
         hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
     }
+    // The host drifts as time passes: two runs a second apart do not
+    // print the same times to the microsecond, as a real link would not.
+    const auto uptime = static_cast<std::uint64_t>(host_clock(context)->uptime_seconds());
+    hash ^= static_cast<std::uint32_t>(uptime * 2654435761ULL);
+    hash *= 16777619U;
     stage.hash = hash;
     if (address == "127.0.0.1") {
         stage.base = 0.03;
@@ -282,7 +253,7 @@ CommandOutcome cmd_ping(ShellContext& context, const std::vector<std::string>& a
     std::string address = args.target;
     std::array<int, 4> bytes{};
     if (!parse_ipv4(args.target, bytes)) {
-        const auto resolved = resolve_name(context, args.target);
+        const auto resolved = staged_resolve(context, args.target);
         if (!resolved) {
             return busybox ? fail("ping: bad address '" + args.target + "'\n", 1)
                            : fail("ping: " + args.target + ": Name or service not known\n", 2);
@@ -772,7 +743,7 @@ std::string find_ls_line(const FindItem& item, const VfsNode& node) {
         mode = node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
     }
     return std::format("{:7} {:5} {} {:2} {} {} {:8} {} {}\n",
-                       node.inode == 0 ? 1000 : node.inode,
+                       node.inode,
                        4,
                        mode,
                        node.is_directory ? 2 : 1,
@@ -1020,6 +991,479 @@ bool find_exec_rm(ShellContext& context,
     return all_removed;
 }
 
+std::string mode_string(char type, int bits) {
+    std::string mode(10, '-');
+    mode[0] = type;
+    const char* letters = "rwxrwxrwx";
+    for (int i = 0; i < 9; ++i) {
+        if ((bits & (1 << (8 - i))) != 0) {
+            mode[static_cast<std::size_t>(i + 1)] = letters[i];
+        }
+    }
+    if ((bits & 04000) != 0) {
+        mode[3] = mode[3] == 'x' ? 's' : 'S';
+    }
+    if ((bits & 02000) != 0) {
+        mode[6] = mode[6] == 'x' ? 's' : 'S';
+    }
+    if ((bits & 01000) != 0) {
+        mode[9] = mode[9] == 'x' ? 't' : 'T';
+    }
+    return mode;
+}
+
+int chmod_bits(const std::string& spec, int current) {
+    if (!spec.empty() && spec.find_first_not_of("01234567") == std::string::npos) {
+        return static_cast<int>(std::strtol(spec.c_str(), nullptr, 8)) & 07777;
+    }
+    int bits = current;
+    std::size_t start = 0;
+    while (start <= spec.size()) {
+        const std::size_t comma = spec.find(',', start);
+        const std::string clause = spec.substr(start, comma - start);
+        const std::size_t op = clause.find_first_of("+-=");
+        if (op != std::string::npos) {
+            const std::string who = clause.substr(0, op);
+            const bool all = who.empty() || who.find('a') != std::string::npos;
+            int mask = 0;
+            if (all || who.find('u') != std::string::npos) {
+                mask |= 04700;
+            }
+            if (all || who.find('g') != std::string::npos) {
+                mask |= 02070;
+            }
+            if (all || who.find('o') != std::string::npos) {
+                mask |= 01007;
+            }
+            const int wanted = find_symbolic_clause(clause);
+            if (clause[op] == '+') {
+                bits |= wanted;
+            } else if (clause[op] == '-') {
+                bits &= ~wanted;
+            } else {
+                bits = (bits & ~mask) | (wanted & mask);
+            }
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return bits & 07777;
+}
+
+std::vector<std::string> exec_operands(const std::vector<std::string>& rest) {
+    std::vector<std::string> operands;
+    bool options_done = false;
+    for (const std::string& word : rest) {
+        if (!options_done && word == "--") {
+            options_done = true;
+        } else if (!options_done && word.size() > 1 && word.starts_with('-')) {
+            continue;
+        } else {
+            operands.push_back(word);
+        }
+    }
+    return operands;
+}
+
+bool find_exec_chmod(ShellContext& context,
+                     const std::vector<std::string>& rest,
+                     CommandOutcome& outcome) {
+    const std::vector<std::string> operands = exec_operands(rest);
+    if (operands.size() < 2) {
+        outcome.error += "chmod: missing operand\n";
+        return false;
+    }
+    bool all = true;
+    for (std::size_t i = 1; i < operands.size(); ++i) {
+        const VfsNode* node = context.vfs.find(context.resolve(operands[i]));
+        if (node == nullptr) {
+            outcome.error +=
+                "chmod: cannot access '" + operands[i] + "': No such file or directory\n";
+            all = false;
+            continue;
+        }
+        const char type =
+            node->mode.size() >= 10 ? node->mode[0] : (node->is_directory ? 'd' : '-');
+        const int bits = chmod_bits(operands[0], find_mode_bits(*node));
+        if (!context.vfs.set_mode(context.resolve(operands[i]), mode_string(type, bits))) {
+            outcome.error +=
+                "chmod: changing permissions of '" + operands[i] + "': Operation not permitted\n";
+            all = false;
+        }
+    }
+    return all;
+}
+
+bool find_exec_touch(ShellContext& context,
+                     const std::vector<std::string>& rest,
+                     CommandOutcome& outcome) {
+    bool all = true;
+    for (const std::string& path : exec_operands(rest)) {
+        if (context.vfs.find_link(context.resolve(path)) != nullptr) {
+            context.vfs.touch(context.resolve(path));
+        } else if (!context.create_file(context.resolve(path), "")) {
+            outcome.error += "touch: cannot touch '" + path + "': Permission denied\n";
+            all = false;
+        }
+    }
+    return all;
+}
+
+bool find_exec_copy_move(ShellContext& context,
+                         const std::string& program,
+                         const std::vector<std::string>& rest,
+                         CommandOutcome& outcome) {
+    const std::vector<std::string> operands = exec_operands(rest);
+    if (operands.size() < 2) {
+        outcome.error += program + ": missing destination file operand\n";
+        return false;
+    }
+    const std::string destination = operands.back();
+    const VfsNode* dest_node = context.vfs.find(context.resolve(destination));
+    const bool dest_is_dir = dest_node != nullptr && dest_node->is_directory;
+    if (operands.size() > 2 && !dest_is_dir) {
+        outcome.error += program + ": target '" + destination + "': Not a directory\n";
+        return false;
+    }
+    bool all = true;
+    for (std::size_t i = 0; i + 1 < operands.size(); ++i) {
+        const std::string& source = operands[i];
+        const VfsNode* node = context.vfs.find_link(context.resolve(source));
+        if (node == nullptr) {
+            outcome.error +=
+                program + ": cannot stat '" + source + "': No such file or directory\n";
+            all = false;
+            continue;
+        }
+        std::string target = destination;
+        if (dest_is_dir) {
+            target += (destination.ends_with('/') ? "" : "/") +
+                      source.substr(source.find_last_of('/') + 1);
+        }
+        if (program == "mv") {
+            if (context.vfs.rename(context.resolve(source), context.resolve(target)) !=
+                Vfs::RenameResult::Ok) {
+                outcome.error += "mv: cannot move '" + source + "' to '" + target +
+                                 "': Operation not permitted\n";
+                all = false;
+            }
+            continue;
+        }
+        if (node->is_directory) {
+            outcome.error += "cp: -r not specified; omitting directory '" + source + "'\n";
+            all = false;
+            continue;
+        }
+        const std::string content = node->content;
+        const std::string mode = node->mode;
+        const std::size_t declared = node->declared_size;
+        const VfsNode* existing = context.vfs.find(context.resolve(target));
+        const bool written =
+            existing != nullptr ? context.vfs.write_file(context.resolve(target), content, false) ==
+                                      Vfs::WriteResult::Ok
+                                : context.create_file(context.resolve(target), content);
+        if (!written) {
+            outcome.error += "cp: cannot create regular file '" + target + "': Permission denied\n";
+            all = false;
+            continue;
+        }
+        if (mode.size() >= 10) {
+            (void)context.vfs.set_mode(context.resolve(target), mode);
+        }
+        if (declared != 0) {
+            (void)context.vfs.set_declared_size(context.resolve(target), declared);
+        }
+    }
+    return all;
+}
+
+bool find_exec_chown(ShellContext& context,
+                     const std::vector<std::string>& rest,
+                     CommandOutcome& outcome) {
+    const std::vector<std::string> operands = exec_operands(rest);
+    if (operands.size() < 2) {
+        outcome.error += "chown: missing operand\n";
+        return false;
+    }
+    std::string owner = operands[0];
+    std::string group;
+    if (const std::size_t colon = owner.find(':'); colon != std::string::npos) {
+        group = owner.substr(colon + 1);
+        owner = owner.substr(0, colon);
+    }
+    bool all = true;
+    for (std::size_t i = 1; i < operands.size(); ++i) {
+        const VfsNode* node = context.vfs.find(context.resolve(operands[i]));
+        if (node == nullptr) {
+            outcome.error +=
+                "chown: cannot access '" + operands[i] + "': No such file or directory\n";
+            all = false;
+            continue;
+        }
+        (void)context.vfs.set_owner(context.resolve(operands[i]),
+                                    owner.empty() ? node->owner : owner,
+                                    group.empty() ? node->group : group);
+    }
+    return all;
+}
+
+/// The words of one simple command inside sh -c, quotes honoured and
+/// $0..$9/$@/$* expanded from the arguments after the script.
+std::vector<std::string> sh_words(const std::string& text,
+                                  const std::vector<std::string>& positional) {
+    std::vector<std::string> words;
+    std::string word;
+    bool in_word = false;
+    char quote = 0;
+    const auto expand_dollar = [&](std::size_t& at) {
+        if (at + 1 >= text.size()) {
+            word += '$';
+            return;
+        }
+        const char next = text[at + 1];
+        if (next >= '0' && next <= '9') {
+            const std::size_t index = static_cast<std::size_t>(next - '0');
+            if (index < positional.size()) {
+                word += positional[index];
+            }
+            at += 2;
+        } else if (next == '@' || next == '*') {
+            for (std::size_t i = 1; i < positional.size(); ++i) {
+                word += (i > 1 ? " " : "") + positional[i];
+            }
+            at += 2;
+        } else if (next == '#') {
+            word += std::to_string(positional.empty() ? 0 : positional.size() - 1);
+            at += 2;
+        } else {
+            word += '$';
+            ++at;
+        }
+    };
+    for (std::size_t at = 0; at < text.size();) {
+        const char c = text[at];
+        if (quote == '\'') {
+            if (c == '\'') {
+                quote = 0;
+            } else {
+                word += c;
+            }
+            ++at;
+            continue;
+        }
+        if (quote == '"') {
+            if (c == '"') {
+                quote = 0;
+                ++at;
+            } else if (c == '$') {
+                expand_dollar(at);
+            } else {
+                word += c;
+                ++at;
+            }
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            quote = c;
+            in_word = true;
+            ++at;
+        } else if (c == ' ' || c == '\t') {
+            if (in_word) {
+                words.push_back(word);
+                word.clear();
+                in_word = false;
+            }
+            ++at;
+        } else if (c == '$') {
+            in_word = true;
+            expand_dollar(at);
+        } else if (c == '\\' && at + 1 < text.size()) {
+            word += text[at + 1];
+            in_word = true;
+            at += 2;
+        } else {
+            word += c;
+            in_word = true;
+            ++at;
+        }
+    }
+    if (in_word) {
+        words.push_back(word);
+    }
+    return words;
+}
+
+bool find_exec_sh(ShellContext& context,
+                  const std::vector<std::string>& rest,
+                  CommandOutcome& outcome);
+
+bool find_exec_simple(ShellContext& context,
+                      const std::vector<std::string>& argv,
+                      CommandOutcome& outcome) {
+    if (argv.empty()) {
+        return true;
+    }
+    const std::string program = argv[0].substr(argv[0].find_last_of('/') + 1);
+    const std::vector<std::string> rest(argv.begin() + 1, argv.end());
+    if (program == "echo") {
+        return find_exec_echo(rest, outcome);
+    }
+    if (program == "printf") {
+        return find_exec_printf(rest, outcome);
+    }
+    if (program == "true" || program == ":") {
+        return true;
+    }
+    if (program == "false") {
+        return false;
+    }
+    if (program == "pwd") {
+        outcome.output += context.cwd + "\n";
+        return true;
+    }
+    if (program == "whoami") {
+        outcome.output += context.username + "\n";
+        return true;
+    }
+    if (program == "hostname") {
+        outcome.output += context.hostname + "\n";
+        return true;
+    }
+    if (program == "id") {
+        const Identity identity = identity_of(context);
+        outcome.output +=
+            std::format("uid={}({}) gid={}({}) groups={}({})\n",
+                        identity.uid,
+                        context.username,
+                        identity.gid,
+                        identity.groups.empty() ? context.username : identity.groups[0].second,
+                        identity.gid,
+                        identity.groups.empty() ? context.username : identity.groups[0].second);
+        return true;
+    }
+    if (program == "uname") {
+        outcome.output += "Linux\n";
+        return true;
+    }
+    if (program == "cat") {
+        return find_exec_cat(context, exec_operands(rest), outcome);
+    }
+    if (program == "ls") {
+        return find_exec_ls(
+            context,
+            rest,
+            exec_operands(rest).empty() ? std::vector<std::string>{"."} : exec_operands(rest),
+            outcome);
+    }
+    if (program == "chmod") {
+        return find_exec_chmod(context, rest, outcome);
+    }
+    if (program == "cp" || program == "mv") {
+        return find_exec_copy_move(context, program, rest, outcome);
+    }
+    if (program == "touch") {
+        return find_exec_touch(context, rest, outcome);
+    }
+    if (program == "test" || program == "[") {
+        std::vector<std::string> args = rest;
+        if (!args.empty() && args.back() == "]") {
+            args.pop_back();
+        }
+        if (args.size() >= 2) {
+            const VfsNode* node = context.vfs.find(context.resolve(args.back()));
+            if (node != nullptr) {
+                return find_exec_test(args, *node);
+            }
+            return args[0] == "!";
+        }
+        return !args.empty();
+    }
+    if (program == "sh" || program == "bash" || program == "dash") {
+        return find_exec_sh(context, rest, outcome);
+    }
+    outcome.error += program + ": command not found\n";
+    outcome.status = 127;
+    return false;
+}
+
+bool find_exec_sh(ShellContext& context,
+                  const std::vector<std::string>& rest,
+                  CommandOutcome& outcome) {
+    std::size_t at = 0;
+    while (at < rest.size() && rest[at] != "-c") {
+        ++at;
+    }
+    if (at + 1 >= rest.size()) {
+        return true;  // an interactive shell staged as silence
+    }
+    const std::string script = rest[at + 1];
+    std::vector<std::string> positional(rest.begin() + static_cast<std::ptrdiff_t>(at + 2),
+                                        rest.end());
+    if (positional.empty()) {
+        positional.push_back("sh");
+    }
+    bool status = true;
+    std::size_t start = 0;
+    std::string pending_op = ";";
+    while (start <= script.size()) {
+        std::size_t end = start;
+        char quote = 0;
+        std::string op = ";";
+        while (end < script.size()) {
+            const char c = script[end];
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                }
+                ++end;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                ++end;
+                continue;
+            }
+            if (c == ';' || c == '\n') {
+                op = ";";
+                break;
+            }
+            if (script.compare(end, 2, "&&") == 0 || script.compare(end, 2, "||") == 0) {
+                op = script.substr(end, 2);
+                break;
+            }
+            ++end;
+        }
+        const std::string piece = script.substr(start, end - start);
+        const bool run =
+            pending_op == ";" || (pending_op == "&&" && status) || (pending_op == "||" && !status);
+        if (run && !sh_words(piece, positional).empty()) {
+            status = find_exec_simple(context, sh_words(piece, positional), outcome);
+        }
+        if (end >= script.size()) {
+            break;
+        }
+        pending_op = op;
+        start = end + op.size();
+    }
+    return status;
+}
+
+bool exec_program_known(const std::string& program) {
+    static const std::set<std::string, std::less<>> kShell = {
+        "sh", "bash", "dash", "echo", "printf", "true", "false", "test", "[", "pwd", "cd"};
+    if (kShell.contains(program)) {
+        return true;
+    }
+    for (const KnownProgram& known : known_programs()) {
+        if (known.name == program) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// `{}` replaced by `path` wherever it appears, as -exec ... ; does.
 std::string find_expand_braces(const std::string& word, const std::string& path) {
     std::string expanded;
@@ -1089,9 +1533,29 @@ bool find_exec_one(ShellContext& context,
     if (program == "grep") {
         return find_exec_grep(context, options, paths, outcome);
     }
-    // chmod, chown, touch, cp, mv, sh -c and everything else: staged
-    // success, no output, nothing executed.
-    return true;
+    if (program == "chmod") {
+        return find_exec_chmod(context, rest, outcome);
+    }
+    if (program == "chown") {
+        return find_exec_chown(context, rest, outcome);
+    }
+    if (program == "touch") {
+        return find_exec_touch(context, rest, outcome);
+    }
+    if (program == "cp" || program == "mv") {
+        return find_exec_copy_move(context, program, rest, outcome);
+    }
+    if (program == "sh" || program == "bash" || program == "dash") {
+        return find_exec_sh(context, rest, outcome);
+    }
+    if (exec_program_known(program) || context.vfs.find(context.resolve(args[0])) != nullptr) {
+        // A program the host has, staged as the quiet success a probe
+        // expects; nothing real runs.
+        return true;
+    }
+    outcome.error += "find: '" + args[0] + "': No such file or directory\n";
+    outcome.status = 127;
+    return false;
 }
 
 struct FindEval {
@@ -1121,7 +1585,8 @@ struct FindEval {
     /// then is a copy kept for the predicates after it.
     bool run_exec(const FindExpr& expr) {
         const std::string& program = expr.exec_argv.front();
-        const bool may_remove = program.substr(program.find_last_of('/') + 1) == "rm";
+        const std::string base = program.substr(program.find_last_of('/') + 1);
+        const bool may_remove = base == "rm" || base == "mv";
         VfsNode before;
         if (may_remove && node != &gone) {
             before = *node;
@@ -1344,7 +1809,8 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
     }
     for (const auto& [expr, paths] : options.exec_plus_queue) {
         // -exec ... + reports the command's failure in find's own status.
-        if (!paths.empty() && !find_exec_one(context, expr->exec_argv, paths, true, outcome)) {
+        if (!paths.empty() && !find_exec_one(context, expr->exec_argv, paths, true, outcome) &&
+            outcome.status == 0) {
             outcome.status = 1;
         }
     }
@@ -1353,18 +1819,43 @@ CommandOutcome cmd_find(ShellContext& context, const std::vector<std::string>& a
 
 // --- stat -------------------------------------------------------------------
 
-std::string stat_time(const VfsNode& node) {
-    const std::time_t now = std::time(nullptr);
-    std::tm today{};
-    (void)::gmtime_r(&now, &today);
-    const auto parsed =
-        detail::parse_ls_mtime(node.mtime, today.tm_year + 1900, today.tm_mon + 1, today.tm_mday);
-    if (!parsed) {
-        return "2026-11-02 14:30:00.000000000 +0000";
+std::string stat_time(const ShellContext& context, const VfsNode& node) {
+    const bool busybox = context.persona == Persona::Busybox;
+    const std::int64_t offset = busybox ? 8 * 3600 : 0;
+    const char* zone = busybox ? "+0800" : "+0000";
+    std::int64_t epoch = node.mtime_epoch;
+    if (epoch == 0) {
+        const std::time_t local_now = std::time(nullptr) + static_cast<std::time_t>(offset);
+        std::tm today{};
+        (void)::gmtime_r(&local_now, &today);
+        const auto parsed = detail::parse_ls_mtime(
+            node.mtime, today.tm_year + 1900, today.tm_mon + 1, today.tm_mday);
+        if (!parsed) {
+            return busybox ? "2026-11-02 22:30:00.000000000 +0800"
+                           : "2026-11-02 14:30:00.000000000 +0000";
+        }
+        const auto& [year, month, day, hour, minute] = *parsed;
+        return std::format("{:04d}-{:02d}-{:02d} {:02d}:{:02d}:00.000000000 {}",
+                           year,
+                           month,
+                           day,
+                           hour,
+                           minute,
+                           zone);
     }
-    const auto& [year, month, day, hour, minute] = *parsed;
-    return std::format(
-        "{:04d}-{:02d}-{:02d} {:02d}:{:02d}:00.000000000 +0000", year, month, day, hour, minute);
+    const std::time_t local = epoch + offset;
+    std::tm parts{};
+    if (::gmtime_r(&local, &parts) == nullptr) {
+        return "1970-01-01 00:00:00.000000000 +0000";
+    }
+    return std::format("{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}.000000000 {}",
+                       parts.tm_year + 1900,
+                       parts.tm_mon + 1,
+                       parts.tm_mday,
+                       parts.tm_hour,
+                       parts.tm_min,
+                       parts.tm_sec,
+                       zone);
 }
 
 std::string display_mode(const VfsNode& node) {
@@ -1429,7 +1920,8 @@ std::string stat_kind(const VfsNode& shown) {
     return "regular file";
 }
 
-std::string stat_format_line(const std::string& format,
+std::string stat_format_line(const ShellContext& context,
+                             const std::string& format,
                              const std::string& file,
                              const VfsNode& shown,
                              const std::string& mode,
@@ -1477,7 +1969,7 @@ std::string stat_format_line(const std::string& format,
                 line += std::to_string(links);
                 break;
             case 'y':
-                line += stat_time(shown);
+                line += stat_time(context, shown);
                 break;
             case '%':
                 line += '%';
@@ -1490,7 +1982,8 @@ std::string stat_format_line(const std::string& format,
     return line;
 }
 
-std::string stat_default_block(const std::string& file,
+std::string stat_default_block(const ShellContext& context,
+                               const std::string& file,
                                const VfsNode& shown,
                                const std::string& mode,
                                const std::string& kind,
@@ -1516,9 +2009,9 @@ std::string stat_default_block(const std::string& file,
         shown.owner,
         owner.gid,
         shown.group,
-        stat_time(shown),
-        stat_time(shown),
-        stat_time(shown));
+        stat_time(context, shown),
+        stat_time(context, shown),
+        stat_time(context, shown));
 }
 
 void stat_one(ShellContext& context,
@@ -1539,9 +2032,10 @@ void stat_one(ShellContext& context,
     const Identity owner = identity_for(shown.owner, context.vfs);
     const std::size_t links = shown.is_directory ? 2 + shown.children.size() : 1;
     if (!format.empty()) {
-        outcome.output += stat_format_line(format, file, shown, mode, kind, owner, links) + "\n";
+        outcome.output +=
+            stat_format_line(context, format, file, shown, mode, kind, owner, links) + "\n";
     } else {
-        outcome.output += stat_default_block(file, shown, mode, kind, owner, links);
+        outcome.output += stat_default_block(context, file, shown, mode, kind, owner, links);
     }
     (void)node;
 }
