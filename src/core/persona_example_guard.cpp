@@ -58,6 +58,26 @@ std::string lowered(std::string_view text) {
     return out;
 }
 
+// The same identity in another spelling is the same identity: a MAC
+// with hyphens or no separators, a machine-id with hyphens, a hostname
+// padded with spaces. Compare with case, surrounding whitespace and
+// (for the hex identities) separators removed.
+std::string normalized(std::string_view field, std::string_view text) {
+    const bool hex_identity = field.find("mac_address") != std::string_view::npos ||
+                              field.find("machine_id") != std::string_view::npos;
+    std::string out;
+    for (const char c : lowered(text)) {
+        if (c == ' ' || c == '\t') {
+            continue;
+        }
+        if (hex_identity && (c == '-' || c == ':' || c == '.')) {
+            continue;
+        }
+        out += c;
+    }
+    return out;
+}
+
 }  // namespace
 
 std::string_view example_persona_field(const Config& config) {
@@ -65,7 +85,8 @@ std::string_view example_persona_field(const Config& config) {
         // Without case: a MAC address in the other case is the same
         // address, and a case variant of a published decoy secret is
         // still the published decoy.
-        if (lowered(example.value) == lowered(example.example)) {
+        if (normalized(example.field, example.value) ==
+            normalized(example.field, example.example)) {
             return example.field;
         }
     }

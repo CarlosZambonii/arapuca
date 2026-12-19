@@ -137,3 +137,15 @@ TEST(PersonaExampleGuard, CaseVariantsAreStillTheExample) {
     }
     EXPECT_EQ("persona.telnet_mac_address", example_persona_field(config));
 }
+
+TEST(PersonaExampleGuard, SeparatorVariantsAreStillTheExample) {
+    Config config;
+    config.persona.ssh_mac_address = "02-00-4C-11-22-33";
+    EXPECT_EQ("persona.ssh_mac_address", example_persona_field(config));
+    config = Config{};
+    config.persona.machine_id = "01234567-89ab-cdef-0123-456789abcdef";
+    EXPECT_EQ("persona.machine_id", example_persona_field(config));
+    config = Config{};
+    config.ssh.hostname = " srv-web-07 ";
+    EXPECT_EQ("ssh.hostname", example_persona_field(config));
+}
