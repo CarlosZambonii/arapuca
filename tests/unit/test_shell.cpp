@@ -810,6 +810,43 @@ TEST(Shell, HeldSudoReplayThatMissesItsOrdinalShowsOutput) {
 // contention the way an ordinary line can be.
 // One starvation scenario end to end, kept in one test.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
+// wait and fg on a running job park like sleep: sessions waiting on their
+// background jobs hold no interpreter slot, so another session still runs.
+TEST(Shell, WaitingOnAJobDoesNotHoldAShellSlot) {
+    std::atomic<int> started{0};
+    std::vector<std::thread> waiters;
+    waiters.reserve(arapuca::limits::kMaxConcurrentShells);
+    for (std::ptrdiff_t i = 0; i < arapuca::limits::kMaxConcurrentShells; ++i) {
+        waiters.emplace_back([&started, i] {
+            auto sh = shell();
+            started.fetch_add(1);
+            (void)sh.execute(i % 2 == 0 ? "sleep 6 & wait; echo waited"
+                                        : "sleep 6 & fg; echo waited");
+        });
+    }
+    while (started.load() < arapuca::limits::kMaxConcurrentShells) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    // Let every waiter reach its wait.
+    std::this_thread::sleep_for(std::chrono::milliseconds{500});
+
+    const auto began = std::chrono::steady_clock::now();
+    auto other = shell();
+    EXPECT_EQ("prompt\n", run(other, "echo prompt"));
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - began);
+    EXPECT_LT(elapsed, std::chrono::milliseconds{3000}) << elapsed.count() << "ms";
+
+    for (auto& waiter : waiters) {
+        waiter.join();
+    }
+    // The wait came out of the line's sleep allowance like a sleep does,
+    // and the rest of the line still ran.
+    auto sh = shell();
+    const std::string out = run(sh, "sleep 1 & wait; echo ok");
+    EXPECT_TRUE(out.ends_with("ok\n")) << out;
+}
+
 TEST(Shell, SleepingSessionsDoNotStarveSudoOrOtherLines) {
     auto held = shell("deploy");
     EXPECT_EQ("[sudo] password for deploy: ", run(held, "sudo whoami | cat; echo held-after"));

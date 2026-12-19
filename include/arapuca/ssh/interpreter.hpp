@@ -694,6 +694,13 @@ private:
     int b_xargs(Args& argv, Io& io);
     int run_program(Args argv, Io& io, const std::string& caller);
     int b_sleep(Args& argv, Io& io);
+    /// A foreground wait of up to `seconds`, under the caps sleep keeps
+    /// (15 s for one wait, 30 s for the line) and parked like sleep: no
+    /// interpreter slot held, the deadline and session budget given the
+    /// parked time back. Used by wait and fg on a running job.
+    void wait_parked(double seconds);
+    /// The parking itself, for a wait already capped.
+    void park_for(double wait);
     /// What sh -c says with no command after it.
     [[nodiscard]] std::string missing_command_message(const std::string& self, bool ash) const;
     /// type's answer for a name it cannot find, and its status.

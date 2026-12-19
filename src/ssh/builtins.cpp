@@ -3741,8 +3741,7 @@ int Interpreter::b_fg(Args& argv, Io& io) {
                 err(io, job->second.command + "\n");
                 const std::int64_t remaining = job->second.finish_at_ms - steady_now_ms();
                 if (remaining > 0) {
-                    std::this_thread::sleep_for(
-                        std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+                    wait_parked(static_cast<double>(remaining) / 1000.0);
                 }
                 const int status = job->second.status;
                 ctx_->background_jobs.erase(job);
@@ -3814,8 +3813,7 @@ int Interpreter::wait_next(const Args& argv,
     if (job_running(chosen->second)) {
         const std::int64_t remaining = chosen->second.finish_at_ms - steady_now_ms();
         if (remaining > 0) {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+            wait_parked(static_cast<double>(remaining) / 1000.0);
         }
     }
     const int status = chosen->second.status;
@@ -3836,8 +3834,7 @@ std::pair<int, bool> Interpreter::wait_id(const std::string& word,
         if (job_running(job->second)) {
             const std::int64_t remaining = job->second.finish_at_ms - steady_now_ms();
             if (remaining > 0) {
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+                wait_parked(static_cast<double>(remaining) / 1000.0);
             }
         }
         // Waiting reaps the job, as in bash: a second wait for the same
@@ -3886,8 +3883,7 @@ int Interpreter::b_wait(Args& argv, Io& io) {
         }
         const std::int64_t remaining = latest - steady_now_ms();
         if (remaining > 0) {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(std::min<std::int64_t>(remaining, 15000)));
+            wait_parked(static_cast<double>(remaining) / 1000.0);
         }
         ctx_->background_jobs.clear();
         return 0;
@@ -5335,34 +5331,49 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
     // time reports what was waited, capped or cut off, not the ask.
     slept_ms_ =
         std::min<std::uint64_t>(kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(wait * 1000.0));
-    if (wait > 0.0) {
-        // The wait itself interprets nothing, so it parks without
-        // holding an interpreter slot; rejoining the queue behind
-        // the sessions that ran meanwhile is the fair order. How
-        // long parking took in all, the wait plus any queueing to
-        // resume, is not shell work: the deadline and the session
-        // budget both get it back.
-        const auto sleep = [wait] {
-            std::this_thread::sleep_for(std::chrono::duration<double>(wait));
-        };
-        std::chrono::steady_clock::duration parked;
-        if (park_hook_) {
-            parked = park_hook_(sleep);
-        } else {
-            const auto began = std::chrono::steady_clock::now();
-            sleep();
-            parked = std::chrono::steady_clock::now() - began;
-        }
-        if (deadline_ != std::chrono::steady_clock::time_point::max()) {
-            deadline_ += parked;
-        }
-        ctx_->slept_this_line += wait;
-        // Returned to the session budget by the shell when it
-        // accounts the line: subtracting here was undone by that
-        // accounting adding the whole elapsed time back.
-        ctx_->parked_this_line += std::chrono::duration_cast<std::chrono::nanoseconds>(parked);
-    }
+    park_for(wait);
     return cut_off ? 124 : 0;
+}
+
+void Interpreter::park_for(double wait) {
+    if (wait <= 0.0) {
+        return;
+    }
+    // The wait itself interprets nothing, so it parks without holding an
+    // interpreter slot; rejoining the queue behind the sessions that ran
+    // meanwhile is the fair order. How long parking took in all, the wait
+    // plus any queueing to resume, is not shell work: the deadline and the
+    // session budget both get it back.
+    const auto sleep = [wait] { std::this_thread::sleep_for(std::chrono::duration<double>(wait)); };
+    std::chrono::steady_clock::duration parked;
+    if (park_hook_) {
+        parked = park_hook_(sleep);
+    } else {
+        const auto began = std::chrono::steady_clock::now();
+        sleep();
+        parked = std::chrono::steady_clock::now() - began;
+    }
+    if (deadline_ != std::chrono::steady_clock::time_point::max()) {
+        deadline_ += parked;
+    }
+    ctx_->slept_this_line += wait;
+    // Returned to the session budget by the shell when it accounts the
+    // line: subtracting here was undone by that accounting adding the
+    // whole elapsed time back.
+    ctx_->parked_this_line += std::chrono::duration_cast<std::chrono::nanoseconds>(parked);
+}
+
+void Interpreter::wait_parked(double seconds) {
+    constexpr double kMaxWaitSeconds = 15.0;
+    constexpr double kMaxLineWaitSeconds = 30.0;
+    const double wait = std::min(
+        {seconds, kMaxWaitSeconds, std::max(0.0, kMaxLineWaitSeconds - ctx_->slept_this_line)});
+    if (wait <= 0.0) {
+        return;
+    }
+    slept_ms_ =
+        std::min<std::uint64_t>(kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(wait * 1000.0));
+    park_for(wait);
 }
 
 int Interpreter::b_time(Args& argv, Io& io) {
