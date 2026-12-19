@@ -429,4 +429,41 @@ TEST(PersonaRound1, StatReportsTheFileItWasGiven) {
     EXPECT_TRUE(contains(block, "Access: (0644/"));
 }
 
+TEST(PersonaRound1, PsFormatsAndSelection) {
+    auto sh = make();
+    // ps -e is the simple format for every process, not aux.
+    const std::string all = sh.execute("ps -e").output;
+    EXPECT_TRUE(all.starts_with("    PID TTY          TIME CMD")) << all.substr(0, 80);
+    EXPECT_TRUE(contains(all, "sshd"));
+    EXPECT_FALSE(contains(all, "%CPU"));
+    // %CPU is a lifetime figure, not a column of zeros.
+    const std::string aux = sh.execute("ps aux").output;
+    EXPECT_TRUE(contains(aux, "node /opt/app/server.js")) << aux;
+    bool nonzero_cpu = false;
+    std::size_t at = 0;
+    while ((at = aux.find(" 0.", at)) != std::string::npos) {
+        if (aux.compare(at, 5, " 0.0 ") != 0) {
+            nonzero_cpu = true;
+            break;
+        }
+        ++at;
+    }
+    EXPECT_TRUE(nonzero_cpu) << aux;
+    // -ef TIME is hh:mm:ss and agrees with aux minutes for node.
+    const std::string ef = sh.execute("ps -ef").output;
+    EXPECT_TRUE(contains(ef, "node /opt/app/server.js")) << ef;
+    // -p selects, -o formats, --forest indents, -f alone is full.
+    const std::string picked = sh.execute("ps -p 655").output;
+    EXPECT_TRUE(contains(picked, "sshd")) << picked;
+    EXPECT_FALSE(contains(picked, "nginx")) << picked;
+    const std::string custom = sh.execute("ps -o pid,comm -p 655").output;
+    EXPECT_TRUE(contains(custom, "PID COMMAND")) << custom;
+    EXPECT_TRUE(contains(custom, "sshd")) << custom;
+    EXPECT_TRUE(contains(sh.execute("ps --forest -e").output, "\\_"));
+    EXPECT_TRUE(sh.execute("ps -f").output.starts_with("UID"));
+    EXPECT_NE(0, sh.execute("ps -o nosuchfield").status);
+    EXPECT_TRUE(contains(sh.execute("ps -o nosuchfield").error, "error: unknown user-defined"));
+    EXPECT_NE(0, sh.execute("ps -Z").status);
+}
+
 }  // namespace

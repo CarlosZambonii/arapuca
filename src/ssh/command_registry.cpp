@@ -1028,6 +1028,7 @@ struct LiveProcess {
     std::string state = "S";
     std::string start;
     double mem_percent = 0.0;
+    double cpu_percent = 0.0;
     std::string cpu_time = "0:00";
     int ppid = 1;
     std::string stime;  ///< ps -ef's STIME, fuller than aux's START
@@ -1081,6 +1082,7 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                              process.state,
                              boot_start,
                              percent(process.rss),
+                             process.cpu_rate * 100.0,
                              cpu_time(process.cpu_rate),
                              process.ppid,
                              boot_stime});
@@ -1095,6 +1097,7 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          "Ss",
                          start,
                          percent(6980),
+                         0.0,
                          "0:00",
                          655,
                          start});
@@ -1108,6 +1111,7 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          "Ss",
                          start,
                          percent(3120),
+                         0.0,
                          "0:00",
                          context.parent_pid,
                          start});
@@ -1130,6 +1134,7 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                              "S",
                              start,
                              percent(2048),
+                             0.0,
                              "0:00",
                              context.pid,
                              start});
@@ -1145,6 +1150,7 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
                          self_state,
                          start,
                          percent(3120),
+                         0.1,
                          "0:00",
                          context.pid,
                          start});
@@ -1152,22 +1158,245 @@ std::vector<LiveProcess> live_processes(const ShellContext& context,
     return processes;
 }
 
+long long cpu_seconds_of(const std::string& cpu_time) {
+    long long total = 0;
+    std::size_t start = 0;
+    while (start <= cpu_time.size()) {
+        const std::size_t colon = cpu_time.find(':', start);
+        long long part = 0;
+        const std::string_view piece = std::string_view(cpu_time).substr(
+            start, colon == std::string::npos ? colon : colon - start);
+        (void)std::from_chars(piece.data(), piece.data() + piece.size(), part);
+        total = total * 60 + part;
+        if (colon == std::string::npos) {
+            break;
+        }
+        start = colon + 1;
+    }
+    return total;
+}
+
+std::string comm_of(const LiveProcess& process) {
+    std::string command = process.command;
+    if (command.starts_with('[')) {
+        return command;
+    }
+    if (command.starts_with('-')) {
+        command = command.substr(1);
+    }
+    const std::size_t space = command.find(' ');
+    std::string first = command.substr(0, space);
+    if (const std::size_t colon = first.find(':'); colon != std::string::npos) {
+        first = first.substr(0, colon);
+    }
+    if (const std::size_t slash = first.rfind('/'); slash != std::string::npos) {
+        first = first.substr(slash + 1);
+    }
+    return first;
+}
+
 CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& argv) {
-    const bool full = has_option(argv, "-ef") || (has_option(argv, "-e") && has_flag(argv, 'f')) ||
-                      has_option(argv, "auxf");
+    bool all = false;
+    bool full = false;
+    bool forest = false;
+    bool bsd = false;
+    std::vector<int> picked;
+    std::vector<std::string> fields;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "--forest") {
+            forest = true;
+        } else if (word == "-o" && i + 1 < argv.size()) {
+            const std::string list = argv[++i];
+            std::size_t start = 0;
+            while (start <= list.size()) {
+                const std::size_t comma = list.find(',', start);
+                fields.push_back(list.substr(start, comma - start));
+                if (comma == std::string::npos) {
+                    break;
+                }
+                start = comma + 1;
+            }
+        } else if (word.starts_with("-o") && word.size() > 2) {
+            fields.push_back(word.substr(2));
+        } else if (word == "-p" && i + 1 < argv.size()) {
+            const std::string list = argv[++i];
+            std::size_t start = 0;
+            while (start <= list.size()) {
+                const std::size_t comma = list.find(',', start);
+                int pid = 0;
+                const std::string_view piece = std::string_view(list).substr(
+                    start, comma == std::string::npos ? comma : comma - start);
+                if (std::from_chars(piece.data(), piece.data() + piece.size(), pid).ec ==
+                    std::errc{}) {
+                    picked.push_back(pid);
+                }
+                if (comma == std::string::npos) {
+                    break;
+                }
+                start = comma + 1;
+            }
+        } else if (word.starts_with("-p") && word.size() > 2) {
+            int pid = 0;
+            const std::string_view piece = std::string_view(word).substr(2);
+            if (std::from_chars(piece.data(), piece.data() + piece.size(), pid).ec == std::errc{}) {
+                picked.push_back(pid);
+            }
+        } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
+            for (const char flag : word.substr(1)) {
+                switch (flag) {
+                    case 'e':
+                    case 'A':
+                        all = true;
+                        break;
+                    case 'f':
+                        full = true;
+                        break;
+                    case 'a':
+                    case 'u':
+                    case 'x':
+                        bsd = true;
+                        break;
+                    case 'l':
+                    case 'j':
+                    case 'w':
+                    case 'H':
+                        break;
+                    default:
+                        return fail("error: unknown option -- '" + std::string(1, flag) +
+                                        "'\nUsage:\n ps [options]\n",
+                                    1);
+                }
+            }
+        } else if (!word.starts_with('-')) {
+            // BSD style without the dash: aux, auxf, a
+            for (const char flag : word) {
+                if (flag == 'a' || flag == 'u' || flag == 'x') {
+                    bsd = true;
+                } else if (flag == 'f') {
+                    full = true;
+                    forest = true;
+                } else if (flag == 'e') {
+                    all = true;
+                } else {
+                    return fail("error: unknown option -- '" + std::string(1, flag) +
+                                    "'\nUsage:\n ps [options]\n",
+                                1);
+                }
+            }
+        } else {
+            return fail("error: unknown option '" + word + "'\nUsage:\n ps [options]\n", 1);
+        }
+    }
+    std::vector<LiveProcess> processes = live_processes(context, join_words(argv), "R+");
+    if (!picked.empty()) {
+        std::erase_if(processes, [&](const LiveProcess& process) {
+            return std::ranges::find(picked, process.pid) == picked.end();
+        });
+    } else if (!all && !bsd && !full && fields.empty()) {
+        const int ps_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
+        return ok(
+            std::format("    PID TTY          TIME CMD\n"
+                        "{:>7} pts/0    00:00:00 bash\n"
+                        "{:>7} pts/0    00:00:00 ps\n",
+                        context.pid,
+                        ps_pid));
+    }
+    if (!fields.empty()) {
+        static const std::map<std::string, std::string, std::less<>> kHeaders = {
+            {"pid", "PID"},
+            {"ppid", "PPID"},
+            {"user", "USER"},
+            {"uid", "UID"},
+            {"comm", "COMMAND"},
+            {"cmd", "CMD"},
+            {"args", "COMMAND"},
+            {"tty", "TT"},
+            {"stat", "STAT"},
+            {"time", "TIME"},
+            {"%cpu", "%CPU"},
+            {"%mem", "%MEM"},
+            {"vsz", "VSZ"},
+            {"rss", "RSS"},
+            {"start", "STARTED"},
+            {"etime", "ELAPSED"},
+        };
+        for (const std::string& field : fields) {
+            if (!kHeaders.contains(field)) {
+                return fail("error: unknown user-defined format specifier \"" + field + "\"\n", 1);
+            }
+        }
+        std::ostringstream out;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            out << (i == 0 ? "" : " ") << kHeaders.at(fields[i]);
+        }
+        out << "\n";
+        for (const LiveProcess& process : processes) {
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                const std::string& field = fields[i];
+                std::string value;
+                if (field == "pid") {
+                    value = std::to_string(process.pid);
+                } else if (field == "ppid") {
+                    value = std::to_string(process.ppid);
+                } else if (field == "user" || field == "uid") {
+                    value = process.user;
+                } else if (field == "comm") {
+                    value = comm_of(process);
+                } else if (field == "cmd" || field == "args") {
+                    value = process.command;
+                } else if (field == "tty") {
+                    value = process.tty;
+                } else if (field == "stat") {
+                    value = process.state;
+                } else if (field == "time") {
+                    const long long seconds = cpu_seconds_of(process.cpu_time);
+                    value = std::format(
+                        "{:02d}:{:02d}:{:02d}", seconds / 3600, (seconds / 60) % 60, seconds % 60);
+                } else if (field == "%cpu") {
+                    value = std::format("{:.1f}", process.cpu_percent);
+                } else if (field == "%mem") {
+                    value = std::format("{:.1f}", process.mem_percent);
+                } else if (field == "vsz") {
+                    value = std::to_string(process.vsz);
+                } else if (field == "rss") {
+                    value = std::to_string(process.rss);
+                } else if (field == "start") {
+                    value = process.start;
+                } else {
+                    value = "5-03:12:22";
+                }
+                out << (i == 0 ? "" : " ") << value;
+            }
+            out << "\n";
+        }
+        return ok(out.str());
+    }
+    const auto shown_command = [&](const LiveProcess& process) {
+        if (!forest) {
+            return process.command;
+        }
+        int depth = 0;
+        int ppid = process.ppid;
+        for (int guard = 0; guard < 16 && ppid > 1; ++guard) {
+            ++depth;
+            const auto parent = std::ranges::find(processes, ppid, &LiveProcess::pid);
+            if (parent == processes.end()) {
+                break;
+            }
+            ppid = parent->ppid;
+        }
+        std::string prefix;
+        for (int i = 0; i < depth; ++i) {
+            prefix += "    ";
+        }
+        return prefix + (depth > 0 ? "\\_ " : "") + process.command;
+    };
     if (full) {
-        // ps -ef: the System V format, PPID and all. STIME is the boot
-        // for a daemon and the login for the session, as procps shows.
         std::ostringstream out;
         out << "UID          PID    PPID  C STIME TTY          TIME CMD\n";
-        for (const LiveProcess& process : live_processes(context, join_words(argv), "R+")) {
-            const long long cpu_seconds = [&] {
-                const std::size_t colon = process.cpu_time.rfind(':');
-                return colon == std::string::npos
-                           ? 0LL
-                           : std::stoll(process.cpu_time.substr(0, colon)) * 60 +
-                                 std::stoll(process.cpu_time.substr(colon + 1));
-            }();
+        for (const LiveProcess& process : processes) {
+            const long long cpu_seconds = cpu_seconds_of(process.cpu_time);
             out << std::format("{:<9}{:>7}{:>7}  0 {:>5} {:<9}{:02d}:{:02d}:{:02d} {}\n",
                                process.user,
                                process.pid,
@@ -1177,37 +1406,44 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                                cpu_seconds / 3600,
                                (cpu_seconds / 60) % 60,
                                cpu_seconds % 60,
-                               process.command);
+                               shown_command(process));
         }
         return ok(out.str());
     }
-    if (has_flag(argv, 'a') || has_option(argv, "aux") || has_flag(argv, 'e')) {
+    if (bsd) {
         std::ostringstream out;
         out << "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n";
-        for (const LiveProcess& process : live_processes(context, join_words(argv), "R+")) {
-            out << std::format("{:<11}{:>5}  0.0 {:>4.1f} {:>6} {:>6} {:<9}{:<5}{:>5}  {:>4} {}\n",
-                               process.user,
-                               process.pid,
-                               process.mem_percent,
-                               process.vsz,
-                               process.rss,
-                               process.tty,
-                               process.state,
-                               process.start,
-                               process.cpu_time,
-                               process.command);
+        for (const LiveProcess& process : processes) {
+            out << std::format(
+                "{:<11}{:>5} {:>4.1f} {:>4.1f} {:>6} {:>6} {:<9}{:<5}{:>5}  {:>4} {}\n",
+                process.user,
+                process.pid,
+                process.cpu_percent,
+                process.mem_percent,
+                process.vsz,
+                process.rss,
+                process.tty,
+                process.state,
+                process.start,
+                process.cpu_time,
+                shown_command(process));
         }
         return ok(out.str());
     }
-    // The shell and ps itself: ps names its own pid, which is the one
-    // the command took when it started, not the next one in line.
-    const int ps_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
-    return ok(
-        std::format("    PID TTY          TIME CMD\n"
-                    "{:>7} pts/0    00:00:00 bash\n"
-                    "{:>7} pts/0    00:00:00 ps\n",
-                    context.pid,
-                    ps_pid));
+    // ps -e / -A / -p: the simple format.
+    std::ostringstream out;
+    out << "    PID TTY          TIME CMD\n";
+    for (const LiveProcess& process : processes) {
+        const long long cpu_seconds = cpu_seconds_of(process.cpu_time);
+        out << std::format("{:>7} {:<9}{:02d}:{:02d}:{:02d} {}\n",
+                           process.pid,
+                           process.tty,
+                           cpu_seconds / 3600,
+                           (cpu_seconds / 60) % 60,
+                           cpu_seconds % 60,
+                           forest ? shown_command(process) : comm_of(process));
+    }
+    return ok(out.str());
 }
 
 CommandOutcome cmd_top(ShellContext& context, const std::vector<std::string>& argv) {

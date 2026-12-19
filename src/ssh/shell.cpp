@@ -551,7 +551,7 @@ const std::vector<SystemProcess>& host_system_processes() {
          6248,
          "Ss",
          0.00002},
-        {"www-data", 736, "nginx: worker process", "nginx", 55612, 8120, "S", 0.0002, 735},
+        {"www-data", 736, "nginx: worker process", "nginx", 55612, 8120, "S", 0.002, 735},
         {"postgres",
          748,
          "/usr/lib/postgresql/14/bin/postgres -D /var/lib/postgresql/14/main -c "
@@ -615,7 +615,7 @@ const std::vector<SystemProcess>& host_system_processes() {
          "Ss",
          0.0,
          748},
-        {"deploy", 812, "node /opt/app/server.js", "node", 912384, 68416, "Sl", 0.0004},
+        {"deploy", 812, "node /opt/app/server.js", "node", 912384, 68416, "Sl", 0.006},
     };
     return kProcesses;
 }
