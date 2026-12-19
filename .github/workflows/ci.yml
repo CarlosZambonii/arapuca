@@ -142,8 +142,14 @@ jobs:
           # now nothing ever checked it, an attestation nobody verifies
           # is decoration. This is the same command an operator runs by
           # hand, see docs/DEPLOYMENT.md.
+          # Anchored to this repository, this workflow, the main ref
+          # and the SLSA provenance predicate: --owner alone accepted
+          # any attestation any of the owner's repositories produced.
           gh attestation verify "oci://${image}@${pinned}" \
-            --owner "${GITHUB_REPOSITORY_OWNER}" >/dev/null
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/docker.yml" \
+            --source-ref refs/heads/main \
+            --predicate-type https://slsa.dev/provenance/v1 >/dev/null
 
           latest=$(docker buildx imagetools inspect "${image}:latest" --format '{{.Manifest.Digest}}')
           if [ "$latest" != "$pinned" ]; then

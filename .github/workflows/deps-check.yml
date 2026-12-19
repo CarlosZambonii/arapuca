@@ -124,8 +124,36 @@ jobs:
           # The label is created if it is missing: gh issue create fails on
           # an unknown label, which would lose the whole report.
           gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies \
-            || gh label create dependencies --color 0366d6 --description "Dependency updates"
-          existing=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+            || gh label create dependencies --color 0366d6 --description "Dependency updates" \
+            || gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies
+          existing=$(gh issue list --state open --label dependencies --limit 100 \
+            --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body" --label dependencies
+          fi
+
+      # A failed check on either architecture opens an issue, not only
+      # the amd64 outdated report above: the arm64 apt archive breaking
+      # was a red job nobody was told about.
+      - name: Open or update the failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          title="chore(deps): dependency check failed on ${ARCH}"
+          body=$(printf 'The native dependency check failed on `%s`.\n\nRun: %s/%s/actions/runs/%s\n\nA pinned apt version may have been superseded, or a package renamed; the failing step names it.\n' \
+            "$ARCH" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies \
+            || gh label create dependencies --color 0366d6 --description "Dependency updates" \
+            || gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies
+          existing=$(gh issue list --state open --label dependencies --limit 100 \
+            --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
