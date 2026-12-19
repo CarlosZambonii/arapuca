@@ -3092,10 +3092,17 @@ struct SocketQuery {
     bool numeric = false;
     bool programs = false;
     bool route = false;
+    bool interfaces = false;
+    bool statistics = false;
+    bool help = false;
+    int family = 0;  // 4 or 6 when -4/-6 was given
+    std::string state_filter;
+    std::string error;
 };
 
-SocketQuery parse_socket_query(const std::vector<std::string>& argv) {
+SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_tool) {
     SocketQuery query;
+    const std::string tool = ss_tool ? "ss" : "netstat";
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (word == "--tcp") {
@@ -3114,6 +3121,22 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv) {
             query.programs = true;
         } else if (word == "--route") {
             query.route = true;
+        } else if (word == "--interfaces") {
+            query.interfaces = true;
+        } else if (word == "--statistics") {
+            query.statistics = true;
+        } else if (word == "--help" || word == "-h") {
+            query.help = true;
+        } else if (word == "--ipv4") {
+            query.family = 4;
+        } else if (word == "--ipv6") {
+            query.family = 6;
+        } else if (ss_tool && word == "state" && i + 1 < argv.size()) {
+            query.state_filter = argv[++i];
+            std::ranges::transform(
+                query.state_filter, query.state_filter.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::toupper(c));
+                });
         } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
             for (const char flag : word.substr(1)) {
                 switch (flag) {
@@ -3145,9 +3168,39 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv) {
                     case 'r':
                         query.route = true;
                         break;
+                    case 'i':
+                        query.interfaces = true;
+                        break;
+                    case 's':
+                        query.statistics = true;
+                        break;
+                    case 'e':
+                    case 'o':
+                    case 'c':
+                    case 'v':
+                    case 'm':
+                        break;  // accepted, same table
+                    case '4':
+                        query.family = 4;
+                        break;
+                    case '6':
+                        query.family = 6;
+                        break;
                     default:
+                        if (query.error.empty()) {
+                            query.error =
+                                tool + ": invalid option -- '" + std::string(1, flag) + "'\n" +
+                                (ss_tool ? "Try 'ss --help' for more information.\n"
+                                         : "Try 'netstat --help' for more information.\n");
+                        }
                         break;
                 }
+            }
+        } else if (word.starts_with("--")) {
+            if (query.error.empty()) {
+                query.error = tool + ": unrecognized option '" + word + "'\n" +
+                              (ss_tool ? "Try 'ss --help' for more information.\n"
+                                       : "Try 'netstat --help' for more information.\n");
             }
         }
     }
@@ -3161,18 +3214,39 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
     if (!protocol) {
         return false;
     }
+    if (query.family == 4 && socket.proto == "tcp6") {
+        return false;
+    }
+    if (query.family == 6 && socket.proto != "tcp6") {
+        return false;
+    }
+    if (!query.state_filter.empty()) {
+        const std::string state = socket.state == "ESTABLISHED" ? "ESTABLISHED"
+                                  : socket.state == "LISTEN"    ? "LISTENING"
+                                  : socket.proto == "udp"       ? "UNCONN"
+                                                                : socket.state;
+        const std::string wanted =
+            query.state_filter == "LISTEN" ? "LISTENING" : query.state_filter;
+        if (state != wanted && !(wanted == "CONNECTED" && state == "ESTABLISHED")) {
+            return false;
+        }
+        return true;
+    }
     if (query.all) {
         return true;
     }
     if (query.listening) {
-        return socket.state == "LISTEN" || socket.proto == "udp" || socket.proto == "unix";
+        return socket.state == "LISTEN" || socket.proto == "udp";
     }
-    return socket.state == "ESTABLISHED";
+    // Without -a or -l both tools show the connected side: established
+    // TCP, connected unix stream, and bound datagram sockets.
+    return socket.state == "ESTABLISHED" || socket.state == "CONNECTED" ||
+           (socket.proto == "unix" && !socket.stream) || (socket.proto == "udp" && any_protocol);
 }
 
 /// An endpoint as netstat prints it without -n: the service name for a
 /// known port, the host name for the persona's own addresses.
-std::string named_endpoint(const std::string& endpoint, bool numeric) {
+std::string named_endpoint(const ShellContext& context, const std::string& endpoint, bool numeric) {
     if (numeric) {
         return endpoint;
     }
@@ -3188,26 +3262,80 @@ std::string named_endpoint(const std::string& endpoint, bool numeric) {
         {"80", "http"},
         {"5432", "postgresql"},
     };
-    static const std::map<std::string, std::string, std::less<>> kHosts = {
-        {"10.0.3.14", "srv-web-03"},
-        {"127.0.0.1", "localhost"},
-        {"127.0.0.53", "localhost"},
-    };
-    if (const auto found = kHosts.find(host); found != kHosts.end()) {
-        host = found->second;
+    if (host == "10.0.3.14") {
+        host = context.hostname;
+    } else if (host == "127.0.0.1" || host == "127.0.0.53") {
+        host = "localhost";
     }
     const auto service = kServices.find(port);
     return host + ":" + (service == kServices.end() ? port : service->second);
 }
 
+/// Whose PID a non-root caller may see: his own processes, as the
+/// kernel hides the rest behind '-'.
+bool pid_visible(const ShellContext& context, const StagedSocket& socket) {
+    return context.username == "root" || socket.user == context.username;
+}
+
 CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& argv) {
-    const SocketQuery query = parse_socket_query(argv);
+    const SocketQuery query = parse_socket_query(argv, false);
+    if (query.help) {
+        return ok(
+            "usage: netstat [-vWeenNcCF] [<Af>] -r         netstat {-V|--version|-h|--help}\n"
+            "       netstat [-vWnNcaeol] [<Socket> ...]\n"
+            "       netstat { [-vWeenNac] -i | [-vWnNcae] -s }\n\n"
+            "        -r, --route              display routing table\n"
+            "        -i, --interfaces         display interface table\n"
+            "        -s, --statistics         display networking statistics\n\n"
+            "        -t, --tcp                display TCP sockets\n"
+            "        -u, --udp                display UDP sockets\n"
+            "        -x, --unix               display Unix domain sockets\n"
+            "        -l, --listening          display listening server sockets\n"
+            "        -a, --all                display all sockets (default: connected)\n"
+            "        -n, --numeric            don't resolve names\n"
+            "        -p, --programs           display PID/Program name for sockets\n");
+    }
+    if (!query.error.empty()) {
+        return fail(query.error, 1);
+    }
     if (query.route) {
         return ok(
             "Kernel IP routing table\n"
             "Destination     Gateway         Genmask         Flags Metric Ref    Use Iface\n"
             "0.0.0.0         10.0.3.1        0.0.0.0         UG    100    0        0 ens3\n"
             "10.0.3.0        0.0.0.0         255.255.255.0   U     0      0        0 ens3\n");
+    }
+    if (query.interfaces) {
+        return ok(
+            "Kernel Interface table\n"
+            "Iface      MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg\n"
+            "ens3      1500  1843921      0      0 0        1204832      0      0      0 BMRU\n"
+            "lo       65536    48210      0      0 0          48210      0      0      0 LRU\n");
+    }
+    if (query.statistics) {
+        return ok(
+            "Ip:\n"
+            "    1843921 total packets received\n"
+            "    0 forwarded\n"
+            "    0 incoming packets discarded\n"
+            "    1843902 incoming packets delivered\n"
+            "    1204832 requests sent out\n"
+            "Icmp:\n"
+            "    312 ICMP messages received\n"
+            "    0 input ICMP message failed.\n"
+            "    298 ICMP messages sent\n"
+            "Tcp:\n"
+            "    4213 active connection openings\n"
+            "    8931 passive connection openings\n"
+            "    0 failed connection attempts\n"
+            "    12 connection resets received\n"
+            "    1 connections established\n"
+            "    482109 segments received\n"
+            "    391204 segments sent out\n"
+            "Udp:\n"
+            "    12048 packets received\n"
+            "    0 packets to unknown port received\n"
+            "    11902 packets sent\n");
     }
     const bool any_protocol = query.tcp || query.udp || query.unix_sockets;
     const auto sockets = staged_sockets(context);
@@ -3228,26 +3356,40 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
                                socket.proto,
                                0,
                                socket.send_queue,
-                               named_endpoint(socket.local, query.numeric),
-                               named_endpoint(socket.remote, query.numeric),
+                               named_endpoint(context, socket.local, query.numeric),
+                               named_endpoint(context, socket.remote, query.numeric),
                                socket.state);
             if (query.programs) {
-                out += std::format(
-                    "{}{}/{}", socket.state.empty() ? "       " : " ", socket.pid, socket.program);
+                if (pid_visible(context, socket)) {
+                    out += std::format("{}{}/{}",
+                                       socket.state.empty() ? "       " : " ",
+                                       socket.pid,
+                                       socket.program);
+                } else {
+                    out += socket.state.empty() ? "       -" : " -";
+                }
             }
             out += "\n";
         }
     }
-    if (query.unix_sockets || query.all) {
-        const char* scope = query.all ? "servers and established" : "only servers";
+    if (!any_protocol || query.unix_sockets || query.all) {
+        const char* scope = query.all         ? "servers and established"
+                            : query.listening ? "only servers"
+                                              : "w/o servers";
         out += std::string("Active UNIX domain sockets (") + scope + ")\n";
         out += "Proto RefCnt Flags       Type       State         I-Node   Path\n";
         for (const StagedSocket& socket : sockets) {
             if (socket.proto != "unix" || !socket_wanted(socket, query, any_protocol)) {
                 continue;
             }
-            out += std::format("unix  2      [ ACC ]     {:<10} LISTENING     {:<8} {}\n",
+            const bool accepting = socket.state == "LISTEN";
+            const std::string state = accepting              ? "LISTENING"
+                                      : socket.state.empty() ? ""
+                                                             : socket.state;
+            out += std::format("unix  2      {:<12}{:<11}{:<14}{:<9}{}\n",
+                               accepting ? "[ ACC ]" : "[ ]",
                                socket.stream ? "STREAM" : "DGRAM",
+                               state,
                                socket.inode,
                                socket.local);
         }
@@ -3261,20 +3403,33 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
 }
 
 CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& argv) {
-    SocketQuery query = parse_socket_query(argv);
-    const bool any_protocol = query.tcp || query.udp || query.unix_sockets;
-    if (!any_protocol && !query.listening && !query.all) {
-        // Bare ss: every established socket, unix included.
-        query.all = false;
+    const SocketQuery query = parse_socket_query(argv, true);
+    if (query.help) {
+        return ok(
+            "Usage: ss [ OPTIONS ] [ FILTER ]\n"
+            "       ss [ OPTIONS ] [ FILTER ]\n"
+            "   -h, --help          this message\n"
+            "   -V, --version       output version information\n"
+            "   -n, --numeric       don't resolve service names\n"
+            "   -r, --resolve       resolve host names\n"
+            "   -a, --all           display all sockets\n"
+            "   -l, --listening     display listening sockets\n"
+            "   -p, --processes     show process using socket\n"
+            "   -t, --tcp           display only TCP sockets\n"
+            "   -u, --udp           display only UDP sockets\n"
+            "   -x, --unix          display only Unix domain sockets\n"
+            "   -4, --ipv4          display only IP version 4 sockets\n"
+            "   -6, --ipv6          display only IP version 6 sockets\n"
+            "FILTER := [ state STATE-FILTER ] [ EXPRESSION ]\n");
     }
+    if (!query.error.empty()) {
+        return fail(query.error, 1);
+    }
+    const bool any_protocol = query.tcp || query.udp || query.unix_sockets;
     const auto sockets = staged_sockets(context);
     std::vector<const StagedSocket*> shown;
     for (const StagedSocket& socket : sockets) {
-        bool wanted = socket_wanted(socket, query, any_protocol);
-        if (!any_protocol && !query.listening && !query.all && socket.proto == "unix") {
-            wanted = true;  // bare ss lists the unix sockets too
-        }
-        if (wanted) {
+        if (socket_wanted(socket, query, any_protocol)) {
             shown.push_back(&socket);
         }
     }
@@ -3282,21 +3437,23 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
     std::string out;
     if (netid) {
         out += "Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port";
-    } else if (query.udp && !query.tcp) {
-        out += "Recv-Q Send-Q Local Address:Port  Peer Address:Port";
     } else {
         out += "State  Recv-Q Send-Q Local Address:Port  Peer Address:Port";
     }
     out += query.programs ? "Process\n" : "\n";
     for (const StagedSocket* socket : shown) {
         const std::string state = socket->state == "ESTABLISHED" ? "ESTAB"
+                                  : socket->state == "CONNECTED" ? "ESTAB"
                                   : socket->state == "LISTEN"    ? "LISTEN"
                                   : socket->proto == "udp"       ? "UNCONN"
+                                  : socket->proto == "unix"      ? "UNCONN"
                                                                  : "LISTEN";
-        const std::string local =
-            socket->proto == "unix" ? socket->local : named_endpoint(socket->local, query.numeric);
-        const std::string remote =
-            socket->proto == "unix" ? "*" : named_endpoint(socket->remote, query.numeric);
+        const std::string local = socket->proto == "unix"
+                                      ? socket->local + " " + std::to_string(socket->inode)
+                                      : named_endpoint(context, socket->local, query.numeric);
+        const std::string remote = socket->proto == "unix"
+                                       ? "* 0"
+                                       : named_endpoint(context, socket->remote, query.numeric);
         if (netid) {
             out += std::format(
                 "{:<6}{:<7}{:>6} {:>6} {:<21} {:<17}",
@@ -3306,13 +3463,11 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
                 socket->send_queue,
                 local,
                 remote);
-        } else if (query.udp && !query.tcp) {
-            out += std::format("{:>6} {:>6} {:<21} {:<17}", 0, socket->send_queue, local, remote);
         } else {
             out += std::format(
                 "{:<7}{:>6} {:>6} {:<21} {:<17}", state, 0, socket->send_queue, local, remote);
         }
-        if (query.programs) {
+        if (query.programs && pid_visible(context, *socket)) {
             out += std::format("users:((\"{}\",pid={},fd={}))",
                                socket->program,
                                socket->pid,

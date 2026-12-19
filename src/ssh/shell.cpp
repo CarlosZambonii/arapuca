@@ -1290,7 +1290,7 @@ std::vector<StagedSocket> staged_sockets(const ShellContext& context) {
                            queue,
                            true});
     }
-    sockets.push_back({"tcp6", ":::22", ":::*", "LISTEN", 655, "sshd", "root", 18344, 0, true});
+    sockets.push_back({"tcp6", "[::]:22", "[::]:*", "LISTEN", 655, "sshd", "root", 18344, 0, true});
     sockets.push_back({"udp",
                        "127.0.0.53:53",
                        "0.0.0.0:*",
@@ -1314,7 +1314,7 @@ std::vector<StagedSocket> staged_sockets(const ShellContext& context) {
     sockets.push_back({"unix",
                        "/run/systemd/journal/stdout",
                        "",
-                       "",
+                       "CONNECTED",
                        612,
                        "systemd-journal",
                        "root",
@@ -1326,11 +1326,21 @@ std::vector<StagedSocket> staged_sockets(const ShellContext& context) {
     sockets.push_back({"unix",
                        "/var/run/postgresql/.s.PGSQL.5432",
                        "",
-                       "",
+                       "LISTEN",
                        748,
                        "postgres",
                        "postgres",
                        21880,
+                       0,
+                       true});
+    sockets.push_back({"unix",
+                       "/run/dbus/system_bus_socket",
+                       "",
+                       "LISTEN",
+                       640,
+                       "dbus-daemon",
+                       "messagebus",
+                       17531,
                        0,
                        true});
     return sockets;
@@ -1429,7 +1439,11 @@ void show_connection(ShellContext& context) {
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
         "timeout inode                                                     \n";
     std::string tcp = header;
-    std::string tcp6 = header;
+    // tcp6 addresses are 32 hex digits wide; its header says so, as
+    // the YAML's own copy does.
+    std::string tcp6 =
+        "  sl  local_address                         remote_address                        st "
+        "tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
     std::string udp = header;
     std::string unix_table = "Num       RefCount Protocol Flags    Type St Inode Path\n";
     int tcp_slot = 0;
@@ -1443,9 +1457,11 @@ void show_connection(ShellContext& context) {
         } else if (socket.proto == "udp") {
             udp += proc_line(udp_slot++, socket);
         } else {
-            unix_table += std::format("ffff{:012x}: 00000002 00000000 00010000 {:04d} 01 {} {}\n",
+            unix_table += std::format("ffff{:012x}: 00000002 00000000 {} {:04d} {} {} {}\n",
                                       socket.inode * 2654435761ULL & 0xFFFFFFFFFFFFULL,
+                                      socket.state == "LISTEN" ? "00010000" : "00000000",
                                       socket.stream ? 1 : 2,
+                                      socket.state == "CONNECTED" ? "03" : "01",
                                       socket.inode,
                                       socket.local);
         }

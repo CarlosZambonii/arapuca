@@ -259,4 +259,73 @@ TEST(PersonaRound1, DownloadsStageLikeTheRealTools) {
     EXPECT_TRUE(contains(run("dig +short my_host.example.com"), "."));
 }
 
+TEST(PersonaRound1, NetstatAndSsHideOtherUsersPids) {
+    auto sh = make("deploy");
+    auto run = [&](const std::string& line) { return sh.execute(line); };
+    // deploy is not root: other users' PIDs are '-', his own sshd
+    // session child is his to see.
+    const auto netstat = run("netstat -tulpn");
+    EXPECT_TRUE(contains(netstat.output, "-"));
+    EXPECT_FALSE(contains(netstat.output, "655/sshd"));
+    EXPECT_FALSE(contains(netstat.output, "735/nginx"));
+    EXPECT_TRUE(contains(netstat.output, "Not all processes could be identified"));
+    EXPECT_TRUE(contains(netstat.output, "[::]:22"));
+    EXPECT_FALSE(contains(netstat.output, ":::22"));
+    const auto ss = run("ss -tulpn");
+    EXPECT_FALSE(contains(ss.output, "pid=655"));
+    EXPECT_FALSE(contains(ss.output, "pid=735"));
+    EXPECT_TRUE(contains(ss.output, "[::]:22"));
+    // root sees them all
+    auto root = make();
+    EXPECT_TRUE(contains(root.execute("netstat -tulpn").output, "655/sshd"));
+    EXPECT_TRUE(contains(root.execute("ss -tlnp").output, "pid=655"));
+}
+
+TEST(PersonaRound1, SocketToolsFormatsAndFlags) {
+    auto sh = make("deploy");
+    auto run = [&](const std::string& line) { return sh.execute(line); };
+    const auto udp = run("ss -uln");
+    EXPECT_TRUE(udp.output.starts_with("State"));
+    EXPECT_TRUE(contains(udp.output, "UNCONN"));
+    EXPECT_FALSE(contains(udp.output, "LISTEN"));
+    // bare ss: netid table, unix rows carry their inode
+    const auto bare_ss = run("ss");
+    EXPECT_TRUE(bare_ss.output.starts_with("Netid"));
+    EXPECT_TRUE(contains(bare_ss.output, "u_str"));
+    EXPECT_TRUE(contains(bare_ss.output, "/run/systemd/journal/stdout"));
+    EXPECT_TRUE(contains(run("ss -xln").output, "/run/dbus/system_bus_socket"));
+    // bare netstat carries the UNIX section too
+    const auto bare_netstat = run("netstat");
+    EXPECT_TRUE(contains(bare_netstat.output, "Active UNIX domain sockets"));
+    EXPECT_TRUE(contains(bare_netstat.output, "journal/stdout"));
+    // -x: listening and connected stream sockets differ
+    const auto unix_only = run("netstat -x");
+    EXPECT_FALSE(contains(unix_only.output, "LISTENING"));
+    EXPECT_TRUE(contains(unix_only.output, "CONNECTED"));
+    EXPECT_TRUE(contains(run("netstat -xl").output, "LISTENING"));
+    // filters and errors the real tools have
+    EXPECT_FALSE(contains(run("ss -4 -tln").output, "[::]"));
+    EXPECT_TRUE(contains(run("ss -6 -tln").output, "[::]:22"));
+    EXPECT_FALSE(contains(run("ss -6 -tln").output, "0.0.0.0:22"));
+    EXPECT_TRUE(contains(run("ss -tln state listening").output, "LISTEN"));
+    EXPECT_FALSE(contains(run("ss -tn state established").output, "LISTEN"));
+    EXPECT_TRUE(contains(run("ss --help").output, "Usage: ss"));
+    EXPECT_TRUE(contains(run("ss -Z").error, "invalid option"));
+    EXPECT_NE(run("ss -Z").status, 0);
+    EXPECT_TRUE(contains(run("netstat --help").output, "usage: netstat"));
+    EXPECT_TRUE(contains(run("netstat -Z").error, "invalid option"));
+    EXPECT_TRUE(contains(run("netstat -i").output, "Iface"));
+    EXPECT_TRUE(contains(run("netstat -s").output, "Ip:"));
+    EXPECT_TRUE(contains(run("netstat -rn").output, "Kernel IP routing table"));
+}
+
+TEST(PersonaRound1, ProcNetTcp6HeaderIsWide) {
+    auto sh = make();
+    const auto tcp6 = sh.execute("cat /proc/net/tcp6");
+    EXPECT_TRUE(contains(tcp6.output, "local_address                         remote_address"));
+    EXPECT_TRUE(contains(tcp6.output, "00000000000000000000000000000000:0016"));
+    const auto tcp = sh.execute("cat /proc/net/tcp");
+    EXPECT_TRUE(contains(tcp.output, "local_address rem_address"));
+}
+
 }  // namespace
