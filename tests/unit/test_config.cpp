@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -358,9 +359,12 @@ TEST(ConfigValidate, PersonaIsValidated) {
                              "persona:\n  server_status_started_at: 12345\n"}) {
         EXPECT_TRUE(refused(Config::parse(yaml))) << yaml;
     }
+    // A well formed machine_id that is the sensor's own passes. The
+    // collection template's example value is refused instead, which
+    // test_persona_example_guard.cpp covers field by field.
     EXPECT_FALSE(
         refused(Config::parse("persona:\n  machine_id: "
-                              "\"0123456789abcdef0123456789abcdef\"\n")));
+                              "\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n")));
 }
 
 // The name reaches NRQL in the export tools and a file name in the
@@ -436,13 +440,26 @@ TEST(ConfigKeys, ASectionThatIsNotAMappingIsAnError) {
 // The files that ship are read by the real parser, so a key renamed in the
 // code and not in the file shows up here instead of on the sensor.
 TEST(ConfigKeys, TheShippedFilesHaveNoUnknownKey) {
-    for (const char* name :
-         {"/arapuca.yaml", "/arapuca.dev.yaml", "/arapuca.collection.example.yaml"}) {
+    for (const char* name : {"/arapuca.yaml", "/arapuca.dev.yaml"}) {
         const Config config = Config::load(std::string(ARAPUCA_CONFIG_DIR) + name);
         for (const auto& warning : config.warnings) {
             EXPECT_EQ(std::string::npos, warning.find("unknown key")) << name << ": " << warning;
         }
     }
+    // The collection template parses with no unknown key either, and
+    // then load refuses it: its persona values are the published
+    // examples, and a sensor must generate its own. See
+    // test_persona_example_guard.cpp.
+    std::ifstream input(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml");
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    const Config template_config = Config::parse(buffer.str());
+    for (const auto& warning : template_config.warnings) {
+        EXPECT_EQ(std::string::npos, warning.find("unknown key")) << warning;
+    }
+    EXPECT_THROW(
+        (void)Config::load(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml"),
+        ConfigError);
 }
 
 TEST(ConfigValidate, ZeroLimitsAreRefused) {

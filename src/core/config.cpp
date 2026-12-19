@@ -1,5 +1,6 @@
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/limits.hpp>
+#include <arapuca/core/persona_example_guard.hpp>
 
 #include <yaml-cpp/yaml.h>
 
@@ -9,6 +10,7 @@
 #include <initializer_list>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -476,6 +478,17 @@ bool valid_aws_secret(const std::string& secret) {
 /// honeypot stricter, it makes the impersonation contradict itself, so it
 /// is refused at startup like a malformed hostname.
 void validate_persona(const PersonaConfig& persona) {
+    // The collection template is not an identity. A sensor still
+    // wearing any of its published example values shares its face
+    // with every other copy of the file, so it is refused here, at
+    // startup, rather than discovered by whoever probes it first.
+    // The showcase defaults are a different set and pass.
+    if (const std::string_view example = example_persona_field(persona); !example.empty()) {
+        throw ConfigError(std::string(example) +
+                          " still holds the example value from "
+                          "config/arapuca.collection.example.yaml; generate a value "
+                          "for this sensor and keep it out of the repository");
+    }
     if (!valid_machine_id(persona.machine_id)) {
         throw ConfigError("persona.machine_id must be 32 lowercase hex digits");
     }

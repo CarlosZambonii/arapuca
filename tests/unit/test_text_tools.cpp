@@ -121,6 +121,29 @@ TEST(TextTools, LoopsInAwkAndSedStop) {
     EXPECT_LT(std::chrono::steady_clock::now() - started, 3 * one_line_limit());
 }
 
+// break, continue and next outside the place mawk allows them are
+// refused as errors, status 2. END {break} once threw out of the awk
+// machine and aborted the process: the 18 December 2026 fuzz nightly
+// crash, kept in tests/fuzz/crashes/shell/.
+TEST(TextTools, AwkBreakContinueNextOutsideTheirPlaceAreErrors) {
+    auto sh = make();
+    for (const char* program : {"awk 'BEGIN { break }'",
+                                "awk 'BEGIN { continue }'",
+                                "awk 'BEGIN { next }'",
+                                "awk 'END { break }'",
+                                "awk 'END { continue }'",
+                                "awk 'END { next }'",
+                                "printf 'x\\n' | awk '{ break }'",
+                                "printf 'x\\n' | awk '{ continue }'"}) {
+        const auto outcome = sh.execute(program);
+        EXPECT_EQ(2, outcome.status) << program;
+        EXPECT_NE(std::string::npos, outcome.error.find("awk:")) << program;
+    }
+    // And in their place they still work.
+    EXPECT_EQ("1\n", sh.execute("awk 'BEGIN { while (1) { print 1; break } }'").output);
+    EXPECT_EQ("x\ny\n", sh.execute("printf 'x\\ny\\n' | awk '{ print; next } { print }'").output);
+}
+
 TEST(TextTools, HostilePatternsAreLinear) {
     auto sh = make();
     (void)sh.execute("x=$(printf '%20000s' a | tr ' ' a); echo $x > /tmp/a");

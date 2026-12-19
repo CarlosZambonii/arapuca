@@ -19,7 +19,10 @@ name: Native dependency check
 
 on:
   schedule:
-    - cron: "17 6 * * 1"
+    # Daily, not weekly: a security update supersedes a pinned apt
+    # version the day it is published, and a weekly check let a Friday
+    # update break the image build unnoticed until Monday.
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -33,12 +36,25 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    name: Check ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          # The arm64 archive is a different archive (ports.ubuntu.com)
+          # and the arm64 image is published too, so its pins need the
+          # same check on a native runner.
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Architecture independent, so only the amd64 leg runs it and
+      # opens the issue; both legs run the apt check below.
       - name: Compare pinned tags with upstream
+        if: matrix.arch == 'amd64'
         id: compare
         run: |
           set -euo pipefail
@@ -97,7 +113,7 @@ jobs:
           fi
 
       - name: Open or update the tracking issue
-        if: steps.compare.outputs.outdated != ''
+        if: matrix.arch == 'amd64' && steps.compare.outputs.outdated != ''
         env:
           GH_TOKEN: ${{ github.token }}
           OUTDATED: ${{ steps.compare.outputs.outdated }}

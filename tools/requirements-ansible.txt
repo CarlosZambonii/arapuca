@@ -1,0 +1,7 @@
+# Ansible, for the playbook syntax check in CI and for an operator
+# running the deploy. Pinned exactly and locked with hashes like the
+# other requirements: the version that checks the playbook is the
+# version that runs it, and a replaced upload on PyPI cannot reach
+# either. This file exists because the pin used to live inline in
+# ci.yml, where no lock covered it.
+ansible==14.7.0

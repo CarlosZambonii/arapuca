@@ -17,6 +17,7 @@ add_library(arapuca_core
     core/event_sink.cpp
     core/ids.cpp
     core/logging.cpp
+    core/persona_example_guard.cpp
     core/persona_state.cpp
     core/timing.cpp
     core/version.cpp

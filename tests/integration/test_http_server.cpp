@@ -794,9 +794,17 @@ TEST(HttpWire, KeepAliveOnlyWhenAskedAndMaxDecrements) {
               first.names());
     const RawResponse second = client.request(raw_get("/", ask));
     EXPECT_EQ("timeout=5, max=99", second.header("Keep-Alive"));
-    // An error keeps the connection, as Apache does.
+    // An error keeps the connection, as Apache does, and says so in
+    // the same headers a 200 carries: the max counts down across the
+    // error too. Asserting only the status line once let a 404
+    // without Keep-Alive pass this test.
     const RawResponse missing = client.request(raw_get("/nothing-here", ask));
     EXPECT_EQ("HTTP/1.1 404 Not Found", missing.status_line);
+    EXPECT_EQ("timeout=5, max=98", missing.header("Keep-Alive"));
+    EXPECT_EQ("Keep-Alive", missing.header("Connection"));
+    EXPECT_EQ((std::vector<std::string>{
+                  "Date", "Server", "Content-Length", "Keep-Alive", "Connection", "Content-Type"}),
+              missing.names());
     const RawResponse after = client.request(raw_get("/", ask));
     EXPECT_EQ("HTTP/1.1 200 OK", after.status_line);
 }

@@ -16,10 +16,14 @@ sudo apt-get install -y --no-install-recommends \
     libssh-dev libyaml-cpp-dev libmaxminddb-dev
 ```
 
-Optional, for the static analysis and sanitizer presets:
+Optional, for the static analysis and sanitizer presets. The version is
+pinned by package name, clang 18, in CI and in the fuzz campaign alike: a
+newer clang lays the code out differently under clang-format, reports
+different clang-tidy findings, and fuzzes with a different runtime.
 
 ```bash
-sudo apt-get install -y --no-install-recommends clang clang-tidy clang-format
+sudo apt-get install -y --no-install-recommends \
+    clang-18 clang-tidy-18 clang-format-18 libclang-rt-18-dev
 ```
 
 | Package | Noble version | Used for | First needed in |
@@ -60,6 +64,15 @@ archives stored before the AES switch still read.
 * The fetched C++ libraries are checked by a scheduled workflow that opens an issue when a
   pinned tag falls behind upstream, since Dependabot cannot read `FetchContent` declarations.
 * No bump merges without a green CI run on both architectures.
+* cosign is one version, v3.1.4, in three places: the workflow that
+  signs the image, the workflow that verifies the pinned digest, and
+  the Ansible playbook that verifies on the host (by sha256).
+  `scripts/check_ci_consistency.py` fails if they disagree, so a bump
+  moves all three in one commit.
+* Ansible is pinned in `tools/requirements-ansible.txt` with a hashed
+  lock beside it, like the other Python requirements, and CI installs
+  from the lock. It used to be an inline pin in the workflow, the one
+  install no hash covered.
 
 ## Why not vcpkg
 

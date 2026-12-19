@@ -71,6 +71,48 @@ a private Azul instance from the operator's own machine.
 **Enrichment.** GeoIP, MITRE ATT&CK mapping from rules in YAML, and a session
 classifier that calls a session bot or likely human from its typing rhythm.
 
+## Casa Viva: a persona that lives in time
+
+The three services are one machine with a memory, not three scripts.
+Each sensor presents a persona: its machine-id, MAC addresses, decoy
+secrets and server-status counters come from its configuration, and
+the state that should move with the clock does. Boot epoch, uptime,
+load averages, the HTTP access counter, the last SSH logins and a
+curated handful of `/tmp` files persist in `persona-state.txt` beside
+the SSH host key (mode 0600, written by rename), so a restart does
+not reset the story and a mark left in `/tmp` is still there at the
+next login. Remembered content is data only: it is put back into the
+fake filesystem and never executed.
+
+The shell answers the probes bots use to tell a real machine from a
+decoy: `find`, `ping`, `stat` and `file` work on the SSH host (ping
+is staged, the neighbours in the story answer and no socket is
+opened), `sudo` follows the sudo group with its password prompt
+before the command runs, and `/etc/shadow` and `/root` stay closed
+to non-root through every tool that reads a file. On the wire the
+SSH service presents the algorithm lists and order of OpenSSH 8.9
+on Ubuntu 22.04, with RSA and ECDSA host keys beside the ed25519
+one; it is still libssh underneath, which is a known limit, not a
+claim of byte identity. Failed logins and command answers carry
+small bounded delays in the ranges the real programs show, different
+per persona, so the two personas do not share one latency signature.
+
+Sessions are also labelled `agent_compatible` when their shape
+(deliberate pauses, narrating or long commands, no line editing) is
+compatible with an LLM agent driving the shell. Compatible, not
+detected: a person pasting long commands at a deliberate pace can
+earn the label, and it is a triage hint beside the bot or human
+classification, never instead of it.
+
+The public sensor is a showcase: declared, linked from the project
+page, and wearing the identity published in this repository on
+purpose. A second sensor run to collect must not wear the same
+face, so it generates its own persona values and keeps the filled
+configuration out of git.
+[`docs/SHOWCASE-AND-COLLECTION.md`](docs/SHOWCASE-AND-COLLECTION.md)
+is the checklist, and the daemon refuses to start on the example
+persona values from the collection template.
+
 ## Architecture
 
 On Telnet, Arapuca presents an embedded camera running BusyBox ash. Each session has a simulated process table, `/proc`, and network state.
@@ -389,7 +431,9 @@ docs/                         event schema, deployment, dependencies
 
 ## Quality gates
 
-Run everything CI runs, locally:
+Run the local gate, most of what CI runs, in one command.
+CodeQL, the container build and the signed-image check stay in CI,
+where the registry and the OIDC identity are:
 
 ```bash
 ./scripts/verify.sh          # formatting, both build types, sanitizers, clang-tidy

@@ -12,12 +12,22 @@ on:
       - "reports/**"
     tags: ["v*"]
   pull_request:
+    # Every path the Dockerfile COPYs, plus the Dockerfile and the
+    # .dockerignore that decides what reaches the build context. A
+    # config-only pull request once skipped this workflow entirely, so a
+    # broken config was first built on the push to main, already
+    # publishing. Keep this list in step with the COPY lines in
+    # deploy/docker/Dockerfile.
     paths:
       - "deploy/docker/**"
+      - ".dockerignore"
       - "src/**"
       - "include/**"
+      - "config/**"
       - "CMakeLists.txt"
+      - "CMakePresets.json"
       - "cmake/**"
+      - "scripts/build-deps.txt"
   workflow_dispatch:
 
 # Granted per job. Only the publish job signs, so only it can mint an OIDC
@@ -293,6 +303,13 @@ jobs:
           cosign verify --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "${IMAGE}@${DIGEST}"
 
+      # The SBOM describes the image: the Ubuntu packages Trivy finds
+      # in it. The FetchContent libraries compiled into the binary
+      # (nlohmann/json, spdlog, cpp-httplib, minizip-ng) are not in it,
+      # because they are not packages in the image. Their record is
+      # the pin, tag and commit hash, in cmake/Dependencies.cmake and
+      # docs/DEPENDENCIES.md. That limit is stated here and in
+      # docs/DEPLOYMENT.md rather than papered over.
       - name: Write the bill of materials for the published image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

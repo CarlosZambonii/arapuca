@@ -1,8 +1,10 @@
 # Per-file coverage floors, in percent (line, branch).
 #
-# Measured 2026-12-10 from a full coverage run (ctest --preset
-# coverage: 1609 unit + 63 integration + 18 fuzz-replay tests) at
-# 85.1% line / 74.9% branch overall. Each floor sits 5 points under
+# Measured 2026-12-18 from a full coverage run (ctest --preset
+# coverage: 1700 unit + 89 integration + 18 fuzz-replay tests) at
+# 85.1% line / 74.6% branch overall. The Casa Viva files measured
+# that day: persona_state.cpp 92.1/80.2, timing.cpp 100/87.5,
+# host_tools.cpp 70.4/57.0, persona_example_guard.cpp 100/100. Each floor sits 5 points under
 # what the tree actually meets, rounded down to a multiple of 5:
 # enough slack that an ordinary change does not trip it, tight
 # enough that deleting a test suite does. Re-measure with
@@ -27,6 +29,9 @@ src/core/event_bus.cpp 95 90
 src/core/event_sink.cpp 80 65
 src/core/ids.cpp 90 95
 src/core/logging.cpp 85 80
+src/core/persona_example_guard.cpp 95 95
+src/core/persona_state.cpp 85 75
+src/core/timing.cpp 95 80
 src/core/version.cpp 85 95
 src/enrich/geoip.cpp 30 20
 src/enrich/mitre_mapper.cpp 75 70
@@ -42,6 +47,7 @@ src/ssh/builtins.cpp 75 65
 src/ssh/command_line.cpp 90 85
 src/ssh/command_registry.cpp 80 70
 src/ssh/host_programs.cpp 80 65
+src/ssh/host_tools.cpp 65 50
 src/ssh/interpreter.cpp 80 70
 src/ssh/line_editor.cpp 90 85
 src/ssh/pattern.cpp 70 65

@@ -1213,12 +1213,28 @@ public:
             }
         } catch (const ExitSignal& exit) {
             status_ = exit.status;
+        } catch (const BreakSignal&) {
+            throw AwkError{"break statement outside of loop"};
+        } catch (const ContinueSignal&) {
+            throw AwkError{"continue statement outside of loop"};
+        } catch (const NextSignal&) {
+            throw AwkError{"improper use of next"};
         }
         // exit in BEGIN or in a rule still runs END; exit in END stops it.
         try {
             run_rules(Rule::Kind::End);
         } catch (const ExitSignal& exit) {
             status_ = exit.status;
+        } catch (const BreakSignal&) {
+            // The 18 December 2026 fuzz nightly crash: END {break}
+            // threw out of the machine and aborted the daemon. mawk
+            // refuses the program; so does this, as an error the
+            // caller reports, never as an escaping signal.
+            throw AwkError{"break statement outside of loop"};
+        } catch (const ContinueSignal&) {
+            throw AwkError{"continue statement outside of loop"};
+        } catch (const NextSignal&) {
+            throw AwkError{"improper use of next"};
         }
         return status_;
     }

@@ -21,6 +21,7 @@ add_executable(arapuca_unit_tests
     unit/test_interpreter.cpp
     unit/test_mitre_mapper.cpp
     unit/test_pattern.cpp
+    unit/test_persona_example_guard.cpp
     unit/test_persona_state.cpp
     unit/test_script_parser.cpp
     unit/test_session_classifier.cpp
