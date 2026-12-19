@@ -990,7 +990,7 @@ public:
         // the enumeration was invisible. See HttpAddressAggregates.
         const auto now_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-        enrich::HttpSignals signals = aggregates_.observe(address,
+        const enrich::HttpSignals signals = aggregates_.observe(address,
                                                           port,
                                                           std::hash<std::string>{}(user_agent),
                                                           std::hash<std::string>{}(path),

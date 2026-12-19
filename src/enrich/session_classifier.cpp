@@ -356,12 +356,12 @@ HttpSignals HttpAddressAggregates::observe(const std::string& address,
     // Long enough for an agent pausing between steps, short enough that
     // yesterday's scanner does not merge with today's visitor at a reused
     // address.
-    constexpr std::int64_t kIdleMs = 10 * 60 * 1000;
+    constexpr std::int64_t kIdleMs = 10LL * 60 * 1000;
     // Continuous traffic never goes idle, so the idle window alone let
     // one aggregate merge a reused address for as long as it kept
     // talking. An hour is longer than an enumeration session and short
     // enough that the next tenant of the address starts clean.
-    constexpr std::int64_t kMaxAgeMs = 60 * 60 * 1000;
+    constexpr std::int64_t kMaxAgeMs = 60LL * 60 * 1000;
     // Gaps kept per address, the most recent ones: the first 64 judged
     // a long enumeration on its opening burst forever.
     constexpr std::size_t kMaxGaps = 64;
