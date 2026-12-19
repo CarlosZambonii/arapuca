@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-19T10:40:41Z",
+  "generated_at": "2026-12-19T15:50:53Z",
   "window": "30 days",
   "sensor": "arapuca-sa-saopaulo-1",
   "sensor_location": {
@@ -9,113 +9,113 @@
     "country": "Brazil"
   },
   "totals": {
-    "events": 1332155,
-    "attackers": 7918,
-    "sessions": 147778,
-    "samples": 44,
+    "events": 1356692,
+    "attackers": 7919,
+    "sessions": 148815,
+    "samples": 45,
     "countries": 142,
     "countries_total": 142,
     "countries_truncated": false,
-    "unlocated_events": 175,
-    "classified_events": 333004
+    "unlocated_events": 177,
+    "classified_events": 335321
   },
   "countries": [
     {
       "iso2": "VN",
       "id": "704",
       "name": "Vietnam",
-      "events": 621403,
-      "attackers": 93
+      "events": 634676,
+      "attackers": 94
     },
     {
       "iso2": "FR",
       "id": "250",
       "name": "France",
-      "events": 310312,
-      "attackers": 219
+      "events": 322660,
+      "attackers": 220
     },
     {
       "iso2": "NL",
       "id": "528",
       "name": "The Netherlands",
-      "events": 162003,
+      "events": 161118,
       "attackers": 352
     },
     {
       "iso2": "AD",
       "id": "020",
       "name": "Andorra",
-      "events": 36440,
+      "events": 35837,
       "attackers": 22
     },
     {
       "iso2": "US",
       "id": "840",
       "name": "United States",
-      "events": 25345,
-      "attackers": 1995
+      "events": 25413,
+      "attackers": 2009
     },
     {
       "iso2": "AU",
       "id": "036",
       "name": "Australia",
-      "events": 17418,
-      "attackers": 25
+      "events": 17420,
+      "attackers": 26
     },
     {
       "iso2": "CN",
       "id": "156",
       "name": "China",
-      "events": 12680,
-      "attackers": 742
+      "events": 12484,
+      "attackers": 734
     },
     {
       "iso2": "BR",
       "id": "076",
       "name": "Brazil",
-      "events": 12299,
-      "attackers": 303
+      "events": 12279,
+      "attackers": 305
     },
     {
       "iso2": "GB",
       "id": "826",
       "name": "United Kingdom",
-      "events": 12167,
+      "events": 12211,
       "attackers": 394
     },
     {
       "iso2": "KR",
       "id": "410",
       "name": "South Korea",
-      "events": 12114,
-      "attackers": 327
+      "events": 11936,
+      "attackers": 326
     },
     {
       "iso2": "DE",
       "id": "276",
       "name": "Germany",
-      "events": 10231,
-      "attackers": 342
+      "events": 10194,
+      "attackers": 341
     },
     {
       "iso2": "IN",
       "id": "356",
       "name": "India",
-      "events": 8580,
-      "attackers": 279
+      "events": 8614,
+      "attackers": 281
     },
     {
       "iso2": "SG",
       "id": "702",
       "name": "Singapore",
-      "events": 6762,
-      "attackers": 123
+      "events": 6837,
+      "attackers": 124
     },
     {
       "iso2": "HK",
       "id": "344",
       "name": "Hong Kong",
-      "events": 6668,
+      "events": 6659,
       "attackers": 166
     },
     {
@@ -136,70 +136,70 @@
       "iso2": "ID",
       "id": "360",
       "name": "Indonesia",
-      "events": 4849,
+      "events": 4918,
       "attackers": 103
     },
     {
       "iso2": "SI",
       "id": "705",
       "name": "Slovenia",
-      "events": 4379,
+      "events": 4383,
       "attackers": 12
     },
     {
       "iso2": "SE",
       "id": "752",
       "name": "Sweden",
-      "events": 4104,
+      "events": 4092,
       "attackers": 103
     },
     {
       "iso2": "CO",
       "id": "170",
       "name": "Colombia",
-      "events": 3778,
+      "events": 3775,
       "attackers": 46
     },
     {
       "iso2": "RU",
       "id": "643",
       "name": "Russia",
-      "events": 3490,
-      "attackers": 319
+      "events": 3482,
+      "attackers": 318
     },
     {
       "iso2": "AR",
       "id": "032",
       "name": "Argentina",
-      "events": 3232,
+      "events": 3255,
       "attackers": 255
-    },
-    {
-      "iso2": "TR",
-      "id": "792",
-      "name": "Turkey",
-      "events": 3167,
-      "attackers": 56
     },
     {
       "iso2": "JP",
       "id": "392",
       "name": "Japan",
-      "events": 2935,
-      "attackers": 84
+      "events": 3238,
+      "attackers": 85
+    },
+    {
+      "iso2": "TR",
+      "id": "792",
+      "name": "Turkey",
+      "events": 3147,
+      "attackers": 56
     },
     {
       "iso2": "MY",
       "id": "458",
       "name": "Malaysia",
-      "events": 2779,
-      "attackers": 52
+      "events": 2777,
+      "attackers": 51
     },
     {
       "iso2": "CH",
       "id": "756",
       "name": "Switzerland",
-      "events": 2152,
+      "events": 2150,
       "attackers": 8
     },
     {
@@ -213,36 +213,36 @@
       "iso2": "TW",
       "id": "158",
       "name": "Taiwan",
-      "events": 2147,
-      "attackers": 77
+      "events": 2134,
+      "attackers": 75
     },
     {
       "iso2": "MX",
       "id": "484",
       "name": "Mexico",
-      "events": 2119,
-      "attackers": 71
+      "events": 2117,
+      "attackers": 70
     },
     {
       "iso2": "BE",
       "id": "056",
       "name": "Belgium",
-      "events": 1814,
-      "attackers": 198
+      "events": 1812,
+      "attackers": 197
     },
     {
       "iso2": "CA",
       "id": "124",
       "name": "Canada",
-      "events": 1368,
+      "events": 1380,
       "attackers": 115
     },
     {
       "iso2": "UA",
       "id": "804",
       "name": "Ukraine",
-      "events": 1289,
-      "attackers": 172
+      "events": 1290,
+      "attackers": 173
     },
     {
       "iso2": "IT",
@@ -276,8 +276,15 @@
       "iso2": "HU",
       "id": "348",
       "name": "Hungary",
-      "events": 964,
+      "events": 958,
       "attackers": 5
+    },
+    {
+      "iso2": "IR",
+      "id": "364",
+      "name": "Iran",
+      "events": 899,
+      "attackers": 34
     },
     {
       "iso2": "PL",
@@ -287,32 +294,32 @@
       "attackers": 30
     },
     {
-      "iso2": "IR",
-      "id": "364",
-      "name": "Iran",
-      "events": 888,
-      "attackers": 33
-    },
-    {
-      "iso2": "LU",
-      "id": "442",
-      "name": "Luxembourg",
-      "events": 790,
-      "attackers": 2
-    },
-    {
       "iso2": "CL",
       "id": "152",
       "name": "Chile",
-      "events": 778,
+      "events": 812,
       "attackers": 39
     },
     {
       "iso2": "SN",
       "id": "686",
       "name": "Senegal",
-      "events": 743,
-      "attackers": 17
+      "events": 776,
+      "attackers": 20
+    },
+    {
+      "iso2": "LU",
+      "id": "442",
+      "name": "Luxembourg",
+      "events": 750,
+      "attackers": 2
+    },
+    {
+      "iso2": "BD",
+      "id": "050",
+      "name": "Bangladesh",
+      "events": 609,
+      "attackers": 33
     },
     {
       "iso2": "IQ",
@@ -325,22 +332,15 @@
       "iso2": "PK",
       "id": "586",
       "name": "Pakistan",
-      "events": 594,
+      "events": 590,
       "attackers": 69
     },
     {
       "iso2": "KE",
       "id": "404",
       "name": "Kenya",
-      "events": 544,
-      "attackers": 12
-    },
-    {
-      "iso2": "BD",
-      "id": "050",
-      "name": "Bangladesh",
-      "events": 541,
-      "attackers": 32
+      "events": 576,
+      "attackers": 13
     },
     {
       "iso2": "ET",
@@ -364,6 +364,20 @@
       "attackers": 13
     },
     {
+      "iso2": "ZM",
+      "id": "894",
+      "name": "Zambia",
+      "events": 418,
+      "attackers": 3
+    },
+    {
+      "iso2": "TH",
+      "id": "764",
+      "name": "Thailand",
+      "events": 398,
+      "attackers": 42
+    },
+    {
       "iso2": "TZ",
       "id": "834",
       "name": "Tanzania",
@@ -378,25 +392,11 @@
       "attackers": 25
     },
     {
-      "iso2": "ZM",
-      "id": "894",
-      "name": "Zambia",
-      "events": 384,
-      "attackers": 3
-    },
-    {
-      "iso2": "TH",
-      "id": "764",
-      "name": "Thailand",
-      "events": 364,
-      "attackers": 42
-    },
-    {
       "iso2": "BG",
       "id": "100",
       "name": "Bulgaria",
-      "events": 356,
-      "attackers": 30
+      "events": 358,
+      "attackers": 31
     },
     {
       "iso2": "MO",
@@ -406,6 +406,13 @@
       "attackers": 5
     },
     {
+      "iso2": "MM",
+      "id": "104",
+      "name": "Myanmar",
+      "events": 256,
+      "attackers": 6
+    },
+    {
       "iso2": "LT",
       "id": "440",
       "name": "Lithuania",
@@ -413,11 +420,11 @@
       "attackers": 13
     },
     {
-      "iso2": "MM",
-      "id": "104",
-      "name": "Myanmar",
-      "events": 252,
-      "attackers": 5
+      "iso2": "PH",
+      "id": "608",
+      "name": "Philippines",
+      "events": 250,
+      "attackers": 15
     },
     {
       "iso2": "ES",
@@ -460,13 +467,6 @@
       "name": "Venezuela",
       "events": 211,
       "attackers": 41
-    },
-    {
-      "iso2": "PH",
-      "id": "608",
-      "name": "Philippines",
-      "events": 209,
-      "attackers": 15
     },
     {
       "iso2": "AE",
@@ -557,6 +557,13 @@
       "id": "051",
       "name": "Armenia",
       "events": 89,
+      "attackers": 15
+    },
+    {
+      "iso2": "GE",
+      "id": "268",
+      "name": "Georgia",
+      "events": 72,
       "attackers": 15
     },
     {
@@ -658,18 +665,18 @@
       "attackers": 4
     },
     {
-      "iso2": "GE",
-      "id": "268",
-      "name": "Georgia",
-      "events": 39,
-      "attackers": 14
-    },
-    {
       "iso2": "RO",
       "id": "642",
       "name": "Romania",
       "events": 36,
       "attackers": 6
+    },
+    {
+      "iso2": "BY",
+      "id": "112",
+      "name": "Belarus",
+      "events": 35,
+      "attackers": 8
     },
     {
       "iso2": "DK",
@@ -693,13 +700,6 @@
       "attackers": 1
     },
     {
-      "iso2": "PR",
-      "id": "630",
-      "name": "Puerto Rico",
-      "events": 27,
-      "attackers": 7
-    },
-    {
       "iso2": "HR",
       "id": "191",
       "name": "Croatia",
@@ -719,13 +719,6 @@
       "name": "Albania",
       "events": 23,
       "attackers": 3
-    },
-    {
-      "iso2": "AF",
-      "id": "004",
-      "name": "Afghanistan",
-      "events": 22,
-      "attackers": 5
     },
     {
       "iso2": "KW",
@@ -749,11 +742,11 @@
       "attackers": 2
     },
     {
-      "iso2": "BY",
-      "id": "112",
-      "name": "Belarus",
-      "events": 20,
-      "attackers": 7
+      "iso2": "AF",
+      "id": "004",
+      "name": "Afghanistan",
+      "events": 19,
+      "attackers": 4
     },
     {
       "iso2": "LY",
@@ -770,13 +763,6 @@
       "attackers": 7
     },
     {
-      "iso2": "MT",
-      "id": "470",
-      "name": "Malta",
-      "events": 19,
-      "attackers": 3
-    },
-    {
       "iso2": "BA",
       "id": "070",
       "name": "Bosnia and Herzegovina",
@@ -791,11 +777,25 @@
       "attackers": 2
     },
     {
+      "iso2": "MT",
+      "id": "470",
+      "name": "Malta",
+      "events": 16,
+      "attackers": 3
+    },
+    {
       "iso2": "UY",
       "id": "858",
       "name": "Uruguay",
       "events": 16,
       "attackers": 4
+    },
+    {
+      "iso2": "PR",
+      "id": "630",
+      "name": "Puerto Rico",
+      "events": 15,
+      "attackers": 7
     },
     {
       "iso2": "RW",
@@ -810,13 +810,6 @@
       "name": "Iceland",
       "events": 13,
       "attackers": 2
-    },
-    {
-      "iso2": "LB",
-      "id": "422",
-      "name": "Lebanon",
-      "events": 13,
-      "attackers": 1
     },
     {
       "iso2": "PS",
@@ -852,6 +845,13 @@
       "name": "Honduras",
       "events": 10,
       "attackers": 4
+    },
+    {
+      "iso2": "LB",
+      "id": "422",
+      "name": "Lebanon",
+      "events": 10,
+      "attackers": 1
     },
     {
       "iso2": "BF",
@@ -931,6 +931,13 @@
       "attackers": 1
     },
     {
+      "iso2": "KN",
+      "id": "659",
+      "name": "Saint Kitts and Nevis",
+      "events": 3,
+      "attackers": 2
+    },
+    {
       "iso2": "NZ",
       "id": "554",
       "name": "New Zealand",
@@ -971,13 +978,6 @@
       "name": "Jamaica",
       "events": 2,
       "attackers": 1
-    },
-    {
-      "iso2": "KN",
-      "id": "659",
-      "name": "Saint Kitts and Nevis",
-      "events": 2,
-      "attackers": 2
     },
     {
       "iso2": "ML",
@@ -1022,7 +1022,7 @@
       "country": "Vietnam",
       "lat": 20.9996,
       "lon": 105.803,
-      "events": 613124,
+      "events": 626685,
       "attackers": 1
     },
     {
@@ -1031,8 +1031,8 @@
       "country": "France",
       "lat": 48.8566,
       "lon": 2.35222,
-      "events": 297719,
-      "attackers": 99
+      "events": 310067,
+      "attackers": 100
     },
     {
       "city": "Amsterdam",
@@ -1040,7 +1040,7 @@
       "country": "The Netherlands",
       "lat": 52.3676,
       "lon": 4.90414,
-      "events": 126723,
+      "events": 125835,
       "attackers": 292
     },
     {
@@ -1049,7 +1049,7 @@
       "country": "Andorra",
       "lat": 42.5063,
       "lon": 1.52184,
-      "events": 36440,
+      "events": 35837,
       "attackers": 22
     },
     {
@@ -1058,7 +1058,7 @@
       "country": "The Netherlands",
       "lat": 50.8933,
       "lon": 6.05805,
-      "events": 34775,
+      "events": 34778,
       "attackers": 25
     },
     {
@@ -1085,7 +1085,7 @@
       "country": "United Kingdom",
       "lat": 52.2999,
       "lon": -0.613313,
-      "events": 8103,
+      "events": 8110,
       "attackers": 5
     },
     {
@@ -1103,8 +1103,8 @@
       "country": "Germany",
       "lat": 50.1109,
       "lon": 8.68213,
-      "events": 5435,
-      "attackers": 232
+      "events": 5481,
+      "attackers": 231
     },
     {
       "city": "Ljubljana",
@@ -1112,7 +1112,7 @@
       "country": "Slovenia",
       "lat": 46.0569,
       "lon": 14.5058,
-      "events": 4337,
+      "events": 4341,
       "attackers": 10
     },
     {
@@ -1121,17 +1121,8 @@
       "country": "United States",
       "lat": 39.0438,
       "lon": -77.4874,
-      "events": 3670,
-      "attackers": 208
-    },
-    {
-      "city": "S\u00e3o Paulo",
-      "iso2": "BR",
-      "country": "Brazil",
-      "lat": -23.5558,
-      "lon": -46.6396,
-      "events": 3586,
-      "attackers": 56
+      "events": 3704,
+      "attackers": 209
     },
     {
       "city": "Singapore",
@@ -1139,17 +1130,17 @@
       "country": "Singapore",
       "lat": 1.35208,
       "lon": 103.82,
-      "events": 3577,
-      "attackers": 65
+      "events": 3613,
+      "attackers": 66
     },
     {
-      "city": "Hong Kong",
-      "iso2": "HK",
-      "country": "Hong Kong",
-      "lat": 22.3193,
-      "lon": 114.169,
-      "events": 3505,
-      "attackers": 83
+      "city": "S\u00e3o Paulo",
+      "iso2": "BR",
+      "country": "Brazil",
+      "lat": -23.5558,
+      "lon": -46.6396,
+      "events": 3578,
+      "attackers": 56
     },
     {
       "city": "Santa Clara",
@@ -1157,8 +1148,17 @@
       "country": "United States",
       "lat": 37.3986,
       "lon": -121.964,
-      "events": 3485,
-      "attackers": 342
+      "events": 3513,
+      "attackers": 344
+    },
+    {
+      "city": "Hong Kong",
+      "iso2": "HK",
+      "country": "Hong Kong",
+      "lat": 22.3193,
+      "lon": 114.169,
+      "events": 3504,
+      "attackers": 83
     },
     {
       "city": "Hanoi",
@@ -1166,17 +1166,17 @@
       "country": "Vietnam",
       "lat": 21.0278,
       "lon": 105.834,
-      "events": 3467,
+      "events": 3463,
       "attackers": 35
     },
     {
       "city": "London",
       "iso2": "GB",
       "country": "United Kingdom",
-      "lat": 51.5134,
-      "lon": -0.0890675,
-      "events": 3286,
-      "attackers": 247
+      "lat": 51.5273,
+      "lon": -0.08889419999999999,
+      "events": 3292,
+      "attackers": 248
     },
     {
       "city": "Seongnam-si (Buljeong-ro)",
@@ -1184,8 +1184,8 @@
       "country": "South Korea",
       "lat": 37.3654,
       "lon": 127.122,
-      "events": 2991,
-      "attackers": 124
+      "events": 2977,
+      "attackers": 123
     },
     {
       "city": "Bogot\u00e1",
@@ -1202,8 +1202,8 @@
       "country": "United States",
       "lat": 34.0549,
       "lon": -118.243,
-      "events": 2681,
-      "attackers": 93
+      "events": 2677,
+      "attackers": 92
     },
     {
       "city": "Bukgajwa-dong",
@@ -1229,7 +1229,7 @@
       "country": "Turkey",
       "lat": 41.0082,
       "lon": 28.9784,
-      "events": 2446,
+      "events": 2426,
       "attackers": 14
     },
     {
@@ -1256,7 +1256,7 @@
       "country": "Switzerland",
       "lat": 46.948,
       "lon": 7.44745,
-      "events": 2037,
+      "events": 2038,
       "attackers": 3
     },
     {
@@ -1319,17 +1319,8 @@
       "country": "Belgium",
       "lat": 50.8476,
       "lon": 4.35717,
-      "events": 1740,
-      "attackers": 194
-    },
-    {
-      "city": "Guangzhou",
-      "iso2": "CN",
-      "country": "China",
-      "lat": 23.1317,
-      "lon": 113.266,
-      "events": 1663,
-      "attackers": 137
+      "events": 1738,
+      "attackers": 193
     },
     {
       "city": "Boane",
@@ -1341,22 +1332,31 @@
       "attackers": 1
     },
     {
-      "city": "Seongnam-si (Geumto-ro)",
-      "iso2": "KR",
-      "country": "South Korea",
-      "lat": 37.4078,
-      "lon": 127.079,
-      "events": 1601,
-      "attackers": 1
-    },
-    {
       "city": "Jinan",
       "iso2": "CN",
       "country": "China",
       "lat": 36.6683,
       "lon": 117.021,
-      "events": 1598,
+      "events": 1595,
       "attackers": 33
+    },
+    {
+      "city": "Guangzhou",
+      "iso2": "CN",
+      "country": "China",
+      "lat": 23.1317,
+      "lon": 113.266,
+      "events": 1585,
+      "attackers": 134
+    },
+    {
+      "city": "Seongnam-si (Geumto-ro)",
+      "iso2": "KR",
+      "country": "South Korea",
+      "lat": 37.4078,
+      "lon": 127.079,
+      "events": 1465,
+      "attackers": 1
     },
     {
       "city": "El Soberbio",
@@ -1391,7 +1391,7 @@
       "country": "India",
       "lat": 12.8498,
       "lon": 77.6545,
-      "events": 1377,
+      "events": 1379,
       "attackers": 55
     },
     {
@@ -1402,15 +1402,6 @@
       "lon": 112.983,
       "events": 1364,
       "attackers": 8
-    },
-    {
-      "city": "Berngau (R\u00f6ckersb\u00fchl)",
-      "iso2": "DE",
-      "country": "Germany",
-      "lat": 49.2378,
-      "lon": 11.3715,
-      "events": 1334,
-      "attackers": 2
     },
     {
       "city": "Yekaterinburg",
@@ -1436,7 +1427,7 @@
       "country": "Taiwan",
       "lat": 25.0501,
       "lon": 121.565,
-      "events": 1255,
+      "events": 1246,
       "attackers": 50
     },
     {
@@ -1449,6 +1440,15 @@
       "attackers": 22
     },
     {
+      "city": "Berngau (R\u00f6ckersb\u00fchl)",
+      "iso2": "DE",
+      "country": "Germany",
+      "lat": 49.2378,
+      "lon": 11.3715,
+      "events": 1227,
+      "attackers": 2
+    },
+    {
       "city": "Beijing",
       "iso2": "CN",
       "country": "China",
@@ -1458,12 +1458,21 @@
       "attackers": 90
     },
     {
+      "city": "Minato",
+      "iso2": "JP",
+      "country": "Japan",
+      "lat": 35.6581,
+      "lon": 139.752,
+      "events": 1186,
+      "attackers": 5
+    },
+    {
       "city": "Leipzig",
       "iso2": "DE",
       "country": "Germany",
       "lat": 51.3397,
       "lon": 12.3731,
-      "events": 1172,
+      "events": 1182,
       "attackers": 1
     },
     {
@@ -1481,17 +1490,8 @@
       "country": "Sweden",
       "lat": 59.3327,
       "lon": 18.0656,
-      "events": 1130,
+      "events": 1127,
       "attackers": 28
-    },
-    {
-      "city": "Dulles",
-      "iso2": "US",
-      "country": "United States",
-      "lat": 38.9639,
-      "lon": -77.4496,
-      "events": 1073,
-      "attackers": 86
     },
     {
       "city": "Shibuya City",
@@ -1499,8 +1499,17 @@
       "country": "Japan",
       "lat": 35.6764,
       "lon": 139.65,
-      "events": 1050,
-      "attackers": 43
+      "events": 1119,
+      "attackers": 44
+    },
+    {
+      "city": "Dulles",
+      "iso2": "US",
+      "country": "United States",
+      "lat": 38.9639,
+      "lon": -77.4496,
+      "events": 1110,
+      "attackers": 85
     },
     {
       "city": "Ann Arbor (Old West Side)",
@@ -1508,17 +1517,8 @@
       "country": "United States",
       "lat": 42.2809,
       "lon": -83.7489,
-      "events": 991,
-      "attackers": 168
-    },
-    {
-      "city": "Minato",
-      "iso2": "JP",
-      "country": "Japan",
-      "lat": 35.6581,
-      "lon": 139.752,
-      "events": 986,
-      "attackers": 5
+      "events": 979,
+      "attackers": 169
     },
     {
       "city": "Budapest",
@@ -1526,7 +1526,7 @@
       "country": "Hungary",
       "lat": 47.4979,
       "lon": 19.0402,
-      "events": 964,
+      "events": 958,
       "attackers": 5
     },
     {
@@ -1535,7 +1535,7 @@
       "country": "Indonesia",
       "lat": -7.87538,
       "lon": 110.426,
-      "events": 843,
+      "events": 877,
       "attackers": 8
     },
     {
@@ -1548,93 +1548,93 @@
       "attackers": 11
     },
     {
-      "city": "Bissen",
-      "iso2": "LU",
-      "country": "Luxembourg",
-      "lat": 49.7902,
-      "lon": 6.08557,
-      "events": 790,
-      "attackers": 2
+      "city": "Augsburg",
+      "iso2": "DE",
+      "country": "Germany",
+      "lat": 48.3459,
+      "lon": 10.9161,
+      "events": 783,
+      "attackers": 5
     }
   ],
-  "located_events": 1331980,
-  "collecting_since": "2026-11-19T10:41:10Z",
+  "located_events": 1356515,
+  "collecting_since": "2026-11-19T15:51:08Z",
   "passwords": [
     {
       "label": "(empty)",
-      "value": 108400
+      "value": 108656
     },
     {
       "label": "(withheld)",
-      "value": 11261
+      "value": 11480
     },
     {
       "label": "123456",
-      "value": 5734
+      "value": 5720
     },
     {
       "label": "12345",
-      "value": 3654
+      "value": 3710
     },
     {
       "label": "password",
-      "value": 3354
+      "value": 3398
     },
     {
       "label": "1234",
-      "value": 2345
+      "value": 2337
     },
     {
       "label": "user",
-      "value": 2056
+      "value": 2108
     },
     {
       "label": "root",
-      "value": 1948
+      "value": 1941
     }
   ],
   "usernames": [
     {
       "label": "root",
-      "value": 105867
+      "value": 106470
     },
     {
       "label": "[username withheld]",
-      "value": 20944
+      "value": 20877
     },
     {
       "label": "admin",
-      "value": 11956
+      "value": 11938
     },
     {
       "label": "user",
-      "value": 5754
+      "value": 5798
     },
     {
       "label": "support",
-      "value": 2000
+      "value": 2063
     }
   ],
   "commands": [
     {
       "label": "[command withheld]",
-      "value": 241765
+      "value": 248337
     },
     {
       "label": "cat [arguments withheld]",
-      "value": 73271
+      "value": 82252
     },
     {
       "label": "busybox [arguments withheld]",
-      "value": 16561
+      "value": 16848
     },
     {
       "label": "cd [arguments withheld]",
-      "value": 15426
+      "value": 15861
     },
     {
       "label": "busybox [arguments withheld]",
-      "value": 15273,
+      "value": 15505,
       "technique_id": "T1070.004",
       "technique": "File Deletion"
     }
@@ -1643,363 +1643,363 @@
     {
       "username": "root",
       "password": "",
-      "tries": 41883
+      "tries": 41854
     },
     {
       "username": "root",
       "password": "",
-      "tries": 10211,
+      "tries": 10492,
       "password_withheld": true
     },
     {
       "username": "[username withheld]",
       "password": "",
-      "tries": 6882
+      "tries": 6850
     },
     {
       "username": "admin",
       "password": "",
-      "tries": 4022
+      "tries": 3982
     },
     {
       "username": "root",
       "password": "12345",
-      "tries": 2684
+      "tries": 2744
     },
     {
       "username": "admin",
       "password": "password",
-      "tries": 2016
+      "tries": 2068
     },
     {
       "username": "user",
       "password": "user",
-      "tries": 1992
+      "tries": 2044
     },
     {
       "username": "user",
       "password": "",
-      "tries": 1791
+      "tries": 1787
     }
   ],
   "techniques": [
     {
       "id": "T1110",
       "name": "Brute Force",
-      "events": 252695
+      "events": 253941
     },
     {
       "id": "T1070.004",
       "name": "File Deletion",
-      "events": 24660
-    },
-    {
-      "id": "T1059.004",
-      "name": "Command and Scripting Interpreter: Unix Shell",
-      "events": 16448
+      "events": 25060
     },
     {
       "id": "T1105",
       "name": "Ingress Tool Transfer",
-      "events": 16363
+      "events": 16800
+    },
+    {
+      "id": "T1059.004",
+      "name": "Command and Scripting Interpreter: Unix Shell",
+      "events": 16434
     },
     {
       "id": "T1552.001",
       "name": "Credentials In Files",
-      "events": 14421
+      "events": 14331
     },
     {
       "id": "T1082",
       "name": "System Information Discovery",
-      "events": 2838
+      "events": 2834
     },
     {
       "id": "T1190",
       "name": "Exploit Public-Facing Application",
-      "events": 2465
+      "events": 2756
     },
     {
       "id": "T1021.004",
       "name": "Remote Services: SSH",
-      "events": 2188
+      "events": 2195
     },
     {
       "id": "T1095",
       "name": "Non-Application Layer Protocol",
-      "events": 470
+      "events": 506
     },
     {
       "id": "T1595.002",
       "name": "Active Scanning: Vulnerability Scanning",
-      "events": 232
+      "events": 239
     }
   ],
   "recent": [
     {
-      "at": "2026-12-19T10:40:24Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
-      "kind": "telnet.command",
-      "username": "",
-      "password": "",
-      "command": "[command withheld]"
-    },
-    {
-      "at": "2026-12-19T10:40:24Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
-      "kind": "telnet.command",
-      "username": "",
-      "password": "",
-      "command": "chmod [arguments withheld]"
-    },
-    {
-      "at": "2026-12-19T10:40:24Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
-      "kind": "telnet.command",
-      "username": "",
-      "password": "",
-      "command": "[command withheld]"
-    },
-    {
-      "at": "2026-12-19T10:40:23Z",
-      "ip": "66.116.225.x",
-      "country": "IN",
+      "at": "2026-12-19T15:49:57Z",
+      "ip": "154.125.123.x",
+      "country": "SN",
       "kind": "ssh.auth_attempt",
       "username": "root",
       "password": "",
       "command": ""
     },
     {
-      "at": "2026-12-19T10:40:20Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:49:55Z",
+      "ip": "103.172.113.x",
+      "country": "BD",
+      "kind": "ssh.auth_attempt",
+      "username": "root",
+      "password": "",
+      "command": ""
+    },
+    {
+      "at": "2026-12-19T15:49:54Z",
+      "ip": "103.172.113.x",
+      "country": "BD",
+      "kind": "ssh.auth_attempt",
+      "username": "root",
+      "password": "",
+      "command": ""
+    },
+    {
+      "at": "2026-12-19T15:49:53Z",
+      "ip": "103.172.113.x",
+      "country": "BD",
+      "kind": "ssh.auth_attempt",
+      "username": "root",
+      "password": "",
+      "command": ""
+    },
+    {
+      "at": "2026-12-19T15:49:51Z",
+      "ip": "103.172.113.x",
+      "country": "BD",
+      "kind": "ssh.auth_attempt",
+      "username": "root",
+      "password": "",
+      "command": ""
+    },
+    {
+      "at": "2026-12-19T15:49:49Z",
+      "ip": "103.172.113.x",
+      "country": "BD",
+      "kind": "ssh.auth_attempt",
+      "username": "root",
+      "password": "",
+      "command": ""
+    },
+    {
+      "at": "2026-12-19T15:48:51Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:19Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:51Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:17Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:50Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:16Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:50Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:16Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:50Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "[command withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:15Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:50Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "chmod [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:14Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:50Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:14Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:50Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:13Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:49Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:13Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:49Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "echo [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:12Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:49Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "uname -m"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:12Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:49Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "cat [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:11Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:48Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.command",
       "username": "",
       "password": "",
-      "command": "echo [arguments withheld]"
+      "command": "busybox [arguments withheld]"
     },
     {
-      "at": "2026-12-19T10:40:10Z",
-      "ip": "196.251.102.x",
-      "country": "FR",
+      "at": "2026-12-19T15:48:48Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.command",
+      "username": "",
+      "password": "",
+      "command": "busybox [arguments withheld]"
+    },
+    {
+      "at": "2026-12-19T15:48:48Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.command",
+      "username": "",
+      "password": "",
+      "command": "busybox [arguments withheld]"
+    },
+    {
+      "at": "2026-12-19T15:48:48Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.command",
+      "username": "",
+      "password": "",
+      "command": "busybox [arguments withheld]"
+    },
+    {
+      "at": "2026-12-19T15:48:48Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.command",
+      "username": "",
+      "password": "",
+      "command": "busybox [arguments withheld]"
+    },
+    {
+      "at": "2026-12-19T15:48:48Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.command",
+      "username": "",
+      "password": "",
+      "command": "busybox [arguments withheld]"
+    },
+    {
+      "at": "2026-12-19T15:48:47Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.command",
+      "username": "",
+      "password": "",
+      "command": "busybox [arguments withheld]"
+    },
+    {
+      "at": "2026-12-19T15:48:47Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.command",
+      "username": "",
+      "password": "",
+      "command": "busybox [arguments withheld]"
+    },
+    {
+      "at": "2026-12-19T15:47:15Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
       "kind": "telnet.auth_attempt",
-      "username": "admin",
+      "username": "root",
+      "password": "12345",
+      "command": ""
+    },
+    {
+      "at": "2026-12-19T15:47:15Z",
+      "ip": "103.153.68.x",
+      "country": "VN",
+      "kind": "telnet.auth_attempt",
+      "username": "root",
       "password": "",
       "command": ""
     },
     {
-      "at": "2026-12-19T10:40:08Z",
-      "ip": "163.7.11.x",
-      "country": "ID",
+      "at": "2026-12-19T15:47:13Z",
+      "ip": "103.159.54.x",
+      "country": "VN",
       "kind": "ssh.auth_attempt",
       "username": "root",
       "password": "",
       "command": ""
     },
     {
-      "at": "2026-12-19T10:40:07Z",
-      "ip": "163.7.11.x",
-      "country": "ID",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:40:07Z",
-      "ip": "163.7.11.x",
-      "country": "ID",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:40:06Z",
-      "ip": "163.7.11.x",
-      "country": "ID",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:40:06Z",
-      "ip": "163.7.11.x",
-      "country": "ID",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:39:50Z",
-      "ip": "102.210.148.x",
-      "country": "KE",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:39:49Z",
-      "ip": "102.210.148.x",
-      "country": "KE",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:39:49Z",
-      "ip": "102.210.148.x",
-      "country": "KE",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:39:48Z",
-      "ip": "102.210.148.x",
-      "country": "KE",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:39:48Z",
-      "ip": "102.210.148.x",
-      "country": "KE",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:39:23Z",
-      "ip": "50.6.192.x",
-      "country": "US",
-      "kind": "ssh.auth_attempt",
-      "username": "root",
-      "password": "",
-      "command": ""
-    },
-    {
-      "at": "2026-12-19T10:39:16Z",
-      "ip": "180.180.242.x",
-      "country": "TH",
+      "at": "2026-12-19T15:47:12Z",
+      "ip": "103.159.54.x",
+      "country": "VN",
       "kind": "ssh.auth_attempt",
       "username": "root",
       "password": "",
@@ -2008,340 +2008,340 @@
   ],
   "daily": [
     {
-      "at": "2026-11-19T10:40:26Z",
-      "count": 20087
+      "at": "2026-11-19T15:50:41Z",
+      "count": 25536
     },
     {
-      "at": "2026-11-20T10:40:26Z",
-      "count": 38388
+      "at": "2026-11-20T15:50:41Z",
+      "count": 31844
     },
     {
-      "at": "2026-11-21T10:40:26Z",
-      "count": 15884
+      "at": "2026-11-21T15:50:41Z",
+      "count": 16402
     },
     {
-      "at": "2026-11-22T10:40:26Z",
-      "count": 32719
+      "at": "2026-11-22T15:50:41Z",
+      "count": 36665
     },
     {
-      "at": "2026-11-23T10:40:26Z",
-      "count": 14132
+      "at": "2026-11-23T15:50:41Z",
+      "count": 10755
     },
     {
-      "at": "2026-11-24T10:40:26Z",
-      "count": 21947
+      "at": "2026-11-24T15:50:41Z",
+      "count": 23402
     },
     {
-      "at": "2026-11-25T10:40:26Z",
-      "count": 23978
+      "at": "2026-11-25T15:50:41Z",
+      "count": 28681
     },
     {
-      "at": "2026-11-26T10:40:26Z",
-      "count": 37879
+      "at": "2026-11-26T15:50:41Z",
+      "count": 31256
     },
     {
-      "at": "2026-11-27T10:40:26Z",
-      "count": 2562
+      "at": "2026-11-27T15:50:41Z",
+      "count": 143
     },
     {
-      "at": "2026-11-28T10:40:26Z",
+      "at": "2026-11-28T15:50:41Z",
       "count": 0
     },
     {
-      "at": "2026-11-29T10:40:26Z",
-      "count": 10526
+      "at": "2026-11-29T15:50:41Z",
+      "count": 12576
     },
     {
-      "at": "2026-11-30T10:40:26Z",
-      "count": 20833
+      "at": "2026-11-30T15:50:41Z",
+      "count": 21446
     },
     {
-      "at": "2026-12-01T10:40:26Z",
-      "count": 16207
+      "at": "2026-12-01T15:50:41Z",
+      "count": 16666
     },
     {
-      "at": "2026-12-02T10:40:26Z",
-      "count": 16710
+      "at": "2026-12-02T15:50:41Z",
+      "count": 15440
     },
     {
-      "at": "2026-12-03T10:40:26Z",
-      "count": 11293
+      "at": "2026-12-03T15:50:41Z",
+      "count": 12108
     },
     {
-      "at": "2026-12-04T10:40:26Z",
-      "count": 14927
+      "at": "2026-12-04T15:50:41Z",
+      "count": 17855
     },
     {
-      "at": "2026-12-05T10:40:26Z",
-      "count": 15631
+      "at": "2026-12-05T15:50:41Z",
+      "count": 15714
     },
     {
-      "at": "2026-12-06T10:40:26Z",
-      "count": 35486
+      "at": "2026-12-06T15:50:41Z",
+      "count": 32366
     },
     {
-      "at": "2026-12-07T10:40:26Z",
-      "count": 18392
+      "at": "2026-12-07T15:50:41Z",
+      "count": 20239
     },
     {
-      "at": "2026-12-08T10:40:26Z",
-      "count": 19428
+      "at": "2026-12-08T15:50:41Z",
+      "count": 16487
     },
     {
-      "at": "2026-12-09T10:40:26Z",
-      "count": 14126
+      "at": "2026-12-09T15:50:41Z",
+      "count": 15632
     },
     {
-      "at": "2026-12-10T10:40:26Z",
-      "count": 52580
+      "at": "2026-12-10T15:50:41Z",
+      "count": 69300
     },
     {
-      "at": "2026-12-11T10:40:26Z",
-      "count": 92177
+      "at": "2026-12-11T15:50:41Z",
+      "count": 93911
     },
     {
-      "at": "2026-12-12T10:40:26Z",
-      "count": 103873
+      "at": "2026-12-12T15:50:41Z",
+      "count": 111980
     },
     {
-      "at": "2026-12-13T10:40:26Z",
-      "count": 121377
+      "at": "2026-12-13T15:50:41Z",
+      "count": 110211
     },
     {
-      "at": "2026-12-14T10:40:26Z",
-      "count": 88174
+      "at": "2026-12-14T15:50:41Z",
+      "count": 97065
     },
     {
-      "at": "2026-12-15T10:40:26Z",
-      "count": 100845
+      "at": "2026-12-15T15:50:41Z",
+      "count": 97243
     },
     {
-      "at": "2026-12-16T10:40:26Z",
-      "count": 121070
+      "at": "2026-12-16T15:50:41Z",
+      "count": 121398
     },
     {
-      "at": "2026-12-17T10:40:26Z",
-      "count": 115020
+      "at": "2026-12-17T15:50:41Z",
+      "count": 120547
     },
     {
-      "at": "2026-12-18T10:40:26Z",
-      "count": 135904
+      "at": "2026-12-18T15:50:41Z",
+      "count": 133824
     }
   ],
   "hourly": [
     {
-      "at": "2026-12-17T10:40:26Z",
-      "count": 6069
+      "at": "2026-12-17T15:50:41Z",
+      "count": 4867
     },
     {
-      "at": "2026-12-17T11:40:26Z",
-      "count": 4035
+      "at": "2026-12-17T16:50:41Z",
+      "count": 4226
     },
     {
-      "at": "2026-12-17T12:40:26Z",
-      "count": 4407
+      "at": "2026-12-17T17:50:41Z",
+      "count": 5882
     },
     {
-      "at": "2026-12-17T13:40:26Z",
-      "count": 3722
+      "at": "2026-12-17T18:50:41Z",
+      "count": 4327
     },
     {
-      "at": "2026-12-17T14:40:26Z",
-      "count": 4850
+      "at": "2026-12-17T19:50:41Z",
+      "count": 4032
     },
     {
-      "at": "2026-12-17T15:40:26Z",
-      "count": 4787
+      "at": "2026-12-17T20:50:41Z",
+      "count": 4476
     },
     {
-      "at": "2026-12-17T16:40:26Z",
-      "count": 4713
+      "at": "2026-12-17T21:50:41Z",
+      "count": 3188
     },
     {
-      "at": "2026-12-17T17:40:26Z",
-      "count": 5778
+      "at": "2026-12-17T22:50:41Z",
+      "count": 3447
     },
     {
-      "at": "2026-12-17T18:40:26Z",
-      "count": 4316
+      "at": "2026-12-17T23:50:41Z",
+      "count": 4132
     },
     {
-      "at": "2026-12-17T19:40:26Z",
-      "count": 3836
+      "at": "2026-12-18T00:50:41Z",
+      "count": 4857
     },
     {
-      "at": "2026-12-17T20:40:26Z",
-      "count": 4667
+      "at": "2026-12-18T01:50:41Z",
+      "count": 3552
     },
     {
-      "at": "2026-12-17T21:40:26Z",
-      "count": 3582
+      "at": "2026-12-18T02:50:41Z",
+      "count": 4098
     },
     {
-      "at": "2026-12-17T22:40:26Z",
-      "count": 3197
+      "at": "2026-12-18T03:50:41Z",
+      "count": 3451
     },
     {
-      "at": "2026-12-17T23:40:26Z",
-      "count": 4186
+      "at": "2026-12-18T04:50:41Z",
+      "count": 3670
     },
     {
-      "at": "2026-12-18T00:40:26Z",
-      "count": 4648
+      "at": "2026-12-18T05:50:41Z",
+      "count": 5828
     },
     {
-      "at": "2026-12-18T01:40:26Z",
-      "count": 3461
+      "at": "2026-12-18T06:50:41Z",
+      "count": 7377
     },
     {
-      "at": "2026-12-18T02:40:26Z",
-      "count": 3886
+      "at": "2026-12-18T07:50:41Z",
+      "count": 5682
     },
     {
-      "at": "2026-12-18T03:40:26Z",
-      "count": 3781
+      "at": "2026-12-18T08:50:41Z",
+      "count": 6793
     },
     {
-      "at": "2026-12-18T04:40:26Z",
-      "count": 3622
+      "at": "2026-12-18T09:50:41Z",
+      "count": 8080
     },
     {
-      "at": "2026-12-18T05:40:26Z",
-      "count": 5476
+      "at": "2026-12-18T10:50:41Z",
+      "count": 5764
     },
     {
-      "at": "2026-12-18T06:40:26Z",
-      "count": 6928
+      "at": "2026-12-18T11:50:41Z",
+      "count": 5226
     },
     {
-      "at": "2026-12-18T07:40:26Z",
-      "count": 6261
+      "at": "2026-12-18T12:50:41Z",
+      "count": 5367
     },
     {
-      "at": "2026-12-18T08:40:26Z",
-      "count": 6956
+      "at": "2026-12-18T13:50:41Z",
+      "count": 7252
     },
     {
-      "at": "2026-12-18T09:40:26Z",
-      "count": 7856
+      "at": "2026-12-18T14:50:41Z",
+      "count": 4973
     },
     {
-      "at": "2026-12-18T10:40:26Z",
-      "count": 6392
+      "at": "2026-12-18T15:50:41Z",
+      "count": 5354
     },
     {
-      "at": "2026-12-18T11:40:26Z",
-      "count": 4594
+      "at": "2026-12-18T16:50:41Z",
+      "count": 5196
     },
     {
-      "at": "2026-12-18T12:40:26Z",
-      "count": 5365
+      "at": "2026-12-18T17:50:41Z",
+      "count": 6995
     },
     {
-      "at": "2026-12-18T13:40:26Z",
-      "count": 7383
+      "at": "2026-12-18T18:50:41Z",
+      "count": 4732
     },
     {
-      "at": "2026-12-18T14:40:26Z",
-      "count": 4705
+      "at": "2026-12-18T19:50:41Z",
+      "count": 8125
     },
     {
-      "at": "2026-12-18T15:40:26Z",
-      "count": 5901
+      "at": "2026-12-18T20:50:41Z",
+      "count": 6738
     },
     {
-      "at": "2026-12-18T16:40:26Z",
-      "count": 4460
+      "at": "2026-12-18T21:50:41Z",
+      "count": 5290
     },
     {
-      "at": "2026-12-18T17:40:26Z",
-      "count": 6998
+      "at": "2026-12-18T22:50:41Z",
+      "count": 5493
     },
     {
-      "at": "2026-12-18T18:40:26Z",
-      "count": 5135
+      "at": "2026-12-18T23:50:41Z",
+      "count": 5612
     },
     {
-      "at": "2026-12-18T19:40:26Z",
-      "count": 7565
+      "at": "2026-12-19T00:50:41Z",
+      "count": 5669
     },
     {
-      "at": "2026-12-18T20:40:26Z",
-      "count": 6587
+      "at": "2026-12-19T01:50:41Z",
+      "count": 5598
     },
     {
-      "at": "2026-12-18T21:40:26Z",
-      "count": 5748
+      "at": "2026-12-19T02:50:41Z",
+      "count": 4872
     },
     {
-      "at": "2026-12-18T22:40:26Z",
-      "count": 5715
+      "at": "2026-12-19T03:50:41Z",
+      "count": 5942
     },
     {
-      "at": "2026-12-18T23:40:26Z",
-      "count": 5295
+      "at": "2026-12-19T04:50:41Z",
+      "count": 5719
     },
     {
-      "at": "2026-12-19T00:40:26Z",
-      "count": 5796
+      "at": "2026-12-19T05:50:41Z",
+      "count": 5112
     },
     {
-      "at": "2026-12-19T01:40:26Z",
-      "count": 5951
+      "at": "2026-12-19T06:50:41Z",
+      "count": 4871
     },
     {
-      "at": "2026-12-19T02:40:26Z",
-      "count": 4671
+      "at": "2026-12-19T07:50:41Z",
+      "count": 5771
     },
     {
-      "at": "2026-12-19T03:40:26Z",
-      "count": 5839
+      "at": "2026-12-19T08:50:41Z",
+      "count": 4791
     },
     {
-      "at": "2026-12-19T04:40:26Z",
-      "count": 5885
+      "at": "2026-12-19T09:50:41Z",
+      "count": 5151
     },
     {
-      "at": "2026-12-19T05:40:26Z",
-      "count": 5232
+      "at": "2026-12-19T10:50:41Z",
+      "count": 7309
     },
     {
-      "at": "2026-12-19T06:40:26Z",
-      "count": 4672
+      "at": "2026-12-19T11:50:41Z",
+      "count": 4779
     },
     {
-      "at": "2026-12-19T07:40:26Z",
-      "count": 5859
+      "at": "2026-12-19T12:50:41Z",
+      "count": 4804
     },
     {
-      "at": "2026-12-19T08:40:26Z",
-      "count": 5334
+      "at": "2026-12-19T13:50:41Z",
+      "count": 5770
     },
     {
-      "at": "2026-12-19T09:40:26Z",
-      "count": 4822
+      "at": "2026-12-19T14:50:41Z",
+      "count": 4131
     }
   ],
   "classification": [
     {
       "service": "telnet",
       "classification": "unknown",
-      "sessions": 10890
+      "sessions": 11098
     },
     {
       "service": "telnet",
       "classification": "bot",
-      "sessions": 4955
+      "sessions": 5152
     },
     {
       "service": "ssh",
       "classification": "unknown",
-      "sessions": 846
+      "sessions": 828
     },
     {
       "service": "telnet",
       "classification": "likely_human",
-      "sessions": 524
+      "sessions": 538
     },
     {
       "service": "ssh",
@@ -2359,589 +2359,589 @@
       "country": "VN",
       "ip": "103.153.68.x",
       "service": "telnet",
-      "started_at": "2026-12-13T07:11:21Z",
+      "started_at": "2026-12-17T10:04:21Z",
       "commands": [
         {
           "seq": 1,
           "command": "cd [arguments withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:21Z"
         },
         {
           "seq": 2,
           "command": "[command withheld]",
-          "since_prev_ms": 486,
-          "at": "2026-12-13T07:11:21Z"
+          "since_prev_ms": 705,
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 3,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 4,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 5,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 6,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 7,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 8,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 9,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 10,
           "command": "[command withheld]",
           "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:21Z"
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 11,
           "command": "[command withheld]",
-          "since_prev_ms": 13,
-          "at": "2026-12-13T07:11:21Z"
+          "since_prev_ms": 20,
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 12,
           "command": "[command withheld]",
-          "since_prev_ms": 5284,
-          "at": "2026-12-13T07:11:26Z"
+          "since_prev_ms": 329,
+          "at": "2026-12-17T10:04:22Z"
         },
         {
           "seq": 13,
           "command": "[command withheld]",
-          "since_prev_ms": 0,
-          "at": "2026-12-13T07:11:26Z"
+          "since_prev_ms": 659,
+          "at": "2026-12-17T10:04:23Z"
         },
         {
           "seq": 14,
           "command": "[command withheld]",
-          "since_prev_ms": 675,
-          "at": "2026-12-13T07:11:27Z"
+          "since_prev_ms": 756,
+          "at": "2026-12-17T10:04:23Z"
         },
         {
           "seq": 15,
           "command": "[command withheld]",
-          "since_prev_ms": 575,
-          "at": "2026-12-13T07:11:28Z"
+          "since_prev_ms": 510,
+          "at": "2026-12-17T10:04:24Z"
         },
         {
           "seq": 16,
           "command": "[command withheld]",
-          "since_prev_ms": 565,
-          "at": "2026-12-13T07:11:28Z"
+          "since_prev_ms": 523,
+          "at": "2026-12-17T10:04:24Z"
         },
         {
           "seq": 17,
           "command": "[command withheld]",
-          "since_prev_ms": 543,
-          "at": "2026-12-13T07:11:29Z"
+          "since_prev_ms": 491,
+          "at": "2026-12-17T10:04:25Z"
         },
         {
           "seq": 18,
           "command": "[command withheld]",
-          "since_prev_ms": 504,
-          "at": "2026-12-13T07:11:29Z"
+          "since_prev_ms": 670,
+          "at": "2026-12-17T10:04:25Z"
         },
         {
           "seq": 19,
           "command": "[command withheld]",
-          "since_prev_ms": 871,
-          "at": "2026-12-13T07:11:30Z"
+          "since_prev_ms": 1102,
+          "at": "2026-12-17T10:04:27Z"
         },
         {
           "seq": 20,
           "command": "[command withheld]",
-          "since_prev_ms": 879,
-          "at": "2026-12-13T07:11:31Z"
+          "since_prev_ms": 724,
+          "at": "2026-12-17T10:04:27Z"
         },
         {
           "seq": 21,
           "command": "[command withheld]",
-          "since_prev_ms": 749,
-          "at": "2026-12-13T07:11:32Z"
+          "since_prev_ms": 1012,
+          "at": "2026-12-17T10:04:28Z"
         },
         {
           "seq": 22,
           "command": "[command withheld]",
-          "since_prev_ms": 889,
-          "at": "2026-12-13T07:11:33Z"
+          "since_prev_ms": 1029,
+          "at": "2026-12-17T10:04:29Z"
         },
         {
           "seq": 23,
           "command": "[command withheld]",
-          "since_prev_ms": 701,
-          "at": "2026-12-13T07:11:33Z"
+          "since_prev_ms": 1033,
+          "at": "2026-12-17T10:04:30Z"
         },
         {
           "seq": 24,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 844,
-          "at": "2026-12-13T07:11:34Z",
+          "since_prev_ms": 919,
+          "at": "2026-12-17T10:04:31Z",
           "technique_id": "T1105",
           "technique": "Ingress Tool Transfer"
         },
         {
           "seq": 25,
           "command": "rm [arguments withheld]",
-          "since_prev_ms": 421,
-          "at": "2026-12-13T07:11:35Z",
+          "since_prev_ms": 690,
+          "at": "2026-12-17T10:04:32Z",
           "technique_id": "T1070.004",
           "technique": "File Deletion"
         },
         {
           "seq": 26,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 284,
-          "at": "2026-12-13T07:11:35Z"
+          "since_prev_ms": 224,
+          "at": "2026-12-17T10:04:32Z"
         },
         {
           "seq": 27,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 669,
-          "at": "2026-12-13T07:11:36Z"
+          "since_prev_ms": 806,
+          "at": "2026-12-17T10:04:33Z"
         },
         {
           "seq": 28,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:11:36Z"
+          "since_prev_ms": 579,
+          "at": "2026-12-17T10:04:34Z"
         },
         {
           "seq": 29,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 338,
-          "at": "2026-12-13T07:11:36Z"
+          "since_prev_ms": 691,
+          "at": "2026-12-17T10:04:34Z"
         },
         {
           "seq": 30,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 342,
-          "at": "2026-12-13T07:11:37Z"
+          "since_prev_ms": 541,
+          "at": "2026-12-17T10:04:35Z"
         },
         {
           "seq": 31,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:11:37Z"
+          "since_prev_ms": 657,
+          "at": "2026-12-17T10:04:36Z"
         },
         {
           "seq": 32,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:11:37Z"
+          "since_prev_ms": 459,
+          "at": "2026-12-17T10:04:36Z"
         },
         {
           "seq": 33,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:11:38Z"
+          "since_prev_ms": 804,
+          "at": "2026-12-17T10:04:37Z"
         },
         {
           "seq": 34,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:11:38Z"
+          "since_prev_ms": 781,
+          "at": "2026-12-17T10:04:38Z"
         },
         {
           "seq": 35,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:11:38Z"
+          "since_prev_ms": 457,
+          "at": "2026-12-17T10:04:38Z"
         },
         {
           "seq": 36,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:11:39Z"
+          "since_prev_ms": 646,
+          "at": "2026-12-17T10:04:39Z"
         },
         {
           "seq": 37,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:11:39Z"
+          "since_prev_ms": 405,
+          "at": "2026-12-17T10:04:39Z",
+          "technique_id": "T1070.004",
+          "technique": "File Deletion"
         },
         {
           "seq": 38,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 338,
-          "at": "2026-12-13T07:11:39Z"
+          "since_prev_ms": 25001,
+          "at": "2026-12-17T10:05:04Z"
         },
         {
           "seq": 39,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:11:40Z",
-          "technique_id": "T1070.004",
-          "technique": "File Deletion"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:04Z"
         },
         {
           "seq": 40,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 25046,
-          "at": "2026-12-13T07:12:05Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:05Z"
         },
         {
           "seq": 41,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 338,
-          "at": "2026-12-13T07:12:05Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:05Z"
         },
         {
           "seq": 42,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:05Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:05Z"
         },
         {
           "seq": 43,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:12:06Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:06Z"
         },
         {
           "seq": 44,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:06Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:06Z"
         },
         {
           "seq": 45,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:06Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:06Z"
         },
         {
           "seq": 46,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:12:07Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:07Z"
         },
         {
           "seq": 47,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:07Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:07Z"
         },
         {
           "seq": 48,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:12:07Z"
+          "since_prev_ms": 350,
+          "at": "2026-12-17T10:05:08Z",
+          "technique_id": "T1070.004",
+          "technique": "File Deletion"
         },
         {
           "seq": 49,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:08Z"
+          "since_prev_ms": 25000,
+          "at": "2026-12-17T10:05:33Z"
         },
         {
           "seq": 50,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:08Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:33Z"
         },
         {
           "seq": 51,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:08Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:33Z"
         },
         {
           "seq": 52,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:09Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:34Z"
         },
         {
           "seq": 53,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 338,
-          "at": "2026-12-13T07:12:09Z"
+          "since_prev_ms": 349,
+          "at": "2026-12-17T10:05:34Z"
         },
         {
           "seq": 54,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:09Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:34Z"
         },
         {
           "seq": 55,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:10Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:35Z"
         },
         {
           "seq": 56,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 335,
-          "at": "2026-12-13T07:12:10Z",
-          "technique_id": "T1070.004",
-          "technique": "File Deletion"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:35Z"
         },
         {
           "seq": 57,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 25001,
-          "at": "2026-12-13T07:12:35Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:35Z"
         },
         {
           "seq": 58,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:35Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:36Z"
         },
         {
           "seq": 59,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 346,
-          "at": "2026-12-13T07:12:36Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:36Z"
         },
         {
           "seq": 60,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 337,
-          "at": "2026-12-13T07:12:36Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:05:36Z"
         },
         {
           "seq": 61,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:36Z"
+          "since_prev_ms": 350,
+          "at": "2026-12-17T10:05:37Z",
+          "technique_id": "T1070.004",
+          "technique": "File Deletion"
         },
         {
           "seq": 62,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:37Z"
+          "since_prev_ms": 25000,
+          "at": "2026-12-17T10:06:02Z"
         },
         {
           "seq": 63,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:37Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:02Z"
         },
         {
           "seq": 64,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:37Z"
+          "since_prev_ms": 349,
+          "at": "2026-12-17T10:06:02Z"
         },
         {
           "seq": 65,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:38Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:03Z"
         },
         {
           "seq": 66,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:38Z"
+          "since_prev_ms": 350,
+          "at": "2026-12-17T10:06:03Z"
         },
         {
           "seq": 67,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 337,
-          "at": "2026-12-13T07:12:38Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:03Z"
         },
         {
           "seq": 68,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:39Z"
+          "since_prev_ms": 350,
+          "at": "2026-12-17T10:06:04Z"
         },
         {
           "seq": 69,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:39Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:04Z"
         },
         {
           "seq": 70,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:39Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:05Z"
         },
         {
           "seq": 71,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:40Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:05Z"
         },
         {
           "seq": 72,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:40Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:05Z"
         },
         {
           "seq": 73,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:12:40Z",
-          "technique_id": "T1070.004",
-          "technique": "File Deletion"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:06Z"
         },
         {
           "seq": 74,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 25000,
-          "at": "2026-12-13T07:13:05Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:06Z"
         },
         {
           "seq": 75,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 338,
-          "at": "2026-12-13T07:13:06Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:06Z"
         },
         {
           "seq": 76,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:06Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:07Z"
         },
         {
           "seq": 77,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:06Z"
+          "since_prev_ms": 349,
+          "at": "2026-12-17T10:06:07Z"
         },
         {
           "seq": 78,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:07Z"
-        },
-        {
-          "seq": 79,
-          "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:07Z"
-        },
-        {
-          "seq": 80,
-          "command": "busybox [arguments withheld]",
-          "since_prev_ms": 337,
-          "at": "2026-12-13T07:13:08Z"
-        },
-        {
-          "seq": 81,
-          "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:08Z"
-        },
-        {
-          "seq": 82,
-          "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:08Z"
-        },
-        {
-          "seq": 83,
-          "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:09Z"
-        },
-        {
-          "seq": 84,
-          "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:09Z",
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:07Z",
           "technique_id": "T1070.004",
           "technique": "File Deletion"
         },
         {
-          "seq": 85,
+          "seq": 79,
           "command": "busybox [arguments withheld]",
           "since_prev_ms": 25000,
-          "at": "2026-12-13T07:13:34Z"
+          "at": "2026-12-17T10:06:32Z"
+        },
+        {
+          "seq": 80,
+          "command": "busybox [arguments withheld]",
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:33Z"
+        },
+        {
+          "seq": 81,
+          "command": "busybox [arguments withheld]",
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:33Z"
+        },
+        {
+          "seq": 82,
+          "command": "busybox [arguments withheld]",
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:33Z"
+        },
+        {
+          "seq": 83,
+          "command": "busybox [arguments withheld]",
+          "since_prev_ms": 349,
+          "at": "2026-12-17T10:06:34Z"
+        },
+        {
+          "seq": 84,
+          "command": "busybox [arguments withheld]",
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:34Z"
+        },
+        {
+          "seq": 85,
+          "command": "busybox [arguments withheld]",
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:34Z"
         },
         {
           "seq": 86,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:34Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:35Z"
         },
         {
           "seq": 87,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 338,
-          "at": "2026-12-13T07:13:35Z"
+          "since_prev_ms": 386,
+          "at": "2026-12-17T10:06:35Z"
         },
         {
           "seq": 88,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:35Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:35Z"
         },
         {
           "seq": 89,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:35Z"
+          "since_prev_ms": 349,
+          "at": "2026-12-17T10:06:36Z"
         },
         {
           "seq": 90,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:36Z"
+          "since_prev_ms": 349,
+          "at": "2026-12-17T10:06:36Z"
         },
         {
           "seq": 91,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:36Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:37Z"
         },
         {
           "seq": 92,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:36Z"
+          "since_prev_ms": 352,
+          "at": "2026-12-17T10:06:37Z"
         },
         {
           "seq": 93,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:37Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:37Z"
         },
         {
           "seq": 94,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:37Z"
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:38Z"
         },
         {
           "seq": 95,
           "command": "busybox [arguments withheld]",
-          "since_prev_ms": 336,
-          "at": "2026-12-13T07:13:37Z",
+          "since_prev_ms": 348,
+          "at": "2026-12-17T10:06:38Z",
           "technique_id": "T1070.004",
           "technique": "File Deletion"
         }
@@ -2952,589 +2952,589 @@
     "country": "VN",
     "ip": "103.153.68.x",
     "service": "telnet",
-    "started_at": "2026-12-13T07:11:21Z",
+    "started_at": "2026-12-17T10:04:21Z",
     "commands": [
       {
         "seq": 1,
         "command": "cd [arguments withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:21Z"
       },
       {
         "seq": 2,
         "command": "[command withheld]",
-        "since_prev_ms": 486,
-        "at": "2026-12-13T07:11:21Z"
+        "since_prev_ms": 705,
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 3,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 4,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 5,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 6,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 7,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 8,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 9,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 10,
         "command": "[command withheld]",
         "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:21Z"
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 11,
         "command": "[command withheld]",
-        "since_prev_ms": 13,
-        "at": "2026-12-13T07:11:21Z"
+        "since_prev_ms": 20,
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 12,
         "command": "[command withheld]",
-        "since_prev_ms": 5284,
-        "at": "2026-12-13T07:11:26Z"
+        "since_prev_ms": 329,
+        "at": "2026-12-17T10:04:22Z"
       },
       {
         "seq": 13,
         "command": "[command withheld]",
-        "since_prev_ms": 0,
-        "at": "2026-12-13T07:11:26Z"
+        "since_prev_ms": 659,
+        "at": "2026-12-17T10:04:23Z"
       },
       {
         "seq": 14,
         "command": "[command withheld]",
-        "since_prev_ms": 675,
-        "at": "2026-12-13T07:11:27Z"
+        "since_prev_ms": 756,
+        "at": "2026-12-17T10:04:23Z"
       },
       {
         "seq": 15,
         "command": "[command withheld]",
-        "since_prev_ms": 575,
-        "at": "2026-12-13T07:11:28Z"
+        "since_prev_ms": 510,
+        "at": "2026-12-17T10:04:24Z"
       },
       {
         "seq": 16,
         "command": "[command withheld]",
-        "since_prev_ms": 565,
-        "at": "2026-12-13T07:11:28Z"
+        "since_prev_ms": 523,
+        "at": "2026-12-17T10:04:24Z"
       },
       {
         "seq": 17,
         "command": "[command withheld]",
-        "since_prev_ms": 543,
-        "at": "2026-12-13T07:11:29Z"
+        "since_prev_ms": 491,
+        "at": "2026-12-17T10:04:25Z"
       },
       {
         "seq": 18,
         "command": "[command withheld]",
-        "since_prev_ms": 504,
-        "at": "2026-12-13T07:11:29Z"
+        "since_prev_ms": 670,
+        "at": "2026-12-17T10:04:25Z"
       },
       {
         "seq": 19,
         "command": "[command withheld]",
-        "since_prev_ms": 871,
-        "at": "2026-12-13T07:11:30Z"
+        "since_prev_ms": 1102,
+        "at": "2026-12-17T10:04:27Z"
       },
       {
         "seq": 20,
         "command": "[command withheld]",
-        "since_prev_ms": 879,
-        "at": "2026-12-13T07:11:31Z"
+        "since_prev_ms": 724,
+        "at": "2026-12-17T10:04:27Z"
       },
       {
         "seq": 21,
         "command": "[command withheld]",
-        "since_prev_ms": 749,
-        "at": "2026-12-13T07:11:32Z"
+        "since_prev_ms": 1012,
+        "at": "2026-12-17T10:04:28Z"
       },
       {
         "seq": 22,
         "command": "[command withheld]",
-        "since_prev_ms": 889,
-        "at": "2026-12-13T07:11:33Z"
+        "since_prev_ms": 1029,
+        "at": "2026-12-17T10:04:29Z"
       },
       {
         "seq": 23,
         "command": "[command withheld]",
-        "since_prev_ms": 701,
-        "at": "2026-12-13T07:11:33Z"
+        "since_prev_ms": 1033,
+        "at": "2026-12-17T10:04:30Z"
       },
       {
         "seq": 24,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 844,
-        "at": "2026-12-13T07:11:34Z",
+        "since_prev_ms": 919,
+        "at": "2026-12-17T10:04:31Z",
         "technique_id": "T1105",
         "technique": "Ingress Tool Transfer"
       },
       {
         "seq": 25,
         "command": "rm [arguments withheld]",
-        "since_prev_ms": 421,
-        "at": "2026-12-13T07:11:35Z",
+        "since_prev_ms": 690,
+        "at": "2026-12-17T10:04:32Z",
         "technique_id": "T1070.004",
         "technique": "File Deletion"
       },
       {
         "seq": 26,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 284,
-        "at": "2026-12-13T07:11:35Z"
+        "since_prev_ms": 224,
+        "at": "2026-12-17T10:04:32Z"
       },
       {
         "seq": 27,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 669,
-        "at": "2026-12-13T07:11:36Z"
+        "since_prev_ms": 806,
+        "at": "2026-12-17T10:04:33Z"
       },
       {
         "seq": 28,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:11:36Z"
+        "since_prev_ms": 579,
+        "at": "2026-12-17T10:04:34Z"
       },
       {
         "seq": 29,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 338,
-        "at": "2026-12-13T07:11:36Z"
+        "since_prev_ms": 691,
+        "at": "2026-12-17T10:04:34Z"
       },
       {
         "seq": 30,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 342,
-        "at": "2026-12-13T07:11:37Z"
+        "since_prev_ms": 541,
+        "at": "2026-12-17T10:04:35Z"
       },
       {
         "seq": 31,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:11:37Z"
+        "since_prev_ms": 657,
+        "at": "2026-12-17T10:04:36Z"
       },
       {
         "seq": 32,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:11:37Z"
+        "since_prev_ms": 459,
+        "at": "2026-12-17T10:04:36Z"
       },
       {
         "seq": 33,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:11:38Z"
+        "since_prev_ms": 804,
+        "at": "2026-12-17T10:04:37Z"
       },
       {
         "seq": 34,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:11:38Z"
+        "since_prev_ms": 781,
+        "at": "2026-12-17T10:04:38Z"
       },
       {
         "seq": 35,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:11:38Z"
+        "since_prev_ms": 457,
+        "at": "2026-12-17T10:04:38Z"
       },
       {
         "seq": 36,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:11:39Z"
+        "since_prev_ms": 646,
+        "at": "2026-12-17T10:04:39Z"
       },
       {
         "seq": 37,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:11:39Z"
+        "since_prev_ms": 405,
+        "at": "2026-12-17T10:04:39Z",
+        "technique_id": "T1070.004",
+        "technique": "File Deletion"
       },
       {
         "seq": 38,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 338,
-        "at": "2026-12-13T07:11:39Z"
+        "since_prev_ms": 25001,
+        "at": "2026-12-17T10:05:04Z"
       },
       {
         "seq": 39,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:11:40Z",
-        "technique_id": "T1070.004",
-        "technique": "File Deletion"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:04Z"
       },
       {
         "seq": 40,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 25046,
-        "at": "2026-12-13T07:12:05Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:05Z"
       },
       {
         "seq": 41,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 338,
-        "at": "2026-12-13T07:12:05Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:05Z"
       },
       {
         "seq": 42,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:05Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:05Z"
       },
       {
         "seq": 43,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:12:06Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:06Z"
       },
       {
         "seq": 44,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:06Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:06Z"
       },
       {
         "seq": 45,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:06Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:06Z"
       },
       {
         "seq": 46,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:12:07Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:07Z"
       },
       {
         "seq": 47,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:07Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:07Z"
       },
       {
         "seq": 48,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:12:07Z"
+        "since_prev_ms": 350,
+        "at": "2026-12-17T10:05:08Z",
+        "technique_id": "T1070.004",
+        "technique": "File Deletion"
       },
       {
         "seq": 49,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:08Z"
+        "since_prev_ms": 25000,
+        "at": "2026-12-17T10:05:33Z"
       },
       {
         "seq": 50,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:08Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:33Z"
       },
       {
         "seq": 51,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:08Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:33Z"
       },
       {
         "seq": 52,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:09Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:34Z"
       },
       {
         "seq": 53,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 338,
-        "at": "2026-12-13T07:12:09Z"
+        "since_prev_ms": 349,
+        "at": "2026-12-17T10:05:34Z"
       },
       {
         "seq": 54,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:09Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:34Z"
       },
       {
         "seq": 55,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:10Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:35Z"
       },
       {
         "seq": 56,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 335,
-        "at": "2026-12-13T07:12:10Z",
-        "technique_id": "T1070.004",
-        "technique": "File Deletion"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:35Z"
       },
       {
         "seq": 57,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 25001,
-        "at": "2026-12-13T07:12:35Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:35Z"
       },
       {
         "seq": 58,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:35Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:36Z"
       },
       {
         "seq": 59,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 346,
-        "at": "2026-12-13T07:12:36Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:36Z"
       },
       {
         "seq": 60,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 337,
-        "at": "2026-12-13T07:12:36Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:05:36Z"
       },
       {
         "seq": 61,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:36Z"
+        "since_prev_ms": 350,
+        "at": "2026-12-17T10:05:37Z",
+        "technique_id": "T1070.004",
+        "technique": "File Deletion"
       },
       {
         "seq": 62,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:37Z"
+        "since_prev_ms": 25000,
+        "at": "2026-12-17T10:06:02Z"
       },
       {
         "seq": 63,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:37Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:02Z"
       },
       {
         "seq": 64,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:37Z"
+        "since_prev_ms": 349,
+        "at": "2026-12-17T10:06:02Z"
       },
       {
         "seq": 65,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:38Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:03Z"
       },
       {
         "seq": 66,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:38Z"
+        "since_prev_ms": 350,
+        "at": "2026-12-17T10:06:03Z"
       },
       {
         "seq": 67,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 337,
-        "at": "2026-12-13T07:12:38Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:03Z"
       },
       {
         "seq": 68,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:39Z"
+        "since_prev_ms": 350,
+        "at": "2026-12-17T10:06:04Z"
       },
       {
         "seq": 69,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:39Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:04Z"
       },
       {
         "seq": 70,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:39Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:05Z"
       },
       {
         "seq": 71,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:40Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:05Z"
       },
       {
         "seq": 72,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:40Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:05Z"
       },
       {
         "seq": 73,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:12:40Z",
-        "technique_id": "T1070.004",
-        "technique": "File Deletion"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:06Z"
       },
       {
         "seq": 74,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 25000,
-        "at": "2026-12-13T07:13:05Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:06Z"
       },
       {
         "seq": 75,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 338,
-        "at": "2026-12-13T07:13:06Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:06Z"
       },
       {
         "seq": 76,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:06Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:07Z"
       },
       {
         "seq": 77,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:06Z"
+        "since_prev_ms": 349,
+        "at": "2026-12-17T10:06:07Z"
       },
       {
         "seq": 78,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:07Z"
-      },
-      {
-        "seq": 79,
-        "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:07Z"
-      },
-      {
-        "seq": 80,
-        "command": "busybox [arguments withheld]",
-        "since_prev_ms": 337,
-        "at": "2026-12-13T07:13:08Z"
-      },
-      {
-        "seq": 81,
-        "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:08Z"
-      },
-      {
-        "seq": 82,
-        "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:08Z"
-      },
-      {
-        "seq": 83,
-        "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:09Z"
-      },
-      {
-        "seq": 84,
-        "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:09Z",
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:07Z",
         "technique_id": "T1070.004",
         "technique": "File Deletion"
       },
       {
-        "seq": 85,
+        "seq": 79,
         "command": "busybox [arguments withheld]",
         "since_prev_ms": 25000,
-        "at": "2026-12-13T07:13:34Z"
+        "at": "2026-12-17T10:06:32Z"
+      },
+      {
+        "seq": 80,
+        "command": "busybox [arguments withheld]",
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:33Z"
+      },
+      {
+        "seq": 81,
+        "command": "busybox [arguments withheld]",
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:33Z"
+      },
+      {
+        "seq": 82,
+        "command": "busybox [arguments withheld]",
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:33Z"
+      },
+      {
+        "seq": 83,
+        "command": "busybox [arguments withheld]",
+        "since_prev_ms": 349,
+        "at": "2026-12-17T10:06:34Z"
+      },
+      {
+        "seq": 84,
+        "command": "busybox [arguments withheld]",
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:34Z"
+      },
+      {
+        "seq": 85,
+        "command": "busybox [arguments withheld]",
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:34Z"
       },
       {
         "seq": 86,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:34Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:35Z"
       },
       {
         "seq": 87,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 338,
-        "at": "2026-12-13T07:13:35Z"
+        "since_prev_ms": 386,
+        "at": "2026-12-17T10:06:35Z"
       },
       {
         "seq": 88,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:35Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:35Z"
       },
       {
         "seq": 89,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:35Z"
+        "since_prev_ms": 349,
+        "at": "2026-12-17T10:06:36Z"
       },
       {
         "seq": 90,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:36Z"
+        "since_prev_ms": 349,
+        "at": "2026-12-17T10:06:36Z"
       },
       {
         "seq": 91,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:36Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:37Z"
       },
       {
         "seq": 92,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:36Z"
+        "since_prev_ms": 352,
+        "at": "2026-12-17T10:06:37Z"
       },
       {
         "seq": 93,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:37Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:37Z"
       },
       {
         "seq": 94,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:37Z"
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:38Z"
       },
       {
         "seq": 95,
         "command": "busybox [arguments withheld]",
-        "since_prev_ms": 336,
-        "at": "2026-12-13T07:13:37Z",
+        "since_prev_ms": 348,
+        "at": "2026-12-17T10:06:38Z",
         "technique_id": "T1070.004",
         "technique": "File Deletion"
       }
