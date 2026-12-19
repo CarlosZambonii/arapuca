@@ -1,9 +1,9 @@
 # Checks for the Python in tools/, pinned for the same reason the runtime
 # requirements are: these scripts run unattended on a schedule.
 ruff==0.17.7
-mypy==2.4.1
+mypy==2.5.0
 types-requests==2.33.0.20261030
-types-PyYAML==6.0.12.20261206
+types-PyYAML==6.0.12.20261216
 pytest==9.2.0
 gcovr==8.9
 # For the tests of azul_sync.py, which open AES archives.
