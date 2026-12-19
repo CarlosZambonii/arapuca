@@ -16,6 +16,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -365,6 +366,24 @@ void SshService::Session::emit_command(const std::string& line,
                                        const Shell::Result& result,
                                        std::chrono::steady_clock::time_point received,
                                        std::string_view stdin_data) {
+    if (result.sudo_password_input) {
+        // A sudo password is not a command: it is recorded as a
+        // placeholder, counts toward nothing, and carries no MITRE
+        // mapping, classifier signal or transcript text.
+        Event event = make_event(EventType::SshCommand);
+        event.detail = {{"command", "[sudo password]"},
+                        {"command_argv0", ""},
+                        {"seq", command_count_},
+                        {"since_prev_ms", std::int64_t{0}},
+                        {"response_bytes", result.output.size()},
+                        {"stderr_bytes", result.error.size()},
+                        {"status", result.status},
+                        {"unknown", false},
+                        {"segments", std::size_t{0}},
+                        {"sudo_password", true}};
+        publish(std::move(event));
+        return;
+    }
     const auto since =
         command_count_ == 0 ? std::int64_t{0} : enrich::gap_ms(last_received_, received);
     if (command_count_ > 0) {
@@ -377,18 +396,19 @@ void SshService::Session::emit_command(const std::string& line,
     signals_.note_command(line, result.segments.size());
 
     Event event = make_event(EventType::SshCommand);
-    event.detail = {{"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
-                    {"command_argv0",
-                     result.segments.empty() || result.segments.front().argv.empty()
-                         ? std::string()
-                         : safe(result.segments.front().argv.front(), 256)},
-                    {"seq", command_count_},
-                    {"since_prev_ms", since},
-                    {"response_bytes", result.output.size()},
-                    {"stderr_bytes", result.error.size()},
-                    {"status", result.status},
-                    {"unknown", !result.unknown_commands.empty()},
-                    {"segments", result.segments.size()}};
+    event.detail = {
+        {"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
+        {"command_argv0",
+         result.segments.empty() || result.segments.front().argv.empty()
+             ? std::string()
+             : safe(util::redact_urls_in_text(result.segments.front().argv.front()), 256)},
+        {"seq", command_count_},
+        {"since_prev_ms", since},
+        {"response_bytes", result.output.size()},
+        {"stderr_bytes", result.error.size()},
+        {"status", result.status},
+        {"unknown", !result.unknown_commands.empty()},
+        {"segments", result.segments.size()}};
     if (result.output_truncated) {
         event.detail["output_truncated"] = true;
     }
@@ -965,7 +985,8 @@ void SshService::Session::finish_channel() {
 /// Returns false when the session should end.
 bool SshService::Session::handle_line(const std::string& line,
                                       std::chrono::steady_clock::time_point received) {
-    if (command_count_ >= limits::kMaxCommandsPerSession) {
+    if (command_count_ >= limits::kMaxCommandsPerSession &&
+        shell_->context().pending_sudo.empty()) {
         // The session ends, as the Telnet one does, and the end event says
         // why. It used to keep answering without recording anything, so the
         // transcript stopped with no sign that the session had gone on.
@@ -1020,6 +1041,11 @@ bool SshService::Session::handle_editor_step(const EditorStep& step,
     }
 
     if (step.event == LineEvent::EndOfFile) {
+        if (!shell_->context().pending_sudo.empty()) {
+            // Ctrl-D at a sudo prompt is an empty password attempt,
+            // not a logout: sudo counts it and asks again.
+            return handle_line("", received);
+        }
         end_reason_ = "shell_exit";
         send("logout\r\n");
         return false;
@@ -1156,15 +1182,60 @@ SshService::~SshService() {
 
 namespace {
 
-void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int bits) {
+/// The lock two starts take around ensuring and importing the host
+/// keys, so they cannot generate different keys, truncate each
+/// other's export, or import a half-written file. Beside the key,
+/// created private and never followed through a link.
+struct HostKeyLock {
+    explicit HostKeyLock(const std::filesystem::path& key_path) {
+        std::error_code ec;
+        if (!key_path.parent_path().empty()) {
+            std::filesystem::create_directories(key_path.parent_path(), ec);
+        }
+        const std::filesystem::path lock_path = key_path.string() + ".lock";
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+        descriptor_ = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (descriptor_ < 0 || ::flock(descriptor_, LOCK_EX) != 0) {
+            if (descriptor_ >= 0) {
+                (void)::close(descriptor_);
+            }
+            throw SshError("cannot lock the SSH host key at " + key_path.string());
+        }
+    }
+
+    ~HostKeyLock() {
+        (void)::close(descriptor_);
+    }
+
+    HostKeyLock(const HostKeyLock&) = delete;
+    HostKeyLock& operator=(const HostKeyLock&) = delete;
+    HostKeyLock(HostKeyLock&&) = delete;
+    HostKeyLock& operator=(HostKeyLock&&) = delete;
+
+private:
+    int descriptor_ = -1;
+};
+
+void fsync_directory(const std::filesystem::path& path) {
+    const std::filesystem::path parent =
+        path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+    const int descriptor = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (descriptor >= 0) {
+        (void)::fsync(descriptor);
+        (void)::close(descriptor);
+    }
+}
+
+/// Ensure one key file, with the host-key lock already held.
+void ensure_key_file_locked(const std::filesystem::path& path, ssh_keytypes_e type, int bits) {
     std::error_code ec;
     const auto existing = std::filesystem::symlink_status(path, ec);
     if (!ec && std::filesystem::exists(existing)) {
-        // Only a regular file is an existing key. A symlink, even to
-        // a regular file, is refused: accepting it chmodded the
-        // target and served a key someone else chose. The descriptor
-        // pins the inode, so the mode is set on the file that was
-        // checked, not on whatever the path names by then.
+        // Only a regular file with one name is an existing key. A
+        // symlink, even to a regular file, is refused: accepting it
+        // chmodded the target and served a key someone else chose.
+        // A hard link is refused for the same reason: the key would
+        // be readable, and replaceable, under the other name.
         if (!std::filesystem::is_regular_file(existing)) {
             throw SshError("the SSH host key at " + path.string() + " is not a regular file");
         }
@@ -1177,20 +1248,11 @@ void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int
         struct stat info {};
 
         const bool stat_ok = ::fstat(descriptor, &info) == 0;
-        if (!stat_ok || !S_ISREG(info.st_mode)) {
+        if (!stat_ok || !S_ISREG(info.st_mode) || info.st_nlink != 1) {
             (void)::close(descriptor);
             throw SshError("the SSH host key at " + path.string() + " is not a regular file");
         }
-        if (info.st_size == 0) {
-            // Left empty by a crash between create and export: it
-            // would be read as an existing key for ever and the
-            // import would fail every start. Regenerate it below.
-            (void)::close(descriptor);
-            std::filesystem::remove(path, ec);
-            if (ec) {
-                throw SshError("cannot remove the empty SSH host key at " + path.string());
-            }
-        } else {
+        if (info.st_size > 0) {
             // A key that cannot be made private is not served
             // readable with a warning; the start fails instead.
             const bool chmod_ok = ::fchmod(descriptor, 0600) == 0;
@@ -1200,51 +1262,81 @@ void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int
             }
             return;
         }
+        // Left empty by a crash between create and export:
+        // regenerate it below, replacing it by rename.
+        (void)::close(descriptor);
     }
     if (!path.parent_path().empty()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-    // libssh creates the file with the process umask, 0644 in practice,
-    // and the chmod afterwards left a window where the private key was
-    // world readable. Creating it 0600 first closes the window: the
-    // export truncates the file and keeps its mode. O_EXCL also refuses
-    // a link planted at the path instead of writing through it.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-    const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (descriptor < 0) {
-        // Another start created it between the check above and here:
-        // a regular file is that key, anything else is planted.
-        std::error_code status_error;
-        if (std::filesystem::is_regular_file(std::filesystem::symlink_status(path, status_error))) {
-            return;
-        }
-        throw SshError("cannot create the SSH host key at " + path.string());
-    }
-    (void)::close(descriptor);
     ssh_key key = nullptr;
     if (ssh_pki_generate(type, bits, &key) != SSH_OK || key == nullptr) {
-        std::filesystem::remove(path, ec);
         throw SshError("cannot generate an SSH host key");
     }
+    // Export to a private staging file in the same directory, fsync
+    // it, then rename over the target: a crash or a second start
+    // never sees a half-written or world-readable key at the path,
+    // and the rename itself is made durable.
+    std::string temporary = path.string() + ".tmp.XXXXXX";
+    const int staging = ::mkostemp(temporary.data(), O_CLOEXEC);
+    if (staging < 0) {
+        ssh_key_free(key);
+        throw SshError("cannot create the SSH host key at " + path.string());
+    }
+    (void)::close(staging);
     const int result =
-        ssh_pki_export_privkey_file(key, nullptr, nullptr, nullptr, path.string().c_str());
+        ssh_pki_export_privkey_file(key, nullptr, nullptr, nullptr, temporary.c_str());
     ssh_key_free(key);
-    if (result != SSH_OK) {
-        // An empty file left behind would be read as an existing key on
-        // the next start and never regenerated.
-        std::filesystem::remove(path, ec);
+    bool ok = result == SSH_OK;
+    if (ok) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+        const int descriptor = ::open(temporary.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+        ok = descriptor >= 0 && ::fchmod(descriptor, 0600) == 0 && ::fsync(descriptor) == 0;
+        if (descriptor >= 0) {
+            ok = ::close(descriptor) == 0 && ok;
+        }
+    }
+    if (ok) {
+        std::filesystem::rename(temporary, path, ec);
+        ok = !ec;
+    }
+    if (!ok) {
+        std::filesystem::remove(temporary, ec);
         throw SshError("cannot write the SSH host key to " + path.string());
     }
-    std::filesystem::permissions(
-        path,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-        std::filesystem::perm_options::replace,
-        ec);
-    if (ec) {
-        std::filesystem::remove(path, ec);
-        throw SshError("cannot set the SSH host key at " + path.string() + " to mode 0600");
-    }
+    fsync_directory(path);
     core::log().info("generated a new SSH host key at {}", path.string());
+}
+
+void ensure_key_file(const std::filesystem::path& path, ssh_keytypes_e type, int bits) {
+    const HostKeyLock lock(path);
+    ensure_key_file_locked(path, type, bits);
+}
+
+/// Import one key through the descriptor that was just verified
+/// (regular, one link, private), so the path cannot be swapped
+/// between the check and the import.
+ssh_key import_key_file(const std::filesystem::path& path) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    const int descriptor = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (descriptor < 0) {
+        return nullptr;
+    }
+
+    struct stat info {};
+
+    if (::fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
+        ::fchmod(descriptor, 0600) != 0) {
+        (void)::close(descriptor);
+        return nullptr;
+    }
+    ssh_key key = nullptr;
+    const std::string fd_path = "/proc/self/fd/" + std::to_string(descriptor);
+    if (ssh_pki_import_privkey_file(fd_path.c_str(), nullptr, nullptr, nullptr, &key) != SSH_OK) {
+        key = nullptr;
+    }
+    (void)::close(descriptor);
+    return key;
 }
 
 }  // namespace
@@ -1263,15 +1355,18 @@ void SshService::start() {
     }
 
     const auto& config = deps_.config->ssh;
-    ensure_host_key(config.host_key);
+    // One lock across ensuring and importing all three keys: a
+    // second start waits, then finds and imports the same keys.
+    const HostKeyLock host_key_lock(config.host_key);
+    ensure_key_file_locked(config.host_key, SSH_KEYTYPE_ED25519, 0);
     // Ubuntu's sshd has RSA and ECDSA host keys beside the ed25519 one;
     // a keyscan that finds only ed25519 fingerprints the persona before
     // anyone logs in. They live beside the configured key, in the state
     // directory, and are generated once.
     const std::filesystem::path rsa_key = config.host_key.parent_path() / "ssh_host_rsa_key";
     const std::filesystem::path ecdsa_key = config.host_key.parent_path() / "ssh_host_ecdsa_key";
-    ensure_key_file(rsa_key, SSH_KEYTYPE_RSA, 3072);
-    ensure_key_file(ecdsa_key, SSH_KEYTYPE_ECDSA_P256, 256);
+    ensure_key_file_locked(rsa_key, SSH_KEYTYPE_RSA, 3072);
+    ensure_key_file_locked(ecdsa_key, SSH_KEYTYPE_ECDSA_P256, 256);
 
     ssh_bind bind = ssh_bind_new();
     if (bind == nullptr) {
@@ -1294,11 +1389,9 @@ void SshService::start() {
     // the last file option wins and a keyscan finds one key; importing
     // the three keys is what makes all three answer.
     for (const std::filesystem::path& key_path : {config.host_key, rsa_key, ecdsa_key}) {
-        ssh_key key = nullptr;
+        ssh_key key = import_key_file(key_path);
         const std::string key_text = key_path.string();
-        if (ssh_pki_import_privkey_file(key_text.c_str(), nullptr, nullptr, nullptr, &key) !=
-                SSH_OK ||
-            key == nullptr ||
+        if (key == nullptr ||
             ssh_bind_options_set(bind, SSH_BIND_OPTIONS_IMPORT_KEY, key) != SSH_OK) {
             const std::string message = ssh_get_error(bind);
             if (key != nullptr) {

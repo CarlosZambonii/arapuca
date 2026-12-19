@@ -463,6 +463,30 @@ TEST(SshServer, AnEmptyHostKeyIsRegenerated) {
     std::filesystem::remove_all(dir);
 }
 
+TEST(SshServer, AHardLinkedHostKeyIsRefusedAndConcurrentStartsAgree) {
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-key-hardlink";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "host_key";
+    arapuca::ssh::SshService::ensure_host_key(path);
+    std::filesystem::create_hard_link(path, dir / "other_name");
+    EXPECT_THROW({ arapuca::ssh::SshService::ensure_host_key(path); }, arapuca::ssh::SshError);
+    std::filesystem::remove_all(dir);
+
+    const auto race_dir = std::filesystem::temp_directory_path() / "arapuca-key-race";
+    std::filesystem::remove_all(race_dir);
+    std::vector<std::thread> starters;
+    for (int i = 0; i < 4; ++i) {
+        starters.emplace_back(
+            [&] { arapuca::ssh::SshService::ensure_host_key(race_dir / "host_key"); });
+    }
+    for (auto& starter : starters) {
+        starter.join();
+    }
+    EXPECT_GT(std::filesystem::file_size(race_dir / "host_key"), 0U);
+    std::filesystem::remove_all(race_dir);
+}
+
 // One connection cannot try passwords for ever: after the cap the server
 // ends it, and the attempts past the cap are not recorded.
 TEST(SshServer, OneConnectionGetsALimitedNumberOfPasswords) {
@@ -911,7 +935,7 @@ credentials:
     EXPECT_LT(prompted.find("before"), prompted.find("[sudo]")) << prompted;
     EXPECT_EQ(std::string::npos, prompted.find("uid=0")) << prompted;
 
-    client.write("deploy\r");
+    client.write("s3cretpw\r");
     const std::string answered = client.read_until("$ ");
     EXPECT_NE(std::string::npos, answered.find("uid=0(root)")) << answered;
     EXPECT_NE(std::string::npos, answered.find("after")) << answered;
@@ -938,6 +962,15 @@ credentials:
     EXPECT_NE(std::string::npos, who.find("deploy")) << who;
     client.write("exit\r");
     (void)client.read_for(300ms);
+    // The password line is a placeholder event, never a command.
+    const auto commands = Honeypot::of_type(honeypot.events(), EventType::SshCommand);
+    bool placeholder = false;
+    for (const auto& command : commands) {
+        const std::string recorded = command.detail.at("command").get<std::string>();
+        EXPECT_EQ(std::string::npos, recorded.find("s3cretpw")) << recorded;
+        placeholder = placeholder || recorded == "[sudo password]";
+    }
+    EXPECT_TRUE(placeholder);
 }
 
 // Disconnecting at a sudo prompt keeps what ran before it: the
