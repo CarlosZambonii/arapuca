@@ -28,7 +28,7 @@ jobs:
   campaign:
     name: Fuzz ${{ matrix.target }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +59,8 @@ jobs:
           - virustotal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # clang-18 by package name, as in CI: the unversioned clang
       # package is whatever noble points it at, and the campaign must
@@ -86,7 +88,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus-cache/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          # run_attempt too: a rerun reuses run_id, restored its own
+          # exact cache, and the save below was skipped as an exact
+          # hit, losing everything the rerun's corpus learned.
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             fuzz-corpus-${{ matrix.target }}-
 
@@ -104,8 +109,8 @@ jobs:
         run: |
           set -euo pipefail
           target="${{ matrix.target }}"
-          if ! [[ "$MINUTES" =~ ^[0-9]{1,2}$ ]] || [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 25 ]; then
-            echo "::error::minutes must be a whole number from 1 to 25 (the job times out at 30)" >&2
+          if ! [[ "$MINUTES" =~ ^[0-9]{1,2}$ ]] || [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 60 ]; then
+            echo "::error::minutes must be a whole number from 1 to 60 (the job times out at 90, build and minimise included)" >&2
             exit 1
           fi
           minutes="$MINUTES"
@@ -184,7 +189,7 @@ jobs:
           gh label list --search fuzz --json name --jq '.[].name' | grep -qx fuzz \
             || gh label create fuzz --color b60205 --description "Fuzz campaign failures" \
             || gh label list --search fuzz --json name --jq '.[].name' | grep -qx fuzz
-          existing=$(gh issue list --state open --label fuzz --limit 100 \
+          existing=$(gh issue list --state open --label fuzz --limit 1000 \
             --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$existing" ]; then

@@ -37,6 +37,11 @@ updates:
           - "version-update:semver-major"
           - "version-update:semver-minor"
 
+  # The pip fetcher reads every requirements*.txt in the directory,
+  # not only requirements.txt (verified against dependabot-core's
+  # manifest matching), so the azul, ansible and dev pins are watched
+  # too. It does not regenerate the .lock files; check_ci_consistency
+  # fails a bump that leaves a lock behind.
   - package-ecosystem: "pip"
     directory: "/tools"
     schedule:

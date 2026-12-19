@@ -50,6 +50,8 @@ jobs:
           - { arch: arm64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Architecture independent, so only the amd64 leg runs it and
       # opens the issue; both legs run the apt check below.
@@ -75,8 +77,14 @@ jobs:
               | sort -V | tail -1)
             echo "${repo}: pinned ${pinned}, latest ${latest}"
             if [ "$pinned" != "$latest" ]; then
-              hash=$(git ls-remote --tags --refs "https://github.com/${repo}" \
-                | grep -F "refs/tags/${latest}" | cut -f1)
+              # The exact tag, peeled: a prefix grep also matched
+              # longer tags, and an annotated tag's hash is the tag
+              # object, not the commit the pin needs.
+              hash=$(git ls-remote --tags "https://github.com/${repo}" \
+                "refs/tags/${latest}" "refs/tags/${latest}^{}" \
+                | awk -v ref="refs/tags/${latest}" \
+                    '$2 == ref "^{}" {peeled = $1} $2 == ref {plain = $1}
+                     END {print (peeled != "" ? peeled : plain)}')
               outdated="${outdated}- \`${repo}\`: pinned \`${pinned}\`, upstream \`${latest}\` (\`${hash}\`)"$'\n'
             fi
           done
@@ -98,7 +106,11 @@ jobs:
             case "$package" in
               ''|'#'*) continue ;;
             esac
-            if apt-cache policy "$package" | grep -q 'Candidate: (none)'; then
+            policy=$(apt-cache policy "$package" 2>/dev/null || true)
+            # A package that does not exist prints no Candidate line
+            # at all, which the old grep read as available.
+            if ! printf '%s\n' "$policy" | grep -q 'Candidate:' \
+               || printf '%s\n' "$policy" | grep -q 'Candidate: (none)'; then
               echo "::error::${package} has no candidate in noble"
               exit 1
             fi
@@ -113,24 +125,33 @@ jobs:
           fi
 
       - name: Open or update the tracking issue
-        if: matrix.arch == 'amd64' && steps.compare.outputs.outdated != ''
+        if: ${{ !cancelled() && matrix.arch == 'amd64' && steps.compare.outputs.outdated != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           OUTDATED: ${{ steps.compare.outputs.outdated }}
         run: |
           set -euo pipefail
           title="chore(deps): fetched C++ dependencies are behind upstream"
-          body=$(printf 'The following pinned dependencies in `cmake/Dependencies.cmake` are behind upstream:\n\n%s\nUpdate both the tag and the commit hash, then confirm CI is green on x86_64 and arm64.\n' "$OUTDATED")
+          marker=$(printf '%s' "$OUTDATED" | sha256sum | cut -d' ' -f1)
+          body=$(printf 'The following pinned dependencies in `cmake/Dependencies.cmake` are behind upstream:\n\n%s\nUpdate both the tag and the commit hash, then confirm CI is green on x86_64 and arm64.\n\n<!-- deps-check:%s -->\n' "$OUTDATED" "$marker")
           # The label is created if it is missing: gh issue create fails on
           # an unknown label, which would lose the whole report.
           gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies \
             || gh label create dependencies --color 0366d6 --description "Dependency updates" \
             || gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies
-          existing=$(gh issue list --state open --label dependencies --limit 100 \
+          existing=$(gh issue list --state open --label dependencies --limit 1000 \
             --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "$body"
+            # Daily runs comment only when the outdated set changed:
+            # the same body every morning is spam that teaches the
+            # reader to ignore the issue.
+            if gh issue view "$existing" --json body,comments \
+                 --jq '.body, (.comments[].body)' | grep -q "deps-check:${marker}"; then
+              echo "the outdated set is unchanged; not commenting again"
+            else
+              gh issue comment "$existing" --body "$body"
+            fi
           else
             gh issue create --title "$title" --body "$body" --label dependencies
           fi
@@ -151,7 +172,7 @@ jobs:
           gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies \
             || gh label create dependencies --color 0366d6 --description "Dependency updates" \
             || gh label list --search dependencies --json name --jq '.[].name' | grep -qx dependencies
-          existing=$(gh issue list --state open --label dependencies --limit 100 \
+          existing=$(gh issue list --state open --label dependencies --limit 1000 \
             --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$existing" ]; then
