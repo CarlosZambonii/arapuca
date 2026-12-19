@@ -77,8 +77,13 @@ jobs:
       # The corpus is the memory of every previous night. Without it each run
       # starts from the committed seeds and rediscovers the same shallow paths
       # instead of going deeper.
+      # Restore and save are split: the combined cache action saves in
+      # a post step that only runs when the job succeeded, so a night
+      # that found a crash threw away the corpus that found it. The
+      # save below runs always, after the minimise step.
       - name: Restore the accumulated corpus
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus-cache/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
@@ -130,6 +135,13 @@ jobs:
           rm -rf "corpus-cache/${target}"
           mv "corpus-min/${target}" "corpus-cache/${target}"
 
+      - name: Save the accumulated corpus, crash or not
+        if: always() && steps.corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: corpus-cache/${{ matrix.target }}
+          key: ${{ steps.corpus.outputs.cache-primary-key }}
+
       - name: Upload any crashing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -164,9 +176,17 @@ jobs:
           title="fuzz: nightly campaign failed for ${TARGET}"
           body=$(printf 'The fuzz nightly failed for `%s` on %s.\n\nRun: %s/%s/actions/runs/%s\nCrashing input artifact, if the campaign crashed: `fuzz-crash-%s` (90 days).\n\nReplay it against the current tree, fix the cause, and commit the input under `tests/fuzz/crashes/%s/` so the replay test keeps it from coming back. Close this issue when that commit lands.\n' \
             "$TARGET" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$TARGET" "$TARGET")
+          # The label may be created by a parallel target between the
+          # check and the create; that race is not a failure. The
+          # existing issue is matched on its exact title: a search
+          # query tokenises, so one target's title could match
+          # another's and the comment would land on the wrong issue.
           gh label list --search fuzz --json name --jq '.[].name' | grep -qx fuzz \
-            || gh label create fuzz --color b60205 --description "Fuzz campaign failures"
-          existing=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+            || gh label create fuzz --color b60205 --description "Fuzz campaign failures" \
+            || gh label list --search fuzz --json name --jq '.[].name' | grep -qx fuzz
+          existing=$(gh issue list --state open --label fuzz --limit 100 \
+            --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else

@@ -358,24 +358,42 @@ arquivo na memória, confere os bytes com o hash do arquivo, envia ao
 dispatcher como fonte `arapuca` e publica um evento binário `sourced` com o
 sensor, a sessão, a URL do download e a hora da captura. O endereço do
 atacante não é enviado. Um arquivo de estado na pasta local registra o que
-cada dispatcher recebeu, então uma nova rodada não manda nada duas vezes e um
-Azul diferente recebe tudo. Depois de reconstruir o Azul no mesmo endereço,
-rode `push --resend`. O dispatcher é acessado sem proxy nem credenciais do
-ambiente e sem seguir redirects, e `http://` puro é recusado fora do loopback
-desta máquina (`--allow-plain-http` libera isso numa rede de confiança). Um arquivo que falha
-por conta própria (não abre, hash ou sidecar errado) em três rodadas seguidas
-vai para `.azul-dead-letter.json` e deixa de falhar a rodada; `push
---retry-dead` tenta esses de novo. Uma falha de entrega nunca vai para lá, e um
-dispatcher inacessível encerra a rodada na hora.
+cada dispatcher recebeu, e cada envio é registrado num journal antes de
+acontecer, então uma nova rodada não manda nada duas vezes: uma rodada que
+morre depois que o dispatcher aceitou uma amostra é registrada a partir do
+journal, e uma que morre depois do upload reposta só o evento idêntico. O
+único resíduo é um evento cuja confirmação se perdeu no caminho; se o Azul
+aceitou a primeira cópia não dá para saber daqui sem uma chave de
+idempotência do lado do servidor, então essa duplicata, se acontecer, é do
+Azul para deduplicar pelo hash. Um Azul diferente recebe tudo. Depois de
+reconstruir o Azul no mesmo endereço, rode `push --resend`. O dispatcher é
+acessado sem proxy nem credenciais do ambiente e sem seguir redirects, e
+`http://` puro é recusado fora do loopback desta máquina
+(`--allow-plain-http` libera isso numa rede de confiança). Um arquivo que
+falha por conta própria (não abre, hash ou sidecar errado) em três rodadas
+seguidas vai para `.azul-dead-letter.json` e deixa de falhar a rodada; o
+mesmo vale para uma amostra que o dispatcher recusa por ela mesma (413,
+422), com o status registrado. `push --retry-dead` tenta essas de novo
+depois que a causa é corrigida. Uma recusa da rodada em si (401, 403, 404:
+credenciais ou endpoint) aborta o push na primeira amostra e não separa
+nada. Outras falhas de entrega nunca vão para lá; três seguidas, um
+dispatcher inacessível, uma resposta que não prova a recusa ou o prazo da
+rodada encerram o push. Unidades systemd de exemplo em `deploy/systemd/`
+rodam a sincronização de hora em hora; nada é agendado até o operador
+instalá-las.
 
-`prune` apaga as cópias locais das amostras que o dispatcher já tem e que foram
-capturadas há mais de `--older-than-days` dias (30 por padrão; `--dry-run` só
-lista). Amostras ainda não enviadas nunca são apagadas. O que ele apaga fica
-registrado em `.azul-pruned.json`, e o `pull` deixa essas na VPS em vez de
-copiá-las de volta. Um arquivo de estado ilegível interrompe a rodada em vez
-de ser tratado como vazio, e o mesmo vale para uma pasta local inexistente; um
-arquivo cujo sidecar não pode ser lido faz a rodada sair com código 1. O
-dispatcher precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
+`prune` apaga as cópias locais das amostras que o dispatcher já tem e que
+foram capturadas e enviadas há mais de `--older-than-days` dias (30 por
+padrão, no mínimo 1; `--dry-run` só lista) e, passada a mesma idade,
+arquivos recusados por sidecar quebrado e sidecars órfãos. Uma amostra
+válida ainda não enviada nunca é apagada. As amostras enviadas que ele
+apaga ficam registradas em `.azul-pruned.json`, e o `pull` deixa essas na
+VPS em vez de copiá-las de volta; um arquivo nunca enviado não é
+registrado, então um cujo sidecar for reparado na VPS pode voltar. Um
+arquivo de estado ilegível interrompe a rodada em vez de ser tratado como
+vazio, e o mesmo vale para uma pasta local inexistente; um arquivo cujo
+sidecar não pode ser lido faz a rodada sair com código 1. O dispatcher
+precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
 
 ## Organização do projeto
 

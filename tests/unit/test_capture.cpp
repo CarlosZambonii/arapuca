@@ -604,8 +604,7 @@ TEST_F(QuarantineTest, SidecarIsPrivateAndAPlantedTemporaryIsNotFollowed) {
 
     const auto result = quarantine.store(sample, "a.bin");
     ASSERT_TRUE(result.stored);
-    std::ifstream victim_in(victim);
-    EXPECT_EQ("untouched", std::string(std::istreambuf_iterator<char>(victim_in), {}));
+    EXPECT_EQ("untouched", arapuca::testing::read_whole_file(victim));
     EXPECT_EQ(std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
               std::filesystem::status(result.path.string() + ".json").permissions());
 }
@@ -815,8 +814,7 @@ TEST(RateLimiter, APlantedTemporaryLinkIsNotFollowed) {
         RateLimiter limiter(4, 500, state);
         ASSERT_TRUE(limiter.try_acquire(arapuca::core::Clock::now()));
     }
-    std::ifstream victim_in(victim);
-    EXPECT_EQ("untouched", std::string(std::istreambuf_iterator<char>(victim_in), {}));
+    EXPECT_EQ("untouched", arapuca::testing::read_whole_file(victim));
     EXPECT_EQ(std::filesystem::perms::none,
               std::filesystem::status(state).permissions() &
                   (std::filesystem::perms::group_all | std::filesystem::perms::others_all));

@@ -281,3 +281,25 @@ def test_report_says_when_no_session_was_agent_compatible():
     report = weekly_report.build(_results(agent_sessions=[]), _results(), "2026-W50")
     assert "Agent-compatible sessions" in report
     assert "None this week" in report
+
+
+def test_agent_http_rows_dedupe_by_masked_address():
+    rows = [
+        {
+            "facet": [f"session-{index}", "http", "203.0.113.7"],
+            "score": 0.75,
+            "reason": "2 user agents across 3 connections from one address",
+            "requests": 10 + index,
+        }
+        for index in range(4)
+    ]
+    lines = weekly_report.agent_session_lines(rows)
+    body = [line for line in lines if line.startswith("| `")]
+    assert len(body) == 1
+    assert "203.0.113.x" in body[0]
+    assert "203.0.113.7" not in body[0]
+    assert "| 13 |" in body[0]
+
+
+def test_weekly_verdict_labels_come_from_ok_lookups_only():
+    assert "vt_status = 'ok'" in weekly_report.QUERIES["verdicts"]

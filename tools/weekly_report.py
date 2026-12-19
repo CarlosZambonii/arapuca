@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+from live_export import mask
 from nerdgraph import DEFAULT_SENSOR, run_nrql, settings_from_environment
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
@@ -58,8 +59,12 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     samples=f"SELECT latest(size_bytes) AS size FROM Log WHERE {SCOPE} AND "
     f"event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE "
     f"FACET sha256 LIMIT {SAMPLE_LIMIT} {{window}}",
+    # Only ok lookups carry a label worth printing: latest() over every
+    # row let an error or duplicate row's empty label, or an older ok
+    # label beside a newer error, stand as the verdict.
     verdicts=f"SELECT latest(vt_popular_label) AS label FROM Log WHERE {SCOPE} "
-    f"AND event_type = 'capture.vt_lookup' FACET sha256 LIMIT MAX {{window}}",
+    f"AND event_type = 'capture.vt_lookup' AND vt_status = 'ok' "
+    f"FACET sha256 LIMIT MAX {{window}}",
     blocked=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
     f"outcome = 'blocked_address' FACET blocked_range LIMIT 10 {{window}}",
     denied=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
@@ -84,11 +89,16 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     # The agent-compatible axis has no other consumer: without this list
     # the label is telemetry nobody reads. One row per session (or HTTP
     # connection aggregate), with the reasons, for a person to review.
+    # Faceted by address as well as session: an HTTP aggregate spans
+    # connections, and one row per connection listed the same address
+    # again and again. The address is masked before it is printed and
+    # the rows dedupe on the masked form; the limit is wider than the
+    # list so the duplicates do not crowd out other sessions first.
     agent_sessions=f"SELECT latest(agent_score) AS score, latest(agent_reason) AS reason, "
     f"latest(command_count) AS commands, latest(session_request_count) AS requests "
     f"FROM Log WHERE {SCOPE} AND agent_compatible IS TRUE "
     f"AND event_type IN ('ssh.session_end', 'telnet.session_end', 'http.request') "
-    f"FACET session_id, service LIMIT 25 {{window}}",
+    f"FACET session_id, service, src_ip LIMIT 100 {{window}}",
 )
 
 
@@ -177,20 +187,48 @@ def change(current: int, previous: int) -> str:
 def agent_session_lines(rows: list[dict[str, Any]]) -> list[str]:
     if not rows:
         return ["_None this week._"]
+    # One line per HTTP address, masked: the aggregate spans
+    # connections, so each connection's row restated the same address
+    # with a slightly older count. The fullest row wins. Shell
+    # sessions stay one line each; their session id is the identity.
+    deduped: list[dict[str, Any]] = []
+    http_by_address: dict[str, int] = {}
+    for row in rows:
+        facet_value = row.get("facet")
+        names = facet_value if isinstance(facet_value, list) else [facet_value, ""]
+        service = str(names[1]) if len(names) > 1 else ""
+        if service != "http":
+            deduped.append(row)
+            continue
+        masked = mask(str(names[2])) if len(names) > 2 and names[2] else ""
+        key = masked or str(names[0] or "")
+        volume = int(row.get("commands") or row.get("requests") or 0)
+        if key in http_by_address:
+            kept = deduped[http_by_address[key]]
+            if volume > int(kept.get("commands") or kept.get("requests") or 0):
+                deduped[http_by_address[key]] = row
+            continue
+        http_by_address[key] = len(deduped)
+        deduped.append(row)
+    capped = len(deduped) > 25
+    deduped = deduped[:25]
     lines = [
         "| Session | Protocol | Score | Commands/requests | Why |",
         "|---|---|---:|---:|---|",
     ]
-    for row in rows:
+    for row in deduped:
         facet_value = row.get("facet")
         names = facet_value if isinstance(facet_value, list) else [facet_value, ""]
-        session = escaped(str(names[0] or ""))
         service = escaped(str(names[1] if len(names) > 1 else ""))
+        if service == "http" and len(names) > 2 and names[2]:
+            session = escaped(mask(str(names[2])) or str(names[0] or ""))
+        else:
+            session = escaped(str(names[0] or ""))
         score = float(row.get("score") or 0)
         volume = int(row.get("commands") or row.get("requests") or 0)
         reason = escaped(str(row.get("reason") or ""))
         lines.append(f"| `{session}` | {service} | {score:.2f} | {volume:,} | {reason} |")
-    if len(rows) >= 25:
+    if capped:
         lines += ["", "The list is capped at 25; there may be more."]
     return lines
 

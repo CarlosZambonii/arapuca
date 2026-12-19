@@ -329,8 +329,13 @@ jobs:
       # The signature says this workflow published the image; the provenance
       # says what it was built from: the commit, the workflow file and the
       # run. It goes to the registry beside the image, so
-      #   gh attestation verify oci://ghcr.io/<owner>/arapuca@<digest> --owner <owner>
-      # checks it without this repository's help.
+      #   gh attestation verify oci://ghcr.io/<owner>/arapuca@<digest> \
+      #     --repo <owner>/arapuca \
+      #     --signer-workflow <owner>/arapuca/.github/workflows/docker.yml \
+      #     --source-ref refs/heads/main \
+      #     --predicate-type https://slsa.dev/provenance/v1
+      # checks it without this repository's help, anchored to this
+      # repository and workflow rather than to the owner alone.
       - name: Attest the build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

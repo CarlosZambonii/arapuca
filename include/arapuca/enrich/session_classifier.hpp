@@ -25,9 +25,11 @@
 
 #include <arapuca/core/limits.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -179,23 +181,34 @@ struct HttpSignals {
 /// accumulated anything within one connection, so the enumeration was
 /// invisible; aggregating by address makes it visible, at the declared
 /// cost that a shared address can merge strangers, which the connection
-/// count in the signals exposes. Bounded: at most `cap` addresses, the
-/// oldest evicted first, and each aggregate caps its hashes and gaps.
+/// count in the signals exposes. Bounded: at most `cap` addresses (at
+/// least one, whatever cap is asked for), the least recently seen
+/// evicted first in O(1), each aggregate caps its hashes, keeps the
+/// most recent gaps, and restarts at a maximum age so continuous
+/// traffic at a reused address does not merge forever.
 class HttpAddressAggregates {
 public:
-    explicit HttpAddressAggregates(std::size_t cap = 4096) : cap_(cap) {}
+    explicit HttpAddressAggregates(std::size_t cap = 4096) : cap_(std::max<std::size_t>(cap, 1)) {}
 
     /// Fold one request in and return the address's running signals.
     /// User agents and paths arrive hashed: the counts are the signal.
-    HttpSignals observe(const std::string& address, int port, std::size_t user_agent_hash,
-                        std::size_t path_hash, bool tool_user_agent, bool browser_user_agent,
+    HttpSignals observe(const std::string& address,
+                        int port,
+                        std::size_t user_agent_hash,
+                        std::size_t path_hash,
+                        bool tool_user_agent,
+                        bool browser_user_agent,
                         std::int64_t now_ms);
 
-    [[nodiscard]] std::size_t size() const { return entries_.size(); }
+    [[nodiscard]] std::size_t size() const {
+        return entries_.size();
+    }
 
 private:
     struct Entry {
+        std::int64_t first_seen_ms = 0;
         std::int64_t last_seen_ms = 0;
+        std::list<std::string>::iterator recency;
         std::size_t requests = 0;
         std::unordered_set<std::size_t> user_agents;
         std::unordered_set<std::size_t> paths;
@@ -207,6 +220,10 @@ private:
 
     std::size_t cap_;
     std::unordered_map<std::string, Entry> entries_;
+    /// Addresses by last observation, oldest first. Eviction took a
+    /// scan of every entry under the service mutex for each new
+    /// address at the cap; the list makes it the front element.
+    std::list<std::string> recency_;
 };
 
 /// Helpers exposed for the tests, and because a dashboard query sometimes

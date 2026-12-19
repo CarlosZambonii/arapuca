@@ -194,6 +194,7 @@
       timelineCaptionSince: "eventos por dia, desde que o sensor ligou",
       timelineAt: " eventos \u00e0s ",
       timelineDay: " eventos em ",
+      timelinePartial: " (até agora, período ainda aberto)",
       liveOn: "ao vivo, atualizando sozinho",
       focusCleared: "clique numa origem no mapa para focar",
       focusOn: "focando ",
@@ -348,6 +349,7 @@
     timelineCaptionSince: "events per day, since the sensor came up",
     timelineAt: " events at ",
     timelineDay: " events on ",
+    timelinePartial: " (so far, period still open)",
     liveOn: "live, refreshing on its own",
     focusCleared: "click an origin on the map to focus it",
     focusOn: "focusing ",
@@ -2213,7 +2215,9 @@
       if (count > 0) {
         var h = Math.max(2, Math.sqrt(count / top) * (baseline - topPad - 2));
         rect = svgEl("rect", {
-          class: "bar",
+          // The still-filling bucket is drawn fainter: it is a partial
+          // count, and a solid bar read as a quiet day.
+          class: day.partial ? "bar partial" : "bar",
           x: (index * slot).toFixed(1),
           y: (baseline - h).toFixed(1),
           width: barWidth.toFixed(1),
@@ -2250,14 +2254,14 @@
       // The value as a tooltip, for a reader who cannot hover the caption
       // into place, and for touch, where there is no hover at all.
       var tip = svgEl("title", {});
-      tip.textContent = chosen.hours
+      tip.textContent = (chosen.hours
         ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
-        : num(count) + t("timelineDay") + date;
+        : num(count) + t("timelineDay") + date) + (day.partial ? t("timelinePartial") : "");
       hit.appendChild(tip);
       hit.addEventListener("mouseenter", function () {
-        el("timeline-caption").textContent = chosen.hours
+        el("timeline-caption").textContent = (chosen.hours
           ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
-          : num(count) + t("timelineDay") + date;
+          : num(count) + t("timelineDay") + date) + (day.partial ? t("timelinePartial") : "");
         if (rect) { rect.classList.add("on"); }
       });
       hit.addEventListener("mouseleave", function () {
@@ -2924,7 +2928,11 @@
   function renderCaveat() {
     var data = state.data || {};
     var note = el("map-caveat");
-    var total = (data.totals && data.totals.events) || 0;
+    // The map draws attack events, so the caveat's denominator is the
+    // attack count, not every event: against the all-events total the
+    // share claimed coverage of visits the map never tried to place.
+    // Older exports carry only the total, and fall back to it.
+    var total = (data.totals && (data.totals.attack_events || data.totals.events)) || 0;
     // The export may send the unlocated count directly; otherwise it is the
     // gap between the total and what GeoIP placed.
     var unlocated = data.totals && typeof data.totals.unlocated_events === "number"

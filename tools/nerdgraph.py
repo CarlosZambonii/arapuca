@@ -71,18 +71,38 @@ def exclusion_clause() -> str:
     conditions: list[str] = []
     for entry in entries:
         try:
-            network = ipaddress.ip_network(entry, strict=False)
+            # Strict: 198.51.100.7/24 written for one address silently
+            # widened to the whole /24. A network must be written as
+            # its network address, so the widening is a choice the
+            # operator can see in what they typed.
+            network = ipaddress.ip_network(entry, strict=True)
         except ValueError as error:
             raise ValueError(f"invalid entry in ARAPUCA_EXCLUDED_SOURCES: {entry!r}") from error
         if network.num_addresses == 1:
-            conditions.append(f"src_ip != '{network.network_address}'")
+            address = network.network_address
+            # Every form the sensor can record the address in: the
+            # canonical text inet_ntop produces, the expanded IPv6 an
+            # entry may be written in, and the IPv4-mapped form an
+            # HTTP event can carry. Comparing one spelling excluded
+            # only the events that happened to use it.
+            forms = {str(address)}
+            if isinstance(address, ipaddress.IPv6Address):
+                forms.add(address.exploded)
+                forms.add(str(address).upper())
+                forms.add(address.exploded.upper())
+            else:
+                forms.add(f"::ffff:{address}")
+            conditions.extend(f"src_ip != '{form}'" for form in sorted(forms))
         elif isinstance(network, ipaddress.IPv4Network) and network.prefixlen in (8, 16, 24):
             octets = str(network.network_address).split(".")[: network.prefixlen // 8]
-            conditions.append("src_ip NOT LIKE '" + ".".join(octets) + ".%'")
+            prefix = ".".join(octets)
+            conditions.append(f"src_ip NOT LIKE '{prefix}.%'")
+            conditions.append(f"src_ip NOT LIKE '::ffff:{prefix}.%'")
         else:
             raise ValueError(
                 f"unsupported entry in ARAPUCA_EXCLUDED_SOURCES: {entry!r} "
-                "(use an address, or an IPv4 /8, /16 or /24)"
+                "(use an address, or an IPv4 /8, /16 or /24 written as its "
+                "network address)"
             )
     if not conditions:
         return ""

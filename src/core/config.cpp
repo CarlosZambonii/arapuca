@@ -490,13 +490,14 @@ bool valid_aws_secret(const std::string& secret) {
 /// The persona a sensor presents. A malformed value here does not make the
 /// honeypot stricter, it makes the impersonation contradict itself, so it
 /// is refused at startup like a malformed hostname.
-void validate_persona(const PersonaConfig& persona) {
+void validate_persona(const Config& config) {
+    const PersonaConfig& persona = config.persona;
     // The collection template is not an identity. A sensor still
     // wearing any of its published example values shares its face
     // with every other copy of the file, so it is refused here, at
     // startup, rather than discovered by whoever probes it first.
     // The showcase defaults are a different set and pass.
-    if (const std::string_view example = example_persona_field(persona); !example.empty()) {
+    if (const std::string_view example = example_persona_field(config); !example.empty()) {
         throw ConfigError(std::string(example) +
                           " still holds the example value from "
                           "config/arapuca.collection.example.yaml; generate a value "
@@ -563,42 +564,49 @@ void validate_identity(const Config& config) {
     }
 }
 
+/// The listeners and the paths they need. Kept out of
+/// validate_and_clamp so that function stays under the cognitive
+/// complexity threshold; the checks themselves are unchanged.
+void validate_listeners(const Config& config) {
+    if (config.events.path.empty()) {
+        throw ConfigError("events.path must not be empty");
+    }
+    if (config.ssh.enabled && config.ssh.port == 0) {
+        throw ConfigError("ssh.port must not be zero");
+    }
+    if (config.http.enabled && config.http.port == 0) {
+        throw ConfigError("http.port must not be zero");
+    }
+    if (config.telnet.enabled && config.telnet.port == 0) {
+        throw ConfigError("telnet.port must not be zero");
+    }
+    if (config.ssh.enabled && config.http.enabled && config.ssh.port == config.http.port) {
+        throw ConfigError("ssh.port and http.port must differ");
+    }
+    // Every enabled listener needs its own port. The honeypot binds them in
+    // one process, so a collision is a startup failure either way; caught
+    // here it names which two rather than surfacing as a bind error.
+    if (config.telnet.enabled) {
+        if (config.ssh.enabled && config.telnet.port == config.ssh.port) {
+            throw ConfigError("telnet.port and ssh.port must differ");
+        }
+        if (config.http.enabled && config.telnet.port == config.http.port) {
+            throw ConfigError("telnet.port and http.port must differ");
+        }
+    }
+    if (config.capture.enabled && config.capture.quarantine_dir.empty()) {
+        throw ConfigError("capture.quarantine_dir must not be empty");
+    }
+}
+
 }  // namespace
 
 std::vector<std::string> Config::validate_and_clamp() {
     std::vector<std::string> clamped;
 
     validate_identity(*this);
-    validate_persona(persona);
-    if (events.path.empty()) {
-        throw ConfigError("events.path must not be empty");
-    }
-    if (ssh.enabled && ssh.port == 0) {
-        throw ConfigError("ssh.port must not be zero");
-    }
-    if (http.enabled && http.port == 0) {
-        throw ConfigError("http.port must not be zero");
-    }
-    if (telnet.enabled && telnet.port == 0) {
-        throw ConfigError("telnet.port must not be zero");
-    }
-    if (ssh.enabled && http.enabled && ssh.port == http.port) {
-        throw ConfigError("ssh.port and http.port must differ");
-    }
-    // Every enabled listener needs its own port. The honeypot binds them in
-    // one process, so a collision is a startup failure either way; caught
-    // here it names which two rather than surfacing as a bind error.
-    if (telnet.enabled) {
-        if (ssh.enabled && telnet.port == ssh.port) {
-            throw ConfigError("telnet.port and ssh.port must differ");
-        }
-        if (http.enabled && telnet.port == http.port) {
-            throw ConfigError("telnet.port and http.port must differ");
-        }
-    }
-    if (capture.enabled && capture.quarantine_dir.empty()) {
-        throw ConfigError("capture.quarantine_dir must not be empty");
-    }
+    validate_persona(*this);
+    validate_listeners(*this);
 
     // Zero is never a stricter limit here, it is a broken one: a zero timeout
     // ends every session at once, a zero sample cap refuses every download,

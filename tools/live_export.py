@@ -49,6 +49,16 @@ ATTACK_EVENTS = (
     "'ssh.auth_attempt', 'telnet.auth_attempt', 'ssh.command', "
     "'telnet.command', 'http.login_attempt', 'capture.download'"
 )
+# The whole attack test, not only the event list: an SSH client that
+# only asks for a proxy channel, and an HTTP scanner that only takes
+# decoy files, never produce an event in the list above and used to
+# vanish from the feed and the map. A plain http.request stays out:
+# fetching the fake page is the visit the showcase invites, and the
+# decoy detail is what separates taking the bait from looking at it.
+ATTACK_CLAUSE = (
+    f"(event_type IN ({ATTACK_EVENTS}) OR event_type = 'ssh.channel_denied' "
+    "OR (event_type = 'http.request' AND decoy IS NOT NULL))"
+)
 
 # Distinct source addresses that must have tried a password before the page
 # shows it. One address is one visitor's guess; several is a spray.
@@ -235,7 +245,12 @@ ISO_NUMERIC = {
 }
 
 QUERIES = {
-    "totals": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
+    # events is every event, labelled as such; attackers and
+    # attack_events count only the attack clause, like the map, so a
+    # visitor who fetched the page is not an address in the headline.
+    "totals": f"SELECT count(*) AS events, "
+    f"filter(uniqueCount(src_ip), WHERE {ATTACK_CLAUSE}) AS attackers, "
+    f"filter(count(*), WHERE {ATTACK_CLAUSE}) AS attack_events, "
     f"filter(uniqueCount(session_id), WHERE service IN ('ssh', 'telnet')) AS sessions "
     f"FROM Log WHERE {SCOPE} SINCE 30 days ago",
     "captures": f"SELECT uniqueCount(sha256) AS samples FROM Log WHERE {SCOPE} "
@@ -244,13 +259,14 @@ QUERIES = {
     # attacks: one session is many events. The field and the page say
     # events, so the number is not read as a count of intrusions.
     "countries": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers "
-    f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL "
+    f"FROM Log WHERE {SCOPE} AND {ATTACK_CLAUSE} AND geo.country_iso IS NOT NULL "
     f"FACET geo.country_iso, geo.country LIMIT MAX SINCE 30 days ago",
     # The total beside the list above. A FACET query is LIMIT MAX and says
     # nothing when it cuts, so without this the page cannot tell a whole
     # list from a cut one.
     "countries_total": f"SELECT uniqueCount(geo.country_iso) AS total "
-    f"FROM Log WHERE {SCOPE} AND geo.country_iso IS NOT NULL SINCE 30 days ago",
+    f"FROM Log WHERE {SCOPE} AND {ATTACK_CLAUSE} AND geo.country_iso IS NOT NULL "
+    f"SINCE 30 days ago",
     # Not the HTTP form: the sensor records its password as [redacted], which
     # would otherwise rank as a password everyone tries.
     "passwords": f"SELECT count(*) AS tries, uniqueCount(src_ip) AS sources FROM Log "
@@ -303,13 +319,13 @@ QUERIES = {
     # resolves to the same place.
     "origins": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
     f"latest(geo.latitude) AS lat, latest(geo.longitude) AS lon "
-    f"FROM Log WHERE {SCOPE} AND event_type IN ({ATTACK_EVENTS}) "
+    f"FROM Log WHERE {SCOPE} AND {ATTACK_CLAUSE} "
     f"AND geo.city IS NOT NULL AND geo.city != '' "
     f"FACET geo.city, geo.country_iso, geo.country LIMIT 60 SINCE 30 days ago",
     # How many events the map can actually draw. The page states the gap
     # rather than letting the counters and the map quietly disagree.
     "located": f"SELECT count(*) AS located FROM Log WHERE {SCOPE} "
-    f"AND geo.country_iso IS NOT NULL SINCE 30 days ago",
+    f"AND {ATTACK_CLAUSE} AND geo.country_iso IS NOT NULL SINCE 30 days ago",
     # When the sensor first spoke. A wide window so a sensor up longer than
     # the map's 30 days is still dated from its real start, not clipped to it.
     "first_event": f"SELECT min(timestamp) AS first FROM Log WHERE {SCOPE} SINCE 180 days ago",
@@ -674,9 +690,27 @@ def build(
                 "attackers": attackers,
             }
         )
+    # Single-attacker origins carry no city, so several cities in one
+    # country published as several identical country lines in the list.
+    # They merge into one country row; drawn origins stay per city.
+    merged: list[dict[str, Any]] = []
+    single_by_country: dict[str, dict[str, Any]] = {}
+    for origin in origins:
+        if origin["city"]:
+            merged.append(origin)
+            continue
+        existing = single_by_country.get(origin["iso2"])
+        if existing is None:
+            single_by_country[origin["iso2"]] = origin
+            merged.append(origin)
+        else:
+            existing["events"] += origin["events"]
+            existing["attackers"] += origin["attackers"]
+    origins = merged
     origins.sort(key=lambda item: item["events"], reverse=True)
 
     located = int((results["located"] or [{}])[0].get("located") or 0)
+    attack_events = int(totals.get("attack_events") or totals.get("events") or 0)
     classified = int((results.get("classified") or [{}])[0].get("classified") or 0)
     first = (results["first_event"] or [{}])[0].get("first")
     # The earliest retained event is a lower bound, not the start: telemetry
@@ -773,16 +807,19 @@ def build(
         "sensor_location": sensor,
         "totals": {
             "events": int(totals.get("events") or 0),
+            "attack_events": attack_events,
             "attackers": int(totals.get("attackers") or 0),
             "sessions": int(totals.get("sessions") or 0),
             "samples": int(captures.get("samples") or 0),
             "countries": len(countries),
             "countries_total": countries_total,
             "countries_truncated": len(countries) < countries_total,
-            # Events with no country at all, so the map cannot draw them:
-            # the gap between events and located_events, stated outright
-            # instead of left for the page to derive.
-            "unlocated_events": int(totals.get("events") or 0) - located,
+            # Attack events with no country at all, so the map cannot
+            # draw them: the gap between attack_events and
+            # located_events, which count the same clause, stated
+            # outright instead of left for the page to derive from
+            # the all-events total.
+            "unlocated_events": attack_events - located,
             # Events the classifier mapped to a MITRE technique. The rest
             # are logins and session starts and ends, which carry none.
             "classified_events": classified,

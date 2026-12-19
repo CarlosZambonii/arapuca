@@ -21,7 +21,10 @@ WorkingDirectory=%h/arapuca
 ExecStart=%h/arapuca/.venv/bin/python tools/azul_sync.py sync --dispatcher http://127.0.0.1:8111
 # A run that cannot finish should not overlap the next timer tick; the
 # tool's own lock already refuses a second run, this bounds the first.
-TimeoutStartSec=2h
+# The bound sits above the tool's own worst case: the pull listing and
+# the transfer each allow an hour, and the push deadline another, so
+# 2h killed a healthy run the tool would have finished.
+TimeoutStartSec=4h
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

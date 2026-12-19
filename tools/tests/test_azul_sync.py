@@ -627,7 +627,7 @@ def test_a_pull_past_its_total_time_is_stopped(tmp_path, monkeypatch, capsys):
         assert kwargs["timeout"] == azul_sync.PULL_TOTAL_SECONDS
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
-    monkeypatch.setattr(azul_sync.subprocess, "run", hang)
+    monkeypatch.setattr(azul_sync, "_run_pull_process", hang)
     assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 2
     assert "stopped" in capsys.readouterr().err
 
@@ -654,9 +654,9 @@ def test_sync_holds_one_lock_across_pull_and_push(tmp_path, monkeypatch):
 
     def rsync(command, **kwargs):
         calls.append(command[0])
-        return subprocess.CompletedProcess(command, 0)
+        return azul_sync.PullResult(0, b"", "")
 
-    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
     assert azul_sync.main(["--local-dir", str(tmp_path), "sync", "--host", "h"]) == 0
     # The listing dry run and the transfer itself, both under the one lock.
     assert calls == ["rsync", "rsync"]
@@ -956,10 +956,10 @@ def test_pull_does_not_bring_pruned_samples_back(tmp_path, monkeypatch):
     seen = {}
 
     def rsync(command, **kwargs):
-        seen["command"], seen["input"] = command, kwargs["input"]
-        return subprocess.CompletedProcess(command, 0)
+        seen["command"], seen["input"] = command, kwargs["input_bytes"]
+        return azul_sync.PullResult(0, b"", "")
 
-    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
     assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 0
     command = seen["command"]
     assert command.index("--exclude-from=-") < command.index("--include=*.zip")
@@ -970,10 +970,10 @@ def test_pull_with_nothing_pruned_reads_no_exclusions(tmp_path, monkeypatch):
     seen = {}
 
     def rsync(command, **kwargs):
-        seen["command"], seen["input"] = command, kwargs["input"]
-        return subprocess.CompletedProcess(command, 0)
+        seen["command"], seen["input"] = command, kwargs["input_bytes"]
+        return azul_sync.PullResult(0, b"", "")
 
-    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
     assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 0
     assert "--exclude-from=-" not in seen["command"]
     assert seen["input"] is None
@@ -999,7 +999,9 @@ def test_state_files_are_private_whatever_the_umask(tmp_path):
     try:
         _store(tmp_path, b"private")
         azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
-        azul_sync.prune_samples(tmp_path, "http://azul", 0, now=_NOW)
+        azul_sync.prune_samples(
+            tmp_path, "http://azul", 30, now=azul_sync.datetime(2027, 2, 20, tzinfo=azul_sync.UTC)
+        )
     finally:
         os.umask(previous)
     for name in (azul_sync.STATE_FILE, azul_sync.PRUNED_FILE):
@@ -1230,8 +1232,11 @@ def test_pull_refuses_a_remote_dir_that_is_not_a_plain_absolute_path(tmp_path, r
 
 
 def test_pull_quotes_a_remote_dir_with_a_space(tmp_path):
+    # --protect-args carries the space; hand quoting broke against a
+    # real rsync, which split the quoted path anyway.
     command = azul_sync.pull_command("h", 22, tmp_path / "key", "/var/lib/my dir", tmp_path)
-    assert command[-2] == "h:'/var/lib/my dir/'"
+    assert "--protect-args" in command
+    assert command[-2] == "h:/var/lib/my dir/"
 
 
 def test_pull_hands_rsync_a_minimal_environment(tmp_path, monkeypatch):
@@ -1241,9 +1246,9 @@ def test_pull_hands_rsync_a_minimal_environment(tmp_path, monkeypatch):
 
     def rsync(command, **kwargs):
         seen.update(kwargs)
-        return subprocess.CompletedProcess(command, 0)
+        return azul_sync.PullResult(0, b"", "")
 
-    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
     assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 0
     assert "ARAPUCA_QUARANTINE_PASSWORD" not in seen["env"]
     assert "SOME_OTHER_SECRET" not in seen["env"]
@@ -1340,7 +1345,7 @@ def test_a_stored_size_that_is_not_the_sent_size_is_refused(tmp_path):
     assert http.events == []
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 413, 422])
+@pytest.mark.parametrize("status", [413, 422])
 def test_a_permanent_refusal_is_set_aside_with_a_record(tmp_path, status):
     sha = _store(tmp_path, b"refused for good")
     http = _Dispatcher(event_status=status)
@@ -1361,7 +1366,7 @@ def test_a_permanent_refusal_is_set_aside_with_a_record(tmp_path, status):
 def test_a_permanent_refusal_for_one_dispatcher_does_not_block_another(tmp_path):
     _store(tmp_path, b"wrong azul")
     azul_sync.push_samples(
-        tmp_path, "http://azul", [PASSWORD], _Dispatcher(event_status=404), _clock
+        tmp_path, "http://azul", [PASSWORD], _Dispatcher(event_status=422), _clock
     )
     assert azul_sync.push_samples(tmp_path, "http://other", [PASSWORD], _Dispatcher(), _clock) == (
         1,
@@ -1466,10 +1471,10 @@ def _pull_with_listing(tmp_path, monkeypatch, listing, extra=()):
     def rsync(command, **kwargs):
         calls.append(command)
         if "--dry-run" in command:
-            return subprocess.CompletedProcess(command, 0, stdout=listing.encode())
-        return subprocess.CompletedProcess(command, 0)
+            return azul_sync.PullResult(0, listing.encode(), "")
+        return azul_sync.PullResult(0, b"", "")
 
-    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
     code = azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h", *extra])
     return code, calls
 
@@ -1501,10 +1506,10 @@ def test_a_partial_pull_still_pushes_what_arrived(tmp_path, monkeypatch, capsys)
 
     def rsync(command, **kwargs):
         if "--dry-run" in command:
-            return subprocess.CompletedProcess(command, 0, stdout=b"")
-        return subprocess.CompletedProcess(command, 23)
+            return azul_sync.PullResult(0, b"", "")
+        return azul_sync.PullResult(23, b"", "")
 
-    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
     monkeypatch.setenv("ARAPUCA_QUARANTINE_PASSWORD", PASSWORD)
     sent = []
     monkeypatch.setattr(
@@ -1541,7 +1546,7 @@ def test_prune_eventually_deletes_rejected_and_orphaned_files(tmp_path):
     assert done == 2
     assert not (tmp_path / f"{rejected}.zip").exists()
     assert not (tmp_path / f"{orphan}.zip.json").exists()
-    assert rejected in _pruned(tmp_path)
+    assert rejected not in _pruned(tmp_path)
 
 
 def test_a_crash_mid_push_keeps_every_accepted_sample_recorded(tmp_path):
@@ -1584,3 +1589,248 @@ def test_recording_sends_does_not_rewrite_the_whole_state_per_sample(tmp_path, m
         == 10
     )
     assert saves["n"] <= 2
+
+
+def _journal(tmp_path, sha, phase="uploaded", stream=None, timestamp="2026-12-17T15:00:00Z"):
+    azul_sync.save_journal(
+        tmp_path / azul_sync.JOURNAL_FILE,
+        {
+            "destination": "http://azul",
+            "sha256": sha,
+            "phase": phase,
+            "timestamp": timestamp,
+            "stream": stream,
+        },
+    )
+
+
+def _stream(sha, size):
+    return {"label": "content", "sha256": sha, "size": size, "file_format": "text/plain"}
+
+
+def test_a_pending_journal_is_resumed_before_a_sample_that_sorts_first(tmp_path):
+    # The pending sample sorts after the new one; sending the new one first
+    # would overwrite the journal and lose the pending event's identity.
+    contents = [f"sample {index}".encode() for index in range(6)]
+    shas = [_store(tmp_path, content) for content in contents]
+    pending_sha = max(shas)
+    pending_content = contents[shas.index(pending_sha)]
+    _journal(tmp_path, pending_sha, stream=_stream(pending_sha, len(pending_content)))
+    http = _Dispatcher()
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert counts.sent == len(shas)
+    # The pending event goes first, with its journaled timestamp, and its
+    # bytes are not uploaded again.
+    assert http.events[0][2][0]["entity"]["sha256"] == pending_sha
+    assert http.events[0][2][0]["timestamp"] == "2026-12-17T15:00:00Z"
+    assert pending_content not in [data for _url, data in http.uploads]
+
+
+def test_a_pending_journal_whose_sample_is_gone_is_not_overwritten(tmp_path):
+    _store(tmp_path, b"present")
+    missing = "f" * 64
+    _journal(tmp_path, missing, phase="intent")
+    http = _Dispatcher()
+    with pytest.raises(azul_sync.SyncError, match="journal"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.uploads == []
+    assert azul_sync.load_journal(tmp_path / azul_sync.JOURNAL_FILE)["sha256"] == missing
+
+
+def test_a_journal_stream_for_another_sample_is_refused(tmp_path):
+    sha = _store(tmp_path, b"mine")
+    _journal(tmp_path, sha, stream=_stream("a" * 64, 4))
+    with pytest.raises(azul_sync.SyncError, match="journal"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+
+
+def test_a_journal_stream_with_the_wrong_size_is_refused(tmp_path):
+    sha = _store(tmp_path, b"mine")
+    _journal(tmp_path, sha, stream=_stream(sha, 999))
+    http = _Dispatcher()
+    with pytest.raises(azul_sync.SyncError, match="journal"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.events == []
+    assert (tmp_path / azul_sync.JOURNAL_FILE).exists()
+
+
+def test_a_journal_with_a_bad_timestamp_is_refused(tmp_path):
+    sha = _store(tmp_path, b"mine")
+    _journal(tmp_path, sha, phase="intent", timestamp="not-a-time")
+    with pytest.raises(azul_sync.SyncError, match="journal"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+
+
+class _GarbageEvent(_Dispatcher):
+    def post(self, url, **kwargs):
+        if "/api/v2/event" in url:
+            self.events.append((url, kwargs.get("params"), kwargs["json"]))
+            return _Response(200, {"unexpected": True})
+        return super().post(url, **kwargs)
+
+
+def test_an_ambiguous_event_answer_keeps_the_journal_and_stops(tmp_path):
+    _store(tmp_path, b"first sample")
+    _store(tmp_path, b"second sample")
+    http = _GarbageEvent()
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    # The event may have been accepted; the journal stays, and no later
+    # sample overwrites it.
+    assert counts.failed == 2
+    assert len(http.events) == 1
+    journal = azul_sync.load_journal(tmp_path / azul_sync.JOURNAL_FILE)
+    assert journal["phase"] == "uploaded"
+
+
+def test_a_journal_write_failure_after_acceptance_keeps_the_old_journal(tmp_path, monkeypatch):
+    sha = _store(tmp_path, b"accepted then unrecordable")
+    real_save = azul_sync.save_journal
+
+    def failing(path, record):
+        if record.get("phase") == "accepted":
+            raise azul_sync.SyncError("disk full")
+        return real_save(path, record)
+
+    monkeypatch.setattr(azul_sync, "save_journal", failing)
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    assert counts.failed == 1
+    journal = azul_sync.load_journal(tmp_path / azul_sync.JOURNAL_FILE)
+    assert journal["sha256"] == sha
+    assert journal["phase"] == "uploaded"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_configuration_refusal_aborts_without_setting_samples_aside(tmp_path, status):
+    for index in range(3):
+        _store(tmp_path, f"config {index}".encode())
+    http = _Dispatcher(event_status=status)
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert counts == (0, 0, 3, 0)
+    assert len(http.events) == 1
+    assert not (tmp_path / azul_sync.DEAD_LETTER_FILE).exists() or _dead(tmp_path) == {}
+    assert not (tmp_path / azul_sync.JOURNAL_FILE).exists()
+
+
+@pytest.mark.parametrize("status", [413, 422])
+def test_a_sample_refusal_sets_only_that_sample_aside(tmp_path, status):
+    _store(tmp_path, b"refused sample")
+    http = _Dispatcher(event_status=status)
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert counts == (0, 0, 1, 0)
+    assert len(_dead(tmp_path)) == 1
+
+
+def test_a_dripping_reply_hits_a_total_deadline(tmp_path):
+    class Drip:
+        status_code = 200
+
+        def __init__(self):
+            self.headers = {}
+
+        def iter_content(self, chunk_size=8192):
+            import time as _time
+
+            for _ in range(100):
+                _time.sleep(0.01)
+                yield b"x"
+
+        def close(self):
+            pass
+
+    with pytest.raises(azul_sync.SyncError, match="deadline"):
+        azul_sync._reply(Drip(), "upload refused", deadline_seconds=0.05)
+
+
+def test_append_sent_log_fsyncs_the_directory(tmp_path, monkeypatch):
+    synced = []
+    real_fsync = os.fsync
+
+    def recording(fd):
+        synced.append(os.fstat(fd).st_mode)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(azul_sync.os, "fsync", recording)
+    azul_sync.append_sent_log(tmp_path / azul_sync.SENT_LOG_FILE, "http://azul", "a" * 64, _clock())
+    import stat as _stat
+
+    assert any(_stat.S_ISDIR(mode) for mode in synced)
+
+
+def test_pull_protects_a_remote_dir_with_a_space(tmp_path):
+    command = azul_sync.pull_command("h", 22, tmp_path / "key", "/var/lib/my dir", tmp_path)
+    assert "--protect-args" in command
+    assert command[-2] == "h:/var/lib/my dir/"
+
+
+def test_a_listing_past_the_cap_is_stopped_not_buffered(tmp_path):
+    import sys as _sys
+
+    with pytest.raises(azul_sync.SyncError, match="listing"):
+        azul_sync._run_pull_process(
+            [_sys.executable, "-c", "print('x' * 100000)"],
+            input_bytes=None,
+            env={},
+            timeout=10,
+            stdout_cap=1024,
+        )
+
+
+def test_a_transfer_growing_past_the_quota_is_stopped(tmp_path):
+    import sys as _sys
+
+    script = (
+        "import pathlib, time; "
+        f"pathlib.Path({str(tmp_path / 'big.zip')!r}).write_bytes(b'x' * 100000); "
+        "time.sleep(30)"
+    )
+    with pytest.raises(azul_sync.QuotaExceeded):
+        azul_sync._run_pull_process(
+            [_sys.executable, "-c", script],
+            input_bytes=None,
+            env={},
+            timeout=10,
+            stdout_cap=1024,
+            watch_dir=tmp_path,
+            watch_quota=1000,
+        )
+
+
+def test_sync_pushes_what_is_local_when_the_pull_quota_refuses(tmp_path, monkeypatch, capsys):
+    _store(tmp_path, b"already here")
+    listing = f"900\t{'a' * 64}.zip\n900\t{'b' * 64}.zip\n"
+
+    def fake_run(command, **kwargs):
+        if "--dry-run" in command:
+            return azul_sync.PullResult(0, listing.encode(), "")
+        raise AssertionError("transfer must not start past the quota")
+
+    monkeypatch.setattr(azul_sync, "_run_pull_process", fake_run)
+    monkeypatch.setenv("ARAPUCA_QUARANTINE_PASSWORD", PASSWORD)
+    pushed = []
+    monkeypatch.setattr(
+        azul_sync,
+        "push_samples",
+        lambda *a, **k: pushed.append(True) or azul_sync.Counts(sent=1),
+    )
+    code = azul_sync.main(
+        ["--local-dir", str(tmp_path), "sync", "--host", "h", "--max-pull-bytes", "1000"]
+    )
+    assert code == 1
+    assert pushed == [True]
+    assert "quota" in capsys.readouterr().err
+
+
+def test_prune_refuses_zero_days(tmp_path):
+    with pytest.raises(azul_sync.SyncError, match="older-than-days"):
+        azul_sync.prune_samples(tmp_path, "http://azul", 0, now=_NOW)
+
+
+def test_prune_does_not_block_a_never_sent_sample_from_returning(tmp_path):
+    rejected = _store(tmp_path, b"broken sidecar, maybe fixed on the vps")
+    (tmp_path / f"{rejected}.zip.json").write_text("{broken")
+    old = _NOW.timestamp() - 40 * 86400
+    for name in (f"{rejected}.zip", f"{rejected}.zip.json"):
+        os.utime(tmp_path / name, (old, old))
+    done, _kept = azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
+    assert done == 1
+    assert rejected not in _pruned(tmp_path)

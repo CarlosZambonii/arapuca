@@ -990,10 +990,13 @@ public:
         // the enumeration was invisible. See HttpAddressAggregates.
         const auto now_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-        enrich::HttpSignals signals = aggregates_.observe(
-            address, port, std::hash<std::string>{}(user_agent),
-            std::hash<std::string>{}(path), is_tool_user_agent(user_agent),
-            user_agent.starts_with("Mozilla/"), now_ms);
+        enrich::HttpSignals signals = aggregates_.observe(address,
+                                                          port,
+                                                          std::hash<std::string>{}(user_agent),
+                                                          std::hash<std::string>{}(path),
+                                                          is_tool_user_agent(user_agent),
+                                                          user_agent.starts_with("Mozilla/"),
+                                                          now_ms);
         return {connection.id, signals};
     }
 
@@ -1046,15 +1049,15 @@ private:
     /// Make room in a capped map: expired entries first, then the oldest,
     /// never an arbitrary one. Under a flood of fresh addresses the
     /// arbitrary eviction could drop the very aggregate being built.
-    template <typename Map>
-    static void make_room(Map& map, std::chrono::steady_clock::time_point now,
+    template<typename Map>
+    static void make_room(Map& map,
+                          std::chrono::steady_clock::time_point now,
                           std::chrono::steady_clock::duration idle) {
         if (map.size() < limits::kMaxConnectionRateKeys) {
             return;
         }
-        std::erase_if(map, [now, idle](const auto& entry) {
-            return now - entry.second.last_seen >= idle;
-        });
+        std::erase_if(
+            map, [now, idle](const auto& entry) { return now - entry.second.last_seen >= idle; });
         while (map.size() >= limits::kMaxConnectionRateKeys) {
             const auto oldest = std::ranges::min_element(
                 map, {}, [](const auto& entry) { return entry.second.last_seen; });

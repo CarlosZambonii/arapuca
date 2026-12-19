@@ -26,6 +26,8 @@ anything is installed.
 
 from __future__ import annotations
 
+import fnmatch
+import json
 import pathlib
 import re
 import sys
@@ -101,8 +103,23 @@ def check_fuzz_targets(root: pathlib.Path) -> list[str]:
     return problems
 
 
+# The cosign release checksum the Ansible playbook pins, recorded here
+# from the release's checksums file so a version bump that forgets the
+# sha, or a sha edited alone, is caught before a deploy verifies a
+# binary against a checksum nobody checked. A new version adds its
+# entry in the same commit that bumps the three homes.
+COSIGN_SHA256 = {
+    "v3.1.4": "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa",
+}
+
+
 def check_cosign_version(root: pathlib.Path) -> list[str]:
-    """One cosign version in three places, checked so they cannot drift."""
+    """One cosign version in three places, checked so they cannot drift.
+
+    Every mention in each home must agree, not only the first: a second
+    installer step added with a newer release was invisible while the
+    first still matched. The Ansible sha is checked against the
+    recorded release checksum above."""
     homes = {
         ".github/workflows/docker.yml": r"cosign-release:\s*(\S+)",
         ".github/workflows/ci.yml": r"cosign-release:\s*(\S+)",
@@ -115,15 +132,99 @@ def check_cosign_version(root: pathlib.Path) -> list[str]:
         if not path.is_file():
             problems.append(f"no cosign version found in {home} (file missing)")
             continue
-        match = re.search(pattern, path.read_text(encoding="utf-8"))
-        if match is None:
+        found = re.findall(pattern, path.read_text(encoding="utf-8"))
+        if not found:
             problems.append(f"no cosign version found in {home}")
-        else:
-            versions[home] = match.group(1)
+            continue
+        if len(set(found)) > 1:
+            problems.append(f"cosign versions disagree within {home}: {sorted(set(found))}")
+        versions[home] = found[0]
     if len(set(versions.values())) > 1:
         listed = ", ".join(f"{home} has {version}" for home, version in versions.items())
         problems.append(f"cosign versions disagree: {listed}")
+    site = root / "deploy/ansible/site.yml"
+    if site.is_file() and versions:
+        version = next(iter(versions.values()))
+        match = re.search(r'arapuca_cosign_sha256:\s*"([0-9a-f]{64})"', site.read_text("utf-8"))
+        if match is None:
+            problems.append("no arapuca_cosign_sha256 found in deploy/ansible/site.yml")
+        elif version not in COSIGN_SHA256:
+            problems.append(
+                f"cosign {version} has no recorded release sha256 in "
+                "scripts/check_ci_consistency.py; add it from the release checksums"
+            )
+        elif match.group(1) != COSIGN_SHA256[version]:
+            problems.append(
+                f"arapuca_cosign_sha256 does not match the recorded cosign {version} release sha256"
+            )
     return problems
+
+
+def _dockerfile_copy_sources(dockerfile: str) -> set[str]:
+    """The local sources of every COPY, in the shapes a Dockerfile uses.
+
+    Flags (--chown, --chmod, --from), the JSON array form, comments and
+    line continuations each used to produce a false source or hide a
+    real one: a commented COPY demanded a path filter for a directory
+    nothing copies, and a continued COPY's later sources were never
+    checked at all."""
+    sources: set[str] = set()
+    # Join continuations first, so one instruction is one line.
+    joined = re.sub(r"\\\n[ \t]*", " ", dockerfile)
+    for line in joined.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = re.match(r"(?i)COPY\s+(.*)$", stripped)
+        if match is None:
+            continue
+        rest = match.group(1).strip()
+        # Flags come before the sources; --from names another stage,
+        # whose files are not in this repository at all.
+        from_stage = False
+        while rest.startswith("--"):
+            flag, _, rest = rest.partition(" ")
+            from_stage = from_stage or flag.startswith("--from")
+            rest = rest.strip()
+        if from_stage or not rest:
+            continue
+        if rest.startswith("["):
+            try:
+                parts = json.loads(rest)
+            except ValueError:
+                continue
+            if not isinstance(parts, list) or len(parts) < 2:
+                continue
+            tokens = [str(part) for part in parts[:-1]]
+        else:
+            tokens = rest.split()[:-1]
+        for token in tokens:
+            # A variable or a URL source is not a repository path.
+            if "$" in token or "://" in token:
+                continue
+            sources.add(token)
+    return sources
+
+
+def _path_filter_covers(listed: set[str], source: str) -> bool:
+    """Whether some pull request path pattern covers a COPY source.
+
+    A directory copied without its trailing slash, and a glob source,
+    are covered by the directory pattern above them; demanding the
+    source spelled exactly as a pattern false-positived on both."""
+    if source in listed:
+        return True
+    directory = source.rstrip("/")
+    if f"{directory}/**" in listed:
+        return True
+    for pattern in listed:
+        if pattern.endswith("/**"):
+            prefix = pattern[:-3]
+            if directory == prefix or directory.startswith(prefix + "/"):
+                return True
+        elif fnmatch.fnmatch(directory, pattern) or fnmatch.fnmatch(source, pattern):
+            return True
+    return False
 
 
 def check_docker_paths(root: pathlib.Path) -> list[str]:
@@ -132,25 +233,17 @@ def check_docker_paths(root: pathlib.Path) -> list[str]:
     workflow_path = root / ".github/workflows/docker.yml"
     if not dockerfile_path.is_file() or not workflow_path.is_file():
         return ["Dockerfile or docker.yml missing; cannot check PR paths"]
-    dockerfile = dockerfile_path.read_text(encoding="utf-8")
-    sources: set[str] = set()
-    for line in dockerfile.splitlines():
-        match = re.match(r"COPY\s+(?!\-\-from=)(.+?)\s+\S+\s*$", line)
-        if match:
-            sources.update(match.group(1).split())
+    sources = _dockerfile_copy_sources(dockerfile_path.read_text(encoding="utf-8"))
     workflow = workflow_path.read_text(encoding="utf-8")
     block = re.search(r"pull_request:\n(?:.*\n)*?\s+paths:\n((?:\s+- \".*\"\n)+)", workflow)
     if block is None:
         return ["no pull_request paths found in docker.yml"]
     listed = set(re.findall(r'- "([^"]+)"', block.group(1)))
-    problems = []
-    for source in sorted(sources):
-        expected = source + "**" if source.endswith("/") else source
-        if expected not in listed:
-            problems.append(
-                f"Dockerfile COPYs {source} but docker.yml pull_request paths has no {expected}"
-            )
-    return problems
+    return [
+        f"Dockerfile COPYs {source} but docker.yml pull_request paths does not cover it"
+        for source in sorted(sources)
+        if not _path_filter_covers(listed, source)
+    ]
 
 
 def check(root: pathlib.Path) -> list[str]:

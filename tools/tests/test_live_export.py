@@ -784,3 +784,37 @@ def test_series_buckets_are_calendar_aligned_and_the_last_is_partial():
     payload = live_export.build(results, None, now=datetime(2025, 12, 20, 6, 0, tzinfo=UTC))
     assert payload["daily"][0]["partial"] is False
     assert payload["daily"][-1]["partial"] is True
+
+
+def test_build_merges_single_attacker_origins_by_country():
+    results = _results_for_build()
+    results["origins"] = [
+        {
+            "facet": ["Paris", "FR", "France"],
+            "events": 10,
+            "attackers": 1,
+            "lat": 48.85,
+            "lon": 2.35,
+        },
+        {"facet": ["Lyon", "FR", "France"], "events": 5, "attackers": 1, "lat": 45.76, "lon": 4.83},
+        {
+            "facet": ["Berlin", "DE", "Germany"],
+            "events": 7,
+            "attackers": 3,
+            "lat": 52.52,
+            "lon": 13.4,
+        },
+    ]
+    payload = live_export.build(results, None)
+    france = [origin for origin in payload["origins"] if origin["iso2"] == "FR"]
+    assert len(france) == 1
+    assert france[0]["events"] == 15
+    assert france[0]["attackers"] == 2
+    assert france[0]["city"] == "" and france[0]["lat"] is None
+
+
+def test_map_queries_count_attack_events_like_the_origins():
+    for key in ("countries", "countries_total", "located"):
+        assert "ssh.channel_denied" in live_export.QUERIES[key], key
+        assert "decoy IS NOT NULL" in live_export.QUERIES[key], key
+    assert "attack_events" in live_export.QUERIES["totals"]

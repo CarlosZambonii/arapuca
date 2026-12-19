@@ -261,11 +261,18 @@ before the sensor starts:
   and by CI against the digest pinned in the playbook;
 * the CycloneDX SBOM attestation, checked in the same two places;
 * the GitHub build provenance attestation, checked by CI against
-  the pinned digest (`gh attestation verify`), and by hand with:
+  the pinned digest (`gh attestation verify`, anchored to this
+  repository, the `docker.yml` signer workflow, the `main` ref and
+  the SLSA provenance predicate; `--owner` alone would accept any
+  attestation from any of the owner's repositories), and by hand
+  with:
 
 ```bash
 gh attestation verify oci://ghcr.io/carloszambonii/arapuca@<digest> \
-  --owner CarlosZambonii
+  --repo CarlosZambonii/arapuca \
+  --signer-workflow CarlosZambonii/arapuca/.github/workflows/docker.yml \
+  --source-ref refs/heads/main \
+  --predicate-type https://slsa.dev/provenance/v1
 ```
 
 The SBOM describes the image, meaning the Ubuntu packages in it.
