@@ -4,6 +4,8 @@
 #include <arapuca/core/persona_state.hpp>
 #include <arapuca/core/timing.hpp>
 
+#include "../support/read_file.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -100,8 +102,7 @@ TEST(PersonaState, APlantedTemporaryLinkIsNotFollowed) {
         PersonaState state(path);
         (void)state.boot_epoch("ssh", 100.0, 1'800'000'000);
     }
-    std::ifstream victim_in(victim);
-    EXPECT_EQ("untouched", std::string(std::istreambuf_iterator<char>(victim_in), {}));
+    EXPECT_EQ("untouched", arapuca::testing::read_whole_file(victim));
     EXPECT_TRUE(std::filesystem::exists(path));
     EXPECT_EQ(std::filesystem::perms::none,
               std::filesystem::status(path).permissions() &

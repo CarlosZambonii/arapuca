@@ -2,6 +2,8 @@
 #include <arapuca/util/private_file.hpp>
 #include <arapuca/util/socket_options.hpp>
 
+#include "../support/read_file.hpp"
+
 #include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -22,8 +24,7 @@ std::filesystem::path temp_dir(const std::string& name) {
 }
 
 std::string read_all(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    return arapuca::testing::read_whole_file(path);
 }
 
 }  // namespace
