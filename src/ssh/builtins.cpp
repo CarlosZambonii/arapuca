@@ -3623,6 +3623,7 @@ std::string Interpreter::job_line(int id,
     return lead + std::string(pad, ' ') + job.command + "\n";
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_jobs(Args& argv, Io& io) {
     std::size_t i = 1;
     if (!dash() && i + 1 < argv.size() && argv[i] == "-x") {
@@ -4167,6 +4168,7 @@ int Interpreter::kill_list(const Args& argv, Io& io) {
     return 0;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_kill(Args& argv, Io& io) {
     if (ash()) {
         return ash_kill(argv, io);
@@ -4586,6 +4588,7 @@ int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io)
     return dispatch(std::move(rest), io, line_);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_sudo(Args& argv, Io& io) {
     // This invocation's ordinal in the run, so a held line's replay can
     // tell the sudo that already prompted from the others on the line.
@@ -4729,6 +4732,7 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
     throw SudoSignal{};
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_wrapper(Args& argv, Io& io) {
     const std::string self = argv.front();
     if (self == "flock") {
@@ -5131,6 +5135,7 @@ std::vector<std::vector<std::string>> xargs_line_calls(const std::vector<std::st
 
 }  // namespace
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_xargs(Args& argv, Io& io) {
     const XargsOptions options = parse_xargs(argv);
     if (!options.superseded_warning.empty()) {

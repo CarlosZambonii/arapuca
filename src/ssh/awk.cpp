@@ -557,6 +557,7 @@ private:
         return stmt;
     }
 
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity)
     StmtPtr keyword_statement() {
         const std::string word = peek().text;
         const std::size_t word_line = peek().line;

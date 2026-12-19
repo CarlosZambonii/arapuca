@@ -1220,6 +1220,7 @@ int uid_of_name(const std::string& user) {
     return found == kUids.end() ? 1000 : found->second;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_pgrep(ShellContext& context, const std::vector<std::string>& argv) {
     const bool pidof_tool = argv.front().ends_with("pidof");
     bool list_name = false;
@@ -1289,6 +1290,7 @@ CommandOutcome cmd_pgrep(ShellContext& context, const std::vector<std::string>& 
     return outcome;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& argv) {
     bool all = false;
     bool full = false;
@@ -2493,6 +2495,7 @@ std::string wget_human(std::size_t bytes) {
     return std::format("{:.1f}M", kib / 1024.0);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::string content_type_of(const std::string& name) {
     std::string lower = name;
     std::ranges::transform(
@@ -2620,6 +2623,7 @@ std::string save_download(ShellContext& context, const std::string& name, const 
 /// answer the attacker reads is staged from the URL itself: its host, the
 /// address the persona's resolver gives it, the live date, and a file whose
 /// size is the announced one.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
     if (has_option(argv, "--help") || has_option(argv, "-h")) {
@@ -2946,6 +2950,7 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
     return outcome;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
     if (has_option(argv, "--help") || has_option(argv, "-h")) {
@@ -3087,7 +3092,7 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             continue;
         }
         const std::optional<std::string> address = target.numeric ? std::optional(target.host)
-                                                   : invalid_numeric_host(target)
+                                                   : invalid_numeric_host(target)  // NOLINT(readability-avoid-nested-conditional-operator)
                                                        ? std::nullopt
                                                        : staged_resolve(context, target.host);
         if (!address) {
@@ -3147,8 +3152,8 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
         }
         // -o - is stdout, as wget -O - is; it never makes a file '-'.
         const std::string name = output_name == "-"     ? std::string()
-                                 : !output_name.empty() ? output_name
-                                 : remote_name          ? basename_of(url)
+                                 : !output_name.empty() ? output_name  // NOLINT(readability-avoid-nested-conditional-operator)
+                                 : remote_name          ? basename_of(url)  // NOLINT(readability-avoid-nested-conditional-operator)
                                                         : std::string();
         if (verbose) {
             outcome.error += std::format(
@@ -3375,6 +3380,7 @@ std::string read_who(std::string_view spec, std::size_t& i) {
 }
 
 /// Apply one +rwx, -x or =rw to the classes in `who`.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void apply_clause(std::string& mode, std::string_view who, char op, std::string_view perms) {
     constexpr std::string_view kLetters = "rwx";
     for (const char target : who) {
@@ -3444,6 +3450,7 @@ std::string apply_mode(std::string mode, std::string_view spec, bool directory) 
     return mode;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& argv) {
     // The mode may itself start with a dash (-x), so operands are taken
     // positionally after options like -R.
@@ -3697,7 +3704,7 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
     // A new link needs its directory writable; replacing one with -f
     // takes the old entry out, which is unlink's gate, sticky and all.
     const std::string_view denial = existing_link == nullptr ? write_denial(context, real_name)
-                                    : force                  ? unlink_denial(context, real_name)
+                                    : force                  ? unlink_denial(context, real_name)  // NOLINT(readability-avoid-nested-conditional-operator)
                                                              : std::string_view{};
     if (!denial.empty()) {
         return fail("ln: failed to create " + kind + " '" + name + "': " + std::string(denial) +
@@ -3929,6 +3936,7 @@ struct SocketQuery {
     std::string error;
 };
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_tool) {
     SocketQuery query;
     const std::string tool = ss_tool ? "ss" : "netstat";
@@ -3987,11 +3995,11 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
                 next == ">=" || next == "eq" || next == "ne" || next == "lt" || next == "gt" ||
                 next == "le" || next == "ge") {
                 filter.op = next == "eq"   ? "="
-                            : next == "ne" ? "!="
-                            : next == "lt" ? "<"
-                            : next == "gt" ? ">"
-                            : next == "le" ? "<="
-                            : next == "ge" ? ">="
+                            : next == "ne" ? "!="  // NOLINT(readability-avoid-nested-conditional-operator)
+                            : next == "lt" ? "<"  // NOLINT(readability-avoid-nested-conditional-operator)
+                            : next == "gt" ? ">"  // NOLINT(readability-avoid-nested-conditional-operator)
+                            : next == "le" ? "<="  // NOLINT(readability-avoid-nested-conditional-operator)
+                            : next == "ge" ? ">="  // NOLINT(readability-avoid-nested-conditional-operator)
                                            : next;
                 if (i + 1 < argv.size()) {
                     filter.value = argv[++i];
@@ -4110,6 +4118,7 @@ std::pair<std::string, std::string> endpoint_parts(const std::string& endpoint) 
     return {endpoint.substr(0, colon), endpoint.substr(colon + 1)};
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool any_protocol) {
     const bool protocol = !any_protocol || (socket.proto.starts_with("tcp") && query.tcp) ||
                           (socket.proto == "udp" && query.udp) ||
@@ -4152,10 +4161,10 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
             }
             const int actual = port_of(filter.kind == "sport" ? local_port : remote_port);
             const bool ok = filter.op == "="    ? actual == wanted_port
-                            : filter.op == "!=" ? actual != wanted_port
-                            : filter.op == "<"  ? actual >= 0 && actual < wanted_port
-                            : filter.op == ">"  ? actual > wanted_port
-                            : filter.op == "<=" ? actual >= 0 && actual <= wanted_port
+                            : filter.op == "!=" ? actual != wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
+                            : filter.op == "<"  ? actual >= 0 && actual < wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
+                            : filter.op == ">"  ? actual > wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
+                            : filter.op == "<=" ? actual >= 0 && actual <= wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
                                                 : actual >= wanted_port;
             if (!ok) {
                 return false;
@@ -4187,8 +4196,8 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
     }
     if (!query.state_filter.empty()) {
         const std::string state = socket.state == "ESTABLISHED" ? "ESTABLISHED"
-                                  : socket.state == "LISTEN"    ? "LISTENING"
-                                  : socket.proto == "udp"       ? "UNCONN"
+                                  : socket.state == "LISTEN"    ? "LISTENING"  // NOLINT(readability-avoid-nested-conditional-operator)
+                                  : socket.proto == "udp"       ? "UNCONN"  // NOLINT(readability-avoid-nested-conditional-operator)
                                                                 : socket.state;
         const std::string wanted =
             query.state_filter == "LISTEN" ? "LISTENING" : query.state_filter;
@@ -4248,6 +4257,7 @@ bool pid_visible(const ShellContext& context, const StagedSocket& socket) {
     return context.username == "root" || socket.user == context.username;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>& argv) {
     const SocketQuery query = parse_socket_query(argv, false);
     if (query.help) {
@@ -4314,7 +4324,7 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
     const bool want_inet = !any_protocol || query.tcp || query.udp;
     if (want_inet) {
         const char* scope = query.all         ? "servers and established"
-                            : query.listening ? "only servers"
+                            : query.listening ? "only servers"  // NOLINT(readability-avoid-nested-conditional-operator)
                                               : "w/o servers";
         out += std::string("Active Internet connections (") + scope + ")\n";
         out += "Proto Recv-Q Send-Q Local Address           Foreign Address         State";
@@ -4362,7 +4372,7 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
     }
     if (!any_protocol || query.unix_sockets || query.all) {
         const char* scope = query.all         ? "servers and established"
-                            : query.listening ? "only servers"
+                            : query.listening ? "only servers"  // NOLINT(readability-avoid-nested-conditional-operator)
                                               : "w/o servers";
         out += std::string("Active UNIX domain sockets (") + scope + ")\n";
         out += "Proto RefCnt Flags       Type       State         I-Node   Path\n";
@@ -4372,7 +4382,7 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
             }
             const bool accepting = socket.state == "LISTEN";
             const std::string state = accepting              ? "LISTENING"
-                                      : socket.state.empty() ? ""
+                                      : socket.state.empty() ? ""  // NOLINT(readability-avoid-nested-conditional-operator)
                                                              : socket.state;
             out += std::format("unix  2      {:<12}{:<11}{:<14}{:<9}{}\n",
                                accepting ? "[ ACC ]" : "[ ]",
@@ -4390,6 +4400,7 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
     return ok(out);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& argv) {
     const SocketQuery query = parse_socket_query(argv, true);
     if (query.help) {
@@ -4478,10 +4489,10 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
     out += query.programs ? " Process\n" : "\n";
     for (const StagedSocket* socket : shown) {
         const std::string state = socket->state == "ESTABLISHED" ? "ESTAB"
-                                  : socket->state == "CONNECTED" ? "ESTAB"
-                                  : socket->state == "LISTEN"    ? "LISTEN"
-                                  : socket->proto == "udp"       ? "UNCONN"
-                                  : socket->proto == "unix"      ? "UNCONN"
+                                  : socket->state == "CONNECTED" ? "ESTAB"  // NOLINT(readability-avoid-nested-conditional-operator)
+                                  : socket->state == "LISTEN"    ? "LISTEN"  // NOLINT(readability-avoid-nested-conditional-operator)
+                                  : socket->proto == "udp"       ? "UNCONN"  // NOLINT(readability-avoid-nested-conditional-operator)
+                                  : socket->proto == "unix"      ? "UNCONN"  // NOLINT(readability-avoid-nested-conditional-operator)
                                                                  : "LISTEN";
         const std::string local = socket->proto == "unix"
                                       ? socket->local + " " + std::to_string(socket->inode)
@@ -4492,7 +4503,7 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
         if (netid) {
             out += std::format(
                 "{:<6}{:<7}{:>6} {:>6} {:<21} {:<17}",
-                socket->proto == "unix" ? (socket->stream ? "u_str" : "u_dgr") : socket->proto,
+                socket->proto == "unix" ? (socket->stream ? "u_str" : "u_dgr") : socket->proto,  // NOLINT(readability-avoid-nested-conditional-operator)
                 state,
                 0,
                 socket->send_queue,
@@ -4824,6 +4835,7 @@ std::string ago_text(double uptime_seconds) {
     return std::to_string(days) + (days == 1 ? " day ago" : " days ago");
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string action = argv.size() > 1 ? argv[1] : std::string();
     const auto clock = host_clock(context);
@@ -5159,8 +5171,8 @@ CommandOutcome cmd_service(ShellContext& context, const std::vector<std::string>
             return fail(" * " + std::string(unit->name) + ": Permission denied\n", 1);
         }
         const std::string verb = action == "stop"      ? "Stopping"
-                                 : action == "reload"  ? "Reloading"
-                                 : action == "restart" ? "Restarting"
+                                 : action == "reload"  ? "Reloading"  // NOLINT(readability-avoid-nested-conditional-operator)
+                                 : action == "restart" ? "Restarting"  // NOLINT(readability-avoid-nested-conditional-operator)
                                                        : "Starting";
         return ok(" * " + verb + " " + unit->description + " " + unit->name + "\n   ...done.\n");
     }
@@ -5201,6 +5213,7 @@ CommandOutcome cmd_exit(ShellContext& context, const std::vector<std::string>& /
 /// variables it prints and fails for one that is not set; env -i, -u
 /// and NAME=value shape the environment a command then runs with,
 /// its downloads captured like any other command's.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_env(ShellContext& context, const std::vector<std::string>& argv) {
     if (argv.front() == "printenv") {
         bool nulls = false;
@@ -5305,6 +5318,7 @@ CommandOutcome cmd_export(ShellContext& context, const std::vector<std::string>&
     return ok();
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_hostname(ShellContext& context, const std::vector<std::string>& argv) {
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
@@ -5354,6 +5368,7 @@ CommandOutcome cmd_hostname(ShellContext& context, const std::vector<std::string
 /// next/last weekday, and relative offsets ("+1 day", "2 hours ago",
 /// "next week") in combination. Nothing when GNU date would refuse
 /// it, so the caller can refuse it in GNU's words.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::optional<std::int64_t> parse_date_when(const std::string& given) {
     const std::int64_t now = std::time(nullptr);
     if (given.starts_with('@')) {
@@ -5574,6 +5589,7 @@ std::optional<std::int64_t> parse_date_when(const std::string& given) {
 /// %s the epoch, %N nanoseconds (and %3N/%6N/%9N), %:z the zone with
 /// its colon. The clock is the persona's live one, so two dates in a
 /// line with a sleep between them differ.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& argv) {
     std::string format;
     bool iso = false;
@@ -5894,6 +5910,7 @@ std::string select_head_tail(const std::string& text, bool head, const HeadTailO
 
 void follow_note(const std::string& name, const HeadTailOptions& options, CommandOutcome& outcome);
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_head_tail(ShellContext& context,
                              const std::vector<std::string>& argv,
                              bool from_start) {
@@ -7063,6 +7080,7 @@ CommandOutcome cmd_dmesg(ShellContext& context, const std::vector<std::string>& 
     return ok(out);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::string>& argv) {
     if (context.username != "root" && !identity_of(context).in_group("adm")) {
         return fail(
@@ -7256,6 +7274,7 @@ CommandOutcome cmd_lsblk(ShellContext& context, const std::vector<std::string>& 
         "└─vda1 254:1    0   79G  0 part /\n");
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& argv) {
     bool internet = false;
     std::string proto_filter;  // TCP or UDP
@@ -7282,7 +7301,7 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
         if (word.starts_with("+D") || word.starts_with("+d")) {
             dir_recursive = word[1] == 'D';
             dir_filter = word.size() > 2       ? word.substr(2)
-                         : i + 1 < argv.size() ? argv[++i]
+                         : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
                                                : std::string();
             dir_filter = context.resolve(dir_filter);
         } else if (word.starts_with("-i")) {
@@ -7319,16 +7338,16 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
             internet = true;
         } else if (word.starts_with("-p")) {
             const std::string given = word.size() > 2       ? word.substr(2)
-                                      : i + 1 < argv.size() ? argv[++i]
+                                      : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
                                                             : std::string();
             (void)std::from_chars(given.data(), given.data() + given.size(), pid_filter);
         } else if (word.starts_with("-u")) {
             user_filter = word.size() > 2       ? word.substr(2)
-                          : i + 1 < argv.size() ? argv[++i]
+                          : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
                                                 : std::string();
         } else if (word.starts_with("-c")) {
             command_filter = word.size() > 2       ? word.substr(2)
-                             : i + 1 < argv.size() ? argv[++i]
+                             : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
                                                    : std::string();
         } else if (word == "-n" || word == "-P" || word == "-l" || word == "-b" || word == "-w") {
             continue;  // numeric names are already the staged ones
@@ -7458,7 +7477,7 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
             continue;
         }
         const std::string proto = socket.proto.starts_with("tcp") ? "TCP"
-                                  : socket.proto == "udp"         ? "UDP"
+                                  : socket.proto == "udp"         ? "UDP"  // NOLINT(readability-avoid-nested-conditional-operator)
                                                                   : "unix";
         if (!proto_filter.empty() && proto != proto_filter) {
             continue;
@@ -7501,7 +7520,7 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
              std::to_string(3 + (socket.inode + static_cast<std::uint64_t>(socket.pid)) % 10U) +
                  "u",
              socket.proto == "tcp6"   ? "IPv6"
-             : socket.proto == "unix" ? "unix"
+             : socket.proto == "unix" ? "unix"  // NOLINT(readability-avoid-nested-conditional-operator)
                                       : "IPv4",
              socket.proto == "unix"
                  ? std::format("0x{:016x}", 0xffff880000000000ULL + socket.inode * 0x100ULL)
@@ -7610,6 +7629,7 @@ CommandOutcome cmd_mount(ShellContext& context, const std::vector<std::string>& 
     return ok(out);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_last(ShellContext& context, const std::vector<std::string>& argv) {
     std::string filter;
     long limit = -1;
@@ -7702,6 +7722,7 @@ CommandOutcome cmd_groups(ShellContext& context, const std::vector<std::string>&
     return ok(out + "\n");
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_gzip(ShellContext& context, const std::vector<std::string>& argv) {
     const bool decompress = argv.front() == "gunzip" || has_flag(argv, 'd');
     const bool to_stdout = has_flag(argv, 'c');
@@ -7776,6 +7797,7 @@ CommandOutcome cmd_gzip(ShellContext& context, const std::vector<std::string>& a
     return outcome;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_openssl(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string action = argv.size() > 1 ? argv[1] : std::string();
     if (action == "version") {
@@ -7941,6 +7963,7 @@ CommandOutcome cmd_readlink(ShellContext& context, const std::vector<std::string
 /// an integer expression of literals, as `print(41+1)` writes it.
 /// Nothing when the argument is anything richer; script content is
 /// never run.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::optional<std::string> literal_print_value(std::string_view text, bool python) {
     const std::size_t begin = text.find_first_not_of(" \t");
     if (begin == std::string_view::npos) {
@@ -8028,6 +8051,7 @@ std::optional<std::string> literal_print_value(std::string_view text, bool pytho
 
 /// The prints of a one-liner or a script file, literal arguments
 /// only, each on its own line for python and as written for perl.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::string staged_prints(const std::string& code, bool python) {
     std::string out;
     std::size_t at = 0;
@@ -8183,6 +8207,7 @@ std::uint64_t subtree_bytes(const ShellContext& context, const std::string& path
     return total;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_du(ShellContext& context, const std::vector<std::string>& argv) {
     bool summary = false;
     bool human = false;
@@ -8318,6 +8343,7 @@ CommandOutcome cmd_chgrp(ShellContext& context, const std::vector<std::string>& 
     return outcome;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_getent(ShellContext& context, const std::vector<std::string>& argv) {
     if (argv.size() < 2) {
         return fail("Usage: getent [OPTION...] database [key ...]\n", 1);
@@ -8417,6 +8443,7 @@ std::vector<std::string> read_lines_of(const ShellContext& context,
     return lines;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_diff(ShellContext& context, const std::vector<std::string>& argv) {
     bool unified = false;
     bool brief = false;
@@ -8708,7 +8735,7 @@ CommandOutcome cmd_pstree(ShellContext& context, const std::vector<std::string>&
         [&](const LiveProcess* process, const std::string& prefix, bool last) {
             out += prefix +
                    (prefix.empty() ? ""
-                    : last         ? "`-"
+                    : last         ? "`-"  // NOLINT(readability-avoid-nested-conditional-operator)
                                    : "|-") +
                    comm_of(*process) + (pids ? "(" + std::to_string(process->pid) + ")" : "") +
                    "\n";

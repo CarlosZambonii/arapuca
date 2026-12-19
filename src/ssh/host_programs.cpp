@@ -471,6 +471,7 @@ std::string rename_failure(Vfs::RenameResult result,
     return {};
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome cmd_mv(ShellContext& context, const std::vector<std::string>& argv) {
     const Options options = parse_options(argv, "bfinTuvZ", "tS");
     if (options.has("--version")) {

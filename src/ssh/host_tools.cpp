@@ -116,6 +116,7 @@ struct PingArgs {
     std::string error;
 };
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 PingArgs parse_ping_args(const std::vector<std::string>& argv, bool busybox) {
     PingArgs args;
     const auto number = [&](const std::string& given, long& into, const char* what) {
@@ -200,6 +201,7 @@ struct PingStage {
     int ttl = 64;
 };
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 PingStage stage_ping(const ShellContext& context,
                      bool busybox,
                      const std::string& address,
@@ -643,6 +645,7 @@ struct FindParser {
         return node;
     }
 
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity)
     FindExprPtr parse_primary() {
         using Kind = FindExpr::Kind;
         const std::string word = take();
@@ -1112,6 +1115,7 @@ bool find_exec_printf(const std::vector<std::string>& rest, CommandOutcome& outc
 /// test / [ with its operands read as given: file tests ask the
 /// tree and the permission bits, string and numeric tests compare,
 /// and !, -a, -o and parentheses combine them.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 bool find_exec_test(ShellContext& context, const std::vector<std::string>& given) {
     std::vector<std::string> args = given;
     if (!args.empty() && args.back() == "]") {
@@ -1548,6 +1552,7 @@ bool find_exec_touch(ShellContext& context,
     return all;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 bool find_exec_copy_move(ShellContext& context,
                          const std::string& program,
                          const std::vector<std::string>& rest,
@@ -1977,6 +1982,7 @@ std::string find_expand_braces(const std::string& word, const std::string& path)
 /// ... ;) or the batch -exec ... + collected. Nothing real runs: the
 /// programs a probe reaches for answer from the tree as it is now, the
 /// rest succeed silently the way a quiet tool would.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 bool find_exec_one(ShellContext& context,
                    const std::vector<std::string>& argv,
                    const std::vector<std::string>& paths,
@@ -2113,6 +2119,7 @@ std::optional<std::int64_t> find_parse_date(const std::string& given) {
 
 /// -printf's format over one item: the directives a probe reaches
 /// for, with an optional width, and the escapes decoded.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::string find_printf_format(ShellContext& context,
                                const FindItem& item,
                                const VfsNode& node,
@@ -2282,6 +2289,7 @@ struct FindEval {
         return ran;
     }
 
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity)
     bool run_action(const FindExpr& expr) {
         using Kind = FindExpr::Kind;
         switch (expr.kind) {
@@ -2373,6 +2381,7 @@ struct FindEval {
         }
     }
 
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity)
     bool run_leaf(const FindExpr& expr) {
         using Kind = FindExpr::Kind;
         switch (expr.kind) {
@@ -2636,6 +2645,7 @@ void find_walk_root(ShellContext& context,
 /// read, a regular expression that does not compile, and the
 /// -fprint files opened and truncated through the write gate.
 /// Returns the failure outcome when the walk must not start.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::optional<CommandOutcome> find_prepare(ShellContext& context,
                                            FindOptions& options,
                                            CommandOutcome& outcome) {
@@ -2854,6 +2864,7 @@ struct StatArgs {
     std::string error;
 };
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 StatArgs parse_stat_args(const std::vector<std::string>& argv, bool busybox) {
     StatArgs args;
     for (std::size_t i = 1; i < argv.size(); ++i) {
@@ -3076,7 +3087,7 @@ std::string stat_default_block(const ShellContext& context,
         busybox ? "'" : "",
         file,
         busybox ? "'" + (shown.is_link() ? " -> '" + shown.link_target + "'" : "")
-                : (shown.is_link() ? " -> " + shown.link_target : ""),
+                : (shown.is_link() ? " -> " + shown.link_target : ""),  // NOLINT(readability-avoid-nested-conditional-operator)
         shown.size(),
         blocks,
         kind,
