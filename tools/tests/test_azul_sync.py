@@ -905,7 +905,15 @@ _NOW = azul_sync.datetime(2027, 1, 30, tzinfo=azul_sync.UTC)
 
 def _pruned(tmp_path):
     path = tmp_path / azul_sync.PRUNED_FILE
-    return json.loads(path.read_text())["samples"] if path.exists() else {}
+    if not path.exists():
+        return {}
+    document = json.loads(path.read_text())
+    if "destinations" in document:
+        merged = {}
+        for samples in document["destinations"].values():
+            merged.update(samples)
+        return merged
+    return document["samples"]
 
 
 def test_prune_deletes_only_old_samples_the_dispatcher_already_has(tmp_path):
@@ -960,7 +968,12 @@ def test_pull_does_not_bring_pruned_samples_back(tmp_path, monkeypatch):
         return azul_sync.PullResult(0, b"", "")
 
     monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
-    assert azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h"]) == 0
+    assert (
+        azul_sync.main(
+            ["--local-dir", str(tmp_path), "pull", "--host", "h", "--dispatcher", "http://azul"]
+        )
+        == 0
+    )
     command = seen["command"]
     assert command.index("--exclude-from=-") < command.index("--include=*.zip")
     assert seen["input"].decode().split() == [f"/{sha}.zip", f"/{sha}.zip.json"]
@@ -1834,3 +1847,221 @@ def test_prune_does_not_block_a_never_sent_sample_from_returning(tmp_path):
     done, _kept = azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
     assert done == 1
     assert rejected not in _pruned(tmp_path)
+
+
+# ---------- round 2 ----------
+
+
+def test_pruned_is_per_destination_so_a_new_azul_can_pull_it_back(tmp_path, monkeypatch):
+    sha = _store(tmp_path, b"pruned for one azul only")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
+    seen = {}
+
+    def rsync(command, **kwargs):
+        seen["input"] = kwargs["input_bytes"]
+        return azul_sync.PullResult(0, b"", "")
+
+    monkeypatch.setattr(azul_sync, "_run_pull_process", rsync)
+    # The same dispatcher: still excluded.
+    assert (
+        azul_sync.main(
+            ["--local-dir", str(tmp_path), "pull", "--host", "h", "--dispatcher", "http://azul"]
+        )
+        == 0
+    )
+    assert seen["input"] is not None and sha.encode() in seen["input"]
+    # A different Azul: the sample may come back, it was never sent there.
+    assert (
+        azul_sync.main(
+            ["--local-dir", str(tmp_path), "pull", "--host", "h", "--dispatcher", "http://other"]
+        )
+        == 0
+    )
+    assert seen["input"] is None
+
+
+def test_resend_aborts_when_the_forgetting_cannot_be_recorded(tmp_path, monkeypatch):
+    _store(tmp_path, b"resend me")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    real_save = azul_sync.save_state
+
+    def broken(path, state, sent_at=None):
+        raise azul_sync.SyncError("disk full")
+
+    monkeypatch.setattr(azul_sync, "save_state", broken)
+    http = _Dispatcher()
+    with pytest.raises(azul_sync.SyncError, match="resend"):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock, resend=True)
+    assert http.uploads == []
+    monkeypatch.setattr(azul_sync, "save_state", real_save)
+
+
+def test_prune_keeps_the_journaled_sample(tmp_path):
+    sha = _store(tmp_path, b"in flight")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    azul_sync.save_journal(
+        tmp_path / azul_sync.JOURNAL_FILE,
+        {
+            "destination": "http://azul",
+            "sha256": sha,
+            "phase": "intent",
+            "timestamp": "2026-12-05T00:00:00Z",
+            "stream": None,
+        },
+    )
+    done, kept = azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
+    assert (done, kept) == (0, 1)
+    assert (tmp_path / f"{sha}.zip").exists()
+
+
+def test_deeply_nested_json_is_a_parse_error_not_a_crash(tmp_path):
+    nested = "[" * 30000 + "]" * 30000
+    sha = _store(tmp_path, b"nested sidecar")
+    (tmp_path / f"{sha}.zip.json").write_text(nested)
+    samples, rejected = azul_sync.find_samples(tmp_path)
+    assert samples == [] and rejected and rejected[0][0] == sha
+    for name, loader in (
+        (azul_sync.STATE_FILE, lambda p: azul_sync.load_state(p, "http://azul")),
+        (azul_sync.DEAD_LETTER_FILE, azul_sync.load_dead_letter),
+        (azul_sync.JOURNAL_FILE, azul_sync.load_journal),
+        (azul_sync.PRUNED_FILE, azul_sync.load_pruned),
+    ):
+        path = tmp_path / name
+        path.write_text(nested)
+        with pytest.raises(azul_sync.SyncError):
+            loader(path)
+        path.unlink()
+
+
+def test_pull_stderr_is_drained_under_a_cap(tmp_path):
+    result = azul_sync._run_pull_process(
+        ["python3", "-c", "import sys; sys.stderr.write('x' * 5000000)"],
+        input_bytes=None,
+        env=dict(os.environ),
+        timeout=30,
+        stdout_cap=1024,
+    )
+    assert result.returncode == 0
+    assert len(result.stderr) <= 65536
+
+
+def test_pull_kills_the_whole_process_group(tmp_path):
+    marker = tmp_path / "orphan-wrote"
+    script = (
+        "import subprocess, sys, time;"
+        f"subprocess.Popen(['python3','-c',\"import time; time.sleep(2);"
+        f" open({str(marker)!r},'w').write('x')\"]);"
+        "time.sleep(30)"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        azul_sync._run_pull_process(
+            ["python3", "-c", script],
+            input_bytes=None,
+            env=dict(os.environ),
+            timeout=1,
+            stdout_cap=1024,
+        )
+    import time as _time
+
+    _time.sleep(2.5)
+    assert not marker.exists()
+
+
+def test_a_malformed_sent_at_keeps_the_sample(tmp_path):
+    sha = _store(tmp_path, b"sent at some point")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    state_path = tmp_path / azul_sync.STATE_FILE
+    document = json.loads(state_path.read_text())
+    document["sent_at"] = {"http://azul": {sha: "not-a-date"}}
+    state_path.write_text(json.dumps(document))
+    done, kept = azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
+    assert (done, kept) == (0, 1)
+    assert (tmp_path / f"{sha}.zip").exists()
+
+
+def test_append_sent_log_writes_every_byte(tmp_path, monkeypatch):
+    real_write = os.write
+
+    def short_write(fd, data):
+        return real_write(fd, data[:3])
+
+    monkeypatch.setattr(azul_sync.os, "write", short_write)
+    path = tmp_path / azul_sync.SENT_LOG_FILE
+    azul_sync.append_sent_log(path, "http://azul", "a" * 64, "2026-12-05T00:00:00Z")
+    assert azul_sync.load_sent_log(path) == [("http://azul", "a" * 64, "2026-12-05T00:00:00Z")]
+
+
+def test_the_url_query_and_fragment_do_not_reach_azul(tmp_path):
+    _store(
+        tmp_path,
+        b"token in url",
+        extra={"url": "http://198.51.100.9/x.sh?token=sekrit#frag"},
+    )
+    http = _Dispatcher()
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert http.events[0][2][0]["source"]["references"]["url"] == "http://198.51.100.9/x.sh"
+
+
+def test_a_dispatcher_url_with_a_query_or_controls_is_refused():
+    for url in ("http://127.0.0.1:8111/?token=x", "http://127.0.0.1:8111/#f", "http://a\nb"):
+        with pytest.raises(azul_sync.SyncError):
+            azul_sync.check_dispatcher(url, True)
+        with pytest.raises(azul_sync.SyncError):
+            azul_sync.destination_key(url)
+
+
+def test_pull_dry_run_creates_nothing_and_hides_the_key_path(tmp_path, capsys):
+    target = tmp_path / "not-created"
+    code = azul_sync.main(
+        [
+            "--local-dir",
+            str(target),
+            "pull",
+            "--host",
+            "h",
+            "--key",
+            "/home/op/.ssh/secret-key-name",
+            "--dry-run",
+        ]
+    )
+    assert code == 0
+    assert not target.exists()
+    assert "secret-key-name" not in capsys.readouterr().out
+
+
+def test_prune_dry_run_takes_the_lock(tmp_path):
+    _store(tmp_path, b"listed under lock")
+    with azul_sync.run_lock(tmp_path):
+        assert azul_sync.main(["--local-dir", str(tmp_path), "prune", "--dry-run"]) == 2
+
+
+def test_attempts_restart_when_the_input_changes_before_set_aside(tmp_path):
+    sha = _store(tmp_path, b"broken then fixed")
+    run = azul_sync.push_samples
+    for _ in range(azul_sync.DEAD_AFTER_ATTEMPTS - 1):
+        run(tmp_path, "http://azul", ["wrong"], _Dispatcher(), _clock)
+    assert _dead(tmp_path)[sha]["attempts"] == azul_sync.DEAD_AFTER_ATTEMPTS - 1
+    # The password is corrected: the old attempts must not carry over, so
+    # one more failure with another wrong password is attempt one, and a
+    # success is not blocked either way.
+    run(tmp_path, "http://azul", ["also-wrong"], _Dispatcher(), _clock)
+    assert _dead(tmp_path)[sha]["attempts"] == 1
+
+
+def test_a_journal_for_an_already_sent_sample_is_cleaned(tmp_path):
+    sha = _store(tmp_path, b"already there")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    azul_sync.save_journal(
+        tmp_path / azul_sync.JOURNAL_FILE,
+        {
+            "destination": "http://azul",
+            "sha256": sha,
+            "phase": "intent",
+            "timestamp": "2026-12-05T00:00:00Z",
+            "stream": None,
+        },
+    )
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    assert counts.skipped == 1
+    assert not (tmp_path / azul_sync.JOURNAL_FILE).exists()
