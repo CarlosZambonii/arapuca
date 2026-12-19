@@ -862,6 +862,22 @@ TEST(VirusTotalParse, MissingOrMalformedBodyIsNotFoundNotACrash) {
               parse_file_report(nlohmann::json::parse(R"({"data":{}})")).status);
 }
 
+TEST(VirusTotalParse, OutOfRangeStatsAreClampedNotConverted) {
+    // The 2026-12-19 fuzz smoke crash: 790e+10 as a stat converted to int
+    // through nlohmann, which is undefined behaviour. Counts clamp, the
+    // report still parses, and a non-object classification is ignored.
+    const auto body = nlohmann::json::parse(
+        R"({"data":{"attributes":{"last_analysis_stats":{"malicious":6,"suspicious":1,)"
+        R"("undetected":5,"timeout":0,"type-unsupported":790e+10,"failure":-3},)"
+        R"("popular_threat_classification":"trojan","first_submission_date":1e30}}})");
+    const auto report = parse_file_report(body);
+    EXPECT_EQ(VtStatus::Ok, report.status);
+    EXPECT_EQ(7, report.detections);
+    EXPECT_EQ(7 + 5 + 1000000, report.total_engines);
+    EXPECT_TRUE(report.popular_label.empty());
+    EXPECT_FALSE(report.first_seen.empty());
+}
+
 TEST(VirusTotalClientTest, WithoutAKeyItIsDisabledAndNeverCalls) {
     const arapuca::capture::VirusTotalConfig config;
     arapuca::capture::VirusTotalClient client(config);

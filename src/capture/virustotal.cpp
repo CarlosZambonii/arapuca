@@ -23,6 +23,54 @@ bool is_hex_sha256(const std::string& value) {
            });
 }
 
+
+/// A count out of untrusted JSON, clamped before any narrowing: the fuzz
+/// smoke fed `790e+10` as a stat and nlohmann's value<int> converted the
+/// double out of range, which is undefined behaviour, not a big number.
+int json_count(const nlohmann::json& object, const char* key) {
+    if (!object.is_object() || !object.contains(key)) {
+        return 0;
+    }
+    const auto& value = object.at(key);
+    if (value.is_number_unsigned()) {
+        return static_cast<int>(std::min<std::uint64_t>(value.get<std::uint64_t>(), 1000000U));
+    }
+    if (value.is_number_integer()) {
+        return static_cast<int>(std::clamp<std::int64_t>(value.get<std::int64_t>(), 0, 1000000));
+    }
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (!(number > 0.0)) {
+            return 0;
+        }
+        return static_cast<int>(std::min(number, 1000000.0));
+    }
+    return 0;
+}
+
+/// Same clamp for an epoch: a double past int64 range is UB to convert.
+std::int64_t json_epoch(const nlohmann::json& object, const char* key) {
+    if (!object.is_object() || !object.contains(key)) {
+        return 0;
+    }
+    const auto& value = object.at(key);
+    if (value.is_number_unsigned()) {
+        return static_cast<std::int64_t>(
+            std::min<std::uint64_t>(value.get<std::uint64_t>(), 253402300799ULL));
+    }
+    if (value.is_number_integer()) {
+        return std::clamp<std::int64_t>(value.get<std::int64_t>(), 0, 253402300799LL);
+    }
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (!(number > 0.0)) {
+            return 0;
+        }
+        return static_cast<std::int64_t>(std::min(number, 253402300799.0));
+    }
+    return 0;
+}
+
 struct CurlDeleter {
     void operator()(CURL* handle) const noexcept {
         if (handle != nullptr) {
@@ -146,10 +194,10 @@ void RateLimiter::load() {
     try {
         nlohmann::json state;
         in >> state;
-        minute_epoch_ = state.value("minute_epoch", std::int64_t{0});
-        minute_count_ = state.value("minute_count", std::size_t{0});
-        day_epoch_ = state.value("day_epoch", std::int64_t{0});
-        day_count_ = state.value("day_count", std::size_t{0});
+        minute_epoch_ = json_epoch(state, "minute_epoch");
+        minute_count_ = static_cast<std::size_t>(json_count(state, "minute_count"));
+        day_epoch_ = json_epoch(state, "day_epoch");
+        day_count_ = static_cast<std::size_t>(json_count(state, "day_count"));
     } catch (const nlohmann::json::exception& error) {
         // A corrupt state file must not stop the honeypot. Starting from zero
         // risks one burst against the quota, which is recoverable; refusing to
@@ -194,22 +242,23 @@ VtReport parse_file_report(const nlohmann::json& body) {
     }
     {
         const auto& stats = attributes.at("last_analysis_stats");
-        const int malicious = stats.value("malicious", 0);
-        const int suspicious = stats.value("suspicious", 0);
-        report.detections = malicious + suspicious;
-        report.total_engines = report.detections + stats.value("undetected", 0) +
-                               stats.value("harmless", 0) + stats.value("timeout", 0) +
-                               stats.value("type-unsupported", 0) + stats.value("failure", 0);
+        report.detections = json_count(stats, "malicious") + json_count(stats, "suspicious");
+        report.total_engines = report.detections + json_count(stats, "undetected") +
+                               json_count(stats, "harmless") + json_count(stats, "timeout") +
+                               json_count(stats, "type-unsupported") +
+                               json_count(stats, "failure");
     }
 
     if (attributes.contains("popular_threat_classification")) {
         const auto& classification = attributes.at("popular_threat_classification");
-        report.popular_label =
-            util::sanitize(classification.value("suggested_threat_label", ""), 256).text;
+        if (classification.is_object()) {
+            report.popular_label =
+                util::sanitize(classification.value("suggested_threat_label", ""), 256).text;
+        }
     }
 
     if (attributes.contains("first_submission_date")) {
-        const auto seconds = attributes.value("first_submission_date", std::int64_t{0});
+        const auto seconds = json_epoch(attributes, "first_submission_date");
         if (seconds > 0) {
             report.first_seen =
                 core::to_rfc3339_millis(core::TimePoint{} + std::chrono::seconds{seconds});
