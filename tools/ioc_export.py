@@ -96,12 +96,12 @@ SINCE 90 days ago
 # NRQL returns at most this many facets, and says nothing when it cuts.
 MAX_FACETS = 5000
 # Every address starts with one of these: a decimal digit for IPv4, a hex
-# digit or ':' for IPv6. The parts are disjoint, so the per address figures
-# of a split query are exactly those of the whole one.
-# Uppercase hex too: an IPv6 address recorded in upper case starts with
-# A-F, and a split that only asked for a-f lost every one of them while
-# the total beside the feed still counted them.
-ADDRESS_FIRST_CHARACTERS = "0123456789abcdefABCDEF:"
+# digit or ':' for IPv6. NRQL's LIKE ignores case, so 'a%' already returns
+# an address recorded as 2A01:... as well as 2a01:...; asking for 'A%' too
+# would return it twice and double its figures. One case keeps the parts
+# disjoint, so the per address figures of a split query are exactly those
+# of the whole one.
+ADDRESS_FIRST_CHARACTERS = "0123456789abcdef:"
 
 
 class FeedTruncated(RuntimeError):
@@ -119,7 +119,12 @@ def _address_rows(window: str, api: ApiSettings) -> list[dict[str, Any]]:
         if len(part) >= MAX_FACETS:
             raise FeedTruncated(f"addresses starting with {first!r} alone reach {MAX_FACETS}")
         out.extend(part)
-    return out
+    # Disjoint by construction; a row seen twice anyway (a facet NRQL
+    # matched under two patterns) is counted once, never added up.
+    unique: dict[str, dict[str, Any]] = {}
+    for row in out:
+        unique.setdefault(facet_of(row), row)
+    return list(unique.values())
 
 
 def _count(value: Any) -> int | None:

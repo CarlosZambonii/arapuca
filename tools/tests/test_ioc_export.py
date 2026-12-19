@@ -313,8 +313,25 @@ def test_an_error_verdict_does_not_borrow_counts_from_an_older_ok(monkeypatch):
     assert out[0]["vt_checked_at"] == "2023-11-14T22:13:20Z"
 
 
-def test_the_split_covers_uppercase_ipv6(monkeypatch):
-    assert set("ABCDEF") <= set(ioc_export.ADDRESS_FIRST_CHARACTERS)
+def test_the_split_counts_each_address_once_under_case_insensitive_like(monkeypatch):
+    # NRQL's LIKE ignores case: emulate that, with IPv6 addresses recorded in
+    # both cases, and every address must come back once with its own figures.
+    addresses = {"2a01:db8::1": 5, "2A01:DB8::2": 7, "fe80::1": 1, "10.0.0.1": 3}
+
+    def run(query, **settings):
+        if "LIKE" not in query:
+            return [{"facet": f"10.9.{i // 250}.{i % 250}", "events": 1} for i in range(5000)]
+        first = query.split("LIKE '")[1][0]
+        return [
+            {"facet": address, "events": events}
+            for address, events in addresses.items()
+            if address[0].lower() == first.lower()
+        ]
+
+    monkeypatch.setattr(ioc_export, "run_nrql", run)
+    rows = ioc_export._address_rows("1 day ago", {})
+    assert sorted(ioc_export.facet_of(row) for row in rows) == sorted(addresses)
+    assert sum(row["events"] for row in rows) == sum(addresses.values())
 
 
 def test_a_truncated_verdict_feed_is_refused(monkeypatch):
