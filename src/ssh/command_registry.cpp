@@ -3742,8 +3742,74 @@ const Unit* find_unit(std::string name) {
     return nullptr;
 }
 
+std::string ago_text(double uptime_seconds) {
+    const long long total = static_cast<long long>(uptime_seconds);
+    if (total < 120) {
+        return std::to_string(total) + "s ago";
+    }
+    if (total < 7200) {
+        return std::to_string(total / 60) + "min ago";
+    }
+    if (total < 172800) {
+        return std::to_string(total / 3600) + "h ago";
+    }
+    const long long days = total / 86400;
+    return std::to_string(days) + (days == 1 ? " day ago" : " days ago");
+}
+
 CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string action = argv.size() > 1 ? argv[1] : std::string();
+    const auto clock = host_clock(context);
+    const std::time_t boot = clock->boot_epoch();
+    std::tm utc{};
+    std::string since;
+    if (::gmtime_r(&boot, &utc) != nullptr) {
+        std::ostringstream out;
+        out << std::put_time(&utc, "%a %Y-%m-%d %H:%M:%S UTC");
+        since = out.str();
+    }
+    if (action == "--help" || action == "-h" || action == "help") {
+        return ok(
+            "systemctl [OPTIONS...] COMMAND ...\n\n"
+            "Query or send control commands to the system manager.\n\n"
+            "  -h --help           Show this help\n"
+            "     --version        Show package version\n"
+            "     --failed         Show only failed units\n"
+            "     --no-pager       Do not pipe output into a pager\n\n"
+            "Unit Commands:\n"
+            "  list-units [PATTERN...]      List units currently in memory\n"
+            "  list-unit-files [PATTERN...] List installed unit files\n"
+            "  status [PATTERN...]          Show runtime status of one or more units\n"
+            "  start UNIT...                Start (activate) one or more units\n"
+            "  stop UNIT...                 Stop (deactivate) one or more units\n"
+            "  restart UNIT...              Restart one or more units\n"
+            "  reload UNIT...               Reload one or more units\n"
+            "  enable UNIT...               Enable one or more unit files\n"
+            "  disable UNIT...              Disable one or more unit files\n"
+            "  daemon-reload                Reload systemd manager configuration\n");
+    }
+    if (action == "--version") {
+        return ok("systemd 249 (249.11-0ubuntu3.12)\n");
+    }
+    if (action == "status" && argv.size() == 2) {
+        return ok(
+            std::format("● {}\n"
+                        "    State: running\n"
+                        "     Jobs: 0 queued\n"
+                        "   Failed: 0 units\n"
+                        "    Since: {}; {}\n"
+                        "   CGroup: /\n"
+                        "           ├─init.scope\n"
+                        "           │ └─1 /sbin/init\n"
+                        "           └─system.slice\n"
+                        "             ├─ssh.service\n"
+                        "             │ └─655 sshd: /usr/sbin/sshd -D [listener]\n"
+                        "             └─nginx.service\n"
+                        "               └─735 nginx: master process /usr/sbin/nginx\n",
+                        context.hostname,
+                        since,
+                        ago_text(clock->uptime_seconds())));
+    }
     if (action == "status" && argv.size() > 2) {
         const Unit* unit = find_unit(argv[2]);
         if (unit == nullptr) {
@@ -3751,32 +3817,30 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
                             " could not be found.\n",
                         4);
         }
-        const auto clock = host_clock(context);
-        const std::time_t boot = clock->boot_epoch();
-        std::tm utc{};
-        std::string since;
-        if (::gmtime_r(&boot, &utc) != nullptr) {
-            std::ostringstream out;
-            out << std::put_time(&utc, "%a %Y-%m-%d %H:%M:%S UTC");
-            since = out.str();
-        }
-        const long long days = static_cast<long long>(clock->uptime_seconds()) / 86400;
         return ok(std::format(
-            "* {}.service - {}\n"
+            "● {}.service - {}\n"
             "     Loaded: loaded (/lib/systemd/system/{}.service; enabled; vendor preset: "
             "enabled)\n"
-            "     Active: active (running) since {}; {} day{} ago\n"
+            "     Active: active (running) since {}; {}\n"
+            "       Docs: man:{}(8)\n"
             "   Main PID: {} ({})\n"
-            "      Tasks: {} (limit: 4617)\n",
+            "      Tasks: {} (limit: 4617)\n"
+            "     Memory: 4.2M\n"
+            "        CPU: 1.204s\n"
+            "     CGroup: /system.slice/{}.service\n"
+            "             └─{} /usr/sbin/{} -D\n",
             unit->name,
             unit->description,
             unit->name,
             since,
-            days,
-            days == 1 ? "" : "s",
+            ago_text(clock->uptime_seconds()),
+            unit->comm,
             unit->main_pid,
             unit->comm,
-            unit->tasks));
+            unit->tasks,
+            unit->name,
+            unit->main_pid,
+            unit->comm));
     }
     if (action == "is-active" && argv.size() > 2) {
         if (find_unit(argv[2]) == nullptr) {
@@ -3793,7 +3857,27 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
         }
         return ok("enabled\n");
     }
-    if (action == "list-units" || action == "list-unit-files" || action.empty()) {
+    if (action == "--failed" ||
+        (action == "list-units" && argv.size() > 2 && argv[2] == "--failed")) {
+        return ok(
+            "  UNIT LOAD ACTIVE SUB DESCRIPTION\n"
+            "0 loaded units listed.\n");
+    }
+    if (action == "list-units" || action.empty() || action == "--no-pager") {
+        std::string out = "  UNIT                      LOAD   ACTIVE SUB     DESCRIPTION\n";
+        for (const Unit& unit : kUnits) {
+            out += std::format("  {:<26}loaded active running {}\n",
+                               std::string(unit.name) + ".service",
+                               unit.description);
+        }
+        out +=
+            "\nLOAD   = Reflects whether the unit definition was properly loaded.\n"
+            "ACTIVE = The high-level unit activation state.\n"
+            "SUB    = The low-level unit activation state.\n\n" +
+            std::to_string(kUnits.size()) + " loaded units listed.\n";
+        return ok(out);
+    }
+    if (action == "list-unit-files") {
         std::string out = "UNIT FILE                 STATE    VENDOR PRESET\n";
         for (const Unit& unit : kUnits) {
             out += std::format("{:<26}enabled  enabled\n", std::string(unit.name) + ".service");
@@ -3801,7 +3885,32 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
         out += "\n" + std::to_string(kUnits.size()) + " unit files listed.\n";
         return ok(out);
     }
-    if ((action == "start" || action == "stop" || action == "restart" || action == "reload") &&
+    if (action == "daemon-reload" || action == "daemon-reexec") {
+        if (context.username != "root") {
+            return fail("Failed to reload daemon: Interactive authentication required.\n", 1);
+        }
+        return ok();
+    }
+    if ((action == "enable" || action == "disable") && argv.size() > 2) {
+        const Unit* unit = find_unit(argv[2]);
+        if (unit == nullptr) {
+            return fail("Failed to " + action + " unit: Unit file " + argv[2] +
+                            (argv[2].ends_with(".service") ? "" : ".service") +
+                            " does not exist.\n",
+                        1);
+        }
+        if (context.username != "root") {
+            return fail("Failed to " + action + " unit: Interactive authentication required.\n", 1);
+        }
+        const std::string name = std::string(unit->name) + ".service";
+        if (action == "enable") {
+            return ok("Created symlink /etc/systemd/system/multi-user.target.wants/" + name +
+                      " → /lib/systemd/system/" + name + ".\n");
+        }
+        return ok("Removed /etc/systemd/system/multi-user.target.wants/" + name + ".\n");
+    }
+    if ((action == "start" || action == "stop" || action == "restart" || action == "reload" ||
+         action == "try-restart" || action == "reload-or-restart") &&
         argv.size() > 2) {
         if (find_unit(argv[2]) == nullptr) {
             return fail("Failed to " + action + " " + argv[2] +
@@ -3817,7 +3926,22 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
         }
         return ok();
     }
-    return ok();
+    if (action == "show" && argv.size() > 2) {
+        const Unit* unit = find_unit(argv[2]);
+        if (unit == nullptr) {
+            return fail("Unit " + argv[2] + " could not be found.\n", 4);
+        }
+        return ok(
+            std::format("Id={}.service\nDescription={}\nLoadState=loaded\nActiveState=active\n"
+                        "SubState=running\nMainPID={}\n",
+                        unit->name,
+                        unit->description,
+                        unit->main_pid));
+    }
+    if (!action.empty() && !action.starts_with('-')) {
+        return fail("Unknown command verb " + action + ".\n", 1);
+    }
+    return fail("systemctl: invalid option -- '" + action.substr(1, 1) + "'\n", 1);
 }
 
 CommandOutcome cmd_service(ShellContext& context, const std::vector<std::string>& argv) {
@@ -3848,8 +3972,11 @@ CommandOutcome cmd_service(ShellContext& context, const std::vector<std::string>
         if (context.username != "root") {
             return fail(" * " + std::string(unit->name) + ": Permission denied\n", 1);
         }
-        return ok(" * " + std::string(action == "stop" ? "Stopping" : "Starting") + " " +
-                  unit->description + " " + unit->name + "\n   ...done.\n");
+        const std::string verb = action == "stop"      ? "Stopping"
+                                 : action == "reload"  ? "Reloading"
+                                 : action == "restart" ? "Restarting"
+                                                       : "Starting";
+        return ok(" * " + verb + " " + unit->description + " " + unit->name + "\n   ...done.\n");
     }
     return fail(
         "Usage: /etc/init.d/" + std::string(unit->name) + " {start|stop|restart|reload|status}\n",

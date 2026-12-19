@@ -358,4 +358,40 @@ TEST(PersonaRound1, DnsToolsAnswerTheQuestionAsked) {
     EXPECT_TRUE(contains(sh.execute("nslookup 93.184.215.14").output, "name ="));
 }
 
+TEST(PersonaRound1, SystemctlSpeaksSystemd) {
+    auto sh = make();
+    const std::string units = sh.execute("systemctl list-units").output;
+    EXPECT_TRUE(contains(units, "UNIT")) << units;
+    EXPECT_TRUE(contains(units, "LOAD")) << units;
+    EXPECT_TRUE(contains(units, "ACTIVE")) << units;
+    EXPECT_TRUE(contains(units, "ssh.service")) << units;
+    EXPECT_TRUE(contains(units, "loaded units listed")) << units;
+    EXPECT_FALSE(contains(units, "UNIT FILE")) << units;
+    EXPECT_TRUE(contains(sh.execute("systemctl").output, "loaded units listed"));
+    EXPECT_TRUE(contains(sh.execute("systemctl list-unit-files").output, "UNIT FILE"));
+    // status with no unit is the system status
+    const std::string system = sh.execute("systemctl status").output;
+    EXPECT_TRUE(contains(system, "State: running")) << system;
+    EXPECT_TRUE(contains(system, "CGroup:")) << system;
+    const std::string nginx = sh.execute("systemctl status nginx").output;
+    EXPECT_TRUE(contains(nginx, "● nginx.service")) << nginx;
+    EXPECT_TRUE(contains(nginx, "Docs:")) << nginx;
+    EXPECT_TRUE(contains(nginx, "CGroup: /system.slice/nginx.service")) << nginx;
+    EXPECT_FALSE(contains(nginx, "0 days ago")) << nginx;
+    EXPECT_FALSE(contains(nginx, "* nginx.service")) << nginx;
+    // the verbs and flags a probe tries answer, none in silence
+    EXPECT_TRUE(contains(sh.execute("systemctl --failed").output, "0 loaded units listed"));
+    EXPECT_TRUE(contains(sh.execute("systemctl --help").output, "systemctl [OPTIONS...]"));
+    EXPECT_EQ(0, sh.execute("systemctl daemon-reload").status);
+    const std::string enabled = sh.execute("systemctl enable nginx").output;
+    EXPECT_TRUE(contains(enabled, "Created symlink")) << enabled;
+    EXPECT_TRUE(contains(sh.execute("systemctl disable nginx").output, "Removed"));
+    EXPECT_NE(0, sh.execute("systemctl frobnicate").status);
+    EXPECT_TRUE(contains(sh.execute("systemctl frobnicate").error, "Unknown command verb"));
+    // service reload reloads, restart restarts
+    EXPECT_TRUE(contains(sh.execute("service nginx reload").output, "Reloading"));
+    EXPECT_TRUE(contains(sh.execute("service nginx restart").output, "Restarting"));
+    EXPECT_TRUE(contains(sh.execute("service nginx stop").output, "Stopping"));
+}
+
 }  // namespace
