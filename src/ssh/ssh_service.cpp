@@ -406,7 +406,11 @@ void SshService::Session::emit_command(const std::string& line,
     if (!stdin_data.empty()) {
         // `ssh host sh < script` sends the commands on standard input. They
         // are the session's real content, so they are recorded with it.
-        event.detail["stdin"] = safe(stdin_data, limits::kMaxCommandLine);
+        // Redacted like the command itself: a script sent on stdin
+        // carries the same download URLs with the same tokens, and the
+        // event leaves for the log shipper either way.
+        event.detail["stdin"] =
+            safe(util::redact_urls_in_text(stdin_data), limits::kMaxCommandLine);
         event.detail["stdin_bytes"] = stdin_data.size();
     }
     event.mitre = service_.deps_.mitre->match(EventType::SshCommand, line);
