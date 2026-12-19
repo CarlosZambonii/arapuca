@@ -250,3 +250,29 @@ while lifecycle heartbeats continue arriving. A new matching event restores
 the signal.
 
 [New Relic loss-of-signal documentation](https://docs.newrelic.com/docs/alerts/create-alert/create-alert-condition/create-nrql-alert-conditions/#loss-of-signal)
+
+## Verifying the image before it runs
+
+The published image carries three attestations, all tied to the
+`docker.yml` workflow on `main`, and each is checked somewhere
+before the sensor starts:
+
+* the cosign signature, checked by the Ansible playbook on the host
+  and by CI against the digest pinned in the playbook;
+* the CycloneDX SBOM attestation, checked in the same two places;
+* the GitHub build provenance attestation, checked by CI against
+  the pinned digest (`gh attestation verify`), and by hand with:
+
+```bash
+gh attestation verify oci://ghcr.io/carloszambonii/arapuca@<digest> \
+  --owner CarlosZambonii
+```
+
+The SBOM describes the image, meaning the Ubuntu packages in it.
+The libraries CMake fetches and compiles into the binary
+(nlohmann/json, spdlog, cpp-httplib, minizip-ng) are not packages
+in the image and are not in the SBOM; their record is the exact
+tag and commit hash pinned in `cmake/Dependencies.cmake` and
+listed in [`DEPENDENCIES.md`](DEPENDENCIES.md). Read the two
+together and nothing compiled into the daemon is unaccounted for,
+but neither one alone is the whole list.
