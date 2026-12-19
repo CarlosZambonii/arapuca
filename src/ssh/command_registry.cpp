@@ -1815,6 +1815,7 @@ const std::vector<KnownProgram>& known_programs() {
         {"nc", "/usr/bin/nc", "man1/nc.1.gz"},
         {"nc.openbsd", "/usr/bin/nc.openbsd", "man1/nc.openbsd.1.gz"},
         {"netstat", "/usr/bin/netstat", "man8/netstat.8.gz"},
+        {"nice", "/usr/bin/nice", "man1/nice.1.gz"},
         {"nohup", "/usr/bin/nohup", "man1/nohup.1.gz"},
         {"nproc", "/usr/bin/nproc", "man1/nproc.1.gz"},
         {"openssl", "/usr/bin/openssl", "man1/openssl.1.gz"},
@@ -1836,6 +1837,7 @@ const std::vector<KnownProgram>& known_programs() {
         {"service", "/usr/sbin/service", "man8/service.8.gz"},
         {"sh", "/usr/bin/sh", "man1/sh.1.gz"},
         {"sha256sum", "/usr/bin/sha256sum", "man1/sha256sum.1.gz"},
+        {"setsid", "/usr/bin/setsid", "man1/setsid.1.gz"},
         {"sleep", "/usr/bin/sleep", "man1/sleep.1.gz"},
         {"sort", "/usr/bin/sort", "man1/sort.1.gz"},
         {"ss", "/usr/bin/ss", "man8/ss.8.gz"},
@@ -1843,10 +1845,12 @@ const std::vector<KnownProgram>& known_programs() {
         {"su", "/usr/bin/su", "man1/su.1.gz"},
         {"sudo", "/usr/bin/sudo", "man8/sudo.8.gz"},
         {"stat", "/usr/bin/stat", "man1/stat.1.gz"},
+        {"stdbuf", "/usr/bin/stdbuf", "man1/stdbuf.1.gz"},
         {"systemctl", "/usr/bin/systemctl", "man1/systemctl.1.gz"},
         {"tail", "/usr/bin/tail", "man1/tail.1.gz"},
         {"tar", "/usr/bin/tar", "man1/tar.1.gz"},
         {"tee", "/usr/bin/tee", "man1/tee.1.gz"},
+        {"timeout", "/usr/bin/timeout", "man1/timeout.1.gz"},
         {"top", "/usr/bin/top", "man1/top.1.gz"},
         {"touch", "/usr/bin/touch", "man1/touch.1.gz"},
         {"tty", "/usr/bin/tty", "man1/tty.1.gz"},
@@ -4293,15 +4297,102 @@ CommandOutcome cmd_exit(ShellContext& context, const std::vector<std::string>& /
     return ok("logout\n");
 }
 
-CommandOutcome cmd_env(ShellContext& context, const std::vector<std::string>& /*argv*/) {
-    std::string out;
-    for (const auto& [key, value] : context.env) {
-        out += key;
-        out += "=";
-        out += value;
-        out += "\n";
+/// printenv and env, reading their arguments: printenv names the
+/// variables it prints and fails for one that is not set; env -i, -u
+/// and NAME=value shape the environment a command then runs with,
+/// its downloads captured like any other command's.
+CommandOutcome cmd_env(ShellContext& context, const std::vector<std::string>& argv) {
+    if (argv.front() == "printenv") {
+        bool nulls = false;
+        std::vector<std::string> names;
+        for (std::size_t i = 1; i < argv.size(); ++i) {
+            if (argv[i] == "-0" || argv[i] == "--null") {
+                nulls = true;
+            } else if (argv[i] == "--help") {
+                return ok("Usage: printenv [OPTION]... [VARIABLE]...\n");
+            } else if (argv[i] == "--version") {
+                return ok("printenv (GNU coreutils) 8.32\n");
+            } else {
+                names.push_back(argv[i]);
+            }
+        }
+        std::string out;
+        int status = 0;
+        if (names.empty()) {
+            for (const auto& [key, value] : context.env) {
+                out += key + "=" + value + (nulls ? '\0' : '\n');
+            }
+            return ok(std::move(out));
+        }
+        for (const std::string& name : names) {
+            const auto found = context.env.find(name);
+            if (found == context.env.end()) {
+                status = 1;
+                continue;
+            }
+            out += found->second + (nulls ? '\0' : '\n');
+        }
+        CommandOutcome outcome = ok(std::move(out));
+        outcome.status = status;
+        return outcome;
     }
-    return ok(std::move(out));
+    std::size_t i = 1;
+    bool clear = false;
+    std::vector<std::string> removals;
+    std::vector<std::pair<std::string, std::string>> settings;
+    for (; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-i" || word == "-" || word == "--ignore-environment") {
+            clear = true;
+        } else if (word == "-u" && i + 1 < argv.size()) {
+            removals.push_back(argv[++i]);
+        } else if (word.starts_with("--unset=")) {
+            removals.push_back(word.substr(8));
+        } else if (word == "--") {
+            ++i;
+            break;
+        } else if (const auto equals = word.find('=');
+                   equals != std::string::npos && equals > 0 &&
+                   word.find_first_not_of(
+                       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_", 0) >=
+                       equals) {
+            settings.emplace_back(word.substr(0, equals), word.substr(equals + 1));
+        } else {
+            break;
+        }
+    }
+    const auto saved = context.env;
+    if (clear) {
+        context.env.clear();
+    }
+    for (const std::string& name : removals) {
+        context.env.erase(name);
+    }
+    for (const auto& [name, value] : settings) {
+        context.env[name] = value;
+    }
+    CommandOutcome outcome;
+    if (i >= argv.size()) {
+        std::string out;
+        for (const auto& [key, value] : context.env) {
+            out += key + "=" + value + "\n";
+        }
+        outcome = ok(std::move(out));
+    } else {
+        static const CommandRegistry registry = CommandRegistry::standard();
+        const std::string program = argv[i].substr(argv[i].find_last_of('/') + 1);
+        const CommandHandler* handler = registry.find(program);
+        if (handler == nullptr) {
+            outcome = fail("env: '" + argv[i] + "': No such file or directory\n", 127);
+        } else {
+            std::vector<std::string> rest(argv.begin() + static_cast<std::ptrdiff_t>(i),
+                                          argv.end());
+            rest[0] = program;
+            outcome = (*handler)(context, rest);
+        }
+    }
+    context.env = saved;
+    return outcome;
 }
 
 CommandOutcome cmd_export(ShellContext& context, const std::vector<std::string>& argv) {
@@ -6598,12 +6689,226 @@ CommandOutcome cmd_readlink(ShellContext& context, const std::vector<std::string
     return outcome;
 }
 
-CommandOutcome cmd_interpreter(ShellContext& /*context*/, const std::vector<std::string>& argv) {
-    // python, perl and friends. Script content is never run, and a quiet exit
-    // is what a short script usually looks like from the outside.
+/// One literal print argument: a quoted string with its escapes, or
+/// an integer expression of literals, as `print(41+1)` writes it.
+/// Nothing when the argument is anything richer; script content is
+/// never run.
+std::optional<std::string> literal_print_value(std::string_view text, bool python) {
+    const std::size_t begin = text.find_first_not_of(" \t");
+    if (begin == std::string_view::npos) {
+        return std::nullopt;
+    }
+    text = text.substr(begin);
+    if (text.front() == '"' || text.front() == '\'') {
+        const char quote = text.front();
+        std::string out;
+        for (std::size_t i = 1; i < text.size(); ++i) {
+            if (text[i] == quote) {
+                return out;
+            }
+            if (text[i] == '\\' && i + 1 < text.size()) {
+                const char next = text[++i];
+                out += next == 'n' ? '\n' : next == 't' ? '\t' : next == 'r' ? '\r' : next;
+            } else {
+                out += text[i];
+            }
+        }
+        return std::nullopt;
+    }
+    // Integers and the four operators, evaluated left to right with
+    // the usual precedence for * / % over + -.
+    std::vector<long long> values;
+    std::vector<char> ops;
+    std::size_t i = 0;
+    bool want_value = true;
+    long long sign = 1;
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == ' ' || c == '\t') {
+            ++i;
+            continue;
+        }
+        if (want_value && (c == '-' || c == '+')) {
+            sign = c == '-' ? -sign : sign;
+            ++i;
+            continue;
+        }
+        if (want_value && c >= '0' && c <= '9') {
+            long long value = 0;
+            while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+                value = value * 10 + (text[i++] - '0');
+            }
+            values.push_back(sign * value);
+            sign = 1;
+            want_value = false;
+            continue;
+        }
+        if (!want_value && std::string_view("+-*/%").find(c) != std::string_view::npos) {
+            ops.push_back(c);
+            ++i;
+            want_value = true;
+            continue;
+        }
+        break;
+    }
+    if (values.empty() || want_value || ops.size() + 1 != values.size()) {
+        return std::nullopt;
+    }
+    std::vector<long long> terms{values[0]};
+    std::vector<char> low;
+    for (std::size_t k = 0; k < ops.size(); ++k) {
+        const long long rhs = values[k + 1];
+        if (ops[k] == '*') {
+            terms.back() *= rhs;
+        } else if (ops[k] == '/' || ops[k] == '%') {
+            if (rhs == 0) {
+                return std::nullopt;
+            }
+            terms.back() = ops[k] == '/' ? terms.back() / rhs : terms.back() % rhs;
+        } else {
+            low.push_back(ops[k]);
+            terms.push_back(rhs);
+        }
+    }
+    long long total = terms[0];
+    for (std::size_t k = 0; k < low.size(); ++k) {
+        total = low[k] == '+' ? total + terms[k + 1] : total - terms[k + 1];
+    }
+    (void)python;
+    return std::to_string(total);
+}
+
+/// The prints of a one-liner or a script file, literal arguments
+/// only, each on its own line for python and as written for perl.
+std::string staged_prints(const std::string& code, bool python) {
+    std::string out;
+    std::size_t at = 0;
+    while (at < code.size()) {
+        const std::size_t found = code.find("print", at);
+        if (found == std::string::npos) {
+            break;
+        }
+        at = found + 5;
+        std::size_t i = at;
+        while (i < code.size() && (code[i] == ' ' || code[i] == '\t')) {
+            ++i;
+        }
+        if (python && (i >= code.size() || code[i] != '(')) {
+            continue;
+        }
+        if (python) {
+            ++i;
+        }
+        // The argument runs to the closing paren or the semicolon,
+        // quotes respected.
+        std::size_t end = i;
+        char quote = 0;
+        int depth = 0;
+        for (; end < code.size(); ++end) {
+            const char c = code[end];
+            if (quote != 0) {
+                if (c == '\\') {
+                    ++end;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '(') {
+                ++depth;
+            } else if (c == ')' && depth-- == 0) {
+                break;
+            } else if (c == ';' && depth == 0) {
+                break;
+            } else if (c == '\n' && depth == 0 && !python) {
+                break;
+            }
+        }
+        std::string argument = code.substr(i, end - i);
+        // print(a, b) and print a . b join with a space or nothing.
+        std::string joined;
+        bool any = false;
+        std::size_t start = 0;
+        while (start <= argument.size()) {
+            std::size_t cut = start;
+            char inner_quote = 0;
+            for (; cut < argument.size(); ++cut) {
+                const char c = argument[cut];
+                if (inner_quote != 0) {
+                    if (c == '\\') {
+                        ++cut;
+                    } else if (c == inner_quote) {
+                        inner_quote = 0;
+                    }
+                    continue;
+                }
+                if (c == '"' || c == '\'') {
+                    inner_quote = c;
+                } else if (c == ',' || (!python && c == '.')) {
+                    break;
+                }
+            }
+            const auto piece =
+                literal_print_value(std::string_view(argument).substr(start, cut - start), python);
+            if (!piece) {
+                joined.clear();
+                any = false;
+                break;
+            }
+            if (any && python) {
+                joined += ' ';
+            }
+            joined += *piece;
+            any = true;
+            if (cut >= argument.size()) {
+                break;
+            }
+            start = cut + 1;
+        }
+        if (any) {
+            out += joined;
+            if (python) {
+                out += '\n';
+            }
+        }
+        at = end;
+    }
+    return out;
+}
+
+CommandOutcome cmd_interpreter(ShellContext& context, const std::vector<std::string>& argv) {
     const bool python = argv[0].starts_with("python3");
     if (argv.size() > 1 && (argv[1] == "--version" || (python && argv[1] == "-V"))) {
         return ok(python ? "Python 3.10.12\n" : "v5.34.0\n");
+    }
+    if (!python && argv.size() > 1 && argv[1] == "-v") {
+        return ok(
+            "This is perl 5, version 34, subversion 0 (v5.34.0) built for "
+            "x86_64-linux-gnu-thread-multi\n");
+    }
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if ((python && argv[i] == "-c") || (!python && argv[i] == "-e")) {
+            if (i + 1 >= argv.size()) {
+                return fail(python ? "Argument expected for the -c option\n"
+                                   : "No code specified for -e.\n",
+                            2);
+            }
+            return ok(staged_prints(argv[i + 1], python));
+        }
+        if (argv[i].starts_with('-')) {
+            continue;
+        }
+        const VfsNode* node = context.vfs.find(context.resolve(argv[i]));
+        if (node == nullptr || node->is_directory) {
+            return fail(
+                python ? argv[0] + ": can't open file '" + argv[i] +
+                             "': [Errno 2] No such file or directory\n"
+                       : "Can't open perl script \"" + argv[i] + "\": No such file or directory\n",
+                2);
+        }
+        return ok(staged_prints(node->content, python));
     }
     return ok();
 }

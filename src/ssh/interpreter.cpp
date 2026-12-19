@@ -2034,6 +2034,7 @@ std::string Interpreter::command_path(std::string_view name) const {
                                                              "route",
                                                              "modprobe",
                                                              "sysctl",
+                                                             "ip",
                                                              "ip6tables"};
     if (registry_->requires_files()) {
         return search_path(*ctx_, name);
@@ -2323,9 +2324,19 @@ int Interpreter::run_text(std::string_view text,
 
     ++depth_;
     std::optional<Snapshot> saved;
+    const int saved_pid = ctx_->pid;
+    const int saved_parent = ctx_->parent_pid;
+    const int saved_bash_pid = ctx_->bash_pid;
     if (subshell) {
         saved = snapshot();
         ctx_->traps.clear();  // a new shell starts with no trap
+        // A child shell is a new process: its $$ and $BASHPID are its
+        // own pid, and its $PPID is the shell that started it.
+        if (const auto child = ctx_->allocate_pid()) {
+            ctx_->parent_pid = saved_pid;
+            ctx_->pid = *child;
+            ctx_->bash_pid = *child;
+        }
     }
     Args saved_positional;
     if (positional) {
@@ -2347,6 +2358,9 @@ int Interpreter::run_text(std::string_view text,
         if (saved) {
             restore(std::move(*saved));
         }
+        ctx_->pid = saved_pid;
+        ctx_->parent_pid = saved_parent;
+        ctx_->bash_pid = saved_bash_pid;
         --depth_;
     };
 
@@ -2556,6 +2570,9 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
     }
     if (name == "LINENO" && !dash()) {  // dash's -c text has none
         return std::to_string(line_);
+    }
+    if (name == "BASHPID" && !dash()) {
+        return std::to_string(ctx_->bash_pid != 0 ? ctx_->bash_pid : ctx_->pid);
     }
     if (name == "PPID") {
         // The camera's login shell is telnetd's child, and a shell it starts

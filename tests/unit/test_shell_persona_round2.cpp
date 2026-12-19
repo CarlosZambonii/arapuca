@@ -187,3 +187,156 @@ TEST(PersonaRound2, FindOperatorsAndEdges) {
     result = deploy.execute("find /tmp/fd -name a.txt -newermt '2999-01-01' -print; echo end");
     EXPECT_EQ("end\n", result.output);
 }
+
+// -exec runs the program on its operands, not on the found path:
+// ls, cat, test and grep read what they were given.
+TEST(PersonaRound2, FindExecUsesOperands) {
+    auto deploy = make("deploy");
+    deploy.execute("mkdir -p /tmp/fd; echo hello > /tmp/fd/a.txt");
+    auto result = deploy.execute("find /tmp/fd -name a.txt -exec ls /etc/hostname \\;");
+    EXPECT_EQ("/etc/hostname\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec cat /etc/hostname \\;");
+    EXPECT_EQ("srv-web-03\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec test -f /etc/hostname \\; -print");
+    EXPECT_EQ("/tmp/fd/a.txt\n", result.output);
+    result = deploy.execute(
+        "find /tmp/fd -name a.txt -exec test -d /etc/hostname \\; -print; "
+        "echo end");
+    EXPECT_EQ("end\n", result.output);
+    result = deploy.execute(
+        "find /tmp/fd -name a.txt -exec test -w /etc/passwd \\; -print; "
+        "echo end");
+    EXPECT_EQ("end\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec test -r /etc/passwd \\; -print");
+    EXPECT_EQ("/tmp/fd/a.txt\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec test x = x \\; -print");
+    EXPECT_EQ("/tmp/fd/a.txt\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec test x = y \\; -print; echo end");
+    EXPECT_EQ("end\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec test 3 -gt 2 \\; -print");
+    EXPECT_EQ("/tmp/fd/a.txt\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec test -n '' \\; -print; echo end");
+    EXPECT_EQ("end\n", result.output);
+    // grep -q prints nothing, in -exec or typed; the status speaks.
+    result = deploy.execute("find /tmp/fd -name a.txt -exec grep -q hello {} \\; -print");
+    EXPECT_EQ("/tmp/fd/a.txt\n", result.output);
+    result = deploy.execute("grep -q hello /tmp/fd/a.txt; echo $?");
+    EXPECT_EQ("0\n", result.output);
+    result = deploy.execute("grep -q zzz /tmp/fd/a.txt; echo $?");
+    EXPECT_EQ("1\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec grep -q zzz {} \\; -print; echo end");
+    EXPECT_EQ("end\n", result.output);
+    // grep's operand is its file, not the found path.
+    result = deploy.execute("find /tmp/fd -name a.txt -exec grep srv /etc/hostname \\;");
+    EXPECT_EQ("srv-web-03\n", result.output);
+}
+
+// Programs a probe runs through -exec answer instead of succeeding
+// silently: python3 and perl print, kill checks, sudo refuses
+// without a terminal, env carries the download capture through.
+TEST(PersonaRound2, FindExecProgramsAnswer) {
+    auto deploy = make("deploy");
+    auto result = deploy.execute("find /tmp -maxdepth 0 -exec python3 -c 'print(41+1)' \\;");
+    EXPECT_EQ("42\n", result.output) << result.error;
+    result = deploy.execute("python3 -c 'print(\"hi\")'");
+    EXPECT_EQ("hi\n", result.output) << result.error;
+    result = deploy.execute("find /tmp -maxdepth 0 -exec perl -e 'print 7' \\;");
+    EXPECT_EQ("7", result.output) << result.error;
+    result = deploy.execute("perl -e 'print \"x\\n\"'");
+    EXPECT_EQ("x\n", result.output) << result.error;
+    result = deploy.execute("find /tmp -maxdepth 0 -exec kill -0 1 \\; -print");
+    EXPECT_EQ("/tmp\n", result.output);
+    result = deploy.execute("find /tmp -maxdepth 0 -exec kill -0 999999 \\; -print; echo end");
+    EXPECT_EQ("end\n", result.output);
+    EXPECT_TRUE(contains(result.error, "No such process")) << result.error;
+    result = deploy.execute("find /tmp -maxdepth 0 -exec sudo id \\; -print; echo end");
+    EXPECT_EQ("end\n", result.output);
+    EXPECT_TRUE(contains(result.error, "sudo:")) << result.error;
+    result = deploy.execute("find /tmp -maxdepth 0 -exec sleep 0 \\; -print");
+    EXPECT_EQ("/tmp\n", result.output);
+    result = deploy.execute("find /tmp -maxdepth 0 -exec env FOO=bar wget -q http://1.2.3.4/x \\;");
+    ASSERT_EQ(1U, result.urls.size()) << result.error;
+    EXPECT_EQ("http://1.2.3.4/x", result.urls[0]);
+    result = deploy.execute("env FOO=bar wget -q http://1.2.3.4/y");
+    ASSERT_EQ(1U, result.urls.size()) << result.error;
+    EXPECT_EQ("http://1.2.3.4/y", result.urls[0]);
+}
+
+// timeout, nice, stdbuf and setsid exist and wrap; type and which
+// agree on ip.
+TEST(PersonaRound2, WrappersExistAndTypeAgrees) {
+    auto deploy = make("deploy");
+    EXPECT_EQ("/usr/bin/timeout\n", deploy.execute("which timeout").output);
+    EXPECT_EQ("/usr/bin/nice\n", deploy.execute("which nice").output);
+    EXPECT_EQ("/usr/bin/stdbuf\n", deploy.execute("which stdbuf").output);
+    EXPECT_EQ("/usr/bin/setsid\n", deploy.execute("which setsid").output);
+    EXPECT_EQ("hi\n", deploy.execute("timeout 5 echo hi").output);
+    EXPECT_EQ("hi\n", deploy.execute("nice echo hi").output);
+    EXPECT_EQ("hi\n", deploy.execute("stdbuf -oL echo hi").output);
+    EXPECT_EQ("hi\n", deploy.execute("setsid echo hi").output);
+    EXPECT_EQ("hi\n", deploy.execute("find /tmp -maxdepth 0 -exec timeout 5 echo hi \\;").output);
+    EXPECT_EQ("ip is /usr/sbin/ip\n", deploy.execute("type ip").output);
+    EXPECT_EQ("/usr/sbin/ip\n", deploy.execute("which ip").output);
+    EXPECT_TRUE(contains(deploy.execute("ls -l /usr/bin/timeout").output, "timeout"));
+}
+
+// -exec sh -c is the real shell in a child context: assignments,
+// loops, conditionals, arithmetic, tilde and glob work, $PPID is
+// the session shell, and unexported variables do not leak in.
+TEST(PersonaRound2, FindExecShellIsReal) {
+    auto deploy = make("deploy");
+    deploy.execute("mkdir -p /tmp/fd; echo x > /tmp/fd/a.txt; echo y > /tmp/fd/b.txt");
+    EXPECT_EQ("5\n", deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'x=5; echo $x' \\;").output);
+    EXPECT_EQ("a\nb\n",
+              deploy
+                  .execute("find /tmp -maxdepth 0 -exec sh -c 'for i in a b; do echo $i; done' "
+                           "\\;")
+                  .output);
+    EXPECT_EQ("yes\n",
+              deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'if true; then echo yes; fi' \\;")
+                  .output);
+    EXPECT_EQ("5\n",
+              deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo $((2+3))' \\;").output);
+    EXPECT_EQ("/home/deploy\n",
+              deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo ~' \\;").output);
+    EXPECT_EQ("/tmp/fd/a.txt /tmp/fd/b.txt\n",
+              deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo /tmp/fd/*.txt' \\;").output);
+    const std::string shell_pid = deploy.execute("echo $$").output;
+    auto result = deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo $PPID' \\;");
+    EXPECT_EQ(shell_pid, result.output);
+    result = deploy.execute("sh -c 'echo $PPID'");
+    EXPECT_EQ(shell_pid, result.output);
+    deploy.execute("SECRET=hidden");
+    result = deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo \"[$SECRET]\"' \\;");
+    EXPECT_EQ("[]\n", result.output);
+    deploy.execute("export SHOWN=visible");
+    result = deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'echo \"[$SHOWN]\"' \\;");
+    EXPECT_EQ("[visible]\n", result.output);
+    result = deploy.execute("find /tmp/fd -name a.txt -exec sh -c 'echo $0 $1' name {} \\;");
+    EXPECT_EQ("name /tmp/fd/a.txt\n", result.output);
+    // The child's cd and variables stay in the child.
+    deploy.execute("cd /tmp");
+    result = deploy.execute("find /tmp -maxdepth 0 -exec sh -c 'cd /etc; echo $PWD' \\; ; pwd");
+    EXPECT_EQ("/etc\n/tmp\n", result.output);
+}
+
+// printenv and env read their arguments over SSH too.
+TEST(PersonaRound2, PrintenvAndEnvReadArgv) {
+    auto deploy = make("deploy");
+    EXPECT_EQ("/home/deploy\n", deploy.execute("printenv HOME").output);
+    auto result = deploy.execute("printenv NO_SUCH_VAR_99; echo $?");
+    EXPECT_EQ("1\n", result.output);
+    result = deploy.execute("printenv HOME USER");
+    EXPECT_EQ("/home/deploy\ndeploy\n", result.output);
+    EXPECT_EQ("bar\n", deploy.execute("env FOO=bar printenv FOO").output);
+    result = deploy.execute("env -i printenv; echo end");
+    EXPECT_EQ("end\n", result.output);
+    result = deploy.execute("env -u HOME printenv HOME; echo $?");
+    EXPECT_EQ("1\n", result.output);
+    result = deploy.execute("env FOO=bar");
+    EXPECT_TRUE(contains(result.output, "FOO=bar\n")) << result.output;
+    EXPECT_TRUE(contains(result.output, "HOME=/home/deploy\n")) << result.output;
+    result = deploy.execute("env nosuchcmd99; echo $?");
+    EXPECT_EQ("127\n", result.output);
+    EXPECT_TRUE(contains(result.error, "nosuchcmd99")) << result.error;
+}

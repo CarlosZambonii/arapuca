@@ -8,6 +8,7 @@
 // with working egress would. The reply times drift with the persona's
 // uptime, so two runs do not print identical times.
 #include <arapuca/core/limits.hpp>
+#include <arapuca/ssh/interpreter.hpp>
 #include <arapuca/ssh/pattern.hpp>
 #include <arapuca/ssh/printf_format.hpp>
 #include <arapuca/ssh/regex.hpp>
@@ -1060,25 +1061,221 @@ bool find_exec_printf(const std::vector<std::string>& rest, CommandOutcome& outc
     return printed.status == 0;
 }
 
-bool find_exec_test(const std::vector<std::string>& rest, const VfsNode& node) {
-    for (std::size_t i = 0; i + 1 < rest.size(); ++i) {
-        if (rest[i] == "-f") {
-            return !node.is_directory && !node.is_link();
-        }
-        if (rest[i] == "-d") {
-            return node.is_directory;
-        }
-        if (rest[i] == "-e") {
-            return true;
-        }
-        if (rest[i] == "-x") {
-            return (find_mode_bits(node) & 0111) != 0;
-        }
-        if (rest[i] == "-s") {
-            return node.size() > 0;
-        }
+/// test / [ with its operands read as given: file tests ask the
+/// tree and the permission bits, string and numeric tests compare,
+/// and !, -a, -o and parentheses combine them.
+bool find_exec_test(ShellContext& context, const std::vector<std::string>& given) {
+    std::vector<std::string> args = given;
+    if (!args.empty() && args.back() == "]") {
+        args.pop_back();
     }
-    return true;
+
+    struct Parser {
+        ShellContext& context;
+        const std::vector<std::string>& args;
+        std::size_t at = 0;
+
+        bool done() const {
+            return at >= args.size();
+        }
+
+        std::string peek() const {
+            return done() ? std::string() : args[at];
+        }
+
+        std::string take() {
+            return done() ? std::string() : args[at++];
+        }
+
+        const VfsNode* node_of(const std::string& path) const {
+            return context.vfs.find(context.resolve(path));
+        }
+
+        bool unary(const std::string& op, const std::string& operand) {
+            if (op == "-z") {
+                return operand.empty();
+            }
+            if (op == "-n") {
+                return !operand.empty();
+            }
+            const VfsNode* link = context.vfs.find_link(context.resolve(operand));
+            const VfsNode* node = node_of(operand);
+            if (op == "-e" || op == "-a") {
+                return node != nullptr;
+            }
+            if (op == "-L" || op == "-h") {
+                return link != nullptr && link->is_link();
+            }
+            if (node == nullptr) {
+                return false;
+            }
+            const std::string real = context.vfs.canonical(context.resolve(operand), true)
+                                         .value_or(context.resolve(operand));
+            if (op == "-f") {
+                return !node->is_directory;
+            }
+            if (op == "-d") {
+                return node->is_directory;
+            }
+            if (op == "-s") {
+                return node->size() > 0;
+            }
+            if (op == "-r") {
+                return may_read(context, real);
+            }
+            if (op == "-w") {
+                return may_write(context, real);
+            }
+            if (op == "-x") {
+                return may_execute(context, real);
+            }
+            if (op == "-O") {
+                return node->owner == context.username;
+            }
+            if (op == "-G") {
+                return identity_of(context).in_group(node->group);
+            }
+            if (op == "-b" || op == "-c" || op == "-p" || op == "-S") {
+                return !node->mode.empty() && node->mode[0] == op[1];
+            }
+            return false;
+        }
+
+        bool binary(const std::string& left, const std::string& op, const std::string& right) {
+            if (op == "=" || op == "==") {
+                return left == right;
+            }
+            if (op == "!=") {
+                return left != right;
+            }
+            if (op == "<") {
+                return left < right;
+            }
+            if (op == ">") {
+                return left > right;
+            }
+            if (op == "-ef") {
+                const VfsNode* a = node_of(left);
+                const VfsNode* b = node_of(right);
+                return a != nullptr && b != nullptr && a->inode == b->inode;
+            }
+            if (op == "-nt" || op == "-ot") {
+                const VfsNode* a = node_of(left);
+                const VfsNode* b = node_of(right);
+                if (a == nullptr || b == nullptr) {
+                    return false;
+                }
+                return op == "-nt" ? stat_epoch(*a) > stat_epoch(*b)
+                                   : stat_epoch(*a) < stat_epoch(*b);
+            }
+            char* end_a = nullptr;
+            char* end_b = nullptr;
+            const long long a = std::strtoll(left.c_str(), &end_a, 10);
+            const long long b = std::strtoll(right.c_str(), &end_b, 10);
+            if (end_a == left.c_str() || end_b == right.c_str()) {
+                return false;
+            }
+            if (op == "-eq") {
+                return a == b;
+            }
+            if (op == "-ne") {
+                return a != b;
+            }
+            if (op == "-lt") {
+                return a < b;
+            }
+            if (op == "-le") {
+                return a <= b;
+            }
+            if (op == "-gt") {
+                return a > b;
+            }
+            if (op == "-ge") {
+                return a >= b;
+            }
+            return false;
+        }
+
+        bool primary() {
+            if (peek() == "!") {
+                take();
+                return !primary();
+            }
+            if (peek() == "(") {
+                take();
+                const bool value = or_expr();
+                if (peek() == ")") {
+                    take();
+                }
+                return value;
+            }
+            const std::string first = take();
+            static const std::set<std::string, std::less<>> kUnary = {"-e",
+                                                                      "-a",
+                                                                      "-f",
+                                                                      "-d",
+                                                                      "-s",
+                                                                      "-r",
+                                                                      "-w",
+                                                                      "-x",
+                                                                      "-L",
+                                                                      "-h",
+                                                                      "-b",
+                                                                      "-c",
+                                                                      "-p",
+                                                                      "-S",
+                                                                      "-O",
+                                                                      "-G",
+                                                                      "-z",
+                                                                      "-n"};
+            if (kUnary.contains(first) && !done() && peek() != "-a" && peek() != "-o") {
+                return unary(first, take());
+            }
+            static const std::set<std::string, std::less<>> kBinary = {"=",
+                                                                       "==",
+                                                                       "!=",
+                                                                       "<",
+                                                                       ">",
+                                                                       "-eq",
+                                                                       "-ne",
+                                                                       "-lt",
+                                                                       "-le",
+                                                                       "-gt",
+                                                                       "-ge",
+                                                                       "-ef",
+                                                                       "-nt",
+                                                                       "-ot"};
+            if (!done() && kBinary.contains(peek())) {
+                const std::string op = take();
+                return binary(first, op, take());
+            }
+            return !first.empty();
+        }
+
+        bool and_expr() {
+            bool value = primary();
+            while (peek() == "-a") {
+                take();
+                value = primary() && value;
+            }
+            return value;
+        }
+
+        bool or_expr() {
+            bool value = and_expr();
+            while (peek() == "-o") {
+                take();
+                value = and_expr() || value;
+            }
+            return value;
+        }
+    };
+
+    if (args.empty()) {
+        return false;
+    }
+    Parser parser{context, args, 0};
+    return parser.or_expr();
 }
 
 /// Why unlink would refuse `shown`, in the words the tools print, or empty
@@ -1121,118 +1318,23 @@ bool find_remove(ShellContext& context,
     return true;
 }
 
-/// The node behind `shown` as it is now, or null with the tool's "No such
-/// file" line added: a file an earlier -exec rm took is gone for the next.
-const VfsNode* find_live_node(ShellContext& context,
-                              const std::string& shown,
-                              const std::string& tool,
-                              CommandOutcome& outcome) {
-    const VfsNode* node = context.vfs.find(context.resolve(shown));
-    if (node == nullptr) {
-        outcome.error += tool + shown + ": No such file or directory\n";
-    }
-    return node;
-}
+std::optional<bool> run_registered(ShellContext& context,
+                                   const std::vector<std::string>& argv,
+                                   CommandOutcome& outcome);
 
-bool find_exec_ls(ShellContext& context,
-                  const std::vector<std::string>& options,
-                  const std::vector<std::string>& paths,
-                  CommandOutcome& outcome) {
-    const bool long_form = std::ranges::any_of(options, [](const std::string& word) {
-        return word.starts_with('-') && word.find('l') != std::string::npos;
-    });
-    bool all_found = true;
-    std::vector<std::pair<std::string, const VfsNode*>> entries;
-    for (const std::string& path : paths) {
-        const VfsNode* link = context.vfs.find_link(context.resolve(path));
-        if (link == nullptr) {
-            outcome.error += "ls: cannot access '" + path + "': No such file or directory\n";
-            all_found = false;
-            continue;
-        }
-        entries.emplace_back(path, link);
+/// ls, cat and grep through -exec are the same programs typed at the
+/// shell, operands and all: the registry handler answers, so -q
+/// stays quiet and a directory operand lists its contents.
+bool find_exec_program(ShellContext& context,
+                       const std::string& program,
+                       const std::vector<std::string>& rest,
+                       CommandOutcome& outcome) {
+    std::vector<std::string> argv{program};
+    argv.insert(argv.end(), rest.begin(), rest.end());
+    if (const auto ran = run_registered(context, argv, outcome)) {
+        return *ran;
     }
-    if (long_form) {
-        outcome.output += ls_long_listing(entries);
-    } else {
-        for (const auto& [path, node] : entries) {
-            outcome.output += path + "\n";
-        }
-    }
-    return all_found;
-}
-
-bool find_exec_cat(ShellContext& context,
-                   const std::vector<std::string>& paths,
-                   CommandOutcome& outcome) {
-    bool all_found = true;
-    for (const std::string& path : paths) {
-        const VfsNode* node = find_live_node(context, path, "cat: ", outcome);
-        if (node == nullptr) {
-            all_found = false;
-            continue;
-        }
-        if (node->is_directory) {
-            outcome.error += "cat: " + path + ": Is a directory\n";
-            all_found = false;
-            continue;
-        }
-        if (!readable(context, path)) {
-            outcome.error += "cat: " + path + ": Permission denied\n";
-            all_found = false;
-            continue;
-        }
-        outcome.output += node->content.substr(0, limits::kMaxPipeBytes);
-    }
-    return all_found;
-}
-
-bool find_exec_grep(ShellContext& context,
-                    const std::vector<std::string>& options,
-                    const std::vector<std::string>& paths,
-                    CommandOutcome& outcome) {
-    std::string pattern;
-    bool list_only = false;
-    for (const std::string& word : options) {
-        if (word.starts_with('-')) {
-            list_only = list_only || word.find('l') != std::string::npos;
-        } else if (pattern.empty()) {
-            pattern = word;
-        }
-    }
-    bool any = false;
-    for (const std::string& path : paths) {
-        const VfsNode* node = find_live_node(context, path, "grep: ", outcome);
-        if (node == nullptr || pattern.empty()) {
-            continue;
-        }
-        if (!node->is_directory && !readable(context, path)) {
-            outcome.error += "grep: " + path + ": Permission denied\n";
-            continue;
-        }
-        if (node->content.find(pattern) == std::string::npos) {
-            continue;
-        }
-        any = true;
-        if (list_only) {
-            outcome.output += path + "\n";
-            continue;
-        }
-        const std::string prefix = paths.size() > 1 ? path + ":" : "";
-        std::size_t start = 0;
-        while (start < node->content.size()) {
-            const std::size_t end = node->content.find('\n', start);
-            const std::string line = node->content.substr(start, end - start);
-            if (line.find(pattern) != std::string::npos) {
-                outcome.output += prefix + line + "\n";
-            }
-            if (end == std::string::npos) {
-                break;
-            }
-            start = end + 1;
-        }
-    }
-    return any;
+    return false;
 }
 
 bool find_exec_rm(ShellContext& context,
@@ -1585,6 +1687,7 @@ struct ExecNesting {
 };
 
 bool find_exec_sh(ShellContext& context,
+                  const std::string& program,
                   const std::vector<std::string>& rest,
                   CommandOutcome& outcome);
 
@@ -1603,10 +1706,10 @@ std::optional<bool> run_registered(ShellContext& context,
     }
     const std::string program = argv[0].substr(argv[0].find_last_of('/') + 1);
     static const std::set<std::string, std::less<>> kNotPrograms = {
-        "cd",      "export", "exit",  "logout", "sudo",  "su",   "history", "source", ".",  "alias",
-        "unalias", "set",    "unset", "shift",  "exec",  "eval", "umask",   "jobs",   "fg", "bg",
-        "wait",    "sh",     "bash",  "dash",   "echo",  "true", "false",   "test",   "[",  "cat",
-        "chmod",   "chown",  "cp",    "mv",     "touch", "rm",   "grep",    "ls",
+        "cd",    "export",  "exit",  "logout", "sudo",  "su",   "history", "source", ".",
+        "alias", "unalias", "set",   "unset",  "shift", "exec", "eval",    "umask",  "jobs",
+        "fg",    "bg",      "wait",  "sh",     "bash",  "dash", "echo",    "true",   "false",
+        "test",  "[",       "chmod", "chown",  "cp",    "mv",   "touch",   "rm",
     };
     if (kNotPrograms.contains(program)) {
         return std::nullopt;
@@ -1654,643 +1757,138 @@ std::optional<bool> run_registered(ShellContext& context,
     return ok;
 }
 
-/// One word of a sh -c script; `oper` marks a redirection or pipe
-/// operator the word splitter recognised unquoted, so a quoted ">"
-/// stays a word.
-struct ShWord {
-    std::string text;
-    bool oper = false;
-};
+/// A child shell over the session's own tree: the real interpreter,
+/// with only the exported environment carried in. Unexported
+/// variables, functions and aliases stay in the parent, the child's
+/// cd and assignments stay in the child, and its $PPID is the
+/// session shell while $$ and $BASHPID are its own pid.
+bool run_child_shell(ShellContext& context,
+                     const std::string& script,
+                     const std::string& name,
+                     const std::vector<std::string>& positional,
+                     script::Dialect dialect,
+                     CommandOutcome& outcome) {
+    const ExecNesting nesting;
+    if (!nesting.allowed) {
+        outcome.error += name + ": cannot fork: Resource temporarily unavailable\n";
+        return false;
+    }
+    const auto saved_vars = context.vars;
+    const auto saved_arrays = context.arrays;
+    const auto saved_functions = context.functions;
+    const auto saved_aliases = context.aliases;
+    const auto saved_positional = context.positional;
+    const auto saved_env = context.env;
+    const std::string saved_cwd = context.cwd;
+    const int saved_pid = context.pid;
+    const int saved_parent = context.parent_pid;
+    const int saved_bash_pid = context.bash_pid;
+    const bool saved_interactive = context.interactive;
+    context.vars.clear();
+    context.arrays.clear();
+    context.functions.clear();
+    context.aliases.clear();
+    context.positional = positional;
+    context.parent_pid = saved_pid;
+    if (const auto child = context.allocate_pid()) {
+        context.pid = *child;
+        context.bash_pid = *child;
+    }
+    context.interactive = false;
+    static const CommandRegistry registry = CommandRegistry::standard();
+    Interpreter::Streams streams;
+    Interpreter interpreter(registry, context, streams);
+    interpreter.set_shell(name, dialect);
+    int status = 1;
+    try {
+        status = interpreter.run(script, context.input);
+    } catch (const script::SyntaxError& error) {
+        outcome.error += name + ": syntax error near unexpected token `" + error.token() + "'\n";
+        status = 2;
+    }
+    outcome.output += streams.out;
+    outcome.error += streams.err;
+    outcome.urls.insert(outcome.urls.end(), streams.urls.begin(), streams.urls.end());
+    context.vars = saved_vars;
+    context.arrays = saved_arrays;
+    context.functions = saved_functions;
+    context.aliases = saved_aliases;
+    context.positional = saved_positional;
+    context.env = saved_env;
+    context.cwd = saved_cwd;
+    context.pid = saved_pid;
+    context.parent_pid = saved_parent;
+    context.bash_pid = saved_bash_pid;
+    context.interactive = saved_interactive;
+    return status == 0;
+}
 
-bool run_sh_script(ShellContext& context,
-                   const std::string& script,
-                   const std::vector<std::string>& positional,
-                   CommandOutcome& outcome);
-
-/// The words of one simple command inside sh -c: quotes honoured,
-/// $0..$9/$@/$*/$VAR/${VAR}/$?/$$ expanded, $(...) and `...` run and
-/// substituted, and unquoted >, >>, 2>, <, | and friends split out as
-/// operators even when written against a word (echo {}>/tmp/log).
-std::vector<ShWord> sh_words(ShellContext& context,
-                             const std::string& text,
-                             const std::vector<std::string>& positional,
-                             CommandOutcome& outcome) {
-    std::vector<ShWord> words;
-    std::string word;
-    bool in_word = false;
-    char quote = 0;
-    const auto flush = [&] {
-        if (in_word) {
-            words.push_back({word, false});
-            word.clear();
-            in_word = false;
-        }
-    };
-    // An unquoted expansion splits on whitespace, as the real shell
-    // splits it; a quoted one stays the one word it was written as.
-    const auto append_expansion = [&](const std::string& value, bool quoted) {
-        if (quoted) {
-            word += value;
-            in_word = true;
-            return;
-        }
-        std::size_t at = 0;
-        while (at < value.size()) {
-            if (value[at] == ' ' || value[at] == '\t' || value[at] == '\n') {
-                flush();
-                ++at;
-                continue;
-            }
-            const std::size_t end = value.find_first_of(" \t\n", at);
-            word += value.substr(at, end - at);
-            in_word = true;
-            at = end == std::string::npos ? value.size() : end;
-        }
-    };
-    const auto variable = [&](const std::string& name) -> std::string {
-        if (name == "?") {
-            return std::to_string(context.last_status);
-        }
-        if (name == "$") {
-            return std::to_string(context.pid);
-        }
-        if (name == "#") {
-            return std::to_string(positional.empty() ? 0 : positional.size() - 1);
-        }
-        if (name == "@" || name == "*") {
-            std::string joined;
-            for (std::size_t i = 1; i < positional.size(); ++i) {
-                joined += (i > 1 ? " " : "") + positional[i];
-            }
-            return joined;
-        }
-        if (name.size() == 1 && name.front() >= '0' && name.front() <= '9') {
-            const std::size_t index = static_cast<std::size_t>(name.front() - '0');
-            return index < positional.size() ? positional[index] : std::string();
-        }
-        if (const auto found = context.vars.find(name); found != context.vars.end()) {
-            return found->second;
-        }
-        if (const auto found = context.env.find(name); found != context.env.end()) {
-            return found->second;
-        }
-        if (name == "HOME") {
-            return context.home();
-        }
-        if (name == "PWD") {
-            return context.cwd;
-        }
-        if (name == "USER" || name == "LOGNAME") {
-            return context.username;
-        }
-        if (name == "HOSTNAME") {
-            return context.hostname;
-        }
-        return {};
-    };
-    const auto substitute = [&](const std::string& script, bool quoted) {
-        CommandOutcome inner;
-        const std::string saved_input = context.input;
-        context.input.clear();
-        (void)run_sh_script(context, script, positional, inner);
-        context.input = saved_input;
-        outcome.error += inner.error;
-        outcome.urls.insert(outcome.urls.end(), inner.urls.begin(), inner.urls.end());
-        while (!inner.output.empty() && inner.output.back() == '\n') {
-            inner.output.pop_back();
-        }
-        append_expansion(inner.output, quoted);
-    };
-    // Expand one $... at `at`, advancing past it.
-    const auto expand_dollar = [&](std::size_t& at, bool quoted) {
-        if (at + 1 >= text.size()) {
-            word += '$';
-            ++at;
-            return;
-        }
-        const char next = text[at + 1];
-        if (next == '(') {
-            std::size_t depth = 1;
-            std::size_t end = at + 2;
-            char inner_quote = 0;
-            while (end < text.size() && depth > 0) {
-                const char c = text[end];
-                if (inner_quote != 0) {
-                    if (c == inner_quote) {
-                        inner_quote = 0;
-                    }
-                } else if (c == '\'' || c == '"') {
-                    inner_quote = c;
-                } else if (c == '(') {
-                    ++depth;
-                } else if (c == ')') {
-                    --depth;
-                }
-                ++end;
-            }
-            const std::size_t close = depth == 0 ? end - 1 : text.size();
-            substitute(text.substr(at + 2, close - (at + 2)), quoted);
-            at = end;
-            return;
-        }
-        if (next == '{') {
-            const std::size_t close = text.find('}', at + 2);
-            if (close == std::string::npos) {
-                word += '$';
-                ++at;
-                return;
-            }
-            append_expansion(variable(text.substr(at + 2, close - at - 2)), quoted);
-            at = close + 1;
-            return;
-        }
-        if (std::isalnum(static_cast<unsigned char>(next)) != 0 || next == '_') {
-            std::size_t end = at + 1;
-            if (std::isdigit(static_cast<unsigned char>(next)) != 0) {
-                ++end;  // $1 is one digit, $10 is ${1}0
-            } else {
-                while (end < text.size() &&
-                       (std::isalnum(static_cast<unsigned char>(text[end])) != 0 ||
-                        text[end] == '_')) {
-                    ++end;
-                }
-            }
-            append_expansion(variable(text.substr(at + 1, end - at - 1)), quoted);
-            at = end;
-            return;
-        }
-        if (std::string_view("@*#?$!-_").find(next) != std::string_view::npos) {
-            append_expansion(variable(std::string(1, next)), quoted);
-            at += 2;
-            return;
-        }
-        word += '$';
-        ++at;
-    };
-    for (std::size_t at = 0; at < text.size();) {
-        const char c = text[at];
-        if (quote == '\'') {
-            if (c == '\'') {
-                quote = 0;
-            } else {
-                word += c;
-            }
-            ++at;
-            continue;
-        }
-        if (quote == '"') {
-            if (c == '"') {
-                quote = 0;
-                ++at;
-            } else if (c == '$') {
-                expand_dollar(at, true);
-            } else if (c == '`') {
-                const std::size_t close = text.find('`', at + 1);
-                if (close == std::string::npos) {
-                    word += c;
-                    ++at;
-                } else {
-                    substitute(text.substr(at + 1, close - at - 1), true);
-                    at = close + 1;
-                }
-            } else {
-                word += c;
-                ++at;
-            }
-            continue;
-        }
-        if (c == '\'' || c == '"') {
-            quote = c;
-            in_word = true;
-            ++at;
-        } else if (c == ' ' || c == '\t') {
-            flush();
-            ++at;
-        } else if (c == '$') {
-            expand_dollar(at, false);
-        } else if (c == '`') {
-            const std::size_t close = text.find('`', at + 1);
-            if (close == std::string::npos) {
-                word += c;
-                in_word = true;
-                ++at;
-            } else {
-                substitute(text.substr(at + 1, close - at - 1), false);
-                at = close + 1;
-            }
-        } else if (c == '\\' && at + 1 < text.size()) {
-            word += text[at + 1];
-            in_word = true;
-            at += 2;
-        } else if (c == '|' || c == '>' || c == '<' ||
-                   (std::isdigit(static_cast<unsigned char>(c)) != 0 && !in_word &&
-                    at + 1 < text.size() && (text[at + 1] == '>' || text[at + 1] == '<'))) {
-            flush();
-            std::string oper;
-            if (std::isdigit(static_cast<unsigned char>(c)) != 0) {
-                oper += c;
-                ++at;
-            }
-            oper += text[at++];
-            if (at < text.size() && text[at] == oper.back() && oper.back() == '>') {
-                oper += text[at++];
-            }
-            if (at < text.size() && text[at] == '&' && at + 1 < text.size() &&
-                (std::isdigit(static_cast<unsigned char>(text[at + 1])) != 0 ||
-                 text[at + 1] == '-')) {
-                oper += text[at];
-                oper += text[at + 1];
-                at += 2;
-            } else if (oper == ">" && at < text.size() && text[at] == '|') {
-                ++at;  // >| is > here
-            }
-            words.push_back({oper, true});
-        } else if (c == '&' && at + 1 < text.size() && text[at + 1] == '>') {
-            flush();
-            std::string oper = "&>";
-            at += 2;
-            if (at < text.size() && text[at] == '>') {
-                oper += '>';
-                ++at;
-            }
-            words.push_back({oper, true});
+/// One word, quoted so the child shell reads it as the one word it
+/// was: a program and its arguments, run by the interpreter so env,
+/// xargs, sudo, kill, sleep and the wrappers answer as they do
+/// typed, downloads captured included.
+std::string shell_quote_word(const std::string& word) {
+    std::string quoted = "'";
+    for (const char c : word) {
+        if (c == '\'') {
+            quoted += "'\\''";
         } else {
-            word += c;
-            in_word = true;
-            ++at;
+            quoted += c;
         }
     }
-    flush();
-    return words;
+    return quoted + "'";
 }
 
-/// Write redirected output where the script sent it, with the same
-/// gate a shell redirection gets. /dev/null keeps nothing.
-bool sh_redirect_write(ShellContext& context,
-                       const std::string& target,
-                       const std::string& content,
-                       bool append,
-                       CommandOutcome& outcome) {
-    const std::string resolved = context.resolve(target);
-    const std::string canonical = context.vfs.canonical(resolved, true).value_or(resolved);
-    if (canonical == "/dev/null") {
-        return true;
-    }
-    const VfsNode* existing = context.vfs.find(canonical);
-    if (existing != nullptr && existing->is_directory) {
-        outcome.error += "sh: " + target + ": Is a directory\n";
-        return false;
-    }
-    if (!may_write(context, canonical)) {
-        outcome.error += "sh: " + target + ": Permission denied\n";
-        return false;
-    }
-    const bool written = existing != nullptr ? context.vfs.write_file(resolved, content, append) ==
-                                                   Vfs::WriteResult::Ok
-                                             : context.create_file(resolved, content);
-    if (!written) {
-        outcome.error += "sh: " + target + ": Permission denied\n";
-        return false;
-    }
-    return true;
-}
-
-bool find_exec_simple(ShellContext& context,
-                      const std::vector<std::string>& argv,
-                      CommandOutcome& outcome) {
-    if (argv.empty()) {
-        return true;
-    }
-    const std::string program = argv[0].substr(argv[0].find_last_of('/') + 1);
-    const std::vector<std::string> rest(argv.begin() + 1, argv.end());
-    if (program == "echo") {
-        return find_exec_echo(rest, outcome);
-    }
-    if (program == "printf") {
-        return find_exec_printf(rest, outcome);
-    }
-    if (program == "true" || program == ":") {
-        return true;
-    }
-    if (program == "false") {
-        return false;
-    }
-    if (program == "pwd") {
-        outcome.output += context.cwd + "\n";
-        return true;
-    }
-    if (program == "cd") {
-        if (rest.empty() || context.vfs.find(context.resolve(rest.front())) == nullptr) {
-            outcome.error += "sh: cd: " + (rest.empty() ? std::string() : rest.front()) +
-                             ": No such file or directory\n";
-            return false;
+bool find_exec_via_shell(ShellContext& context,
+                         const std::vector<std::string>& args,
+                         CommandOutcome& outcome) {
+    std::string script;
+    for (const std::string& word : args) {
+        if (!script.empty()) {
+            script += ' ';
         }
-        context.cwd = context.vfs.canonical(context.resolve(rest.front()), true)
-                          .value_or(context.resolve(rest.front()));
-        return true;
+        script += shell_quote_word(word);
     }
-    if (program == "cat") {
-        if (exec_operands(rest).empty()) {
-            outcome.output += context.input;
-            return true;
-        }
-        return find_exec_cat(context, exec_operands(rest), outcome);
-    }
-    if (program == "ls") {
-        return find_exec_ls(
-            context,
-            rest,
-            exec_operands(rest).empty() ? std::vector<std::string>{"."} : exec_operands(rest),
-            outcome);
-    }
-    if (program == "chmod") {
-        return find_exec_chmod(context, rest, outcome);
-    }
-    if (program == "chown") {
-        return find_exec_chown(context, rest, outcome);
-    }
-    if (program == "cp" || program == "mv") {
-        return find_exec_copy_move(context, program, rest, outcome);
-    }
-    if (program == "touch") {
-        return find_exec_touch(context, rest, outcome);
-    }
-    if (program == "rm") {
-        return find_exec_rm(context, rest, exec_operands(rest), outcome);
-    }
-    if (program == "grep") {
-        if (exec_operands(rest).size() <= 1) {
-            // grep pattern with the pipe as its input.
-            std::string pattern;
-            for (const std::string& word : rest) {
-                if (!word.starts_with('-')) {
-                    pattern = word;
-                    break;
-                }
-            }
-            bool any = false;
-            std::size_t start = 0;
-            while (start < context.input.size()) {
-                const std::size_t end = context.input.find('\n', start);
-                const std::string line = context.input.substr(start, end - start);
-                if (!pattern.empty() && line.find(pattern) != std::string::npos) {
-                    outcome.output += line + "\n";
-                    any = true;
-                }
-                if (end == std::string::npos) {
-                    break;
-                }
-                start = end + 1;
-            }
-            return any;
-        }
-        return find_exec_grep(context, rest, exec_operands(rest), outcome);
-    }
-    if (program == "test" || program == "[") {
-        std::vector<std::string> args = rest;
-        if (!args.empty() && args.back() == "]") {
-            args.pop_back();
-        }
-        if (args.size() >= 2) {
-            const VfsNode* node = context.vfs.find(context.resolve(args.back()));
-            if (node != nullptr) {
-                return find_exec_test(args, *node);
-            }
-            return args[0] == "!";
-        }
-        return !args.empty();
-    }
-    if (program == "sleep") {
-        double total = 0.0;
-        for (const std::string& word : rest) {
-            char* end = nullptr;
-            const double value = std::strtod(word.c_str(), &end);
-            if (end == word.c_str() || value < 0) {
-                outcome.error += "sleep: invalid time interval '" + word + "'\n";
-                return false;
-            }
-            total += value;
-        }
-        // A staged sleep waits, capped the way the shell caps its own.
-        std::this_thread::sleep_for(std::chrono::duration<double>(std::min(total, 5.0)));
-        return true;
-    }
-    if (program == "sh" || program == "bash" || program == "dash") {
-        return find_exec_sh(context, rest, outcome);
-    }
-    if (const auto ran = run_registered(context, argv, outcome)) {
-        return *ran;
-    }
-    outcome.error += program + ": command not found\n";
-    outcome.status = 127;
-    return false;
-}
-
-/// One pipeline stage: its words, its redirections, and the input the
-/// previous stage (or a < file) gives it. Output goes to the pipe, a
-/// file, or the find outcome, as the redirections say.
-bool run_sh_stage(ShellContext& context,
-                  const std::vector<ShWord>& words,
-                  const std::string& pipe_input,
-                  bool to_pipe,
-                  std::string& pipe_output,
-                  CommandOutcome& outcome) {
-    std::vector<std::string> argv;
-    std::string stdin_file;
-    std::string stdout_file;
-    std::string stderr_file;
-    bool stdout_append = false;
-    bool stderr_append = false;
-    bool stderr_to_stdout = false;
-    bool stdout_to_stderr = false;
-    for (std::size_t i = 0; i < words.size(); ++i) {
-        if (!words[i].oper) {
-            argv.push_back(words[i].text);
-            continue;
-        }
-        const std::string& oper = words[i].text;
-        const auto target = [&]() -> std::string {
-            return i + 1 < words.size() && !words[i + 1].oper ? words[++i].text : std::string();
-        };
-        if (oper == "<" || oper == "0<") {
-            stdin_file = target();
-        } else if (oper == ">" || oper == "1>" || oper == ">>" || oper == "1>>") {
-            stdout_file = target();
-            stdout_append = oper.ends_with(">>");
-        } else if (oper == "2>" || oper == "2>>") {
-            stderr_file = target();
-            stderr_append = oper.ends_with(">>");
-        } else if (oper == "&>" || oper == "&>>") {
-            stdout_file = stderr_file = target();
-            stdout_append = stderr_append = oper.ends_with(">>");
-        } else if (oper == "2>&1") {
-            stderr_to_stdout = true;
-        } else if (oper == ">&2" || oper == "1>&2") {
-            stdout_to_stderr = true;
-        }
-        // >&1 and 2>&- and friends change nothing the staging shows.
-    }
-    std::string input = pipe_input;
-    if (!stdin_file.empty()) {
-        const VfsNode* node = context.vfs.find(context.resolve(stdin_file));
-        if (node == nullptr || node->is_directory || !readable(context, stdin_file)) {
-            outcome.error += "sh: " + stdin_file + ": " +
-                             (node == nullptr ? "No such file or directory" : "Permission denied") +
-                             "\n";
-            return false;
-        }
-        input = node->content;
-    }
-    CommandOutcome stage;
-    const std::string saved_input = context.input;
-    context.input = input;
-    const bool status = argv.empty() ? true : find_exec_simple(context, argv, stage);
-    context.input = saved_input;
-    outcome.urls.insert(outcome.urls.end(), stage.urls.begin(), stage.urls.end());
-    if (stderr_to_stdout) {
-        stage.output += stage.error;
-        stage.error.clear();
-    }
-    if (stdout_to_stderr) {
-        stage.error += stage.output;
-        stage.output.clear();
-    }
-    bool ok = status;
-    if (!stdout_file.empty()) {
-        ok = sh_redirect_write(context, stdout_file, stage.output, stdout_append, outcome) && ok;
-    } else if (to_pipe) {
-        pipe_output = stage.output;
-    } else {
-        outcome.output += stage.output;
-    }
-    if (!stderr_file.empty()) {
-        // The same file for both streams was truncated once, by the
-        // stdout write above; stderr appends to it.
-        const bool append = stderr_append || stderr_file == stdout_file;
-        ok = sh_redirect_write(context, stderr_file, stage.error, append, outcome) && ok;
-    } else {
-        outcome.error += stage.error;
-    }
-    if (stage.status != 0 && outcome.status == 0) {
-        outcome.status = stage.status;
-    }
-    return ok;
-}
-
-/// One `a | b | c` piece of a sh -c script.
-bool run_sh_piece(ShellContext& context,
-                  const std::string& piece,
-                  const std::vector<std::string>& positional,
-                  CommandOutcome& outcome) {
-    const std::vector<ShWord> words = sh_words(context, piece, positional, outcome);
-    std::vector<std::vector<ShWord>> stages{{}};
-    for (const ShWord& word : words) {
-        if (word.oper && word.text == "|") {
-            stages.emplace_back();
-        } else {
-            stages.back().push_back(word);
-        }
-    }
-    std::string pipe_input;
-    bool status = true;
-    for (std::size_t i = 0; i < stages.size(); ++i) {
-        std::string pipe_output;
-        status = run_sh_stage(
-            context, stages[i], pipe_input, i + 1 < stages.size(), pipe_output, outcome);
-        pipe_input = std::move(pipe_output);
-    }
-    return status;
-}
-
-bool run_sh_script(ShellContext& context,
-                   const std::string& script,
-                   const std::vector<std::string>& positional,
-                   CommandOutcome& outcome) {
-    bool status = true;
-    std::size_t start = 0;
-    std::string pending_op = ";";
-    while (start <= script.size()) {
-        std::size_t end = start;
-        char quote = 0;
-        int parens = 0;
-        std::string op = ";";
-        while (end < script.size()) {
-            const char c = script[end];
-            if (quote != 0) {
-                if (c == quote) {
-                    quote = 0;
-                }
-                ++end;
-                continue;
-            }
-            if (c == '\'' || c == '"') {
-                quote = c;
-                ++end;
-                continue;
-            }
-            if (c == '(') {
-                ++parens;
-                ++end;
-                continue;
-            }
-            if (c == ')' && parens > 0) {
-                --parens;
-                ++end;
-                continue;
-            }
-            if (parens == 0 && (c == ';' || c == '\n')) {
-                op = ";";
-                break;
-            }
-            if (parens == 0 &&
-                (script.compare(end, 2, "&&") == 0 || script.compare(end, 2, "||") == 0)) {
-                op = script.substr(end, 2);
-                break;
-            }
-            ++end;
-        }
-        const std::string piece = script.substr(start, end - start);
-        const bool run =
-            pending_op == ";" || (pending_op == "&&" && status) || (pending_op == "||" && !status);
-        if (run && piece.find_first_not_of(" \t") != std::string::npos) {
-            status = run_sh_piece(context, piece, positional, outcome);
-            context.last_status = status ? 0 : 1;
-        }
-        if (end >= script.size()) {
-            break;
-        }
-        pending_op = op;
-        start = end + op.size();
-    }
-    return status;
+    return run_child_shell(context, script, "sh", {}, script::Dialect::Dash, outcome);
 }
 
 bool find_exec_sh(ShellContext& context,
+                  const std::string& program,
                   const std::vector<std::string>& rest,
                   CommandOutcome& outcome) {
     std::size_t at = 0;
     while (at < rest.size() && rest[at] != "-c") {
         ++at;
     }
+    const script::Dialect dialect =
+        program == "bash" ? script::Dialect::Bash : script::Dialect::Dash;
     if (at + 1 >= rest.size()) {
-        return true;  // an interactive shell staged as silence
-    }
-    const ExecNesting nesting;
-    if (!nesting.allowed) {
-        outcome.error += "sh: cannot fork: Resource temporarily unavailable\n";
-        return false;
+        // No -c: a script file, or silence for an interactive shell
+        // with no terminal to read from.
+        for (std::size_t i = 0; i < rest.size(); ++i) {
+            const std::string& word = rest[i];
+            if (word.starts_with('-')) {
+                continue;
+            }
+            const VfsNode* node = context.vfs.find(context.resolve(word));
+            if (node == nullptr || node->is_directory) {
+                outcome.error += program + ": " + word + ": No such file or directory\n";
+                return false;
+            }
+            const std::vector<std::string> positional(
+                rest.begin() + static_cast<std::ptrdiff_t>(i + 1), rest.end());
+            return run_child_shell(context, node->content, word, positional, dialect, outcome);
+        }
+        return true;
     }
     const std::string script = rest[at + 1];
-    std::vector<std::string> positional(rest.begin() + static_cast<std::ptrdiff_t>(at + 2),
-                                        rest.end());
-    if (positional.empty()) {
-        positional.push_back("sh");
+    std::string name = program;
+    std::vector<std::string> positional;
+    if (at + 2 < rest.size()) {
+        name = rest[at + 2];
+        positional.assign(rest.begin() + static_cast<std::ptrdiff_t>(at + 3), rest.end());
     }
-    // A subshell's cd does not move the session.
-    const std::string saved_cwd = context.cwd;
-    const bool status = run_sh_script(context, script, positional, outcome);
-    context.cwd = saved_cwd;
-    return status;
+    return run_child_shell(context, script, name, positional, dialect, outcome);
 }
 
 bool exec_program_known(const std::string& program) {
@@ -2354,11 +1952,8 @@ bool find_exec_one(ShellContext& context,
     if (program == "printf") {
         return find_exec_printf(rest, outcome);
     }
-    if (program == "ls") {
-        return find_exec_ls(context, options, paths, outcome);
-    }
-    if (program == "cat") {
-        return find_exec_cat(context, paths, outcome);
+    if (program == "ls" || program == "cat" || program == "grep") {
+        return find_exec_program(context, program, rest, outcome);
     }
     if (program == "true") {
         return true;
@@ -2367,14 +1962,10 @@ bool find_exec_one(ShellContext& context,
         return false;
     }
     if (program == "test" || program == "[") {
-        const VfsNode* node = context.vfs.find(context.resolve(paths.front()));
-        return node != nullptr && find_exec_test(rest, *node);
+        return find_exec_test(context, rest);
     }
     if (program == "rm") {
         return find_exec_rm(context, options, paths, outcome);
-    }
-    if (program == "grep") {
-        return find_exec_grep(context, options, paths, outcome);
     }
     if (program == "chmod") {
         return find_exec_chmod(context, rest, outcome);
@@ -2389,7 +1980,12 @@ bool find_exec_one(ShellContext& context,
         return find_exec_copy_move(context, program, rest, outcome);
     }
     if (program == "sh" || program == "bash" || program == "dash") {
-        return find_exec_sh(context, rest, outcome);
+        return find_exec_sh(context, program, rest, outcome);
+    }
+    static const std::set<std::string, std::less<>> kShellPrograms = {
+        "env", "xargs", "sudo", "kill", "sleep", "nohup", "timeout", "nice", "stdbuf", "setsid"};
+    if (kShellPrograms.contains(program)) {
+        return find_exec_via_shell(context, args, outcome);
     }
     // whoami, id, wget, curl and the rest of the registry answer the
     // same through -exec as they do typed, URLs captured included.

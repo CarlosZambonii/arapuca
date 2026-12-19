@@ -91,6 +91,15 @@ public:
     /// formats, because the message depends on the persona and on whether the
     /// shell is interactive. Returns the exit status of the last command.
     int run(std::string_view source, std::string_view stdin_data);
+
+    /// Name this shell as `sh -c script name` names it, and speak the
+    /// dialect that name speaks: find -exec sh runs a child shell
+    /// through here, with $0 and the error prefix to match.
+    void set_shell(std::string name, script::Dialect dialect) {
+        arg0_ = std::move(name);
+        dialect_ = dialect;
+    }
+
     /// Run one captured sudo continuation frame with the sudo's own
     /// status as its starting point.
     int run_frame(const script::Node& node, bool and_or, int status);

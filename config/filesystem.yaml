@@ -792,6 +792,7 @@ root:
           nc: {type: link, target: "/etc/alternatives/nc", mtime: "Mar 23  2022"}
           "nc.openbsd": {type: file, mode: "-rwxr-xr-x", size: 35048, elf: true, mtime: "Mar 23  2022"}
           netstat: {type: file, mode: "-rwxr-xr-x", size: 158760, elf: true, mtime: "Mar 23  2022"}
+          nice: {type: file, mode: "-rwxr-xr-x", size: 35336, elf: true, mtime: "Mar 23  2022"}
           nohup: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
           nproc: {type: file, mode: "-rwxr-xr-x", size: 35280, elf: true, mtime: "Mar 23  2022"}
           nslookup: {type: file, mode: "-rwxr-xr-x", size: 118784, elf: true, mtime: "Mar 23  2022"}
@@ -810,6 +811,7 @@ root:
           scp: {type: file, mode: "-rwxr-xr-x", size: 109912, elf: true, mtime: "Mar 23  2022"}
           sed: {type: file, mode: "-rwxr-xr-x", size: 112880, elf: true, mtime: "Mar 23  2022"}
           seq: {type: file, mode: "-rwxr-xr-x", size: 47552, elf: true, mtime: "Mar 23  2022"}
+          setsid: {type: file, mode: "-rwxr-xr-x", size: 27168, elf: true, mtime: "Mar 23  2022"}
           sh: {type: link, target: "dash", mtime: "Mar 23  2022"}
           sha256sum: {type: file, mode: "-rwxr-xr-x", size: 55744, elf: true, mtime: "Mar 23  2022"}
           sleep: {type: file, mode: "-rwxr-xr-x", size: 35336, elf: true, mtime: "Mar 23  2022"}
@@ -818,11 +820,13 @@ root:
           ssh: {type: file, mode: "-rwxr-xr-x", size: 841720, elf: true, mtime: "Mar 23  2022"}
           su: {type: file, mode: "-rwsr-xr-x", size: 55672, elf: true, mtime: "Mar 23  2022"}
           sudo: {type: file, mode: "-rwsr-xr-x", size: 232416, elf: true, mtime: "Mar 23  2022"}
-          stat: {type: file, mode: "-rwxr-xr-x", size: 80400, elf: true, mtime: "Mar 23  2022"}
+          stat: {type: file, mode: "-rwxr-xr-x", size: 80400, elf: true, mtime: "Mar 23 2022"}
+          stdbuf: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
           systemctl: {type: file, mode: "-rwxr-xr-x", size: 997224, elf: true, mtime: "Mar 23  2022"}
           tail: {type: file, mode: "-rwxr-xr-x", size: 55752, elf: true, mtime: "Mar 23  2022"}
           tar: {type: file, mode: "-rwxr-xr-x", size: 487144, elf: true, mtime: "Mar 23  2022"}
           tee: {type: file, mode: "-rwxr-xr-x", size: 39424, elf: true, mtime: "Mar 23  2022"}
+          timeout: {type: file, mode: "-rwxr-xr-x", size: 47480, elf: true, mtime: "Mar 23  2022"}
           top: {type: file, mode: "-rwxr-xr-x", size: 133552, elf: true, mtime: "Mar 23  2022"}
           touch: {type: file, mode: "-rwxr-xr-x", size: 96720, elf: true, mtime: "Mar 23  2022"}
           tr: {type: file, mode: "-rwxr-xr-x", size: 47496, elf: true, mtime: "Mar 23  2022"}
@@ -928,6 +932,7 @@ root:
                   "nslookup.1.gz": {type: file, size: 4600, gzip: true, mtime: "Mar 23  2022"}
                   "nc.1.gz": {type: file, size: 4475, gzip: true, mtime: "Mar 23  2022"}
                   "nc.openbsd.1.gz": {type: file, size: 3816, gzip: true, mtime: "Mar 23  2022"}
+                  "nice.1.gz": {type: file, size: 4600, gzip: true, mtime: "Mar 23  2022"}
                   "nohup.1.gz": {type: file, size: 5240, gzip: true, mtime: "Mar 23  2022"}
                   "nproc.1.gz": {type: file, size: 4944, gzip: true, mtime: "Mar 23  2022"}
                   "openssl.1.gz": {type: file, size: 7200, gzip: true, mtime: "Mar 23  2022"}
@@ -944,6 +949,7 @@ root:
                   "scp.1.gz": {type: file, size: 2804, gzip: true, mtime: "Mar 23  2022"}
                   "sed.1.gz": {type: file, size: 2434, gzip: true, mtime: "Mar 23  2022"}
                   "seq.1.gz": {type: file, size: 2915, gzip: true, mtime: "Mar 23  2022"}
+                  "setsid.1.gz": {type: file, size: 2100, gzip: true, mtime: "Mar 23  2022"}
                   "sh.1.gz": {type: file, size: 4845, gzip: true, mtime: "Mar 23  2022"}
                   "sha256sum.1.gz": {type: file, size: 2860, gzip: true, mtime: "Mar 23  2022"}
                   "sleep.1.gz": {type: file, size: 4611, gzip: true, mtime: "Mar 23  2022"}
@@ -951,10 +957,12 @@ root:
                   "ssh.1.gz": {type: file, size: 3100, gzip: true, mtime: "Mar 23  2022"}
                   "su.1.gz": {type: file, size: 5326, gzip: true, mtime: "Mar 23  2022"}
                   "stat.1.gz": {type: file, size: 4386, gzip: true, mtime: "Mar 23  2022"}
+                  "stdbuf.1.gz": {type: file, size: 3900, gzip: true, mtime: "Mar 23  2022"}
                   "systemctl.1.gz": {type: file, size: 3742, gzip: true, mtime: "Mar 23  2022"}
                   "tail.1.gz": {type: file, size: 6504, gzip: true, mtime: "Mar 23  2022"}
                   "tar.1.gz": {type: file, size: 2841, gzip: true, mtime: "Mar 23  2022"}
                   "tee.1.gz": {type: file, size: 2508, gzip: true, mtime: "Mar 23  2022"}
+                  "timeout.1.gz": {type: file, size: 4800, gzip: true, mtime: "Mar 23  2022"}
                   "top.1.gz": {type: file, size: 3285, gzip: true, mtime: "Mar 23  2022"}
                   "touch.1.gz": {type: file, size: 4981, gzip: true, mtime: "Mar 23  2022"}
                   "tr.1.gz": {type: file, size: 5252, gzip: true, mtime: "Mar 23  2022"}

@@ -1384,6 +1384,7 @@
     "nc",
     "nc.openbsd",
     "netstat",
+    "nice",
     "nohup",
     "nproc",
     "nslookup",
@@ -1402,6 +1403,7 @@
     "scp",
     "sed",
     "seq",
+    "setsid",
     "sh",
     "sha256sum",
     "sleep",
@@ -1409,12 +1411,14 @@
     "ss",
     "ssh",
     "stat",
+    "stdbuf",
     "su",
     "sudo",
     "systemctl",
     "tail",
     "tar",
     "tee",
+    "timeout",
     "top",
     "touch",
     "tr",
@@ -1992,6 +1996,15 @@
    "owner": "root",
    "size": 158760
   },
+  "/usr/bin/nice": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 35336
+  },
   "/usr/bin/nohup": {
    "content": "",
    "dir": false,
@@ -2155,6 +2168,15 @@
    "owner": "root",
    "size": 47552
   },
+  "/usr/bin/setsid": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 27168
+  },
   "/usr/bin/sh": {
    "content": "",
    "dir": false,
@@ -2215,9 +2237,18 @@
    "dir": false,
    "group": "root",
    "mode": "-rwxr-xr-x",
-   "mtime": "Mar 23  2022",
+   "mtime": "Mar 23 2022",
    "owner": "root",
    "size": 80400
+  },
+  "/usr/bin/stdbuf": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 39424
   },
   "/usr/bin/su": {
    "content": "",
@@ -2272,6 +2303,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 39424
+  },
+  "/usr/bin/timeout": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47480
   },
   "/usr/bin/top": {
    "content": "",
@@ -2645,6 +2685,7 @@
     "mv.1.gz",
     "nc.1.gz",
     "nc.openbsd.1.gz",
+    "nice.1.gz",
     "nohup.1.gz",
     "nproc.1.gz",
     "nslookup.1.gz",
@@ -2662,17 +2703,20 @@
     "scp.1.gz",
     "sed.1.gz",
     "seq.1.gz",
+    "setsid.1.gz",
     "sh.1.gz",
     "sha256sum.1.gz",
     "sleep.1.gz",
     "sort.1.gz",
     "ssh.1.gz",
     "stat.1.gz",
+    "stdbuf.1.gz",
     "su.1.gz",
     "systemctl.1.gz",
     "tail.1.gz",
     "tar.1.gz",
     "tee.1.gz",
+    "timeout.1.gz",
     "top.1.gz",
     "touch.1.gz",
     "tr.1.gz",
@@ -3182,6 +3226,15 @@
    "owner": "root",
    "size": 3816
   },
+  "/usr/share/man/man1/nice.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4600
+  },
   "/usr/share/man/man1/nohup.1.gz": {
    "content": "",
    "dir": false,
@@ -3335,6 +3388,15 @@
    "owner": "root",
    "size": 2915
   },
+  "/usr/share/man/man1/setsid.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2100
+  },
   "/usr/share/man/man1/sh.1.gz": {
    "content": "",
    "dir": false,
@@ -3389,6 +3451,15 @@
    "owner": "root",
    "size": 4386
   },
+  "/usr/share/man/man1/stdbuf.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 3900
+  },
   "/usr/share/man/man1/su.1.gz": {
    "content": "",
    "dir": false,
@@ -3433,6 +3504,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 2508
+  },
+  "/usr/share/man/man1/timeout.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4800
   },
   "/usr/share/man/man1/top.1.gz": {
    "content": "",

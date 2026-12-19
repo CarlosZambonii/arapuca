@@ -177,6 +177,10 @@ struct ShellContext {
     /// children take pids from first_child_pid on; next_pid is the one the
     /// command now being run has.
     int pid = 41124;
+    /// $BASHPID: the pid of the (sub)shell now running, which a child
+    /// shell and a subshell change while $$ stays the login shell's.
+    /// Zero means the same as pid.
+    int bash_pid = 0;
     /// $PPID of the SSH shell: the sshd process of the session, which
     /// `ps aux` shows as "sshd: user [priv]".
     int parent_pid = 41122;
