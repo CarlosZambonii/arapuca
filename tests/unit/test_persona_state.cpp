@@ -437,4 +437,24 @@ TEST(PersonaState, StagedLoginVariesByVisit) {
         << log.back();
 }
 
+TEST(PersonaState, RememberedRootsKeepSubpathsAndRefuseEscapes) {
+    PersonaState state;
+    const auto kept = state.update_remembered({{"tmp/sub/inner.txt", "a", "deploy", 10},
+                                               {"home/deploy/.local/mark", "b", "deploy", 11},
+                                               {"dev/shm/mark", "c", "deploy", 12},
+                                               {"var/tmp/mark", "d", "deploy", 13},
+                                               {"../escape", "x", "deploy", 14},
+                                               {"/etc/passwd", "x", "deploy", 15},
+                                               {"tmp/../../escape", "x", "deploy", 16},
+                                               {"", "x", "deploy", 17}},
+                                              {});
+    EXPECT_EQ(kept.size(), 4U);
+    for (const auto& file : kept) {
+        EXPECT_EQ(file.name.find(".."), std::string::npos) << file.name;
+        EXPECT_FALSE(file.name.starts_with("/")) << file.name;
+    }
+    const auto after = state.update_remembered({}, {"tmp/sub/inner.txt", "../escape"});
+    EXPECT_EQ(after.size(), 3U);
+}
+
 }  // namespace

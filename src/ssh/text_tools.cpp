@@ -1280,7 +1280,8 @@ CommandOutcome cmd_uniq(ShellContext& context, const std::vector<std::string>& a
     }
     std::vector<std::string> lines;
     std::vector<std::string_view> all;
-    for (const auto& source : gather_sources(context, files, "uniq", outcome)) {
+    const auto sources = gather_sources(context, files, "uniq", outcome);
+    for (const auto& source : sources) {
         for (const auto line : split_lines(source.text)) {
             all.push_back(line);
         }

@@ -149,3 +149,18 @@ TEST(PersonaExampleGuard, SeparatorVariantsAreStillTheExample) {
     config.ssh.hostname = " srv-web-07 ";
     EXPECT_EQ("ssh.hostname", example_persona_field(config));
 }
+
+TEST(PersonaExampleGuard, MoreSpellingsAreStillTheExample) {
+    Config config;
+    config.persona.telnet_mac_address = "0012.1234.5678";
+    EXPECT_EQ("persona.telnet_mac_address", example_persona_field(config));
+    config = Config{};
+    config.persona.machine_id = "0123456789ABCDEF0123456789ABCDEF";
+    EXPECT_EQ("persona.machine_id", example_persona_field(config));
+    config = Config{};
+    config.telnet.hostname = "\tIPCAM ";
+    EXPECT_EQ("telnet.hostname", example_persona_field(config));
+    config = Config{};
+    config.sensor_name = "arapuca-example-collection-2";
+    EXPECT_TRUE(example_persona_field(config).empty());
+}
