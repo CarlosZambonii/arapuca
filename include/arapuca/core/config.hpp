@@ -111,7 +111,8 @@ struct PersonaConfig {
     /// start from. The restart time and uptime come from the persona
     /// boot epoch, not from here: a fixed start date put the restart
     /// months before the boot the shell reported.
-    std::int64_t server_status_started_at = 1788220800;  // 2026-09-01 UTC
+    std::int64_t server_status_started_at =
+        1689681600;  // 2023-07-18 UTC, Apache 2.4.52 as Ubuntu 22.04 ships it
     std::uint64_t server_status_base_accesses = 0;
     std::uint64_t server_status_base_kbytes = 0;
 };

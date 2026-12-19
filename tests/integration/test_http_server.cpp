@@ -614,6 +614,11 @@ TEST(HttpServer, ServerStatusCountsTheRequestsItServed) {
     ASSERT_TRUE(second);
     EXPECT_NE(first->body, second->body);
     EXPECT_NE(std::string::npos, second->body.find("Server Version: Apache/2.4.52 (Ubuntu)"));
+    // The build date belongs to the Apache 2.4.52 era, not to this year.
+    const std::size_t built = second->body.find("Server Built: ");
+    ASSERT_NE(std::string::npos, built);
+    const std::string built_line = second->body.substr(built, 64);
+    EXPECT_EQ(std::string::npos, built_line.find("2026")) << built_line;
     EXPECT_NE(std::string::npos, second->body.find("Total accesses: "));
     EXPECT_NE(std::string::npos, second->body.find("Restart Time: "));
 }
