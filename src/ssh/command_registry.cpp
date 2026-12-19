@@ -3719,7 +3719,22 @@ struct SocketQuery {
     bool statistics = false;
     bool help = false;
     int family = 0;  // 4 or 6 when -4/-6 was given
+    bool summary = false;
+    bool info = false;
+    bool extended = false;
+    bool timers = false;
+    bool memory = false;
+    bool wide = false;
+    bool numeric_ports = false;
     std::string state_filter;
+
+    struct Filter {
+        std::string kind;   // sport, dport, src, dst
+        std::string op;     // =, !=, <, >, <=, >=
+        std::string value;  // :22, 22, ssh, 10.0.3.14, host:port
+    };
+
+    std::vector<Filter> filters;
     std::string error;
 };
 
@@ -3740,8 +3755,24 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
             query.all = true;
         } else if (word == "--numeric") {
             query.numeric = true;
-        } else if (word == "--programs" || word == "--processes") {
+        } else if (word == "--programs" || word == "--program" || word == "--processes") {
             query.programs = true;
+        } else if (word == "--summary") {
+            query.summary = true;
+        } else if (word == "--info") {
+            query.info = true;
+        } else if (word == "--extended") {
+            query.extended = true;
+        } else if (word == "--timers") {
+            query.timers = true;
+        } else if (word == "--memory") {
+            query.memory = true;
+        } else if (word == "--wide") {
+            query.wide = true;
+        } else if (word == "--numeric-ports") {
+            query.numeric_ports = true;
+        } else if (word == "--numeric-hosts" || word == "--numeric-users") {
+            query.numeric = true;
         } else if (word == "--route") {
             query.route = true;
         } else if (word == "--interfaces") {
@@ -3754,6 +3785,30 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
             query.family = 4;
         } else if (word == "--ipv6") {
             query.family = 6;
+        } else if (ss_tool &&
+                   (word == "sport" || word == "dport" || word == "src" || word == "dst") &&
+                   i + 1 < argv.size()) {
+            SocketQuery::Filter filter;
+            filter.kind = word;
+            filter.op = "=";
+            std::string next = argv[++i];
+            if (next == "=" || next == "!=" || next == "<" || next == ">" || next == "<=" ||
+                next == ">=" || next == "eq" || next == "ne" || next == "lt" || next == "gt" ||
+                next == "le" || next == "ge") {
+                filter.op = next == "eq"   ? "="
+                            : next == "ne" ? "!="
+                            : next == "lt" ? "<"
+                            : next == "gt" ? ">"
+                            : next == "le" ? "<="
+                            : next == "ge" ? ">="
+                                           : next;
+                if (i + 1 < argv.size()) {
+                    filter.value = argv[++i];
+                }
+            } else {
+                filter.value = next;
+            }
+            query.filters.push_back(std::move(filter));
         } else if (ss_tool && word == "state" && i + 1 < argv.size()) {
             query.state_filter = argv[++i];
             std::ranges::transform(
@@ -3789,19 +3844,38 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
                         query.programs = true;
                         break;
                     case 'r':
-                        query.route = true;
+                        if (!ss_tool) {
+                            query.route = true;
+                        }
                         break;
                     case 'i':
-                        query.interfaces = true;
+                        if (ss_tool) {
+                            query.info = true;
+                        } else {
+                            query.interfaces = true;
+                        }
                         break;
                     case 's':
-                        query.statistics = true;
+                        if (ss_tool) {
+                            query.summary = true;
+                        } else {
+                            query.statistics = true;
+                        }
                         break;
                     case 'e':
+                        query.extended = true;
+                        break;
                     case 'o':
+                        query.timers = true;
+                        break;
+                    case 'm':
+                        query.memory = true;
+                        break;
+                    case 'W':
+                        query.wide = true;
+                        break;
                     case 'c':
                     case 'v':
-                    case 'm':
                         break;  // accepted, same table
                     case '4':
                         query.family = 4;
@@ -3830,6 +3904,21 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
     return query;
 }
 
+std::pair<std::string, std::string> endpoint_parts(const std::string& endpoint) {
+    if (endpoint.starts_with('[')) {
+        const std::size_t close = endpoint.find(']');
+        if (close != std::string::npos) {
+            return {endpoint.substr(1, close - 1),
+                    close + 2 <= endpoint.size() ? endpoint.substr(close + 2) : std::string()};
+        }
+    }
+    const std::size_t colon = endpoint.rfind(':');
+    if (colon == std::string::npos) {
+        return {endpoint, {}};
+    }
+    return {endpoint.substr(0, colon), endpoint.substr(colon + 1)};
+}
+
 bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool any_protocol) {
     const bool protocol = !any_protocol || (socket.proto.starts_with("tcp") && query.tcp) ||
                           (socket.proto == "udp" && query.udp) ||
@@ -3842,6 +3931,68 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
     }
     if (query.family == 6 && socket.proto != "tcp6") {
         return false;
+    }
+    for (const SocketQuery::Filter& filter : query.filters) {
+        if (socket.proto == "unix") {
+            return false;
+        }
+        const auto [local_host, local_port] = endpoint_parts(socket.local);
+        const auto [remote_host, remote_port] = endpoint_parts(socket.remote);
+        static const std::map<std::string, int, std::less<>> kServicePorts = {
+            {"ssh", 22}, {"domain", 53}, {"http", 80}, {"https", 443}, {"postgresql", 5432}};
+        const auto port_of = [](const std::string& text) {
+            if (text.empty() || text == "*") {
+                return -1;
+            }
+            int value = 0;
+            const auto [end, failure] =
+                std::from_chars(text.data(), text.data() + text.size(), value);
+            return failure == std::errc{} && end == text.data() + text.size() ? value : -1;
+        };
+        if (filter.kind == "sport" || filter.kind == "dport") {
+            std::string wanted = filter.value;
+            if (wanted.starts_with(':')) {
+                wanted.erase(0, 1);
+            }
+            int wanted_port = port_of(wanted);
+            if (wanted_port < 0) {
+                const auto service = kServicePorts.find(wanted);
+                wanted_port = service == kServicePorts.end() ? -1 : service->second;
+            }
+            const int actual = port_of(filter.kind == "sport" ? local_port : remote_port);
+            const bool ok = filter.op == "="    ? actual == wanted_port
+                            : filter.op == "!=" ? actual != wanted_port
+                            : filter.op == "<"  ? actual >= 0 && actual < wanted_port
+                            : filter.op == ">"  ? actual > wanted_port
+                            : filter.op == "<=" ? actual >= 0 && actual <= wanted_port
+                                                : actual >= wanted_port;
+            if (!ok) {
+                return false;
+            }
+        } else {
+            const std::string& actual_host = filter.kind == "src" ? local_host : remote_host;
+            const std::string& actual_port = filter.kind == "src" ? local_port : remote_port;
+            const auto [wanted_host, wanted_port] = endpoint_parts(filter.value);
+            bool ok = actual_host == wanted_host;
+            if (ok && !wanted_port.empty()) {
+                ok = actual_port == wanted_port;
+            }
+            if (filter.op == "!=") {
+                ok = !ok;
+            }
+            if (!ok) {
+                return false;
+            }
+        }
+    }
+    if (!query.filters.empty()) {
+        // A filter expression selects from every socket, as ss does:
+        // sport = :22 finds the listener without -a or -l.
+        if (!query.state_filter.empty()) {
+            // fall through to the state check below
+        } else {
+            return true;
+        }
     }
     if (!query.state_filter.empty()) {
         const std::string state = socket.state == "ESTABLISHED" ? "ESTABLISHED"
@@ -3869,7 +4020,10 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
 
 /// An endpoint as netstat prints it without -n: the service name for a
 /// known port, the host name for the persona's own addresses.
-std::string named_endpoint(const ShellContext& context, const std::string& endpoint, bool numeric) {
+std::string named_endpoint(const ShellContext& context,
+                           const std::string& endpoint,
+                           bool numeric,
+                           bool numeric_ports = false) {
     if (numeric) {
         return endpoint;
     }
@@ -3889,6 +4043,9 @@ std::string named_endpoint(const ShellContext& context, const std::string& endpo
         host = context.hostname;
     } else if (host == "127.0.0.1" || host == "127.0.0.53") {
         host = "localhost";
+    }
+    if (numeric_ports) {
+        return host + ":" + port;
     }
     const auto service = kServices.find(port);
     return host + ":" + (service == kServices.end() ? port : service->second);
@@ -3970,21 +4127,35 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
                                               : "w/o servers";
         out += std::string("Active Internet connections (") + scope + ")\n";
         out += "Proto Recv-Q Send-Q Local Address           Foreign Address         State";
+        if (query.extended) {
+            out += "       User       Inode";
+        }
+        if (query.timers) {
+            out += "       Timer";
+        }
         out += query.programs ? "       PID/Program name\n" : "\n";
         for (const StagedSocket& socket : sockets) {
             if (socket.proto == "unix" || !socket_wanted(socket, query, any_protocol)) {
                 continue;
             }
-            out += std::format("{:<5}{:>7}{:>7} {:<23} {:<23} {}",
-                               socket.proto,
-                               0,
-                               socket.send_queue,
-                               named_endpoint(context, socket.local, query.numeric),
-                               socket.proto == "tcp6" && socket.state == "ESTABLISHED"
-                                   ? socket.remote.substr(1, socket.remote.find(']') - 1) +
-                                         socket.remote.substr(socket.remote.find(']') + 1)
-                                   : named_endpoint(context, socket.remote, query.numeric),
-                               socket.state);
+            out += std::format(
+                "{:<5}{:>7}{:>7} {:<23} {:<23} {}",
+                socket.proto,
+                0,
+                socket.send_queue,
+                named_endpoint(context, socket.local, query.numeric, query.numeric_ports),
+                socket.proto == "tcp6" && socket.state == "ESTABLISHED"
+                    ? socket.remote.substr(1, socket.remote.find(']') - 1) +
+                          socket.remote.substr(socket.remote.find(']') + 1)
+                    : named_endpoint(context, socket.remote, query.numeric, query.numeric_ports),
+                socket.state);
+            if (query.extended) {
+                out += std::format(" {:<10} {:<7}", socket.user, socket.inode);
+            }
+            if (query.timers) {
+                out +=
+                    socket.state == "ESTABLISHED" ? " keepalive (3599.92/0/0)" : " off (0.00/0/0)";
+            }
             if (query.programs) {
                 if (pid_visible(context, socket)) {
                     out += std::format("{}{}/{}",
@@ -4053,6 +4224,53 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
     }
     const bool any_protocol = query.tcp || query.udp || query.unix_sockets;
     const auto sockets = staged_sockets(context);
+    if (query.summary) {
+        std::size_t tcp = 0;
+        std::size_t tcp4 = 0;
+        std::size_t tcp6 = 0;
+        std::size_t estab = 0;
+        std::size_t udp = 0;
+        std::size_t inet = 0;
+        std::size_t inet6 = 0;
+        for (const StagedSocket& socket : sockets) {
+            if (socket.proto.starts_with("tcp")) {
+                ++tcp;
+                ++inet;
+                if (socket.proto == "tcp6") {
+                    ++tcp6;
+                    ++inet6;
+                } else {
+                    ++tcp4;
+                }
+                if (socket.state == "ESTABLISHED") {
+                    ++estab;
+                }
+            } else if (socket.proto == "udp") {
+                ++udp;
+                ++inet;
+            }
+        }
+        return ok(
+            std::format("Total: {}\n"
+                        "TCP:   {} (estab {}, closed 0, orphaned 0, timewait 0)\n\n"
+                        "Transport Total     IP        IPv6\n"
+                        "RAW       0         0         0\n"
+                        "UDP       {:<10}{:<10}0\n"
+                        "TCP       {:<10}{:<10}{}\n"
+                        "INET      {:<10}{:<10}{}\n"
+                        "FRAG      0         0         0\n",
+                        sockets.size(),
+                        tcp,
+                        estab,
+                        udp,
+                        udp,
+                        tcp,
+                        tcp4,
+                        tcp6,
+                        inet,
+                        inet - inet6,
+                        inet6));
+    }
     std::vector<const StagedSocket*> shown;
     for (const StagedSocket& socket : sockets) {
         if (socket_wanted(socket, query, any_protocol)) {
@@ -4066,7 +4284,7 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
     } else {
         out += "State  Recv-Q Send-Q Local Address:Port  Peer Address:Port";
     }
-    out += query.programs ? "Process\n" : "\n";
+    out += query.programs ? " Process\n" : "\n";
     for (const StagedSocket* socket : shown) {
         const std::string state = socket->state == "ESTABLISHED" ? "ESTAB"
                                   : socket->state == "CONNECTED" ? "ESTAB"
@@ -4094,12 +4312,44 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
                 "{:<7}{:>6} {:>6} {:<21} {:<17}", state, 0, socket->send_queue, local, remote);
         }
         if (query.programs && pid_visible(context, *socket)) {
-            out += std::format("users:((\"{}\",pid={},fd={}))",
-                               socket->program,
-                               socket->pid,
-                               socket->proto == "unix" ? 5 : 3);
+            out += std::format(
+                "users:((\"{}\",pid={},fd={}))",
+                socket->program,
+                socket->pid,
+                3 + static_cast<int>((socket->inode + static_cast<std::uint64_t>(socket->pid)) %
+                                     10U));
+        }
+        if (query.extended) {
+            out += std::format(
+                " ino:{} sk:{:x}", socket->inode, 0xffff880000000000ULL + socket->inode * 0x100ULL);
+        }
+        if (query.timers) {
+            out +=
+                socket->state == "ESTABLISHED" ? " timer:(keepalive,59min,0)" : " timer:(off,0,0)";
+        }
+        if (query.memory) {
+            out += " skmem:(r0,rb131072,t0,tb16384,f0,w0,o0,bl0,d0)";
         }
         out += "\n";
+        if (query.info) {
+            if (socket->proto.starts_with("tcp") && socket->state == "ESTABLISHED") {
+                out += std::format(
+                    "\t cubic wscale:7,7 rto:204 rtt:0.512/0.256 ato:40 mss:1448 pmtu:1500 "
+                    "rcvmss:1448 advmss:1448 cwnd:10 bytes_sent:{} bytes_acked:{} "
+                    "segs_out:{} data_segs_out:{} send 226.6Mbps lastsnd:12 lastrcv:12 "
+                    "lastack:12 pacing_rate 271.9Mbps delivery_rate 226.6Mbps busy:4ms "
+                    "retrans:0/{} rcv_rtt:512 rcv_space:14480 rcv_ssthresh:64076 minrtt:0.4\n",
+                    socket->send_queue * 8,
+                    socket->send_queue * 8,
+                    socket->send_queue / 100 + 4,
+                    socket->send_queue / 100 + 2,
+                    socket->send_queue / 100 + 2);
+            } else if (socket->proto.starts_with("tcp")) {
+                out += "\t cubic wscale:7,7 rto:1000 mss:1448 cwnd:10\n";
+            } else {
+                out += "\t skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d0)\n";
+            }
+        }
     }
     return ok(out);
 }
@@ -6618,24 +6868,80 @@ CommandOutcome cmd_lsblk(ShellContext& context, const std::vector<std::string>& 
 
 CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& argv) {
     bool internet = false;
+    std::string proto_filter;  // TCP or UDP
+    std::string state_filter;  // LISTEN, ESTABLISHED, ...
     std::string port_filter;
     std::string user_filter;
+    std::string command_filter;
+    std::string dir_filter;
+    bool dir_recursive = false;
     int pid_filter = -1;
     std::vector<std::string> files;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if (word.starts_with("-i")) {
+        if (word == "-v" || word == "--version") {
+            return ok(
+                "lsof version information:\n"
+                "    revision: 4.93.2\n"
+                "    latest revision: ftp://lsof.itap.purdue.edu/pub/tools/unix/lsof/\n"
+                "    latest FAQ: ftp://lsof.itap.purdue.edu/pub/tools/unix/lsof/FAQ\n"
+                "    constructed: " __DATE__
+                "\n"
+                "    compiler: gcc\n");
+        }
+        if (word.starts_with("+D") || word.starts_with("+d")) {
+            dir_recursive = word[1] == 'D';
+            dir_filter = word.size() > 2       ? word.substr(2)
+                         : i + 1 < argv.size() ? argv[++i]
+                                               : std::string();
+            dir_filter = context.resolve(dir_filter);
+        } else if (word.starts_with("-i")) {
             internet = true;
-            if (word.size() > 2 && word[2] == ':') {
-                port_filter = word.substr(3);
+            std::string rest = word.substr(2);
+            if (rest.empty() && i + 1 < argv.size() && !argv[i + 1].starts_with('-')) {
+                rest = argv[++i];
             }
-        } else if (word.starts_with("-p") && word.size() > 2) {
-            (void)std::from_chars(word.data() + 2, word.data() + word.size(), pid_filter);
-        } else if (word == "-p" && i + 1 < argv.size()) {
-            const std::string& given = argv[++i];
+            // -iTCP, -iUDP, -i:22, -iTCP:22, -i4, -i6
+            if (rest.starts_with("TCP") || rest.starts_with("tcp")) {
+                proto_filter = "TCP";
+                rest.erase(0, 3);
+            } else if (rest.starts_with("UDP") || rest.starts_with("udp")) {
+                proto_filter = "UDP";
+                rest.erase(0, 3);
+            } else if (rest == "4" || rest == "6") {
+                rest.clear();
+            }
+            if (rest.starts_with(':')) {
+                port_filter = rest.substr(1);
+            }
+        } else if (word.starts_with("-s")) {
+            // -sTCP:LISTEN, -sTCP:ESTABLISHED
+            std::string rest = word.substr(2);
+            if (rest.empty() && i + 1 < argv.size()) {
+                rest = argv[++i];
+            }
+            if (const std::size_t colon = rest.find(':'); colon != std::string::npos) {
+                proto_filter = rest.substr(0, colon);
+                state_filter = rest.substr(colon + 1);
+            } else {
+                state_filter = rest;
+            }
+            internet = true;
+        } else if (word.starts_with("-p")) {
+            const std::string given = word.size() > 2       ? word.substr(2)
+                                      : i + 1 < argv.size() ? argv[++i]
+                                                            : std::string();
             (void)std::from_chars(given.data(), given.data() + given.size(), pid_filter);
-        } else if (word.starts_with("-u") && word.size() > 2) {
-            user_filter = word.substr(2);
+        } else if (word.starts_with("-u")) {
+            user_filter = word.size() > 2       ? word.substr(2)
+                          : i + 1 < argv.size() ? argv[++i]
+                                                : std::string();
+        } else if (word.starts_with("-c")) {
+            command_filter = word.size() > 2       ? word.substr(2)
+                             : i + 1 < argv.size() ? argv[++i]
+                                                   : std::string();
+        } else if (word == "-n" || word == "-P" || word == "-l" || word == "-b" || word == "-w") {
+            continue;  // numeric names are already the staged ones
         } else if (!word.starts_with('-')) {
             files.push_back(word);
         }
@@ -6645,50 +6951,133 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
             return fail("lsof: status error on " + file + ": No such file or directory\n", 1);
         }
     }
-    std::string out = "COMMAND  PID     USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n";
-    if (!internet && files.empty()) {
-        // The session's own open files, as a bare lsof lists them.
-        const int shell_pid = context.pid;
-        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}{:<9}{} {}\n",
-                           "bash",
-                           shell_pid,
-                           context.username.substr(0, 7),
-                           "cwd",
-                           "DIR",
-                           "254,1",
-                           4096,
-                           262144,
-                           context.cwd);
-        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}{:<9}{} {}\n",
-                           "bash",
-                           shell_pid,
-                           context.username.substr(0, 7),
-                           "txt",
-                           "REG",
-                           "254,1",
-                           1234376,
-                           262400,
-                           "/usr/bin/bash");
-        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}{:<9}{} {}\n",
-                           "bash",
-                           shell_pid,
-                           context.username.substr(0, 7),
-                           "0u",
-                           "CHR",
-                           "136,0",
-                           "0t0",
-                           3,
-                           "/dev/pts/0");
+
+    struct Row {
+        std::string command;
+        int pid = 0;
+        std::string user;
+        std::string fd;
+        std::string type;
+        std::string device;
+        std::string size_off;
+        std::string node;
+        std::string name;
+    };
+
+    std::vector<Row> rows;
+    const auto under_dir = [&](const std::string& path) {
+        if (dir_filter.empty()) {
+            return true;
+        }
+        if (!dir_recursive) {
+            const std::size_t slash = path.rfind('/');
+            return (slash == 0 ? "/" : path.substr(0, slash)) == dir_filter;
+        }
+        return path == dir_filter || path.starts_with(dir_filter + "/");
+    };
+    const auto wanted =
+        [&](const std::string& command, int pid, const std::string& user, const std::string& name) {
+            if (pid_filter >= 0 && pid != pid_filter) {
+                return false;
+            }
+            if (!user_filter.empty() && user != user_filter) {
+                return false;
+            }
+            if (!command_filter.empty() && command.find(command_filter) == std::string::npos) {
+                return false;
+            }
+            if (!under_dir(name)) {
+                return false;
+            }
+            if (!files.empty()) {
+                bool any = false;
+                for (const std::string& file : files) {
+                    if (name == context.resolve(file) || name.starts_with(context.resolve(file))) {
+                        any = true;
+                    }
+                }
+                if (!any) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+    if (!internet) {
+        // The session's own open files, as a bare lsof lists them: cwd,
+        // the program text at its real size, and the terminal three times.
+        const std::string program =
+            context.persona == Persona::Busybox ? "/bin/ash" : "/usr/bin/bash";
+        const VfsNode* program_node = context.vfs.find(program);
+        const VfsNode* cwd_node = context.vfs.find(context.cwd);
+        const std::vector<Row> session_rows = {
+            {context.persona == Persona::Busybox ? "ash" : "bash",
+             context.pid,
+             context.username,
+             "cwd",
+             "DIR",
+             "254,1",
+             "4096",
+             std::to_string(cwd_node != nullptr ? cwd_node->inode : 262144U),
+             context.cwd},
+            {context.persona == Persona::Busybox ? "ash" : "bash",
+             context.pid,
+             context.username,
+             "txt",
+             "REG",
+             "254,1",
+             std::to_string(program_node != nullptr ? program_node->size() : 1234376U),
+             std::to_string(program_node != nullptr ? program_node->inode : 262400U),
+             program},
+            {context.persona == Persona::Busybox ? "ash" : "bash",
+             context.pid,
+             context.username,
+             "0u",
+             "CHR",
+             "136,0",
+             "0t0",
+             "3",
+             "/dev/pts/0"},
+            {context.persona == Persona::Busybox ? "ash" : "bash",
+             context.pid,
+             context.username,
+             "1u",
+             "CHR",
+             "136,0",
+             "0t0",
+             "3",
+             "/dev/pts/0"},
+            {context.persona == Persona::Busybox ? "ash" : "bash",
+             context.pid,
+             context.username,
+             "2u",
+             "CHR",
+             "136,0",
+             "0t0",
+             "3",
+             "/dev/pts/0"},
+        };
+        for (const Row& row : session_rows) {
+            if (wanted(row.command, row.pid, row.user, row.name)) {
+                rows.push_back(row);
+            }
+        }
     }
     for (const StagedSocket& socket : staged_sockets(context)) {
         if (internet && socket.proto == "unix") {
             continue;
         }
-        if (pid_filter >= 0 && socket.pid != pid_filter) {
+        const std::string proto = socket.proto.starts_with("tcp") ? "TCP"
+                                  : socket.proto == "udp"         ? "UDP"
+                                                                  : "unix";
+        if (!proto_filter.empty() && proto != proto_filter) {
             continue;
         }
-        if (!user_filter.empty() && socket.user != user_filter) {
-            continue;
+        if (!state_filter.empty()) {
+            const std::string state = socket.state == "LISTEN" ? "LISTEN" : socket.state;
+            if (state != state_filter) {
+                continue;
+            }
         }
         std::string name;
         if (socket.proto == "unix") {
@@ -6710,17 +7099,83 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
             socket.remote.substr(socket.remote.rfind(':') + 1) != port_filter) {
             continue;
         }
-        out += std::format("{:<9}{:<8}{:<7}{:<5}{:<7}{:<7}0t0      {} {}\n",
-                           socket.program.substr(0, 9),
-                           socket.pid,
-                           socket.user.substr(0, 7),
-                           socket.proto == "unix" ? "5u" : "3u",
-                           socket.proto == "tcp6"   ? "IPv6"
-                           : socket.proto == "unix" ? "unix"
-                                                    : "IPv4",
-                           socket.proto == "unix" ? "0x0000000000000000" : "0",
-                           socket.inode,
-                           name);
+        if (!wanted(socket.program, socket.pid, socket.user, name)) {
+            continue;
+        }
+        // DEVICE is the socket's inode, SIZE/OFF is 0t0, NODE is the
+        // protocol; a unix socket's DEVICE is its kernel address.
+        rows.push_back(
+            {socket.program,
+             socket.pid,
+             socket.user,
+             std::to_string(3 + (socket.inode + static_cast<std::uint64_t>(socket.pid)) % 10U) +
+                 "u",
+             socket.proto == "tcp6"   ? "IPv6"
+             : socket.proto == "unix" ? "unix"
+                                      : "IPv4",
+             socket.proto == "unix"
+                 ? std::format("0x{:016x}", 0xffff880000000000ULL + socket.inode * 0x100ULL)
+                 : std::to_string(socket.inode),
+             "0t0",
+             socket.proto == "unix" ? std::to_string(socket.inode) : proto,
+             name});
+    }
+
+    // Column widths fit what is shown, as lsof sizes them.
+    std::size_t w_command = 7;
+    std::size_t w_pid = 3;
+    std::size_t w_user = 4;
+    std::size_t w_fd = 2;
+    std::size_t w_type = 4;
+    std::size_t w_device = 6;
+    std::size_t w_size = 8;
+    std::size_t w_node = 4;
+    for (const Row& row : rows) {
+        w_command = std::max(w_command, row.command.size());
+        w_pid = std::max(w_pid, std::to_string(row.pid).size());
+        w_user = std::max(w_user, row.user.size());
+        w_fd = std::max(w_fd, row.fd.size());
+        w_type = std::max(w_type, row.type.size());
+        w_device = std::max(w_device, row.device.size());
+        w_size = std::max(w_size, row.size_off.size());
+        w_node = std::max(w_node, row.node.size());
+    }
+    std::string out = std::format("{:<{}} {:>{}} {:<{}} {:>{}} {:<{}} {:>{}} {:>{}} {:>{}} NAME\n",
+                                  "COMMAND",
+                                  w_command,
+                                  "PID",
+                                  w_pid,
+                                  "USER",
+                                  w_user,
+                                  "FD",
+                                  w_fd,
+                                  "TYPE",
+                                  w_type,
+                                  "DEVICE",
+                                  w_device,
+                                  "SIZE/OFF",
+                                  w_size,
+                                  "NODE",
+                                  w_node);
+    for (const Row& row : rows) {
+        out += std::format("{:<{}} {:>{}} {:<{}} {:>{}} {:<{}} {:>{}} {:>{}} {:>{}} {}\n",
+                           row.command,
+                           w_command,
+                           row.pid,
+                           w_pid,
+                           row.user,
+                           w_user,
+                           row.fd,
+                           w_fd,
+                           row.type,
+                           w_type,
+                           row.device,
+                           w_device,
+                           row.size_off,
+                           w_size,
+                           row.node,
+                           w_node,
+                           row.name);
     }
     return ok(out);
 }

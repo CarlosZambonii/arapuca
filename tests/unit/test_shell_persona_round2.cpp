@@ -585,3 +585,93 @@ TEST(PersonaRound2, CameraDownloads) {
     EXPECT_TRUE(contains(result.error + result.output, "bad address"))
         << result.error << result.output;
 }
+
+// ss summary, filters and detail flags; netstat extended columns;
+// lsof selectors and column meanings.
+TEST(PersonaRound2, SocketToolsDetail) {
+    auto deploy = make("deploy");
+    std::string out = deploy.execute("ss -s").output;
+    EXPECT_TRUE(contains(out, "Total:")) << out;
+    EXPECT_TRUE(contains(out, "TCP:")) << out;
+    EXPECT_TRUE(contains(out, "estab")) << out;
+    EXPECT_TRUE(contains(out, "Transport")) << out;
+
+    out = deploy.execute("ss -tn sport = :22").output;
+    EXPECT_TRUE(contains(out, ":22")) << out;
+    EXPECT_FALSE(contains(out, ":80")) << out;
+    out = deploy.execute("ss -tn dport = :40000").output;
+    EXPECT_TRUE(contains(out, "ESTAB")) << out;
+    EXPECT_TRUE(contains(out, "203.0.113.7:40000")) << out;
+    out = deploy.execute("ss -tn dst 203.0.113.7").output;
+    EXPECT_TRUE(contains(out, "ESTAB")) << out;
+    EXPECT_FALSE(contains(out, "LISTEN")) << out;
+    out = deploy.execute("ss -tn src 10.0.3.14").output;
+    EXPECT_TRUE(contains(out, "10.0.3.14")) << out;
+    EXPECT_FALSE(contains(out, "127.0.0.1:5432")) << out;
+
+    out = deploy.execute("ss -ti").output;
+    EXPECT_TRUE(contains(out, "cubic") || contains(out, "cwnd")) << out;
+    out = deploy.execute("ss -te").output;
+    EXPECT_TRUE(contains(out, "ino:")) << out;
+    out = deploy.execute("ss -to").output;
+    EXPECT_TRUE(contains(out, "timer:")) << out;
+    out = deploy.execute("ss -tm").output;
+    EXPECT_TRUE(contains(out, "skmem")) << out;
+    out = deploy.execute("ss -tp").output;
+    EXPECT_TRUE(contains(out, "Peer Address:Port Process")) << out;
+
+    out = deploy.execute("netstat -te").output;
+    EXPECT_TRUE(contains(out, "User")) << out;
+    EXPECT_TRUE(contains(out, "Inode")) << out;
+    out = deploy.execute("netstat -to").output;
+    EXPECT_TRUE(contains(out, "Timer")) << out;
+    out = deploy.execute("netstat -tW").output;
+    EXPECT_TRUE(contains(out, "203.0.113.7:40000")) << out;
+    out = deploy.execute("netstat --numeric-ports -t").output;
+    EXPECT_TRUE(contains(out, ":22")) << out;
+    EXPECT_FALSE(contains(out, ":ssh")) << out;
+    out = deploy.execute("netstat --program -t").output;
+    EXPECT_TRUE(contains(out, "PID/Program name")) << out;
+}
+
+TEST(PersonaRound2, LsofSelectorsAndColumns) {
+    auto deploy = make("deploy");
+    std::string out = deploy.execute("lsof -iTCP -sTCP:LISTEN").output;
+    EXPECT_TRUE(contains(out, "LISTEN")) << out;
+    EXPECT_FALSE(contains(out, "ESTABLISHED")) << out;
+    out = deploy.execute("lsof -u deploy").output;
+    EXPECT_TRUE(contains(out, "node")) << out;
+    EXPECT_FALSE(contains(out, "postgres")) << out;
+    out = deploy.execute("lsof -i:22").output;
+    EXPECT_TRUE(contains(out, ":22") || contains(out, ":ssh")) << out;
+    EXPECT_FALSE(contains(out, ":80") || contains(out, ":http")) << out;
+    out = deploy.execute("lsof +D /run").output;
+    EXPECT_TRUE(contains(out, "/run/systemd/notify")) << out;
+    out = deploy.execute("lsof -v").output + deploy.execute("lsof -v").error;
+    EXPECT_TRUE(contains(out, "lsof") && (contains(out, "revision") || contains(out, "4."))) << out;
+
+    out = deploy.execute("lsof -i").output;
+    // DEVICE is the socket inode, SIZE/OFF is 0t0, NODE is the protocol.
+    EXPECT_TRUE(contains(out, "0t0") && contains(out, " TCP ")) << out;
+    EXPECT_FALSE(contains(out, "0x0000000000000000")) << out;
+    std::set<std::string> fds;
+    std::istringstream lines(out);
+    std::string line;
+    std::getline(lines, line);
+    while (std::getline(lines, line)) {
+        std::istringstream fields(line);
+        std::string command;
+        std::string pid;
+        std::string user;
+        std::string fd;
+        if (fields >> command >> pid >> user >> fd) {
+            fds.insert(fd);
+        }
+    }
+    EXPECT_GT(fds.size(), 1U) << out;
+
+    const std::string bash_size = deploy.execute("stat -c %s /usr/bin/bash").output;
+    out = deploy.execute("lsof").output;
+    EXPECT_TRUE(contains(out, "txt")) << out;
+    EXPECT_TRUE(contains(out, bash_size.substr(0, bash_size.size() - 1))) << out << bash_size;
+}
