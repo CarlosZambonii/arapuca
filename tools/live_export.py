@@ -258,9 +258,14 @@ QUERIES = {
     # count(*) is events, every auth attempt, command and request, not
     # attacks: one session is many events. The field and the page say
     # events, so the number is not read as a count of intrusions.
-    "countries": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers "
+    # Faceted by the ISO code alone, the name latest(): faceting by both
+    # split one country across name variants ("France", "French
+    # Republic") into duplicate rows whose attacker counts then summed
+    # unique counts that overlap.
+    "countries": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
+    f"latest(geo.country) AS country "
     f"FROM Log WHERE {SCOPE} AND {ATTACK_CLAUSE} AND geo.country_iso IS NOT NULL "
-    f"FACET geo.country_iso, geo.country LIMIT MAX SINCE 30 days ago",
+    f"FACET geo.country_iso LIMIT MAX SINCE 30 days ago",
     # The total beside the list above. A FACET query is LIMIT MAX and says
     # nothing when it cuts, so without this the page cannot tell a whole
     # list from a cut one.
@@ -313,15 +318,16 @@ QUERIES = {
     # twenty eight empty columns in a thirty day chart, which reads as a
     # broken chart rather than a young one; the page draws this one instead
     # until there are enough days to be worth a column each.
-    "hourly": f"SELECT count(*) FROM Log WHERE {SCOPE} TIMESERIES 1 hour SINCE 2 days ago",
+    "hourly": f"SELECT count(*) FROM Log WHERE {SCOPE} TIMESERIES 1 hour SINCE 48 hours ago",
     # The attack map needs a point, not a country: the city facet carries the
     # coordinates, and latest() is enough because every event from one city
     # resolves to the same place.
     "origins": f"SELECT count(*) AS events, uniqueCount(src_ip) AS attackers, "
-    f"latest(geo.latitude) AS lat, latest(geo.longitude) AS lon "
+    f"latest(geo.latitude) AS lat, latest(geo.longitude) AS lon, "
+    f"latest(geo.country) AS country "
     f"FROM Log WHERE {SCOPE} AND {ATTACK_CLAUSE} "
     f"AND geo.city IS NOT NULL AND geo.city != '' "
-    f"FACET geo.city, geo.country_iso, geo.country LIMIT 60 SINCE 30 days ago",
+    f"FACET geo.city, geo.country_iso LIMIT 60 SINCE 30 days ago",
     # How many events the map can actually draw. The page states the gap
     # rather than letting the counters and the map quietly disagree.
     "located": f"SELECT count(*) AS located FROM Log WHERE {SCOPE} "
@@ -368,7 +374,9 @@ def readable_lines(session: dict[str, Any]) -> int:
 # QUERIES['top_sessions'] found: there is nothing to ask until the first
 # query has answered.
 def collect_sessions(
-    api: ApiSettings, results: dict[str, list[dict[str, Any]]]
+    api: ApiSettings,
+    results: dict[str, list[dict[str, Any]]],
+    now_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     seen: set[frozenset[str]] = set()
@@ -383,7 +391,7 @@ def collect_sessions(
         if not names or not names[0] or names[0] == "None":
             continue
 
-        session = collect_session(api, names[0])
+        session = collect_session(api, names[0], now_ms=now_ms)
         if session:
             # One script run five times is one replay, not five: the picker
             # is for different attacks, so a session that shows the same
@@ -434,7 +442,9 @@ def collect_sessions(
 
 
 # One session's commands, in order, for a replay on the page.
-def collect_session(api: ApiSettings, session_id: str) -> dict[str, Any] | None:
+def collect_session(
+    api: ApiSettings, session_id: str, now_ms: int | None = None
+) -> dict[str, Any] | None:
     # The id is interpolated, not parameterised, so it is constrained to the
     # shape the id generator produces (Crockford base32) before it reaches the
     # query. An id from the telemetry that is not that shape is not trusted
@@ -442,11 +452,20 @@ def collect_session(api: ApiSettings, session_id: str) -> dict[str, Any] | None:
     if not re.fullmatch(r"[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,64}", session_id):
         return None
 
+    # The same pinned window as every other query of the export: a
+    # relative SINCE here drifted against the top_sessions facet that
+    # named the session, so a session could be picked and then read
+    # from a different window than the one that ranked it. Ordered, so
+    # the LIMIT keeps the start of the session rather than an arbitrary
+    # 200 rows of it, and the cut is declared in the payload.
+    window = "SINCE 30 days ago"
+    if now_ms is not None:
+        window = pin_window("SINCE 30 days ago", now_ms)
     rows = run_nrql(
         f"SELECT command, seq, since_prev_ms, src_ip, event_type, geo.country_iso, "
         f"mitre.technique_id, mitre.technique, timestamp FROM Log WHERE {SCOPE} "
         f"AND event_type IN ('ssh.command', 'telnet.command') "
-        f"AND session_id = '{session_id}' SINCE 30 days ago LIMIT 200",
+        f"AND session_id = '{session_id}' {window} ORDER BY timestamp ASC LIMIT 200",
         **api,
     )
     commands = []
@@ -484,6 +503,7 @@ def collect_session(api: ApiSettings, session_id: str) -> dict[str, Any] | None:
         "service": kind.split(".")[0] if "." in kind else "",
         "started_at": first.get("at", ""),
         "commands": commands,
+        "truncated": len(rows) >= 200,
     }
 
 
@@ -573,20 +593,30 @@ def build(
     captures = (results["captures"] or [{}])[0]
 
     countries: list[dict[str, Any]] = []
+    by_iso2: dict[str, dict[str, Any]] = {}
     for row in results["countries"]:
         names = facet(row)
         if not names or not names[0] or names[0] == "None":
             continue
         iso2 = names[0].upper()
-        countries.append(
-            {
+        # Older rows facet by (iso, name); the query facets by iso alone
+        # now. Either way one country is one row: events add, attacker
+        # unique counts do not, so a merged row claims none.
+        name = row.get("country") or (names[1] if len(names) > 1 else iso2)
+        existing = by_iso2.get(iso2)
+        if existing is None:
+            country_entry: dict[str, Any] = {
                 "iso2": iso2,
                 "id": ISO_NUMERIC.get(iso2, ""),
-                "name": names[1] if len(names) > 1 else iso2,
+                "name": name,
                 "events": int(row.get("events") or 0),
                 "attackers": int(row.get("attackers") or 0),
             }
-        )
+            by_iso2[iso2] = country_entry
+            countries.append(country_entry)
+        else:
+            existing["events"] += int(row.get("events") or 0)
+            existing["attackers"] = None
     countries.sort(key=lambda item: item["events"], reverse=True)
 
     # How many countries there are in the window, beside how many rows the
@@ -683,7 +713,7 @@ def build(
             {
                 "city": "" if single else names[0],
                 "iso2": names[1].upper(),
-                "country": names[2] if len(names) > 2 else names[1],
+                "country": row.get("country") or (names[2] if len(names) > 2 else names[1]),
                 "lat": None if single else float(lat),
                 "lon": None if single else float(lon),
                 "events": int(row.get("events") or 0),
@@ -705,18 +735,40 @@ def build(
             merged.append(origin)
         else:
             existing["events"] += origin["events"]
-            existing["attackers"] += origin["attackers"]
+            # Per-city unique attacker counts do not sum to a country
+            # unique count (one address can resolve to two cities), so
+            # the merged row claims no attacker count rather than a
+            # wrong one.
+            existing["attackers"] = None
     origins = merged
     origins.sort(key=lambda item: item["events"], reverse=True)
 
     located = int((results["located"] or [{}])[0].get("located") or 0)
-    attack_events = int(totals.get("attack_events") or totals.get("events") or 0)
+    # Zero attack events is a real answer (visits only); the fallback to
+    # all events is only for a totals row from before the field existed.
+    attack_events = int(
+        totals["attack_events"]
+        if totals.get("attack_events") is not None
+        else totals.get("events") or 0
+    )
     classified = int((results.get("classified") or [{}])[0].get("classified") or 0)
     first = (results["first_event"] or [{}])[0].get("first")
     # The earliest retained event is a lower bound, not the start: telemetry
     # retention clips it, and a sensor collecting since November read as
     # "30 days" forever. The operator's configured date, when given, is
     # the truth; otherwise the bound is labelled as one.
+    if collecting_since:
+        try:
+            parsed_since = datetime.fromisoformat(collecting_since.replace("Z", "+00:00"))
+        except ValueError:
+            collecting_since = ""
+        else:
+            if parsed_since.tzinfo is None:
+                parsed_since = parsed_since.replace(tzinfo=UTC)
+            if parsed_since > generated:
+                # A start date in the future is a typo, and publishing
+                # it dates the sensor from a day that has not happened.
+                collecting_since = ""
     collecting_exact = bool(collecting_since)
     if not collecting_since:
         collecting_since = iso_timestamp(first) if first else ""
@@ -842,6 +894,19 @@ def build(
         "pairs": pairs,
         "techniques": techniques,
         "recent": recent[:30],
+        # Which top-N lists hit their cap and may be cut. A facet query
+        # says nothing when it truncates, so the export says it: a list
+        # at its limit is declared, not silently partial.
+        "truncated": {
+            "passwords": len(results["passwords"]) >= 12,
+            "usernames": len(results["usernames"]) >= 12,
+            "commands": len(results["commands"]) >= 14,
+            "pairs": len(results["pairs"]) >= 14,
+            "techniques": len(results["techniques"]) >= 10,
+            "origins": len(results["origins"]) >= 60,
+            "recent": len(results["recent"]) >= 20 or len(results.get("recent_commands", [])) >= 20,
+            "top_sessions": len(results.get("top_sessions", [])) >= 40,
+        },
         "daily": daily,
         "hourly": hourly,
         "sessions": sessions or [],
@@ -876,13 +941,6 @@ REQUIRED_RESULTS = (
 )
 
 
-# The sections a healthy snapshot always fills. A sensor that took events in
-# the window has located some of them, and has had attempts in the last two
-# days. One of these empty beside a non zero total is a query that came back
-# short, not a quiet sensor, and publishing it would show a broken page.
-REQUIRED_SECTIONS = ("countries", "origins", "recent")
-
-
 def parse_location(text: str) -> dict[str, Any] | None:
     """'lat,lon[,city[,country]]' to the map marker, or None.
 
@@ -913,42 +971,66 @@ def sanity_problems(payload: dict[str, Any]) -> list[str]:
     build() turns every missing figure into a zero, so an empty or failed
     answer from New Relic looks exactly like a sensor nobody attacked. That
     is how an all zero live.json reached the public page on 7 December 2026.
-    """
-    events = int(payload.get("totals", {}).get("events") or 0)
+
+    The checks are consistency, not presence alone: a visits-only
+    snapshot (events, no attacks) legitimately has no countries,
+    origins or recent attempts, and refusing it kept the page on stale
+    data; while a partial snapshot whose figures contradict each other
+    (more located events than attack events, attacks with no attacker)
+    used to pass because its sections were non-empty."""
+    totals = payload.get("totals", {})
+    events = int(totals.get("events") or 0)
     if events <= 0:
         return [
             "the export holds zero events: New Relic returned nothing for the "
             "sensor, the log shipper is down, or the sensor name is wrong"
         ]
-    return [
-        f"partial export: {name} is empty although {events} events were counted"
-        for name in REQUIRED_SECTIONS
-        if not payload.get(name)
-    ]
+    attack_events = int(totals.get("attack_events") or 0)
+    attackers = int(totals.get("attackers") or 0)
+    located = int(payload.get("located_events") or 0)
+    problems: list[str] = []
+    if attack_events > events:
+        problems.append(f"partial export: {attack_events} attack events inside {events} events")
+    if located > attack_events:
+        problems.append(
+            f"partial export: {located} located events inside {attack_events} attack events"
+        )
+    if attack_events > 0 and attackers <= 0:
+        problems.append(f"partial export: {attack_events} attack events from no attacker")
+    if located > 0 and not payload.get("countries"):
+        problems.append(
+            f"partial export: countries is empty although {located} events were located"
+        )
+    if attack_events > 0 and located > 0 and not payload.get("origins"):
+        problems.append("partial export: origins is empty although attack events were located")
+    countries_events = sum(int(row.get("events") or 0) for row in payload.get("countries", []))
+    if countries_events > located:
+        problems.append(
+            f"partial export: countries sum to {countries_events} events inside {located} located"
+        )
+    return problems
 
 
 _RELATIVE_SINCE = re.compile(r"SINCE (\d+) (day|days|hour|hours) ago")
 
 
 def pin_window(query: str, now_ms: int) -> str:
-    """Turn a relative SINCE into fixed bounds that end at `now_ms`.
+    """Turn a relative SINCE into fixed, calendar-aligned bounds.
 
-    Every query of one export then covers the same instant. Relative windows
-    were evaluated when each query ran, a few seconds apart, so the totals,
-    the countries and the map could disagree about the last events.
-    """
+    Every query of one export then covers the same instant, and the
+    chart covers the same window as the totals: relative windows were
+    evaluated when each query ran, and the TIMESERIES buckets were
+    calendar aligned while the totals ran from the export minute, so
+    the daily columns summed to more than the headline total by up to
+    a day. Now a "30 days" window is the 30 calendar days ending
+    today (partial), for totals and chart alike, and "48 hours" the
+    48 calendar hours ending this hour."""
 
     def fixed(match: re.Match[str]) -> str:
         amount = int(match.group(1))
         unit_ms = 86_400_000 if match.group(2).startswith("day") else 3_600_000
-        start = now_ms - amount * unit_ms
-        if "TIMESERIES" in query:
-            # Calendar buckets, not buckets aligned to the export's clock:
-            # a "day" column spanning two dates, ending at the export
-            # minute, reads as a day and is not one. The window covers the
-            # current partial bucket plus amount-1 whole ones before it.
-            bucket_start = now_ms - now_ms % unit_ms
-            start = bucket_start - (amount - 1) * unit_ms
+        bucket_start = now_ms - now_ms % unit_ms
+        start = bucket_start - (amount - 1) * unit_ms
         return f"SINCE {start} UNTIL {now_ms}"
 
     return _RELATIVE_SINCE.sub(fixed, query)
@@ -1004,7 +1086,7 @@ def main() -> int:
     if arguments.sensor_location and sensor is None:
         print("ignoring an invalid sensor location", file=sys.stderr)
 
-    sessions = collect_sessions(api, results)
+    sessions = collect_sessions(api, results, now_ms=now_ms)
     # The true start of collection, when the operator knows it: the
     # earliest retained event only bounds it (see build()).
     collecting_since = os.environ.get("ARAPUCA_COLLECTING_SINCE", "").strip()

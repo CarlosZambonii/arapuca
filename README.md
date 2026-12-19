@@ -344,8 +344,10 @@ have a New Relic account, and so anyone reading about it can try to get in and
 watch their own country appear.
 
 The New Relic key never reaches a browser. A scheduled job runs
-`tools/live_export.py`, commits `web/data/live.json`, and GitHub Pages deploys
-on that push, so the key lives only in GitHub secrets.
+`tools/live_export.py` and commits `web/data/live.json`; the Pages workflow
+deploys when that job finishes (a push made with the workflow token does not
+trigger other workflows, so the deploy keys off the job, not the push), and
+the key lives only in GitHub secrets.
 
 What the page publishes is deliberately coarser than the IoC feed: source
 addresses are shown with the host part masked, because an attacker should
@@ -364,6 +366,8 @@ gh secret set NEW_RELIC_API_KEY
 gh secret set ARAPUCA_EXCLUDED_SOURCES
 gh variable set NEW_RELIC_REGION --body US
 gh variable set ARAPUCA_SENSOR_NAME --body arapuca-sa-saopaulo-1
+# Older names the sensor reported under, comma separated, if it was renamed.
+gh variable set ARAPUCA_SENSOR_ALIASES --body "<old-name>"
 gh variable set ARAPUCA_SENSOR_LOCATION --body "<lat>,<lon>,<city>,<country>"
 # When collection really started, ISO 8601; without it the page dates
 # collection from the earliest retained event and says "at least".
@@ -428,12 +432,20 @@ that were both captured and sent more than `--older-than-days` ago (30 by
 default, at least 1; `--dry-run` lists them), and, past the same age,
 archives turned away for a broken sidecar and orphan sidecars. A valid
 sample not yet sent is never deleted. Sent samples it deletes are recorded
-in `.azul-pruned.json`, and `pull` leaves those on the VPS instead of
-copying them back; a never-sent archive is not recorded, so one whose
+in `.azul-pruned.json` under that dispatcher, and `pull` for the same
+dispatcher (its `--dispatcher`, defaulting to the loopback one) leaves
+those on the VPS instead of copying them back, while a pull for a
+different Azul brings them back to be sent there; a never-sent archive
+is not recorded, so one whose
 sidecar is repaired on the VPS can return. A state file that cannot be read stops
 the run instead of being taken as empty, and so does a missing local
 directory; an archive whose sidecar cannot be read makes the run exit 1. The
 dispatcher must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).
+The contract test against a real dispatcher
+(`tools/tests/test_azul_contract.py`) is operator-run against a throwaway
+Azul, not part of CI: no Azul runs there, and the test proves the upload
+and event acceptance counters only, without reading the event back, since
+no read-back endpoint is assumed.
 
 ## Project layout
 

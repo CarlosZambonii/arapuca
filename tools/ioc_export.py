@@ -98,7 +98,10 @@ MAX_FACETS = 5000
 # Every address starts with one of these: a decimal digit for IPv4, a hex
 # digit or ':' for IPv6. The parts are disjoint, so the per address figures
 # of a split query are exactly those of the whole one.
-ADDRESS_FIRST_CHARACTERS = "0123456789abcdef:"
+# Uppercase hex too: an IPv6 address recorded in upper case starts with
+# A-F, and a split that only asked for a-f lost every one of them while
+# the total beside the feed still counted them.
+ADDRESS_FIRST_CHARACTERS = "0123456789abcdefABCDEF:"
 
 
 class FeedTruncated(RuntimeError):
@@ -157,22 +160,48 @@ def as_timestamp(value: Any) -> str:
         return ""
 
 
+def _csv_safe(value: Any) -> Any:
+    """A cell a spreadsheet must not read as a formula.
+
+    The network and label fields come from GeoIP and VirusTotal, not
+    from this sensor: a value starting with =, +, - or @ executes as a
+    formula when a reader opens the feed in a spreadsheet. The leading
+    apostrophe is the standard neutraliser and reads as text."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
 def write_csv(path: pathlib.Path, rows: list[dict[str, Any]], columns: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as handle:
+    # Written beside the target and renamed over it: a crash or a full
+    # disk mid-write used to leave a truncated feed that the workflow
+    # then committed as the day's indicators.
+    staged = path.with_name(path.name + ".tmp")
+    with staged.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
             handle, fieldnames=columns, extrasaction="ignore", lineterminator="\n"
         )
         writer.writeheader()
-        writer.writerows(rows)
+        for row in rows:
+            writer.writerow({key: _csv_safe(value) for key, value in row.items()})
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(staged, path)
 
 
 def write_json(path: pathlib.Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(staged, path)
 
 
 def collect_ips(window: str, api: ApiSettings) -> list[dict[str, Any]]:
+    return collect_ips_with_count(window, api)[0]
+
+
+def collect_ips_with_count(window: str, api: ApiSettings) -> tuple[list[dict[str, Any]], int]:
     """Indicators keyed by masked address.
 
     The feed publishes the last octet masked, the same as the public page, so
@@ -218,7 +247,10 @@ def collect_ips(window: str, api: ApiSettings) -> list[dict[str, Any]]:
             group["network"] = row.get("network") or ""
     out = list(groups.values())
     out.sort(key=lambda item: item["events"], reverse=True)
-    return out
+    # The distinct addresses behind the masked rows, so main can check
+    # the feed against the total query instead of publishing both
+    # numbers side by side when they disagree.
+    return out, len({facet_of(row) for row in rows if facet_of(row)})
 
 
 def count_ips(window: str, api: ApiSettings) -> int:
@@ -240,7 +272,14 @@ def collect_hashes(window: str, api: ApiSettings) -> list[dict[str, Any]]:
         samples_future = pool.submit(run_nrql, HASHES_QUERY.format(window=window), **api)
         verdicts_future = pool.submit(run_nrql, VT_QUERY, **api)
         samples = samples_future.result()
-        verdicts = {facet_of(row): row for row in verdicts_future.result()}
+        verdict_rows = verdicts_future.result()
+        if len(samples) >= MAX_FACETS:
+            raise FeedTruncated("the hash query reached the NRQL row cap")
+        if len(verdict_rows) >= MAX_FACETS:
+            # A cut verdict join publishes samples with no verdict that
+            # look unlooked-up; refuse like a cut address feed.
+            raise FeedTruncated("the verdict query reached the NRQL row cap")
+        verdicts = {facet_of(row): row for row in verdict_rows}
 
     out: list[dict[str, Any]] = []
     for row in samples:
@@ -307,21 +346,31 @@ def main() -> int:
     # query still refuses the feed before anything is written, exactly as
     # it did when the queries ran one after another.
     with ThreadPoolExecutor(max_workers=3) as pool:
-        ips_future = pool.submit(collect_ips, arguments.window, api)
+        ips_future = pool.submit(collect_ips_with_count, arguments.window, api)
         hashes_future = pool.submit(collect_hashes, arguments.window, api)
         total_future = pool.submit(count_ips, arguments.window, api)
         try:
-            ips = ips_future.result()
+            ips, raw_addresses = ips_future.result()
+            hashes = hashes_future.result()
         except FeedTruncated as error:
             print(
                 f"refusing to publish a cut feed: {error}; {arguments.output}/ was left as it was",
                 file=sys.stderr,
             )
             return 2
-        hashes = hashes_future.result()
         total_addresses = total_future.result()
-    if len(hashes) >= MAX_FACETS:
-        print("refusing to publish: the hash query reached the NRQL row cap", file=sys.stderr)
+    # The total beside the feed must stand for the addresses in it. A
+    # split that lost a spelling (uppercase IPv6) published a total
+    # larger than the feed with nothing comparing them. uniqueCount is
+    # approximate at scale and the queries run seconds apart, so the
+    # check allows slack; a feed missing a whole spelling does not fit
+    # in it.
+    if total_addresses > raw_addresses + max(5, raw_addresses // 50):
+        print(
+            f"refusing to publish: the total counts {total_addresses} addresses "
+            f"but the feed holds {raw_addresses}; {arguments.output}/ was left as it was",
+            file=sys.stderr,
+        )
         return 2
 
     # A public sensor that saw no address at all in a day did not have a quiet

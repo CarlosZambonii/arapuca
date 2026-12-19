@@ -50,10 +50,10 @@ import pathlib
 import re
 import select
 import shlex
+import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unicodedata
@@ -123,7 +123,13 @@ JOURNAL_VERSION = 1
 # sensor's own budget evicts them in time; without this list rsync would copy
 # them straight back.
 PRUNED_FILE = ".azul-pruned.json"
-PRUNED_VERSION = 1
+# Version 2 records the pruned samples per dispatcher: a sample pruned
+# after reaching one Azul must still be pullable for a different Azul
+# that never received it. Version 1 was one global list; it is read as
+# applying to every dispatcher, because which one it belonged to is not
+# recorded and guessing would resurrect samples for the wrong Azul.
+PRUNED_VERSION = 2
+PRUNED_LEGACY_DESTINATION = "*"
 DEFAULT_PRUNE_DAYS = 30
 # rsync gives up after this long with no data moving either way, and ssh after
 # this long without an answer to its keepalives: a VPS that stops answering
@@ -148,6 +154,9 @@ MAX_PULL_BYTES = 2 * 1024 * 1024 * 1024
 # holds at most a few thousand; past this the VPS is not describing a
 # quarantine, and the listing is stopped instead of buffered whole.
 MAX_LISTING_BYTES = 4 * 1024 * 1024
+# How much of rsync's stderr is kept. The first bytes name the failure;
+# the rest is drained and dropped, never written to disk.
+MAX_STDERR_BYTES = 65536
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # The control files hold one hash per sample, so even a large quarantine
 # keeps them small. The cap is what lets them be read like a sidecar: a
@@ -228,6 +237,19 @@ def now_rfc3339() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _json_loads(text: str | bytes) -> Any:
+    """json.loads, with absurd nesting reported as the parse error it is.
+
+    A sidecar or control file nested tens of thousands deep raised
+    RecursionError out of the loaders, past every handler that expected
+    ValueError, and took the whole run down with a traceback instead of
+    the clean refusal the file deserved."""
+    try:
+        return json.loads(text)
+    except RecursionError as error:
+        raise ValueError("JSON nested too deeply") from error
+
+
 def printable(text: str, limit: int = 300) -> str:
     """Text safe to print and to hand to Azul: no control or format
     characters, and no longer than limit. Applied to anything that came from
@@ -247,9 +269,11 @@ def _clean_name(value: object) -> str | None:
 
 def _clean_url(value: object) -> str | None:
     # Refused rather than cut down: a shortened or filtered URL would be a
-    # different indicator. The one exception is the userinfo, which is
-    # stripped: it may be a credential somebody reused, and the indicator
-    # Azul needs is the host and path, not the password in front of them.
+    # different indicator. The exceptions are the userinfo, the query and
+    # the fragment, which are stripped: each may carry a credential or a
+    # token somebody reused (a signed download URL is mostly token), and
+    # the indicator Azul needs is the host and path, not the secret
+    # attached to them.
     if (
         not isinstance(value, str)
         or len(value) > MAX_URL_CHARS
@@ -264,12 +288,10 @@ def _clean_url(value: object) -> str | None:
         return None
     if not URL_SCHEME.fullmatch(parts.scheme) or not parts.netloc or not host:
         return None
-    if parts.username is None and parts.password is None:
-        return value
     netloc = f"[{host}]" if ":" in host else host
     if port is not None:
         netloc = f"{netloc}:{port}"
-    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def _clean_token(value: object) -> str | None:
@@ -437,76 +459,119 @@ def _run_pull_process(
     stdout is read under a cap and stopped past it, and the local
     directory's growth is watched against the quota and the transfer
     killed past it. The watch polls, so the overshoot is bounded by
-    what arrives between polls, not by the whole quarantine."""
+    what arrives between polls, not by the whole quarantine.
+
+    stderr is drained through a pipe under the same kind of cap: it used
+    to land in a temporary file unbounded, so a VPS (or a broken rsync)
+    writing errors forever filled the disk of the machine that hosts
+    Azul while the pull held the lock. Only the first bytes are kept,
+    which is where rsync names what failed; the rest is read and
+    dropped so the writer never blocks on a full pipe.
+
+    The child runs in its own session and a stop kills the whole
+    group: killing rsync alone left its ssh child orphaned, still
+    connected to the VPS and still able to write."""
     before = _directory_bytes(watch_dir) if watch_dir is not None else 0
-    with tempfile.TemporaryFile() as stderr_file:
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=stderr_file,
-            env=env,
-        )
-        assert process.stdout is not None
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        start_new_session=True,
+    )
+    assert process.stdout is not None and process.stderr is not None
 
-        def feed() -> None:
-            if input_bytes is not None and process.stdin is not None:
-                with contextlib.suppress(BrokenPipeError, OSError):
-                    process.stdin.write(input_bytes)
-                with contextlib.suppress(OSError):
-                    process.stdin.close()
+    def stop() -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
 
-        writer = threading.Thread(target=feed, daemon=True)
-        writer.start()
-        chunks: list[bytes] = []
-        total = 0
-        deadline = time.monotonic() + timeout
-        stdout_fd = process.stdout.fileno()
-        os.set_blocking(stdout_fd, False)
-        try:
-            while True:
-                if time.monotonic() > deadline:
-                    process.kill()
-                    process.wait()
-                    raise subprocess.TimeoutExpired(command, timeout)
-                if (
-                    watch_dir is not None
-                    and watch_quota is not None
-                    and _directory_bytes(watch_dir) - before > watch_quota
-                ):
-                    process.kill()
-                    process.wait()
-                    raise QuotaExceeded(
-                        f"stopping the pull: the transfer grew past the {watch_quota} "
-                        "byte quota (--max-pull-bytes) while it ran; what arrived "
-                        "stays, and the next pull resumes by checksum"
+    def feed() -> None:
+        if input_bytes is not None and process.stdin is not None:
+            with contextlib.suppress(BrokenPipeError, OSError):
+                process.stdin.write(input_bytes)
+            with contextlib.suppress(OSError):
+                process.stdin.close()
+
+    stderr_chunks: list[bytes] = []
+    stderr_total = 0
+
+    def drain_stderr() -> None:
+        nonlocal stderr_total
+        assert process.stderr is not None
+        while chunk := process.stderr.read(65536):
+            if stderr_total < MAX_STDERR_BYTES:
+                stderr_chunks.append(chunk[: MAX_STDERR_BYTES - stderr_total])
+            stderr_total += len(chunk)
+
+    writer = threading.Thread(target=feed, daemon=True)
+    reader = threading.Thread(target=drain_stderr, daemon=True)
+    writer.start()
+    reader.start()
+    chunks: list[bytes] = []
+    total = 0
+    deadline = time.monotonic() + timeout
+    stdout_fd = process.stdout.fileno()
+    os.set_blocking(stdout_fd, False)
+    try:
+        while True:
+            if time.monotonic() > deadline:
+                stop()
+                raise subprocess.TimeoutExpired(command, timeout)
+            if (
+                watch_dir is not None
+                and watch_quota is not None
+                and _directory_bytes(watch_dir) - before > watch_quota
+            ):
+                stop()
+                raise QuotaExceeded(
+                    f"stopping the pull: the transfer grew past the {watch_quota} "
+                    "byte quota (--max-pull-bytes) while it ran; what arrived "
+                    "stays, and the next pull resumes by checksum"
+                )
+            ready, _, _ = select.select([stdout_fd], [], [], 0.2)
+            if ready:
+                try:
+                    chunk = os.read(stdout_fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > stdout_cap:
+                    stop()
+                    raise SyncError(
+                        f"stopping the pull: the listing is over {stdout_cap} bytes, "
+                        "which no quarantine this sensor keeps produces"
                     )
-                ready, _, _ = select.select([stdout_fd], [], [], 0.2)
-                if ready:
+                chunks.append(chunk)
+            elif process.poll() is not None:
+                # Drain what is left, then finish. The descriptor is
+                # non-blocking and the process being gone does not mean
+                # data is waiting: an empty pipe raises BlockingIOError
+                # here, which used to escape as a traceback.
+                try:
                     chunk = os.read(stdout_fd, 65536)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > stdout_cap:
-                        process.kill()
-                        process.wait()
-                        raise SyncError(
-                            f"stopping the pull: the listing is over {stdout_cap} bytes, "
-                            "which no quarantine this sensor keeps produces"
-                        )
-                    chunks.append(chunk)
-                elif process.poll() is not None:
-                    # Drain what is left, then finish.
-                    chunk = os.read(stdout_fd, 65536)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-        finally:
-            process.stdout.close()
-        returncode = process.wait()
-        writer.join(timeout=1)
-        stderr_file.seek(0)
-        stderr = stderr_file.read(65536).decode("utf-8", "replace")
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > stdout_cap:
+                    stop()
+                    raise SyncError(
+                        f"stopping the pull: the listing is over {stdout_cap} bytes, "
+                        "which no quarantine this sensor keeps produces"
+                    )
+                chunks.append(chunk)
+    finally:
+        process.stdout.close()
+    returncode = process.wait()
+    writer.join(timeout=1)
+    reader.join(timeout=5)
+    process.stderr.close()
+    stderr = b"".join(stderr_chunks).decode("utf-8", "replace")
     return PullResult(returncode, b"".join(chunks), stderr)
 
 
@@ -516,13 +581,25 @@ def pull(args: argparse.Namespace) -> int:
         print("pull needs --host or ARAPUCA_SSH_HOST", file=sys.stderr)
         return 2
     local_dir: pathlib.Path = args.local_dir
-    local_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    pruned = load_pruned(local_dir / PRUNED_FILE)
+    # A dry run creates nothing: it used to mkdir the local directory,
+    # so checking a command left a directory behind. The pruned list is
+    # read when the directory exists, and is empty when it does not.
+    if not args.dry_run:
+        local_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination = destination_key(getattr(args, "dispatcher", DEFAULT_DISPATCHER))
+    pruned = (
+        pruned_for(load_pruned(local_dir / PRUNED_FILE), destination)
+        if local_dir.is_dir()
+        else set()
+    )
     command = pull_command(
         host, args.port, args.key, args.remote_dir, local_dir, exclude_from_stdin=bool(pruned)
     )
     if args.dry_run:
-        print(" ".join(command))
+        # The key path is the operator's, not the command's business to
+        # print into a log or a paste.
+        shown = [part.replace(str(args.key), "<key>") for part in command]
+        print(" ".join(shown))
         if pruned:
             print(f"(with {len(pruned)} pruned sample(s) excluded on stdin)")
         return 0
@@ -556,9 +633,12 @@ def pull(args: argparse.Namespace) -> int:
             if not size_text.isdigit() or "/" in name:
                 continue
             size = int(size_text)
-            if name.endswith(".zip") and size > MAX_ARCHIVE_BYTES:
-                # --max-size keeps it on the VPS; it is named here instead
-                # of vanishing, because an archive past the cap is either a
+            if size > MAX_ARCHIVE_BYTES and name.endswith((".zip", ".zip.json")):
+                # --max-size keeps it on the VPS, sidecars included, so
+                # it must not count against the quota either: an
+                # oversized sidecar counted there refused pulls for
+                # bytes that would never move. It is named here instead
+                # of vanishing, because a file past the cap is either a
                 # sensor bug or somebody else's file in the quarantine.
                 oversized_count += 1
                 if len(oversized) < 5:
@@ -566,10 +646,12 @@ def pull(args: argparse.Namespace) -> int:
                 continue
             transfer += size
         if oversized_count:
-            shown = ", ".join(oversized) + (", ..." if oversized_count > len(oversized) else "")
+            shown_names = ", ".join(oversized) + (
+                ", ..." if oversized_count > len(oversized) else ""
+            )
             print(
-                f"note: {oversized_count} oversized archive(s) past "
-                f"{MAX_ARCHIVE_BYTES} bytes stay on the VPS: {shown}",
+                f"note: {oversized_count} oversized file(s) past "
+                f"{MAX_ARCHIVE_BYTES} bytes stay on the VPS: {shown_names}",
                 file=sys.stderr,
             )
         if transfer > quota:
@@ -696,7 +778,7 @@ def find_samples(local_dir: pathlib.Path) -> tuple[list[Sample], list[tuple[str,
                 text = handle.read(MAX_SIDECAR_BYTES + 1)
             if len(text) > MAX_SIDECAR_BYTES:
                 raise ValueError(f"over {MAX_SIDECAR_BYTES} bytes")
-            metadata = json.loads(text.decode("utf-8"))
+            metadata = _json_loads(text.decode("utf-8"))
         except (OSError, ValueError, SyncError) as error:
             reason = printable(str(error))
             rejected.append((sha, f"no readable sidecar ({reason})"))
@@ -809,11 +891,19 @@ def check_dispatcher(dispatcher: str, allow_plain_http: bool) -> None:
     network. Plain HTTP is fine to this machine's loopback, which is where
     the dispatcher runs; anywhere else it takes HTTPS, or the operator saying
     so with --allow-plain-http."""
-    parts = urllib.parse.urlsplit(dispatcher.strip())
+    text = dispatcher.strip()
+    if printable(text, len(text)) != text:
+        raise SyncError(f"refusing a dispatcher URL with unprintable characters: {dispatcher!r}")
+    parts = urllib.parse.urlsplit(text)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise SyncError(f"the dispatcher must be an http:// or https:// URL, not {dispatcher!r}")
     if parts.username or parts.password:
         raise SyncError("the dispatcher URL must not carry credentials")
+    if parts.query or parts.fragment:
+        # The destination is recorded in the state, the journal and the
+        # dead-letter file and printed in notes; a token in the query
+        # would be copied into all of them.
+        raise SyncError("the dispatcher URL must not carry a query or fragment")
     if parts.scheme == "https" or allow_plain_http:
         return
     host = parts.hostname
@@ -876,7 +966,7 @@ def _reply(
         if not raw.strip():
             return response.status_code, {}
         try:
-            body = json.loads(raw.decode("utf-8"))
+            body = _json_loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as error:
             raise AmbiguousReply(f"{what}: the answer is not JSON") from error
         if not isinstance(body, dict):
@@ -956,8 +1046,18 @@ def send(
 
 def destination_key(dispatcher: str) -> str:
     """The dispatcher as the state records it: scheme and host in lower case,
-    no trailing slash, so one Azul is not taken for two."""
-    parts = urllib.parse.urlsplit(dispatcher.strip())
+    no trailing slash, so one Azul is not taken for two.
+
+    The key is written to control files and printed, so it is held to
+    printable text with no credentials, query or fragment, the same
+    refusal check_dispatcher makes: a destination that cannot be
+    printed safely cannot be recorded safely either."""
+    text = dispatcher.strip()
+    if printable(text, len(text)) != text:
+        raise SyncError(f"refusing a dispatcher URL with unprintable characters: {dispatcher!r}")
+    parts = urllib.parse.urlsplit(text)
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise SyncError("the dispatcher URL must not carry credentials, a query or a fragment")
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
 
 
@@ -1073,7 +1173,7 @@ def _load_state(
     if text is None:
         return {}, False, {}
     try:
-        data = json.loads(text)
+        data = _json_loads(text)
     except ValueError as error:
         raise SyncError(f"the state file {path} is not valid JSON; {fix}") from error
     legacy = _hashes(data)
@@ -1113,9 +1213,12 @@ def _load_state(
 
 
 def _sent_at(value: object) -> dict[str, dict[str, str]]:
-    """The sent_at map of a state file, or empty when it predates it. A
-    malformed map is dropped whole rather than guessed at: prune then
-    falls back to capture age, which is the pre-v3 behaviour."""
+    """The sent_at map of a state file, or empty when it predates it.
+
+    A structurally malformed map is dropped whole rather than guessed
+    at. A timestamp string that does not parse is kept as it stands:
+    prune names it and keeps that sample, where dropping the map would
+    fall back to capture age and delete on a record nobody can read."""
     if not isinstance(value, dict):
         return {}
     out: dict[str, dict[str, str]] = {}
@@ -1184,7 +1287,11 @@ def append_sent_log(path: pathlib.Path, destination: str, sha256: str, when: str
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         try:
             os.fchmod(fd, 0o600)
-            os.write(fd, f"{destination}\t{sha256}\t{when}\n".encode())
+            # os.write may write part of the line; the rest is not
+            # optional, a torn record is a send the next run repeats.
+            data = f"{destination}\t{sha256}\t{when}\n".encode()
+            while data:
+                data = data[os.write(fd, data) :]
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -1213,7 +1320,7 @@ def load_dead_letter(path: pathlib.Path) -> dict[str, dict[str, Any]]:
     if text is None:
         return {}
     try:
-        data = json.loads(text)
+        data = _json_loads(text)
     except ValueError as error:
         raise SyncError(f"the dead-letter file {path} is not valid JSON; {fix}") from error
     is_ours = isinstance(data, dict) and _is_version(data.get("version"), DEAD_LETTER_VERSION)
@@ -1256,7 +1363,7 @@ def load_journal(path: pathlib.Path) -> dict[str, Any] | None:
     if text is None:
         return None
     try:
-        data = json.loads(text)
+        data = _json_loads(text)
     except ValueError as error:
         raise SyncError(f"the journal {path} is not valid JSON; {fix}") from error
     stream = data.get("stream") if isinstance(data, dict) else None
@@ -1295,30 +1402,63 @@ def save_journal(path: pathlib.Path, record: dict[str, Any]) -> None:
     write_durably(path, json.dumps({"version": JOURNAL_VERSION, **record}, indent=1) + "\n")
 
 
-def load_pruned(path: pathlib.Path) -> dict[str, str]:
-    """The samples prune deleted, and when. Missing is empty; a file that
-    does not parse stops the run, since taken as empty it would let pull
-    bring every pruned sample back."""
+def load_pruned(path: pathlib.Path) -> dict[str, dict[str, str]]:
+    """The samples prune deleted, per dispatcher, and when. Missing is
+    empty; a file that does not parse stops the run, since taken as
+    empty it would let pull bring every pruned sample back.
+
+    A version 1 file is one global list with no dispatcher recorded. It
+    is read under PRUNED_LEGACY_DESTINATION, which every pull honours:
+    the samples in it reached some Azul, and until the operator says
+    which, excluding them everywhere is the only reading that does not
+    guess."""
     fix = "move it aside to let pull bring those samples back"
     text = _read_control(path, "the pruned list", fix)
     if text is None:
         return {}
     try:
-        data = json.loads(text)
+        data = _json_loads(text)
     except ValueError as error:
         raise SyncError(f"the pruned list {path} is not valid JSON; {fix}") from error
-    is_ours = isinstance(data, dict) and _is_version(data.get("version"), PRUNED_VERSION)
-    samples = data.get("samples") if is_ours else None
-    if not isinstance(samples, dict) or not all(
-        SHA256.fullmatch(sha) and isinstance(when, str) for sha, when in samples.items()
+
+    def valid_samples(value: object) -> bool:
+        return isinstance(value, dict) and all(
+            isinstance(sha, str) and SHA256.fullmatch(sha) and isinstance(when, str)
+            for sha, when in value.items()
+        )
+
+    if (
+        isinstance(data, dict)
+        and _is_version(data.get("version"), 1)
+        and valid_samples(data.get("samples"))
     ):
-        raise SyncError(f"the pruned list {path} is not in a format this tool wrote; {fix}")
-    return samples
+        return {PRUNED_LEGACY_DESTINATION: data["samples"]}
+    if isinstance(data, dict) and _is_version(data.get("version"), PRUNED_VERSION):
+        destinations = data.get("destinations")
+        if isinstance(destinations, dict) and all(
+            isinstance(destination, str) and valid_samples(samples)
+            for destination, samples in destinations.items()
+        ):
+            return destinations
+    raise SyncError(f"the pruned list {path} is not in a format this tool wrote; {fix}")
 
 
-def save_pruned(path: pathlib.Path, samples: dict[str, str]) -> None:
-    document = {"version": PRUNED_VERSION, "samples": dict(sorted(samples.items()))}
+def save_pruned(path: pathlib.Path, destinations: dict[str, dict[str, str]]) -> None:
+    document = {
+        "version": PRUNED_VERSION,
+        "destinations": {
+            key: dict(sorted(value.items())) for key, value in sorted(destinations.items())
+        },
+    }
     write_durably(path, json.dumps(document, indent=1) + "\n")
+
+
+def pruned_for(destinations: dict[str, dict[str, str]], destination: str) -> set[str]:
+    """The hashes pull must leave on the VPS for this dispatcher: its own
+    pruned list, plus any legacy list whose dispatcher was not recorded."""
+    return set(destinations.get(destination, {})) | set(
+        destinations.get(PRUNED_LEGACY_DESTINATION, {})
+    )
 
 
 def _captured_at(sample: Sample) -> datetime:
@@ -1370,6 +1510,12 @@ def prune_samples(
     sent_when = sent_at.get(destination, {})
     pruned_path = local_dir / PRUNED_FILE
     pruned = load_pruned(pruned_path)
+    # The journaled sample is mid-send: deleting its archive would leave
+    # the journal naming a sample that no longer exists here, and the
+    # next push would stop on it. It is kept whatever its age, in every
+    # category below, until the push that owns it resolves it.
+    journal = load_journal(local_dir / JOURNAL_FILE)
+    journaled = journal["sha256"] if journal is not None else None
     cutoff = (now or datetime.now(UTC)) - timedelta(days=older_than_days)
     samples, rejected = find_samples(local_dir)
     done = kept = 0
@@ -1381,7 +1527,7 @@ def prune_samples(
             done += 1
             return
         if record:
-            pruned[sha] = now_rfc3339()
+            pruned.setdefault(destination, {})[sha] = now_rfc3339()
             save_pruned(pruned_path, pruned)
         (local_dir / f"{sha}.zip").unlink(missing_ok=True)
         (local_dir / f"{sha}.zip.json").unlink(missing_ok=True)
@@ -1396,12 +1542,27 @@ def prune_samples(
             try:
                 sent_old = datetime.fromisoformat(when_sent) <= cutoff
             except ValueError:
-                sent_old = True
-        if sample.sha256 not in sent or _captured_at(sample) > cutoff or not sent_old:
+                # A sent time that does not parse is not an old sent
+                # time: taken as old, it deleted the local copy on a
+                # record nobody can read. Kept, and named.
+                print(
+                    f"note {sample.sha256[:12]}: malformed sent time {when_sent!r}; kept",
+                    file=sys.stderr,
+                )
+                sent_old = False
+        if (
+            sample.sha256 == journaled
+            or sample.sha256 not in sent
+            or _captured_at(sample) > cutoff
+            or not sent_old
+        ):
             kept += 1
             continue
         delete(sample.sha256, str(sample.metadata.get("original_name", "")))
     for sha, _reason in rejected:
+        if sha == journaled:
+            kept += 1
+            continue
         archive = local_dir / f"{sha}.zip"
         try:
             modified = datetime.fromtimestamp(archive.lstat().st_mtime, UTC)
@@ -1415,6 +1576,9 @@ def prune_samples(
     for sidecar in sorted(local_dir.glob("*.zip.json")):
         sha = sidecar.name.removesuffix(".zip.json")
         if not SHA256.fullmatch(sha) or (local_dir / f"{sha}.zip").exists():
+            continue
+        if sha == journaled:
+            kept += 1
             continue
         try:
             modified = datetime.fromtimestamp(sidecar.lstat().st_mtime, UTC)
@@ -1532,10 +1696,13 @@ def push_samples(
             # resurrect what --resend just forgot.
             _unlink_durably(local_dir / SENT_LOG_FILE)
         except SyncError as error:
-            print(
-                f"warning: the --resend could not be recorded yet: {error}",
-                file=sys.stderr,
-            )
+            # Abort, do not proceed: sending with the forgetting only in
+            # memory means a run that dies halfway leaves the rest
+            # recorded as sent to an Azul that was rebuilt, and no later
+            # run sends them.
+            raise SyncError(
+                f"refusing to --resend: the forgetting could not be recorded durably: {error}"
+            ) from error
     sent = state.setdefault(destination, set())
     dead_path = local_dir / DEAD_LETTER_FILE
     try:
@@ -1571,6 +1738,18 @@ def push_samples(
         )
         _unlink_durably(journal_path)
         journal = None
+    if journal is not None and journal["sha256"] in state.get(journal["destination"], set()):
+        # Stale: the sample is recorded as sent to the journal's own
+        # dispatcher, so the journal protects nothing. Left in place it
+        # stopped every later run (or a prune) on a sample already in
+        # Azul, with no way past it but deleting the file by hand.
+        print(
+            f"note {journal['sha256'][:12]}: journal left from a run whose send "
+            "was recorded; clearing it",
+            file=sys.stderr,
+        )
+        _unlink_durably(journal_path)
+        journal = None
     if journal is not None:
         if journal["destination"] != destination:
             raise SyncError(
@@ -1598,39 +1777,73 @@ def push_samples(
             pending = journal
     started = monotonic()
 
+    input_fingerprints: dict[str, str] = {}
+
     def input_fingerprint(sha: str) -> str:
-        """What the failure was a failure of: the archive as it stands and
-        the sidecar's bytes. Either changing is a reason to try again."""
+        """What the failure was a failure of: the archive's bytes and the
+        sidecar's bytes. Either changing is a reason to try again.
+
+        The archive is hashed, not stamped size:mtime: a repaired archive
+        copied back with rsync -a keeps its size and mtime, and the cure
+        went unnoticed. Only samples with a dead-letter record are ever
+        hashed, and once per run."""
+        if sha in input_fingerprints:
+            return input_fingerprints[sha]
         archive = local_dir / f"{sha}.zip"
         try:
-            info = archive.lstat()
-            stamp = f"{info.st_size}:{info.st_mtime_ns}"
-        except OSError:
-            stamp = "missing"
+            digest = hashlib.sha256()
+            with open_regular(archive, MAX_ARCHIVE_BYTES) as handle:
+                while chunk := handle.read(READ_CHUNK_BYTES):
+                    digest.update(chunk)
+            stamp = digest.hexdigest()
+        except (OSError, SyncError):
+            stamp = "unreadable"
         try:
             with open_regular(archive.with_name(archive.name + ".json"), MAX_SIDECAR_BYTES) as fh:
                 sidecar = hashlib.sha256(fh.read(MAX_SIDECAR_BYTES + 1)).hexdigest()
         except (OSError, SyncError):
             sidecar = "unreadable"
-        return f"{stamp}:{sidecar}"
+        input_fingerprints[sha] = f"{stamp}:{sidecar}"
+        return input_fingerprints[sha]
 
-    key_fingerprints: dict[str, str] = {}
+    key_fingerprint_value: str | None = None
 
-    def key_fingerprint(sha: str) -> str:
+    def key_fingerprint() -> str:
         """The passwords tried, fingerprinted slowly (see the work factor
         beside the constant). A corrected password is a different
-        fingerprint, which is how a set-aside sample notices its cure."""
-        if sha not in key_fingerprints:
-            key_fingerprints[sha] = hashlib.pbkdf2_hmac(
+        fingerprint, which is how a set-aside sample notices its cure.
+
+        One fingerprint for the run, salted with a fixed string: the
+        per-sample salt it replaces made every dead sample cost its own
+        PBKDF2 before the deadline was even checked, so a large
+        dead-letter list held the lock doing arithmetic. Records written
+        with the old per-sample salt do not match and are treated as
+        cured once: their attempts restart, which is the safe direction."""
+        nonlocal key_fingerprint_value
+        if key_fingerprint_value is None:
+            key_fingerprint_value = hashlib.pbkdf2_hmac(
                 "sha256",
                 "\0".join(passwords).encode(),
-                bytes.fromhex(sha),
+                b"arapuca-azul-sync dead-letter v2",
                 PASSWORD_FINGERPRINT_ITERATIONS,
                 dklen=16,
             ).hex()
-        return key_fingerprints[sha]
+        return key_fingerprint_value
 
-    def record_dead() -> None:
+    dead_dirty = 0
+
+    def record_dead(force: bool = False) -> None:
+        """Persist the dead-letter list, batched.
+
+        Rewriting and fsyncing the whole file per failure was O(N^2) in
+        the backlog. The list is bookkeeping, not the journal: losing
+        the last few attempt increments to a crash costs a retry, so it
+        is written every 50 changes and once at the end of the run."""
+        nonlocal dead_dirty
+        dead_dirty += 1
+        if not force and dead_dirty < 50:
+            return
+        dead_dirty = 0
         try:
             save_dead_letter(dead_path, dead)
         except SyncError as error:
@@ -1648,11 +1861,29 @@ def push_samples(
         record["error"] = reason
         record["last_at"] = clock()
         record["input"] = input_fingerprint(sha)
-        record["key"] = key_fingerprint(sha)
+        record["key"] = key_fingerprint()
         record_dead()
         attempts = f"attempt {record['attempts']} of {DEAD_AFTER_ATTEMPTS}"
         print(f"fail {sha[:12]}: {reason} ({attempts})", file=sys.stderr)
         counts["failed"] += 1
+
+    def cured(sha: str, record: dict[str, Any]) -> bool:
+        """Whether the input or the password changed since the record."""
+        recorded = (record.get("input"), record.get("key"))
+        if None in recorded:
+            return False
+        return recorded != (input_fingerprint(sha), key_fingerprint())
+
+    def is_set_aside(sha: str) -> bool:
+        """Set aside for this dispatcher, without counting or printing:
+        what the deadline and the circuit breaker leave behind is the
+        work that would actually be tried, not samples already parked."""
+        record = dead.get(sha)
+        if record is None:
+            return False
+        if record.get("kind") == "delivery-permanent":
+            return record.get("destination") == destination
+        return record["attempts"] >= DEAD_AFTER_ATTEMPTS and not cured(sha, record)
 
     def set_aside(sha: str) -> bool:
         record = dead.get(sha)
@@ -1676,24 +1907,26 @@ def push_samples(
             )
             counts["set_aside"] += 1
             return True
-        if record["attempts"] < DEAD_AFTER_ATTEMPTS:
-            return False
-        current = (input_fingerprint(sha), key_fingerprint(sha))
-        recorded = (record.get("input"), record.get("key"))
-        if None in recorded:
-            # A record from before fingerprints: stamp what stands now, so
-            # the next cure is noticed, and keep the attempts it earned.
-            record["input"], record["key"] = current
-            record_dead()
-        elif recorded != current:
+        if cured(sha, record):
+            # Checked at any attempt count, not only once set aside: a
+            # cure after two failures used to keep those attempts, so
+            # one post-cure failure parked the sample.
             print(
                 f"note {sha[:12]}: the archive, its sidecar or the password changed "
-                "since it was set aside; trying again",
+                "since it was set aside; trying again with attempts restarted",
                 file=sys.stderr,
             )
             del dead[sha]
             record_dead()
             return False
+        if record["attempts"] < DEAD_AFTER_ATTEMPTS:
+            return False
+        if record.get("input") is None or record.get("key") is None:
+            # A record from before fingerprints: stamp what stands now, so
+            # the next cure is noticed, and keep the attempts it earned.
+            record["input"] = input_fingerprint(sha)
+            record["key"] = key_fingerprint()
+            record_dead()
         print(
             f"note {sha[:12]}: set aside after {record['attempts']} archive "
             f"failure(s), last: {printable(str(record['error']))}; fix the cause "
@@ -1741,10 +1974,16 @@ def push_samples(
         if sample.sha256 in sent:
             counts["skipped"] += 1
             continue
-        if set_aside(sample.sha256):
-            continue
+        # The deadline first: scanning the dead-letter list (hashing
+        # archives, fingerprinting) before checking it let a backlog of
+        # parked samples hold the lock past the deadline doing
+        # bookkeeping for work that would not be tried.
         if monotonic() - started > deadline_seconds:
-            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            remaining = sum(
+                1
+                for later in samples[index:]
+                if later.sha256 not in sent and not is_set_aside(later.sha256)
+            )
             print(
                 f"stop: the run deadline of {deadline_seconds:g} s is past; "
                 f"{remaining} sample(s) left for the next run",
@@ -1752,6 +1991,8 @@ def push_samples(
             )
             counts["failed"] += remaining
             break
+        if set_aside(sample.sha256):
+            continue
         try:
             data = read_sample(sample.archive, sample.sha256, passwords)
         except Exception as error:
@@ -1802,7 +2043,11 @@ def push_samples(
             counts["failed"] += 1
             if consecutive_failures < DELIVERY_FAILURE_LIMIT:
                 return False
-            remaining = sum(1 for later in samples[at + 1 :] if later.sha256 not in sent)
+            remaining = sum(
+                1
+                for later in samples[at + 1 :]
+                if later.sha256 not in sent and not is_set_aside(later.sha256)
+            )
             print(
                 f"stop: {consecutive_failures} delivery failures in a row; "
                 f"the circuit breaker leaves {remaining} sample(s) for the next run",
@@ -1825,7 +2070,11 @@ def push_samples(
             # has nothing to protect, nothing is set aside, and the
             # rest of the backlog is not tried against the same wall.
             _unlink_durably(journal_path)
-            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            remaining = sum(
+                1
+                for later in samples[index:]
+                if later.sha256 not in sent and not is_set_aside(later.sha256)
+            )
             print(
                 f"stop: the dispatcher refused the run itself "
                 f"({printable(str(error))}); fix the credentials or the endpoint",
@@ -1838,7 +2087,11 @@ def push_samples(
             # The event may be in Azul and the journal is the only
             # record of its identity, so it stays and the run stops:
             # the next sample would overwrite it.
-            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            remaining = sum(
+                1
+                for later in samples[index:]
+                if later.sha256 not in sent and not is_set_aside(later.sha256)
+            )
             print(f"stop: {printable(str(error))}", file=sys.stderr)
             print(
                 f"stop: the journal keeps {sample.sha256[:12]} for the next run; "
@@ -1860,7 +2113,7 @@ def push_samples(
                 error=printable(str(error)),
                 last_at=clock(),
                 input=input_fingerprint(sample.sha256),
-                key=key_fingerprint(sample.sha256),
+                key=key_fingerprint(),
             )
             record_dead()
             print(
@@ -1874,7 +2127,11 @@ def push_samples(
         except (requests.ConnectionError, requests.Timeout) as error:
             # The journal stays: the event may have been accepted before the
             # connection dropped, and the next run reposts it identically.
-            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            remaining = sum(
+                1
+                for later in samples[index:]
+                if later.sha256 not in sent and not is_set_aside(later.sha256)
+            )
             detail = printable(str(error))
             print(f"stop: the dispatcher cannot be reached ({detail})", file=sys.stderr)
             print(f"stop: {remaining} sample(s) left for the next run", file=sys.stderr)
@@ -1896,7 +2153,11 @@ def push_samples(
             # and the run stops there: the next sample would overwrite it.
             name = type(error).__name__
             detail = printable(str(error))
-            remaining = sum(1 for later in samples[index:] if later.sha256 not in sent)
+            remaining = sum(
+                1
+                for later in samples[index:]
+                if later.sha256 not in sent and not is_set_aside(later.sha256)
+            )
             print(f"fail {sample.sha256[:12]}: unexpected {name}: {detail}", file=sys.stderr)
             print(f"stop: {remaining} sample(s) left for the next run", file=sys.stderr)
             counts["failed"] += remaining
@@ -1925,6 +2186,7 @@ def push_samples(
             record_dead()
         print(f"sent {sample.sha256[:12]} {sample.metadata.get('original_name', '')}")
         counts["sent"] += 1
+    record_dead(force=True)
     # Compact the sent log into the state once, however the loop ended. A
     # failure here loses nothing: the log stays and the next run merges it.
     try:
@@ -2053,7 +2315,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="only samples captured longer ago than this (default: %(default)s)",
     )
     trim.add_argument("--dry-run", action="store_true", help="list, delete nothing")
-    add_pull_options(commands.add_parser("pull", help="copy the quarantine down"))
+    pull_parser = commands.add_parser("pull", help="copy the quarantine down")
+    add_pull_options(pull_parser)
+    pull_parser.add_argument(
+        "--dispatcher",
+        default=DEFAULT_DISPATCHER,
+        help="the Azul these samples are for; prune records are per dispatcher, "
+        "so a sample pruned for one Azul is still pulled for another",
+    )
     add_push_options(commands.add_parser("push", help="send new samples to Azul"))
     both = commands.add_parser("sync", help="pull, then push")
     add_pull_options(both)
@@ -2067,9 +2336,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         handler = {"pull": pull, "push": push, "sync": sync, "prune": prune}[args.command]
         if args.command in ("push", "sync"):
             check_dispatcher(args.dispatcher, args.allow_plain_http)
-        if getattr(args, "dry_run", False):
-            return handler(args)
         local_dir: pathlib.Path = args.local_dir
+        if getattr(args, "dry_run", False) and args.command != "prune":
+            return handler(args)
+        # A dry-run prune still reads the state, the journal and the
+        # archives as one snapshot; without the lock it listed against
+        # a push or prune changing them underneath it. It deletes
+        # nothing, but what it lists must be one moment, not three.
         if args.command in ("push", "prune"):
             if not local_dir.is_dir():
                 raise SyncError(

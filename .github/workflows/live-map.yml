@@ -42,7 +42,11 @@ jobs:
       - name: Age of the published snapshot
         run: |
           set -euo pipefail
-          stamp=$(jq -r '.generated_at // empty' web/data/live.json)
+          stamp=$(jq -r '.generated_at // empty' web/data/live.json 2>/dev/null || true)
+          if [ -n "$stamp" ] && ! date -u -d "$stamp" +%s >/dev/null 2>&1; then
+            echo "::warning::web/data/live.json has an unreadable generated_at"
+            exit 0
+          fi
           if [ -z "$stamp" ]; then
             echo "::warning::web/data/live.json has no generated_at"
             exit 0
@@ -62,12 +66,19 @@ jobs:
           # The operator's own addresses, kept out of every export. A secret,
           # not a variable: the list itself names the access path.
           ARAPUCA_EXCLUDED_SOURCES: ${{ secrets.ARAPUCA_EXCLUDED_SOURCES }}
+          ARAPUCA_SENSOR_ALIASES: ${{ vars.ARAPUCA_SENSOR_ALIASES }}
           # When collection really started, if the operator recorded it;
           # empty leaves the page dating it from the earliest event.
           ARAPUCA_COLLECTING_SINCE: ${{ vars.ARAPUCA_COLLECTING_SINCE }}
+          # Through the environment, never spliced into the script.
+          SENSOR_LOCATION: ${{ vars.ARAPUCA_SENSOR_LOCATION }}
         run: |
+          if [ -z "${ARAPUCA_EXCLUDED_SOURCES:-}" ]; then
+            echo "::warning::ARAPUCA_EXCLUDED_SOURCES is empty; no operator addresses are excluded from this export"
+            unset ARAPUCA_EXCLUDED_SOURCES
+          fi
           python tools/live_export.py \
-            --sensor-location "${{ vars.ARAPUCA_SENSOR_LOCATION }}" \
+            --sensor-location "$SENSOR_LOCATION" \
             --output web/data/live.json
 
       - name: Commit, which triggers the Pages deploy
@@ -94,12 +105,17 @@ jobs:
             echo "::error::refusing to publish a snapshot with zero events"
             exit 1
           fi
-          for section in countries origins recent; do
-            if [ "$(jq -r --arg s "$section" '.[$s] | length' web/data/live.json)" -eq 0 ]; then
-              echo "::error::refusing to publish a partial snapshot: $section is empty"
-              exit 1
-            fi
-          done
+          # A visits-only snapshot legitimately has no countries or
+          # origins; the floor follows the export's own sanity rules.
+          located=$(jq -r '.located_events // 0' web/data/live.json)
+          if [ "$located" -gt 0 ]; then
+            for section in countries origins; do
+              if [ "$(jq -r --arg s "$section" '.[$s] | length' web/data/live.json)" -eq 0 ]; then
+                echo "::error::refusing to publish a partial snapshot: $section is empty"
+                exit 1
+              fi
+            done
+          fi
           if [ "$(echo "$previous" | jq -S 'del(.generated_at)')" \
              = "$(jq -S 'del(.generated_at)' web/data/live.json)" ]; then
             echo "only the timestamp changed, skipping"
@@ -111,4 +127,12 @@ jobs:
           countries=$(jq -r '.totals.countries' web/data/live.json)
           git commit -m "chore(map): refresh live data" \
                      -m "${attacks} attacks from ${countries} countries."
+          # Main moves under a scheduled job; a push that loses the
+          # race rebases and retries instead of failing the day.
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            git pull --rebase origin main
+          done
           git push

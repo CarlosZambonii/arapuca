@@ -323,13 +323,39 @@ quem não tem conta no New Relic, e para quem ler sobre ele poder tentar entrar
 e ver o próprio país aparecer.
 
 A chave do New Relic nunca chega ao navegador. Um job agendado roda o
-`tools/live_export.py`, commita o `web/data/live.json`, e o GitHub Pages
-publica nesse push, então a chave vive só nos secrets do GitHub.
+`tools/live_export.py` e commita o `web/data/live.json`; o workflow do
+Pages publica quando esse job termina (um push feito com o token do
+workflow não dispara outros workflows, então o deploy depende do job,
+não do push), e a chave vive só nos secrets do GitHub.
 
 O que a página publica é deliberadamente mais grosso que o feed de IoCs: os
 endereços de origem aparecem com a parte de host mascarada, porque o atacante
 precisa reconhecer a própria tentativa enquanto quem divide um endereço
 compartilhado não é nomeado.
+
+Os exports agendados leem a configuração de secrets e variáveis do
+repositório, que um fork não herda; crie-os antes de habilitar os
+workflows, ou os exports rodam sem eles:
+
+```bash
+gh secret set NEW_RELIC_ACCOUNT_ID
+gh secret set NEW_RELIC_API_KEY
+# Os endereços do próprio operador, separados por vírgula, fora do feed,
+# da página e do relatório. Um secret: a lista nomeia o caminho de acesso.
+gh secret set ARAPUCA_EXCLUDED_SOURCES
+gh variable set NEW_RELIC_REGION --body US
+gh variable set ARAPUCA_SENSOR_NAME --body arapuca-sa-saopaulo-1
+# Nomes antigos do sensor, separados por vírgula, se ele foi renomeado.
+gh variable set ARAPUCA_SENSOR_ALIASES --body "<nome-antigo>"
+gh variable set ARAPUCA_SENSOR_LOCATION --body "<lat>,<lon>,<cidade>,<país>"
+# Quando a coleta realmente começou, ISO 8601; sem isso a página data a
+# coleta pelo evento retido mais antigo e diz "pelo menos".
+gh variable set ARAPUCA_COLLECTING_SINCE --body "2026-11-03T00:00:00Z"
+gh variable set ARAPUCA_PUBLIC_HOST --body "<host público>"
+```
+
+Sem `ARAPUCA_EXCLUDED_SOURCES`, ninguém é excluído, e os testes do
+próprio operador são publicados como ataques até ele ser definido.
 
 ### Feed de IoCs
 
@@ -387,13 +413,21 @@ foram capturadas e enviadas há mais de `--older-than-days` dias (30 por
 padrão, no mínimo 1; `--dry-run` só lista) e, passada a mesma idade,
 arquivos recusados por sidecar quebrado e sidecars órfãos. Uma amostra
 válida ainda não enviada nunca é apagada. As amostras enviadas que ele
-apaga ficam registradas em `.azul-pruned.json`, e o `pull` deixa essas na
-VPS em vez de copiá-las de volta; um arquivo nunca enviado não é
+apaga ficam registradas em `.azul-pruned.json` sob aquele dispatcher, e
+o `pull` para o mesmo dispatcher (o `--dispatcher` dele, por padrão o
+de loopback) deixa essas na VPS em vez de copiá-las de volta, enquanto
+um pull para um Azul diferente as traz de volta para serem enviadas
+para lá; um arquivo nunca enviado não é
 registrado, então um cujo sidecar for reparado na VPS pode voltar. Um
 arquivo de estado ilegível interrompe a rodada em vez de ser tratado como
 vazio, e o mesmo vale para uma pasta local inexistente; um arquivo cujo
 sidecar não pode ser lido faz a rodada sair com código 1. O dispatcher
 precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
+O teste de contrato contra um dispatcher real
+(`tools/tests/test_azul_contract.py`) é rodado pelo operador contra um
+Azul descartável, não faz parte do CI: nenhum Azul roda lá, e o teste
+prova só o upload e os contadores de aceitação do evento, sem ler o
+evento de volta, já que nenhum endpoint de leitura é assumido.
 
 ## Organização do projeto
 

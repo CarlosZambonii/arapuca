@@ -30,10 +30,16 @@ import fnmatch
 import json
 import pathlib
 import re
+import shlex
 import sys
 
-PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\;]+)", re.MULTILINE)
-INLINE_PIN = re.compile(r"pip install[^\n]*?\b([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s]+)")
+# Indented pins and extras are pins too: a requirements line the parser
+# skipped was a pin no lock was checked against.
+PIN = re.compile(r"^[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s\\;#]+)", re.MULTILINE)
+# pip, pip3 and python -m pip, then every pin on the rest of the line:
+# the second pin on a line, and the pip3 spelling, used to be invisible.
+INLINE_INSTALL = re.compile(r"\b(?:pip3?|python3?\s+-m\s+pip)\s+install\b([^\n]*)")
+INLINE_PIN = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s'\";]+)")
 
 
 def _name(package: str) -> str:
@@ -55,6 +61,11 @@ def check_python_pins(root: pathlib.Path) -> list[str]:
             continue
         locked = parse_pins(lock.read_text(encoding="utf-8"))
         for package, version in parse_pins(requirements.read_text(encoding="utf-8")).items():
+            if package in pinned and pinned[package] != version:
+                problems.append(
+                    f"{package} is pinned at {pinned[package]} and at {version} "
+                    "in different requirements files"
+                )
             pinned.setdefault(package, version)
             if locked.get(package) != version:
                 problems.append(
@@ -62,13 +73,14 @@ def check_python_pins(root: pathlib.Path) -> list[str]:
                     f"has {locked.get(package, 'nothing')}; regenerate the lock"
                 )
     for workflow in sorted((root / ".github" / "workflows").glob("*.yml")):
-        for package, version in INLINE_PIN.findall(workflow.read_text(encoding="utf-8")):
-            expected = pinned.get(_name(package))
-            if expected is not None and expected != version:
-                problems.append(
-                    f"{workflow.name} installs {package}=={version} but the "
-                    f"requirements pin {expected}"
-                )
+        for segment in INLINE_INSTALL.findall(workflow.read_text(encoding="utf-8")):
+            for package, version in INLINE_PIN.findall(segment):
+                expected = pinned.get(_name(package))
+                if expected is not None and expected != version:
+                    problems.append(
+                        f"{workflow.name} installs {package}=={version} but the "
+                        f"requirements pin {expected}"
+                    )
     return problems
 
 
@@ -109,7 +121,10 @@ def check_fuzz_targets(root: pathlib.Path) -> list[str]:
 # binary against a checksum nobody checked. A new version adds its
 # entry in the same commit that bumps the three homes.
 COSIGN_SHA256 = {
-    "v3.1.4": "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa",
+    "v3.1.4": {
+        "amd64": "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa",
+        "arm64": "ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2",
+    },
 }
 
 
@@ -145,49 +160,77 @@ def check_cosign_version(root: pathlib.Path) -> list[str]:
     site = root / "deploy/ansible/site.yml"
     if site.is_file() and versions:
         version = next(iter(versions.values()))
-        match = re.search(r'arapuca_cosign_sha256:\s*"([0-9a-f]{64})"', site.read_text("utf-8"))
-        if match is None:
-            problems.append("no arapuca_cosign_sha256 found in deploy/ansible/site.yml")
-        elif version not in COSIGN_SHA256:
+        text = site.read_text("utf-8")
+        recorded = COSIGN_SHA256.get(version)
+        if recorded is None:
             problems.append(
                 f"cosign {version} has no recorded release sha256 in "
                 "scripts/check_ci_consistency.py; add it from the release checksums"
             )
-        elif match.group(1) != COSIGN_SHA256[version]:
-            problems.append(
-                f"arapuca_cosign_sha256 does not match the recorded cosign {version} release sha256"
+        else:
+            # Per architecture: the playbook installs the asset for the
+            # host's arch, so each arch's sha is checked, and a single
+            # scalar sha (the amd64 one, silently used everywhere) is
+            # reported for the arch it does not cover.
+            block = re.search(
+                r'arapuca_cosign_sha256:\s*\n((?:\s+\w+:\s*"[0-9a-f]{64}"\n?)+)', text
             )
+            found: dict[str, str] = {}
+            if block is not None:
+                found = dict(re.findall(r'(\w+):\s*"([0-9a-f]{64})"', block.group(1)))
+            else:
+                scalar = re.search(r'arapuca_cosign_sha256:\s*"([0-9a-f]{64})"', text)
+                if scalar is not None:
+                    found = {"amd64": scalar.group(1)}
+            for arch, expected in sorted(recorded.items()):
+                if arch not in found:
+                    problems.append(
+                        f"no arapuca_cosign_sha256 for {arch} in deploy/ansible/site.yml"
+                    )
+                elif found[arch] != expected:
+                    problems.append(
+                        f"arapuca_cosign_sha256 for {arch} does not match the "
+                        f"recorded cosign {version} release sha256"
+                    )
     return problems
 
 
-def _dockerfile_copy_sources(dockerfile: str) -> set[str]:
-    """The local sources of every COPY, in the shapes a Dockerfile uses.
+# COPY/ADD flags that take a value, as --flag=value or --flag value.
+# The separate form used to leave the value in the token list, where it
+# was read as a source path.
+_VALUE_FLAGS = {"--chown", "--chmod", "--from", "--exclude", "--checksum"}
 
-    Flags (--chown, --chmod, --from), the JSON array form, comments and
-    line continuations each used to produce a false source or hide a
-    real one: a commented COPY demanded a path filter for a directory
-    nothing copies, and a continued COPY's later sources were never
-    checked at all."""
+
+def _dockerfile_copy_sources(dockerfile: str) -> set[str]:
+    """The local sources of every COPY and ADD, in the shapes a Dockerfile uses.
+
+    Flags (--chown, --chmod, --from, in both spellings), the JSON array
+    form, comments, line continuations and heredocs each used to
+    produce a false source or hide a real one: a commented COPY
+    demanded a path filter for a directory nothing copies, a continued
+    COPY's later sources were never checked, an ADD was never checked
+    at all, and a heredoc body was read as instructions."""
     sources: set[str] = set()
-    # Join continuations first, so one instruction is one line.
     joined = re.sub(r"\\\n[ \t]*", " ", dockerfile)
+    heredocs: list[str] = []
     for line in joined.splitlines():
         stripped = line.strip()
+        if heredocs:
+            if stripped == heredocs[0]:
+                heredocs.pop(0)
+            continue
         if not stripped or stripped.startswith("#"):
             continue
-        match = re.match(r"(?i)COPY\s+(.*)$", stripped)
+        match = re.match(r"(?i)(COPY|ADD)\s+(.*)$", stripped)
         if match is None:
             continue
-        rest = match.group(1).strip()
-        # Flags come before the sources; --from names another stage,
-        # whose files are not in this repository at all.
-        from_stage = False
-        while rest.startswith("--"):
-            flag, _, rest = rest.partition(" ")
-            from_stage = from_stage or flag.startswith("--from")
-            rest = rest.strip()
-        if from_stage or not rest:
+        rest = match.group(2).strip()
+        heredocs = re.findall(r"<<-?['\"]?([A-Za-z_][A-Za-z0-9_]*)", rest)
+        if heredocs:
+            # The heredoc body is file content, not a repository source.
             continue
+        from_stage = False
+        tokens: list[str]
         if rest.startswith("["):
             try:
                 parts = json.loads(rest)
@@ -195,15 +238,47 @@ def _dockerfile_copy_sources(dockerfile: str) -> set[str]:
                 continue
             if not isinstance(parts, list) or len(parts) < 2:
                 continue
-            tokens = [str(part) for part in parts[:-1]]
+            tokens = [str(part) for part in parts]
         else:
-            tokens = rest.split()[:-1]
-        for token in tokens:
-            # A variable or a URL source is not a repository path.
-            if "$" in token or "://" in token:
+            try:
+                tokens = shlex.split(rest, comments=True)
+            except ValueError:
+                continue
+        while tokens and tokens[0].startswith("--"):
+            flag = tokens.pop(0)
+            name = flag.split("=", 1)[0]
+            from_stage = from_stage or name == "--from"
+            if "=" not in flag and name in _VALUE_FLAGS and tokens:
+                tokens.pop(0)
+        if from_stage or len(tokens) < 2:
+            continue
+        for token in tokens[:-1]:
+            # A variable, a URL or a git source is not a repository path.
+            if "$" in token or "://" in token or token.startswith("git@"):
                 continue
             sources.add(token)
     return sources
+
+
+def _glob_match(pattern: str, path: str) -> bool:
+    """GitHub path-filter matching: * stays inside one segment, ** crosses.
+
+    fnmatch let * cross /, so src/* claimed to cover src/deep/nested
+    and a change confined there skipped the image build."""
+    pattern_parts = pattern.split("/")
+    path_parts = path.split("/")
+
+    def match_from(pi: int, si: int) -> bool:
+        if pi == len(pattern_parts):
+            return si == len(path_parts)
+        part = pattern_parts[pi]
+        if part == "**":
+            return any(match_from(pi + 1, skip) for skip in range(si, len(path_parts) + 1))
+        if si >= len(path_parts):
+            return False
+        return fnmatch.fnmatchcase(path_parts[si], part) and match_from(pi + 1, si + 1)
+
+    return match_from(0, 0)
 
 
 def _path_filter_covers(listed: set[str], source: str) -> bool:
@@ -222,7 +297,7 @@ def _path_filter_covers(listed: set[str], source: str) -> bool:
             prefix = pattern[:-3]
             if directory == prefix or directory.startswith(prefix + "/"):
                 return True
-        elif fnmatch.fnmatch(directory, pattern) or fnmatch.fnmatch(source, pattern):
+        elif _glob_match(pattern, directory) or _glob_match(pattern, source):
             return True
     return False
 

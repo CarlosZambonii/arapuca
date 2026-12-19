@@ -4,12 +4,24 @@
 units run it hourly on the machine that hosts Azul, so the link does not
 depend on remembering.
 
-Nothing here is active: copy the `.example` files to
+The service runs `%h/arapuca/.venv/bin/python`, so create that
+environment first, from the repository root:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install --require-hashes -r tools/requirements-azul.lock
+```
+
+The environment file holds `ARAPUCA_QUARANTINE_PASSWORD` and
+`ARAPUCA_SSH_HOST` (see the service example). Nothing here is
+active: copy the `.example` files to
 `~/.config/systemd/user/` without the suffix, fill in the paths, the
 dispatcher and the environment file, record the VPS host key in
 `~/.ssh/known_hosts` once by hand (the sync checks it strictly), and
 create the state directory the unit's `ReadWritePaths=` names, which
-systemd refuses to start without:
+systemd refuses to start without (a different `--local-dir` needs
+its path in `ReadWritePaths=` too, or `ProtectSystem=strict` makes
+it read-only):
 
 ```bash
 mkdir -p ~/.local/share/arapuca ~/.config/arapuca

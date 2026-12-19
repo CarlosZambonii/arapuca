@@ -63,10 +63,14 @@ archives stored before the AES switch still read.
   comment, which is the standard supply chain practice for a public repository.
 * The fetched C++ libraries are checked by a scheduled workflow that opens an issue when a
   pinned tag falls behind upstream, since Dependabot cannot read `FetchContent` declarations.
-* No bump merges without a green CI run on both architectures.
+* A bump should not merge without a green CI run on both architectures.
+  Nothing enforces that today: `main` has no branch protection or
+  ruleset yet, so a red run does not block a merge (see
+  [`REPOSITORY-PROTECTION.md`](REPOSITORY-PROTECTION.md)).
 * cosign is one version, v3.1.4, in three places: the workflow that
   signs the image, the workflow that verifies the pinned digest, and
-  the Ansible playbook that verifies on the host (by sha256).
+  the Ansible playbook that verifies on the host (by sha256, per
+  architecture).
   `scripts/check_ci_consistency.py` fails if they disagree, so a bump
   moves all three in one commit.
 * Ansible is pinned in `tools/requirements-ansible.txt` with a hashed

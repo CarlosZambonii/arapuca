@@ -80,6 +80,9 @@ No sample hashes on a given day is normal: captures are rare.
 # Addresses active in the last day
 cut -d, -f1 iocs/latest-ips.csv | tail -n +2
 
-# Cross reference against your own logs
-grep -F -f <(cut -d, -f1 iocs/latest-ips.csv | tail -n +2) /var/log/auth.log
+# Cross reference against your own logs. The addresses are masked to
+# their /24 (1.2.3.x), so the pattern is the prefix, not the literal
+# masked form, which never appears in a log.
+cut -d, -f1 iocs/latest-ips.csv | tail -n +2 | sed 's/\.x$//' | \
+  while read -r prefix; do grep -F "$prefix." /var/log/auth.log; done
 ```
