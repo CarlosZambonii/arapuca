@@ -4576,6 +4576,14 @@ CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& a
             rfc = true;
         } else if (word.starts_with("-I") || word.starts_with("--iso-8601")) {
             iso = true;
+        } else if (word == "-d" && i + 1 >= argv.size()) {
+            return fail(
+                "date: option requires an argument -- 'd'\nTry 'date --help' for more "
+                "information.\n");
+        } else if (word == "--date" && i + 1 >= argv.size()) {
+            return fail(
+                "date: option '--date' requires an argument\nTry 'date --help' for more "
+                "information.\n");
         } else if ((word == "-d" || word == "--date") && i + 1 < argv.size()) {
             const std::string& when = argv[++i];
             at_epoch = parse_date_when(when);
@@ -4603,6 +4611,9 @@ CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& a
         } else if (!word.starts_with('-')) {
             return fail("date: extra operand \u2018" + word +
                         "\u2019\nTry 'date --help' for more information.\n");
+        } else if (word.starts_with("--")) {
+            return fail("date: unrecognized option '" + word +
+                        "'\nTry 'date --help' for more information.\n");
         } else if (word.size() > 1 && word[1] != '-') {
             return fail("date: invalid option -- '" + std::string(1, word[1]) +
                         "'\nTry 'date --help' for more information.\n");

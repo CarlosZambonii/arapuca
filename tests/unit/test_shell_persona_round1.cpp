@@ -679,4 +679,18 @@ TEST(PersonaRound1, InodesAreNotSequentialInNameOrder) {
     EXPECT_TRUE(contains(sh.execute("stat -c %i /").output, "2"));
 }
 
+TEST(PersonaRound1, DateMissingArgumentAndUnknownOption) {
+    auto sh = make();
+    const auto missing = sh.execute("date -d");
+    EXPECT_NE(0, missing.status);
+    EXPECT_TRUE(contains(missing.error, "option requires an argument -- 'd'")) << missing.error;
+    const auto missing_long = sh.execute("date --date");
+    EXPECT_NE(0, missing_long.status);
+    EXPECT_TRUE(contains(missing_long.error, "option '--date' requires an argument"))
+        << missing_long.error;
+    const auto unknown = sh.execute("date --nosuch");
+    EXPECT_NE(0, unknown.status);
+    EXPECT_TRUE(contains(unknown.error, "unrecognized option '--nosuch'")) << unknown.error;
+}
+
 }  // namespace
