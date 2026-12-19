@@ -5092,15 +5092,28 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
         cut_off = true;
     }
     if (wait > 0.0) {
-        if (deadline_ != std::chrono::steady_clock::time_point::max()) {
-            deadline_ += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::duration<double>(wait));
+        // The wait itself interprets nothing, so it parks without
+        // holding an interpreter slot; rejoining the queue behind
+        // the sessions that ran meanwhile is the fair order. How
+        // long parking took in all, the wait plus any queueing to
+        // resume, is not shell work: the deadline and the session
+        // budget both get it back.
+        const auto sleep = [wait] {
+            std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        };
+        std::chrono::steady_clock::duration parked;
+        if (park_hook_) {
+            parked = park_hook_(sleep);
+        } else {
+            const auto began = std::chrono::steady_clock::now();
+            sleep();
+            parked = std::chrono::steady_clock::now() - began;
         }
-        std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        if (deadline_ != std::chrono::steady_clock::time_point::max()) {
+            deadline_ += parked;
+        }
         ctx_->slept_this_line += wait;
-        // Waiting is not shell work: give the session budget back.
-        ctx_->shell_time -= std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::duration<double>(wait));
+        ctx_->shell_time -= std::chrono::duration_cast<std::chrono::nanoseconds>(parked);
         if (ctx_->shell_time.count() < 0) {
             ctx_->shell_time = std::chrono::nanoseconds{0};
         }

@@ -54,6 +54,12 @@ public:
     struct Streams {
         std::string out;
         std::string err;
+        /// Terminal output muted while a held line replays up to the
+        /// sudo that prompted. Kept, not discarded: if the replay
+        /// takes another path and never reaches that sudo, this is
+        /// output no one has seen, and it is shown instead of being
+        /// swallowed in silence.
+        std::string muted;
         std::vector<std::string> urls;
         std::vector<std::string> unknown;
         /// Set when output, or errors, for the terminal were dropped at the
@@ -67,6 +73,18 @@ public:
     /// The wall clock time after which the line stops.
     void set_deadline(std::chrono::steady_clock::time_point deadline) {
         deadline_ = deadline;
+    }
+
+    /// Run `wait` without holding an interpreter slot, returning how
+    /// long it took in all. sleep parks through this: a sleeping
+    /// session interprets nothing, and holding its slot for up to
+    /// thirty seconds starved every other session behind the cap.
+    /// The shell installs the hook; without one, sleep waits inline.
+    using ParkHook =
+        std::function<std::chrono::steady_clock::duration(const std::function<void()>&)>;
+
+    void set_park_hook(ParkHook hook) {
+        park_hook_ = std::move(hook);
     }
 
     /// Parse and run a script. Throws script::SyntaxError, which the caller
@@ -892,6 +910,7 @@ private:
     /// last read.
     std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
     std::size_t charges_ = 0;
+    ParkHook park_hook_;
     /// $0 inside `sh -c` or a script file; empty for the shell itself.
     std::string arg0_;
     /// True while ash runs a script file rather than -c text: the file's

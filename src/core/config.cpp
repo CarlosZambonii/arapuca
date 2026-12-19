@@ -118,6 +118,19 @@ bool clamp_to(T& value, T ceiling, const char* label, std::vector<std::string>& 
     return false;
 }
 
+/// The floor twin of clamp_to, for the one limit a too-small value
+/// breaks instead of tightening: events.max_bytes.
+template<typename T>
+bool raise_to(T& value, T floor, const char* label, std::vector<std::string>& clamped) {
+    if (value < floor) {
+        clamped.emplace_back(std::string(label) + " raised from " + std::to_string(value) + " to " +
+                             std::to_string(floor));
+        value = floor;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 Config Config::parse(const std::string& yaml_text) {
@@ -631,11 +644,14 @@ std::vector<std::string> Config::validate_and_clamp() {
         events.bus_capacity = 1;
     }
 
-    // Everything below is a ceiling, never a floor. A configuration file can
-    // ask for stricter limits than the compiled ones and gets them.
+    // Everything below is a ceiling, with one floor: events.max_bytes,
+    // where a tiny cap destroys telemetry instead of tightening a
+    // limit. A configuration file can ask for stricter limits than
+    // the compiled ones and gets them.
     clamp_to(events.bus_capacity, limits::kEventBusCapacity, "events.bus_capacity", clamped);
     clamp_to(events.flush_every, limits::kMaxFlushEvery, "events.flush_every", clamped);
     clamp_to(events.max_bytes, limits::kMaxEventLogBytes, "events.max_bytes", clamped);
+    raise_to(events.max_bytes, limits::kMinEventLogBytes, "events.max_bytes", clamped);
     clamp_to(ssh.max_sessions, limits::kMaxSshSessions, "ssh.max_sessions", clamped);
     clamp_to(
         ssh.max_sessions_per_ip, limits::kMaxSshSessionsPerIp, "ssh.max_sessions_per_ip", clamped);

@@ -10,7 +10,11 @@
 // O_EXCL with mode 0600 and never follows a link, fchmod'ed to the
 // wanted mode before the first byte, fsynced, and renamed over the
 // target, so a reader sees the old file or the new one, never a torn
-// or world-readable one.
+// or world-readable one. The directory is fsynced after the rename:
+// without it a crash can roll the rename back and resurrect the old
+// file, which for a budget or a persona state is the state the
+// replacement existed to move past. The staging descriptor is
+// close-on-exec, so no child process inherits it.
 #pragma once
 
 #include <fcntl.h>
@@ -32,7 +36,7 @@ inline bool write_private_file_atomically(const std::filesystem::path& path,
                                           std::string_view content,
                                           mode_t mode = S_IRUSR | S_IWUSR) {
     std::string temporary = path.string() + ".tmp.XXXXXX";
-    const int fd = ::mkstemp(temporary.data());
+    const int fd = ::mkostemp(temporary.data(), O_CLOEXEC);
     if (fd < 0) {
         return false;
     }
@@ -56,7 +60,21 @@ inline bool write_private_file_atomically(const std::filesystem::path& path,
         std::filesystem::rename(temporary, path, error);
         ok = !error;
     }
-    if (!ok) {
+    if (ok) {
+        // Make the rename itself durable. A failure here is reported
+        // as a failed write even though the new file is in place:
+        // the caller asked for state that survives a crash, and
+        // this rename may not.
+        const std::filesystem::path parent =
+            path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+        const int dir_fd = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+        if (dir_fd < 0) {
+            ok = false;
+        } else {
+            ok = ::fsync(dir_fd) == 0;
+            ok = ::close(dir_fd) == 0 && ok;
+        }
+    } else {
         std::filesystem::remove(temporary, error);
     }
     return ok;

@@ -107,8 +107,21 @@ public:
     /// made by the cap is visible rather than silent.
     [[nodiscard]] std::uint64_t quota_dropped() const;
 
+    /// Bytes of previous rotated files a rotation overwrote. The sink
+    /// keeps one rotated file, so each rotation discards the one
+    /// before it; counted and reported, so that loss is visible
+    /// instead of silent.
+    [[nodiscard]] std::uint64_t rotation_discarded_bytes() const;
+
 private:
-    bool open_locked();
+    /// Open the path in append mode and swap it in on success; on
+    /// failure the descriptor already held stays, so one failed
+    /// reopen never silences the sink. With `preserve_mode` the new
+    /// file takes the mode of the one it replaces, so rotating a
+    /// 0600 log under a 0022 umask does not bring it back 0644. The
+    /// logrotate reopen does not preserve: logrotate created that
+    /// file with the mode the operator chose for it.
+    bool open_locked(bool preserve_mode = false);
     void flush_locked();
     bool rotate_locked();
 
@@ -125,6 +138,11 @@ private:
     std::uint64_t bytes_in_file_ = 0;
     std::uint64_t rotations_ = 0;
     std::uint64_t quota_dropped_ = 0;
+    std::uint64_t rotation_discarded_bytes_ = 0;
+    /// A rotation renamed the log aside but could not open its
+    /// replacement: the descriptor held points at the rotated file,
+    /// and the next write retries the open before dropping anything.
+    bool needs_reopen_ = false;
 };
 
 /// Sends every event to every attached sink, in attach order, so a second

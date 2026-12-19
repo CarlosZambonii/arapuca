@@ -386,6 +386,15 @@ inline constexpr long kEventPublishWaitMillis = 2000;
 /// use is bounded by twice this, whatever the flood.
 inline constexpr std::uint64_t kMaxEventLogBytes = std::uint64_t{100} * 1024 * 1024;
 
+/// Smallest event log cap a configuration may ask for. Below this a
+/// cap is not a stricter limit but a self-inflicted denial of
+/// telemetry: every few events rotate the log and discard the
+/// previous rotated file, so the record of an attack destroys
+/// itself as fast as it is written. A configuration below the floor
+/// is raised to it, with a warning, as one above the ceiling is
+/// lowered.
+inline constexpr std::uint64_t kMinEventLogBytes = std::uint64_t{1024} * 1024;
+
 /// Events between flushes of the event log. Flushing less often than the
 /// bus holds is meaningless, and a huge value would leave the last
 /// events in a stdio buffer through a crash.
