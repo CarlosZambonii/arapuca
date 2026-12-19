@@ -8,6 +8,7 @@
 
 #include <arapuca/ssh/shell.hpp>
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,15 @@ struct TextSource {
                                                      const std::vector<std::string>& files,
                                                      std::string_view tool,
                                                      CommandOutcome& outcome);
+
+/// The same, for a tool that gathers its operands one call at a time (awk,
+/// whose VAR=value operands sit between files): `total` carries what the
+/// earlier calls already read, so the bound holds across all of them.
+[[nodiscard]] std::vector<TextSource> gather_sources(const ShellContext& context,
+                                                     const std::vector<std::string>& files,
+                                                     std::string_view tool,
+                                                     CommandOutcome& outcome,
+                                                     std::size_t& total);
 
 /// Lines without their newlines. A last line without one still counts.
 [[nodiscard]] std::vector<std::string_view> split_lines(std::string_view text);

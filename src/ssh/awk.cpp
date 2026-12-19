@@ -2305,6 +2305,9 @@ CommandOutcome cmd_awk(ShellContext& context, const std::vector<std::string>& ar
     // (after any assignments), as awk does.
     std::vector<Machine::Operand> operands;
     bool any_input = false;
+    // One bound for every file operand together: gathered one at a time,
+    // a thousand copies of a large binary would each start from zero.
+    std::size_t gathered = 0;
     for (const std::string& file : options.files) {
         const std::size_t equals = file.find('=');
         const bool assignment =
@@ -2319,7 +2322,7 @@ CommandOutcome cmd_awk(ShellContext& context, const std::vector<std::string>& ar
                                 decode_escapes(file.substr(equals + 1), EscapeStyle::Printf).text});
         } else {
             any_input = true;
-            for (auto& source : gather_sources(context, {file}, "awk", outcome)) {
+            for (auto& source : gather_sources(context, {file}, "awk", outcome, gathered)) {
                 operands.push_back({std::move(source), {}, {}});
             }
         }

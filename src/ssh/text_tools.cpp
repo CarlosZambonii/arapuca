@@ -62,6 +62,15 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
                                        const std::vector<std::string>& files,
                                        std::string_view tool,
                                        CommandOutcome& outcome) {
+    std::size_t total = 0;
+    return gather_sources(context, files, tool, outcome, total);
+}
+
+std::vector<TextSource> gather_sources(const ShellContext& context,
+                                       const std::vector<std::string>& files,
+                                       std::string_view tool,
+                                       CommandOutcome& outcome,
+                                       std::size_t& total) {
     std::vector<TextSource> sources;
     if (files.empty()) {
         sources.push_back({"-", context.input});
@@ -69,7 +78,6 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
     // The same operand given a thousand times is read a thousand times by
     // the real tools. Here what all the operands add up to is bounded, so a
     // repeated operand cannot multiply a large input.
-    std::size_t total = 0;
     for (const auto& file : files) {
         if (total > limits::kMaxToolInputBytes) {
             break;

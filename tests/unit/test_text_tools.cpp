@@ -334,6 +334,20 @@ TEST(TextTools, LongCutListsAndTrClassesAreQuick) {
     EXPECT_LT(std::chrono::steady_clock::now() - started, 2 * one_line_limit());
 }
 
+// awk gathers its file operands one at a time (VAR=value operands sit
+// between them), and the input bound holds across all of them: repeating a
+// large binary reads it once, not once per copy.
+TEST(TextTools, AwkRepeatedLargeOperandIsReadOnce) {
+    auto sh = make();
+    const std::string once = sh.execute("awk 'END { print NR }' /usr/bin/docker").output;
+    ASSERT_NE("0\n", once);
+    EXPECT_EQ(once,
+              sh.execute("awk 'END { print NR }' /usr/bin/docker /usr/bin/docker /usr/bin/docker")
+                  .output);
+    EXPECT_EQ(once,
+              sh.execute("awk 'END { print NR }' /usr/bin/docker x=1 /usr/bin/docker").output);
+}
+
 TEST(TextTools, AwkGetlineFromACommandRunsNothing) {
     auto sh = make();
     const auto result = sh.execute(
