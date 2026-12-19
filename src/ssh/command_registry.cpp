@@ -1205,11 +1205,97 @@ std::string comm_of(const LiveProcess& process) {
     return first;
 }
 
+int uid_of_name(const std::string& user) {
+    static const std::map<std::string, int, std::less<>> kUids = {{"root", 0},
+                                                                  {"daemon", 1},
+                                                                  {"www-data", 33},
+                                                                  {"messagebus", 103},
+                                                                  {"systemd-resolve", 101},
+                                                                  {"systemd-journal", 102},
+                                                                  {"postgres", 111},
+                                                                  {"deploy", 1000},
+                                                                  {"mdias", 1001},
+                                                                  {"ubuntu", 1002}};
+    const auto found = kUids.find(user);
+    return found == kUids.end() ? 1000 : found->second;
+}
+
+CommandOutcome cmd_pgrep(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool pidof_tool = argv.front().ends_with("pidof");
+    bool list_name = false;
+    bool full_match = false;
+    std::string user_filter;
+    std::vector<std::string> patterns;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-a" || word == "--list-full") {
+            list_name = true;
+        } else if (word == "-l" || word == "--list-name") {
+            list_name = true;
+        } else if (word == "-f" || word == "--full") {
+            full_match = true;
+        } else if ((word == "-u" || word == "--euid") && i + 1 < argv.size()) {
+            user_filter = argv[++i];
+        } else if (word.starts_with("-u") && word.size() > 2) {
+            user_filter = word.substr(2);
+        } else if (word.starts_with('-') && word.size() > 1 &&
+                   word.find_first_not_of("-alfcnxov", 1) == std::string::npos) {
+            list_name = list_name || word.find('a') != std::string::npos ||
+                        word.find('l') != std::string::npos;
+            full_match = full_match || word.find('f') != std::string::npos;
+        } else if (!word.starts_with('-')) {
+            patterns.push_back(word);
+        }
+    }
+    if (patterns.empty()) {
+        return fail(pidof_tool ? "Usage: pidof [options] program [...]\n"
+                               : "Usage: pgrep [options] pattern\n",
+                    2);
+    }
+    std::string out;
+    bool any = false;
+    for (const LiveProcess& process : live_processes(context, join_words(argv), "R+")) {
+        if (!user_filter.empty() && process.user != user_filter) {
+            continue;
+        }
+        const std::string comm = comm_of(process);
+        bool match = false;
+        for (const std::string& pattern : patterns) {
+            if (pidof_tool) {
+                match = match || comm == pattern || process.command == pattern;
+            } else if (full_match) {
+                match = match || process.command.find(pattern) != std::string::npos;
+            } else {
+                match = match || comm.find(pattern) != std::string::npos;
+            }
+        }
+        if (!match) {
+            continue;
+        }
+        any = true;
+        if (pidof_tool) {
+            out += (out.empty() ? "" : " ") + std::to_string(process.pid);
+        } else if (list_name) {
+            out += std::format("{} {}\n", process.pid, full_match ? process.command : comm);
+        } else {
+            out += std::to_string(process.pid) + "\n";
+        }
+    }
+    if (pidof_tool && any) {
+        out += "\n";
+    }
+    CommandOutcome outcome = ok(out);
+    outcome.status = any ? 0 : 1;
+    return outcome;
+}
+
 CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& argv) {
     bool all = false;
     bool full = false;
     bool forest = false;
     bool bsd = false;
+    std::vector<std::string> user_filter;
+    std::vector<std::string> comm_filter;
     std::vector<int> picked;
     std::vector<std::string> fields;
     for (std::size_t i = 1; i < argv.size(); ++i) {
@@ -1252,6 +1338,29 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
             if (std::from_chars(piece.data(), piece.data() + piece.size(), pid).ec == std::errc{}) {
                 picked.push_back(pid);
             }
+        } else if ((word == "-u" || word == "-C" || word == "--user") && i + 1 < argv.size()) {
+            const std::string list = argv[++i];
+            std::vector<std::string>& into = word == "-C" ? comm_filter : user_filter;
+            std::size_t start = 0;
+            while (start <= list.size()) {
+                const std::size_t comma = list.find(',', start);
+                into.push_back(list.substr(start, comma - start));
+                if (comma == std::string::npos) {
+                    break;
+                }
+                start = comma + 1;
+            }
+            if (word == "-u") {
+                bsd = true;
+            }
+        } else if ((word.starts_with("-u") || word.starts_with("-C")) && word.size() > 2 &&
+                   word.find_first_not_of(
+                       "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_,.-", 2) ==
+                       std::string::npos) {
+            (word[1] == 'C' ? comm_filter : user_filter).push_back(word.substr(2));
+            if (word[1] == 'u') {
+                bsd = true;
+            }
         } else if (word.size() > 1 && word[0] == '-' && word[1] != '-') {
             for (const char flag : word.substr(1)) {
                 switch (flag) {
@@ -1266,6 +1375,8 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                     case 'u':
                     case 'x':
                         bsd = true;
+                        break;
+                    case 'C':
                         break;
                     case 'l':
                     case 'j':
@@ -1299,11 +1410,62 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
         }
     }
     std::vector<LiveProcess> processes = live_processes(context, join_words(argv), "R+");
+    if (!user_filter.empty()) {
+        std::erase_if(processes, [&](const LiveProcess& process) {
+            return std::ranges::find(user_filter, process.user) == user_filter.end();
+        });
+    }
+    if (!comm_filter.empty()) {
+        std::erase_if(processes, [&](const LiveProcess& process) {
+            return std::ranges::find(comm_filter, comm_of(process)) == comm_filter.end();
+        });
+    }
+    if (forest) {
+        // Forest order: a parent before its children, depth-first.
+        std::vector<LiveProcess> ordered;
+        std::vector<int> stack;
+        for (const LiveProcess& process : processes) {
+            if (std::ranges::find(processes, process.ppid, &LiveProcess::pid) == processes.end()) {
+                stack.push_back(process.pid);
+            }
+        }
+        std::ranges::reverse(stack);
+        std::set<int> seen;
+        while (!stack.empty()) {
+            const int pid = stack.back();
+            stack.pop_back();
+            if (!seen.insert(pid).second) {
+                continue;
+            }
+            const auto found = std::ranges::find(processes, pid, &LiveProcess::pid);
+            if (found == processes.end()) {
+                continue;
+            }
+            ordered.push_back(*found);
+            std::vector<int> kids;
+            for (const LiveProcess& process : processes) {
+                if (process.ppid == pid) {
+                    kids.push_back(process.pid);
+                }
+            }
+            std::ranges::reverse(kids);
+            for (const int kid : kids) {
+                stack.push_back(kid);
+            }
+        }
+        for (const LiveProcess& process : processes) {
+            if (!seen.contains(process.pid)) {
+                ordered.push_back(process);
+            }
+        }
+        processes = std::move(ordered);
+    }
     if (!picked.empty()) {
         std::erase_if(processes, [&](const LiveProcess& process) {
             return std::ranges::find(picked, process.pid) == picked.end();
         });
-    } else if (!all && !bsd && !full && fields.empty()) {
+    } else if (!all && !bsd && !full && fields.empty() && user_filter.empty() &&
+               comm_filter.empty()) {
         const int ps_pid = context.command_pid != 0 ? context.command_pid : context.next_pid;
         return ok(
             std::format("    PID TTY          TIME CMD\n"
@@ -1349,8 +1511,10 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                     value = std::to_string(process.pid);
                 } else if (field == "ppid") {
                     value = std::to_string(process.ppid);
-                } else if (field == "user" || field == "uid") {
+                } else if (field == "user") {
                     value = process.user;
+                } else if (field == "uid") {
+                    value = std::to_string(uid_of_name(process.user));
                 } else if (field == "comm") {
                     value = comm_of(process);
                 } else if (field == "cmd" || field == "args") {
@@ -1374,7 +1538,13 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                 } else if (field == "start") {
                     value = process.start;
                 } else {
-                    value = "5-03:12:22";
+                    const long long elapsed =
+                        static_cast<long long>(host_clock(context)->uptime_seconds());
+                    value = std::format("{}-{:02d}:{:02d}:{:02d}",
+                                        elapsed / 86400,
+                                        (elapsed / 3600) % 24,
+                                        (elapsed / 60) % 60,
+                                        elapsed % 60);
                 }
                 out << (i == 0 ? "" : " ") << value;
             }
@@ -1831,6 +2001,8 @@ const std::vector<KnownProgram>& known_programs() {
         {"openssl", "/usr/bin/openssl", "man1/openssl.1.gz"},
         {"passwd", "/usr/bin/passwd", "man1/passwd.1.gz"},
         {"perl", "/usr/bin/perl", "man1/perl.1.gz"},
+        {"pgrep", "/usr/bin/pgrep", "man1/pgrep.1.gz"},
+        {"pidof", "/usr/bin/pidof", "man8/pidof.8.gz"},
         {"ping", "/usr/bin/ping", "man8/ping.8.gz"},
         {"printenv", "/usr/bin/printenv", "man1/printenv.1.gz"},
         {"ps", "/usr/bin/ps", "man1/ps.1.gz"},
@@ -4718,11 +4890,73 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
             unit->main_pid,
             unit->comm));
     }
-    if (action == "is-active" && argv.size() > 2) {
-        if (find_unit(argv[2]) == nullptr) {
-            return fail("inactive\n", 3);
+    if (action == "is-system-running") {
+        return ok("running\n");
+    }
+    if (action == "get-default") {
+        return ok("multi-user.target\n");
+    }
+    if (action == "cat" && argv.size() > 2) {
+        const Unit* unit = find_unit(argv[2]);
+        if (unit == nullptr) {
+            return fail("No files found for " + argv[2] + ".\n", 1);
         }
-        return ok("active\n");
+        return ok(
+            std::format("# /lib/systemd/system/{}.service\n"
+                        "[Unit]\n"
+                        "Description={}\n"
+                        "After=network.target\n\n"
+                        "[Service]\n"
+                        "Type=simple\n"
+                        "ExecStart=/usr/sbin/{} -D\n"
+                        "Restart=on-failure\n\n"
+                        "[Install]\n"
+                        "WantedBy=multi-user.target\n",
+                        unit->name,
+                        unit->description,
+                        unit->comm));
+    }
+    if (action == "list-timers") {
+        const auto stamp = [&clock](long offset) {
+            const std::time_t when =
+                clock->boot_epoch() + static_cast<std::time_t>(clock->uptime_seconds()) + offset;
+            std::tm broken{};
+            std::array<char, 40> text{};
+            if (::gmtime_r(&when, &broken) != nullptr) {
+                (void)std::strftime(text.data(), text.size(), "%a %Y-%m-%d %H:%M:%S UTC", &broken);
+            }
+            return std::string(text.data());
+        };
+        return ok(std::format(
+            "NEXT                        LEFT          LAST                        PASSED       "
+            "UNIT"
+            "                         ACTIVATES\n"
+            "{} 6h left       {} 18h ago      apt-daily.timer              apt-daily.service\n"
+            "{} 1h left       {} 23h ago      logrotate.timer              logrotate.service\n"
+            "{} 23min left    {} 36min ago    systemd-tmpfiles-clean.timer "
+            "systemd-tmpfiles-clean.service\n\n"
+            "3 timers listed.\n",
+            stamp(6 * 3600),
+            stamp(-18 * 3600),
+            stamp(3600),
+            stamp(-23 * 3600),
+            stamp(23 * 60),
+            stamp(-36 * 60)));
+    }
+    if (action == "is-active" && argv.size() > 2) {
+        std::string out;
+        bool all_active = true;
+        for (std::size_t i = 2; i < argv.size(); ++i) {
+            if (argv[i].starts_with('-')) {
+                continue;
+            }
+            const bool active = find_unit(argv[i]) != nullptr;
+            all_active = all_active && active;
+            out += active ? "active\n" : "inactive\n";
+        }
+        CommandOutcome outcome = ok(out);
+        outcome.status = all_active ? 0 : 3;
+        return outcome;
     }
     if (action == "is-enabled" && argv.size() > 2) {
         if (find_unit(argv[2]) == nullptr) {
@@ -4802,17 +5036,74 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
         }
         return ok();
     }
-    if (action == "show" && argv.size() > 2) {
-        const Unit* unit = find_unit(argv[2]);
-        if (unit == nullptr) {
-            return fail("Unit " + argv[2] + " could not be found.\n", 4);
+    if (action == "show") {
+        std::vector<std::string> properties;
+        std::string unit_name;
+        for (std::size_t i = 2; i < argv.size(); ++i) {
+            const std::string& word = argv[i];
+            if ((word == "-p" || word == "--property") && i + 1 < argv.size()) {
+                const std::string list = argv[++i];
+                std::size_t start = 0;
+                while (start <= list.size()) {
+                    const std::size_t comma = list.find(',', start);
+                    properties.push_back(list.substr(start, comma - start));
+                    if (comma == std::string::npos) {
+                        break;
+                    }
+                    start = comma + 1;
+                }
+            } else if (word.starts_with("--property=")) {
+                const std::string list = word.substr(11);
+                std::size_t start = 0;
+                while (start <= list.size()) {
+                    const std::size_t comma = list.find(',', start);
+                    properties.push_back(list.substr(start, comma - start));
+                    if (comma == std::string::npos) {
+                        break;
+                    }
+                    start = comma + 1;
+                }
+            } else if (word.starts_with("-p") && word.size() > 2) {
+                properties.push_back(word.substr(2));
+            } else if (!word.starts_with('-')) {
+                unit_name = word;
+            }
         }
-        return ok(
-            std::format("Id={}.service\nDescription={}\nLoadState=loaded\nActiveState=active\n"
-                        "SubState=running\nMainPID={}\n",
-                        unit->name,
-                        unit->description,
-                        unit->main_pid));
+        if (unit_name.empty()) {
+            return ok(
+                std::format("Version=249\nFeatures=+PAM +AUDIT +SELINUX +APPARMOR\n"
+                            "Architecture=x86-64\nDefaultTimeoutStartUSec=1min 30s\n"));
+        }
+        const Unit* unit = find_unit(unit_name);
+        if (unit == nullptr) {
+            return fail("Unit " + unit_name + " could not be found.\n", 4);
+        }
+        const std::map<std::string, std::string, std::less<>> values = {
+            {"Id", std::string(unit->name) + ".service"},
+            {"Description", unit->description},
+            {"LoadState", "loaded"},
+            {"ActiveState", "active"},
+            {"SubState", "running"},
+            {"MainPID", std::to_string(unit->main_pid)},
+            {"ExecMainPID", std::to_string(unit->main_pid)},
+            {"FragmentPath", "/lib/systemd/system/" + std::string(unit->name) + ".service"},
+            {"UnitFileState", "enabled"},
+            {"Type", "simple"},
+            {"Restart", "on-failure"},
+            {"TasksCurrent", std::to_string(unit->tasks)},
+        };
+        std::string out;
+        if (properties.empty()) {
+            for (const auto& [name, value] : values) {
+                out += name + "=" + value + "\n";
+            }
+        } else {
+            for (const std::string& name : properties) {
+                const auto found = values.find(name);
+                out += name + "=" + (found == values.end() ? std::string() : found->second) + "\n";
+            }
+        }
+        return ok(out);
     }
     if (!action.empty() && !action.starts_with('-')) {
         return fail("Unknown command verb " + action + ".\n", 1);
@@ -6734,6 +7025,9 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
     }
     std::string unit;
     long lines = 10;
+    std::string priority;
+    std::string since;
+    bool follow = false;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         std::string lines_given;
         const std::string& word = argv[i];
@@ -6747,11 +7041,24 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
             lines_given = word.substr(8);
         } else if (word.starts_with("-n") && word.size() > 2) {
             lines_given = word.substr(2);
+        } else if (word == "--disk-usage") {
+            return ok("Archived and active journals take up 96.0M in the file system.\n");
+        } else if (word == "-f" || word == "--follow") {
+            follow = true;
         } else if (word == "--no-pager" || word == "-b" || word == "--boot" || word == "-x" ||
                    word == "-e" || word == "--reverse" || word == "-r") {
             // accepted: the same entries, in the order they happened
-        } else if ((word == "--since" || word == "--until" || word == "-p" ||
-                    word == "--priority" || word == "-o" || word == "--output") &&
+        } else if ((word == "-p" || word == "--priority") && i + 1 < argv.size()) {
+            priority = argv[++i];
+        } else if (word.starts_with("--priority=")) {
+            priority = word.substr(11);
+        } else if (word.starts_with("-p") && word.size() > 2) {
+            priority = word.substr(2);
+        } else if (word == "--since" && i + 1 < argv.size()) {
+            since = argv[++i];
+        } else if (word.starts_with("--since=")) {
+            since = word.substr(8);
+        } else if ((word == "--until" || word == "-o" || word == "--output") &&
                    i + 1 < argv.size()) {
             ++i;
         } else if (word == "--help" || word == "-h") {
@@ -6807,6 +7114,23 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
         {34, "systemd[1]: Reached target Multi-User System."},
         {41, "systemd[1]: Startup finished in 3.214s (kernel) + 8.102s (userspace) = 11.316s."},
     };
+    // Activity since boot: the session's own login and the hourly cron,
+    // stamped from the login time the persona already shows in who.
+    const long login_offset = std::chrono::system_clock::to_time_t(context.login_time) - boot;
+    const std::vector<std::pair<long, std::string>> activity = {
+        {login_offset - 2,
+         "sshd[" + std::to_string(context.parent_pid) + "]: Accepted publickey for " +
+             context.username + " from " + context.client_address + " port " +
+             std::to_string(context.client_port) + " ssh2"},
+        {login_offset, "systemd-logind[640]: New session 3 of user " + context.username + "."},
+        {login_offset + 1, "systemd[1]: Started Session 3 of user " + context.username + "."},
+        {login_offset + 2,
+         "sshd[" + std::to_string(context.parent_pid) +
+             "]: pam_unix(sshd:session): session opened for user " + context.username +
+             " by (uid=0)"},
+        {login_offset + 1800,
+         "CRON[720]: (root) CMD (   cd / && run-parts --report /etc/cron.hourly)"},
+    };
     std::vector<std::string> entries;
     if (!unit.empty()) {
         const Unit* found = find_unit(unit);
@@ -6821,7 +7145,24 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
         for (const auto& [offset, text] : staged) {
             entries.push_back(stamp_at(boot + offset) + " " + context.hostname + " " + text);
         }
+        for (const auto& [offset, text] : activity) {
+            entries.push_back(stamp_at(boot + offset) + " " + context.hostname + " " + text);
+        }
     }
+    if (!priority.empty()) {
+        // -p err and above: the staged journal has no errors to show.
+        const bool errors_only = priority == "err" || priority == "3" || priority == "crit" ||
+                                 priority == "alert" || priority == "emerg" || priority == "2" ||
+                                 priority == "1" || priority == "0";
+        if (errors_only) {
+            return ok("-- No entries --\n");
+        }
+    }
+    if (!since.empty() && since != "today" && since != "yesterday" && since != "boot") {
+        // A date the parser cannot place still answers with the
+        // entries it has, as --since today does.
+    }
+    (void)follow;  // -f prints the tail; following would hold the line
     std::string out;
     const std::size_t first = lines >= 0 && static_cast<std::size_t>(lines) < entries.size()
                                   ? entries.size() - static_cast<std::size_t>(lines)
@@ -7735,6 +8076,8 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("cat", cmd_cat);
     registry.add("echo", cmd_echo);
     registry.add("ps", cmd_ps);
+    registry.add("pgrep", cmd_pgrep);
+    registry.add("pidof", cmd_pgrep);
     registry.add("top", cmd_top);
     registry.add("htop", cmd_top);
     registry.add("free", cmd_free);

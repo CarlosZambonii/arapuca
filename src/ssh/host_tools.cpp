@@ -108,6 +108,10 @@ bool parse_ipv4(std::string_view text, std::array<int, 4>& bytes) {
 struct PingArgs {
     long count = 4;
     long size = 56;
+    bool quiet = false;
+    bool ipv6 = false;
+    long timeout = 0;   // -W seconds to wait for a reply
+    long deadline = 0;  // -w seconds before ping exits
     std::string target;
     std::string error;
 };
@@ -141,9 +145,24 @@ PingArgs parse_ping_args(const std::vector<std::string>& argv, bool busybox) {
             number(argv[++i], args.size, "bad packet size");
         } else if (word.starts_with("-s") && word.size() > 2) {
             number(word.substr(2), args.size, "bad packet size");
-        } else if ((word == "-W" || word == "-w" || word == "-i" || word == "-t") &&
-                   i + 1 < argv.size()) {
+        } else if ((word == "-W" || word == "-w") && i + 1 < argv.size()) {
+            number(argv[++i],
+                   word == "-W" ? args.timeout : args.deadline,
+                   word == "-W" ? "bad linger time" : "bad wait time");
+        } else if ((word.starts_with("-W") || word.starts_with("-w")) && word.size() > 2) {
+            number(word.substr(2), word[1] == 'W' ? args.timeout : args.deadline, "bad wait time");
+        } else if ((word == "-i" || word == "-t") && i + 1 < argv.size()) {
             ++i;  // an option with a value the staging does not need
+        } else if (word == "-q" || word == "--quiet") {
+            args.quiet = true;
+        } else if (word == "-6") {
+            args.ipv6 = true;
+        } else if (word == "-4") {
+            args.ipv6 = false;
+        } else if (word.starts_with('-') && word.size() > 1 && word[1] != '-' &&
+                   word.find_first_not_of("-46nqvf") == std::string::npos) {
+            args.quiet = args.quiet || word.find('q') != std::string::npos;
+            args.ipv6 = args.ipv6 || word.find('6') != std::string::npos;
         } else if (word.starts_with('-') && word.size() > 1 &&
                    word.find_first_not_of("-46nqvf") != std::string::npos) {
             if (args.error.empty()) {
@@ -340,6 +359,32 @@ CommandOutcome cmd_ping(ShellContext& context, const std::vector<std::string>& a
     }
     const long count = std::clamp(args.count, 1L, 100L);
 
+    // IPv6 loopback and -6: ::1 answers like 127.0.0.1 does.
+    if (args.target == "::1" ||
+        (args.ipv6 && (args.target == "localhost" || args.target == context.hostname))) {
+        std::string out = std::format("PING {}(::1) {} data bytes\n", args.target, args.size);
+        PingTally tally;
+        if (!args.quiet) {
+            for (long seq = 1; seq <= count; ++seq) {
+                const double time = 0.025 + static_cast<double>(seq % 5) * 0.004;
+                tally.total += time;
+                tally.lowest = tally.received == 0 ? time : std::min(tally.lowest, time);
+                tally.highest = std::max(tally.highest, time);
+                ++tally.received;
+                out += std::format("{} bytes from ::1: icmp_seq={} ttl=64 time={:.3f} ms\n",
+                                   args.size + 8,
+                                   seq,
+                                   time);
+            }
+        } else {
+            tally.received = count;
+            tally.total = 0.03 * static_cast<double>(count);
+            tally.lowest = 0.025;
+            tally.highest = 0.041;
+        }
+        out += ping_statistics(busybox, args.target, count, tally);
+        return ok(out);
+    }
     std::string address = args.target;
     std::array<int, 4> bytes{};
     if (!parse_ipv4(args.target, bytes)) {
@@ -361,7 +406,10 @@ CommandOutcome cmd_ping(ShellContext& context, const std::vector<std::string>& a
                               args.size,
                               args.size + 28);
     PingTally tally;
-    out += ping_replies(busybox, stage, count, args.size, tally);
+    const std::string replies = ping_replies(busybox, stage, count, args.size, tally);
+    if (!args.quiet) {
+        out += replies;
+    }
     out += ping_statistics(busybox, args.target, count, tally);
     CommandOutcome outcome = ok(std::move(out));
     outcome.status = tally.received > 0 ? 0 : 1;

@@ -260,7 +260,7 @@ TEST(HostFiles, MergedUsrIsMadeOfLinks) {
     EXPECT_EQ("lrwxrwxrwx 1 root root 4 Mar 23  2022 /usr/bin/sh -> dash\n",
               run("ls -l /usr/bin/sh"));
     EXPECT_EQ("yes\n", run("[ \"$(ls /bin)\" = \"$(ls /usr/bin/)\" ] && echo yes"));
-    EXPECT_EQ("113\n", run("ls /bin/ | wc -l"));
+    EXPECT_EQ("115\n", run("ls /bin/ | wc -l"));
     // A loader reads the ELF header of a common program to choose which
     // architecture to fetch: x86-64 here, as uname -m says.
     EXPECT_EQ("f0VMRgIBAQAAAAAAAAAAAAMAPgA=\n", run("head -c 20 /bin/echo | base64"));
@@ -385,25 +385,26 @@ TEST(HostFiles, LsFillsTheTerminalAsGnuLsDoes) {
     // Each expected text is GNU ls 9.4's own output for the same names.
     auto sh = with_terminal(80);
     EXPECT_EQ(
-        "apt\t  dig\t   gzip        mv\t   rm\t      timeout\n"
-        "apt-get   dir\t   head        nc\t   scp\t      top\n"
-        "awk\t  dirname  host        nc.openbsd  sed\t      touch\n"
-        "base64\t  dmesg    hostname    netstat\t   seq\t      tr\n"
-        "basename  docker   htop        nice\t   setsid     tty\n"
-        "bash\t  echo\t   id\t       nohup\t   sh\t      uname\n"
-        "cat\t  egrep    journalctl  nproc\t   sha256sum  uniq\n"
-        "chattr\t  env\t   kill        nslookup    sleep      uptime\n"
-        "chmod\t  expr\t   last        openssl\t   sort       w\n"
-        "chown\t  fgrep    ln\t       passwd\t   ss\t      wc\n"
-        "clear\t  file\t   ls\t       perl\t   ssh\t      wget\n"
-        "cp\t  find\t   lsattr      ping\t   stat       whereis\n"
-        "crontab   free\t   lsblk       printenv    stdbuf     which\n"
-        "curl\t  gcc\t   lscpu       ps\t   su\t      which.debianutils\n"
-        "cut\t  gcc-11   lsof        pwd\t   sudo       who\n"
-        "dash\t  git\t   mawk        python3\t   systemctl  whoami\n"
-        "date\t  grep\t   md5sum      python3.10  tail       xargs\n"
-        "dd\t  groups   mkdir       readlink    tar\t      yes\n"
-        "df\t  gunzip   mount       rev\t   tee\n",
+        "apt\t  dir\t   host        netstat\t   sed\t      tr\n"
+        "apt-get   dirname  hostname    nice\t   seq\t      tty\n"
+        "awk\t  dmesg    htop        nohup\t   setsid     uname\n"
+        "base64\t  docker   id\t       nproc\t   sh\t      uniq\n"
+        "basename  echo\t   journalctl  nslookup    sha256sum  uptime\n"
+        "bash\t  egrep    kill        openssl\t   sleep      w\n"
+        "cat\t  env\t   last        passwd\t   sort       wc\n"
+        "chattr\t  expr\t   ln\t       perl\t   ss\t      wget\n"
+        "chmod\t  fgrep    ls\t       pgrep\t   ssh\t      whereis\n"
+        "chown\t  file\t   lsattr      pidof\t   stat       which\n"
+        "clear\t  find\t   lsblk       ping\t   stdbuf     which.debianutils\n"
+        "cp\t  free\t   lscpu       printenv    su\t      who\n"
+        "crontab   gcc\t   lsof        ps\t   sudo       whoami\n"
+        "curl\t  gcc-11   mawk        pwd\t   systemctl  xargs\n"
+        "cut\t  git\t   md5sum      python3\t   tail       yes\n"
+        "dash\t  grep\t   mkdir       python3.10  tar\n"
+        "date\t  groups   mount       readlink    tee\n"
+        "dd\t  gunzip   mv\t       rev\t   timeout\n"
+        "df\t  gzip\t   nc\t       rm\t   top\n"
+        "dig\t  head\t   nc.openbsd  scp\t   touch\n",
         sh.execute("ls /usr/bin").output);
     EXPECT_EQ("yes\n", sh.execute("[ -t 1 ] && echo yes").output);
     EXPECT_EQ("apt\n", sh.execute("ls /usr/bin | head -1").output);

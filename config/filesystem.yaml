@@ -795,6 +795,8 @@ root:
           openssl: {type: file, mode: "-rwxr-xr-x", size: 727640, elf: true, mtime: "Mar 23  2022"}
           passwd: {type: file, mode: "-rwsr-xr-x", size: 59976, elf: true, mtime: "Mar 23  2022"}
           perl: {type: file, mode: "-rwxr-xr-x", size: 3807808, elf: true, mtime: "Mar 23  2022"}
+          pgrep: {type: file, mode: "-rwxr-xr-x", size: 30952, elf: true, mtime: "Mar 23  2022"}
+          pidof: {type: file, mode: "-rwxr-xr-x", size: 18272, elf: true, mtime: "Mar 23  2022"}
           ping: {type: file, mode: "-rwxr-xr-x", size: 77432, elf: true, mtime: "Mar 23  2022"}
           printenv: {type: file, mode: "-rwxr-xr-x", size: 35272, elf: true, mtime: "Mar 23  2022"}
           ps: {type: file, mode: "-rwxr-xr-x", size: 137688, elf: true, mtime: "Mar 23  2022"}
@@ -935,6 +937,7 @@ root:
                   "passwd.1.gz": {type: file, size: 3088, gzip: true, mtime: "Mar 23  2022"}
                   "perl.1.gz": {type: file, size: 6837, gzip: true, mtime: "Mar 23  2022"}
                   "printenv.1.gz": {type: file, size: 5524, gzip: true, mtime: "Mar 23  2022"}
+                  "pgrep.1.gz": {type: file, size: 4210, gzip: true, mtime: "Mar 23  2022"}
                   "ps.1.gz": {type: file, size: 5141, gzip: true, mtime: "Mar 23  2022"}
                   "pwd.1.gz": {type: file, size: 2989, gzip: true, mtime: "Mar 23  2022"}
                   "python3.1.gz": {type: file, size: 5567, gzip: true, mtime: "Mar 23  2022"}
@@ -987,6 +990,7 @@ root:
                   "lsof.8.gz": {type: file, size: 9100, gzip: true, mtime: "Mar 23  2022"}
                   "netstat.8.gz": {type: file, size: 1528, gzip: true, mtime: "Mar 23  2022"}
                   "mount.8.gz": {type: file, size: 7600, gzip: true, mtime: "Mar 23  2022"}
+                  "pidof.8.gz": {type: file, size: 2980, gzip: true, mtime: "Mar 23  2022"}
                   "ping.8.gz": {type: file, size: 6844, gzip: true, mtime: "Mar 23  2022"}
                   "route.8.gz": {type: file, size: 3900, gzip: true, mtime: "Mar 23  2022"}
                   "service.8.gz": {type: file, size: 6862, gzip: true, mtime: "Mar 23  2022"}

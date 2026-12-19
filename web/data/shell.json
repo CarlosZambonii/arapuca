@@ -1348,6 +1348,8 @@
     "openssl",
     "passwd",
     "perl",
+    "pgrep",
+    "pidof",
     "ping",
     "printenv",
     "ps",
@@ -2016,6 +2018,24 @@
    "owner": "root",
    "size": 3807808
   },
+  "/usr/bin/pgrep": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 30952
+  },
+  "/usr/bin/pidof": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 18272
+  },
   "/usr/bin/ping": {
    "content": "",
    "dir": false,
@@ -2649,6 +2669,7 @@
     "openssl.1.gz",
     "passwd.1.gz",
     "perl.1.gz",
+    "pgrep.1.gz",
     "printenv.1.gz",
     "ps.1.gz",
     "pwd.1.gz",
@@ -3246,6 +3267,15 @@
    "owner": "root",
    "size": 6837
   },
+  "/usr/share/man/man1/pgrep.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4210
+  },
   "/usr/share/man/man1/printenv.1.gz": {
    "content": "",
    "dir": false,
@@ -3626,6 +3656,7 @@
     "lsof.8.gz",
     "mount.8.gz",
     "netstat.8.gz",
+    "pidof.8.gz",
     "ping.8.gz",
     "route.8.gz",
     "service.8.gz",
@@ -3719,6 +3750,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 1528
+  },
+  "/usr/share/man/man8/pidof.8.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2980
   },
   "/usr/share/man/man8/ping.8.gz": {
    "content": "",

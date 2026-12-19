@@ -718,3 +718,75 @@ TEST(PersonaRound2, XargsArgFileAndNohupOwner) {
     EXPECT_TRUE(contains(listing, "deploy")) << listing;
     EXPECT_FALSE(contains(listing, "root")) << listing;
 }
+
+// systemctl verbs that were unknown, journal filters and activity,
+// ps selection, pgrep/pidof, ping options and IPv6.
+TEST(PersonaRound2, SystemctlJournalPsPing) {
+    auto deploy = make("deploy");
+    EXPECT_EQ("running\n", deploy.execute("systemctl is-system-running").output);
+    std::string out = deploy.execute("systemctl cat ssh").output;
+    EXPECT_TRUE(contains(out, "[Unit]")) << out;
+    EXPECT_TRUE(contains(out, "ExecStart")) << out;
+    out = deploy.execute("systemctl list-timers").output;
+    EXPECT_TRUE(contains(out, "NEXT")) << out;
+    EXPECT_TRUE(contains(out, ".timer")) << out;
+    EXPECT_EQ("multi-user.target\n", deploy.execute("systemctl get-default").output);
+    out = deploy.execute("systemctl is-active ssh nginx nope").output;
+    EXPECT_EQ("active\nactive\ninactive\n", out) << out;
+    out = deploy.execute("systemctl show -p MainPID ssh").output;
+    EXPECT_EQ("MainPID=655\n", out) << out;
+    out = deploy.execute("systemctl show --property=ActiveState,SubState ssh").output;
+    EXPECT_TRUE(contains(out, "ActiveState=active")) << out;
+    EXPECT_TRUE(contains(out, "SubState=running")) << out;
+
+    out = deploy.execute("journalctl --disk-usage").output;
+    EXPECT_TRUE(contains(out, "Archived and active journals take up")) << out;
+    out = deploy.execute("journalctl -p err -n 50 --no-pager").output;
+    EXPECT_TRUE(contains(out, "Failed") || contains(out, "error") ||
+                contains(out, "-- No entries --"))
+        << out;
+    out = deploy.execute("journalctl --since today -n 50 --no-pager").output;
+    EXPECT_TRUE(contains(out, "sshd") || contains(out, "session")) << out;
+    out = deploy.execute("journalctl -f -n 5 --no-pager").output;
+    EXPECT_FALSE(out.empty()) << out;
+    out = deploy.execute("journalctl -n 50 --no-pager").output;
+    EXPECT_TRUE(contains(out, "Accepted") || contains(out, "session opened") ||
+                contains(out, "CRON") || contains(out, "deploy"))
+        << out;
+
+    out = deploy.execute("ps -u deploy").output;
+    EXPECT_TRUE(contains(out, "bash")) << out;
+    EXPECT_FALSE(contains(out, "postgres")) << out;
+    out = deploy.execute("ps -C sshd").output;
+    EXPECT_TRUE(contains(out, "sshd")) << out;
+    EXPECT_FALSE(contains(out, "nginx")) << out;
+    out = deploy.execute("pgrep sshd").output;
+    EXPECT_TRUE(contains(out, "655")) << out;
+    out = deploy.execute("pgrep -a nginx").output;
+    EXPECT_TRUE(contains(out, "735")) << out;
+    EXPECT_TRUE(contains(out, "nginx")) << out;
+    EXPECT_TRUE(contains(deploy.execute("pidof sshd").output, "655"));
+    out = deploy.execute("ps auxf").output;
+    const std::size_t sshd_at = out.find("sshd: deploy");
+    const std::size_t bash_at = out.find("-bash");
+    ASSERT_NE(std::string::npos, sshd_at) << out;
+    ASSERT_NE(std::string::npos, bash_at) << out;
+    EXPECT_LT(sshd_at, bash_at) << out;
+    EXPECT_TRUE(contains(out, "\\_ -bash") || contains(out, "\\_ ps")) << out;
+
+    out = deploy.execute("ping -c 1 -W 1 127.0.0.1").output;
+    EXPECT_TRUE(contains(out, "1 received")) << out;
+    out = deploy.execute("ping -c 1 -w 2 127.0.0.1").output;
+    EXPECT_TRUE(contains(out, "1 received")) << out;
+    out = deploy.execute("ping -q -c 2 127.0.0.1").output;
+    EXPECT_FALSE(contains(out, "icmp_seq")) << out;
+    EXPECT_TRUE(contains(out, "statistics")) << out;
+    out = deploy.execute("ping -c 1 ::1").output;
+    EXPECT_TRUE(contains(out, "::1")) << out;
+    EXPECT_TRUE(contains(out, "1 received")) << out;
+    out = deploy.execute("ping -6 -c 1 localhost").output;
+    EXPECT_TRUE(contains(out, "::1")) << out;
+    out = deploy.execute("ping -c 1 10.0.3.14").output;
+    EXPECT_TRUE(contains(out, "ttl=64")) << out;
+    EXPECT_TRUE(contains(out, "time=0.")) << out;
+}
