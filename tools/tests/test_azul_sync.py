@@ -108,9 +108,18 @@ class _Response:
         self.status_code = status
         self._body = body
         self.text = json.dumps(body)
+        self.headers = {}
 
     def json(self):
         return self._body
+
+    def iter_content(self, chunk_size=8192):
+        raw = b"" if self.text == "" else json.dumps(self._body).encode()
+        for start in range(0, len(raw), chunk_size):
+            yield raw[start : start + chunk_size]
+
+    def close(self):
+        pass
 
 
 class _Dispatcher:
@@ -713,6 +722,14 @@ class _Answer:
     def json(self):
         return json.loads(self.text)
 
+    def iter_content(self, chunk_size=8192):
+        raw = self.text.encode()
+        for start in range(0, len(raw), chunk_size):
+            yield raw[start : start + chunk_size]
+
+    def close(self):
+        pass
+
 
 class _Scripted:
     """A dispatcher that gives one fixed answer to every POST and records
@@ -1010,17 +1027,20 @@ def test_a_symlink_in_place_of_the_temporary_is_not_written_through(tmp_path):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only directory")
-def test_a_state_that_cannot_be_written_stops_the_run_after_one_send(tmp_path, capsys):
+def test_a_journal_that_cannot_be_written_stops_the_run_before_any_send(tmp_path, capsys):
+    # The intent is journaled before the sample is sent, so a directory
+    # that cannot be written refuses the send outright instead of sending
+    # first and discovering afterwards that nothing can be recorded.
     _store(tmp_path, b"first")
     _store(tmp_path, b"second")
     http = _Dispatcher()
     tmp_path.chmod(0o500)
     try:
-        with pytest.raises(azul_sync.SyncError, match="sent but could not be recorded"):
+        with pytest.raises(azul_sync.SyncError, match="without a journal"):
             azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
     finally:
         tmp_path.chmod(0o700)
-    assert len(http.uploads) == 1
+    assert http.uploads == []
     assert not list(tmp_path.glob("*.tmp"))
 
 
@@ -1231,3 +1251,194 @@ def test_a_url_userinfo_is_stripped_before_it_reaches_azul(tmp_path):
     http = _Dispatcher()
     azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
     assert http.events[0][2][0]["source"]["references"]["url"] == "ftp://198.51.100.9:2121/x"
+
+
+class _Capped:
+    """A dispatcher answer with a body far past any metadata reply."""
+
+    def __init__(self, status=200, body=b"x" * (2 * 1024 * 1024)):
+        self.status_code = status
+        self.headers = {}
+        self._body = body
+        self.text = body.decode("utf-8", "replace")
+        self.yielded = 0
+
+    def iter_content(self, chunk_size=8192):
+        for start in range(0, len(self._body), chunk_size):
+            chunk = self._body[start : start + chunk_size]
+            self.yielded += len(chunk)
+            yield chunk
+
+    def json(self):
+        return json.loads(self.text)
+
+    def close(self):
+        pass
+
+
+def test_an_oversized_dispatcher_reply_is_refused_without_reading_it_all(tmp_path, capsys):
+    _store(tmp_path, b"slow drip")
+    answer = _Capped()
+    http = _Scripted(answer)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
+    assert answer.yielded <= azul_sync.MAX_REPLY_BYTES + 8192
+    assert "over" in capsys.readouterr().err
+
+
+def test_created_and_no_content_are_successes(tmp_path):
+    _store(tmp_path, b"created")
+    http = _Dispatcher()
+    original = http.post
+
+    def post(url, **kwargs):
+        answer = original(url, **kwargs)
+        if "/api/v3/stream/" in url:
+            answer.status_code = 201
+        else:
+            answer.status_code = 204
+            answer._body = {}
+            answer.text = ""
+        return answer
+
+    http.post = post
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (1, 0, 0, 0)
+
+
+def test_an_inconsistent_event_answer_is_not_a_success(tmp_path):
+    _store(tmp_path, b"half accepted")
+    http = _Dispatcher()
+    original = http.post
+
+    def post(url, **kwargs):
+        answer = original(url, **kwargs)
+        if "/api/v2/event" in url:
+            answer._body = {"total_ok": 1, "total_failures": 5}
+            answer.text = json.dumps(answer._body)
+        return answer
+
+    http.post = post
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
+
+
+def test_a_stored_size_that_is_not_the_sent_size_is_refused(tmp_path):
+    _store(tmp_path, b"size lies")
+    http = _Dispatcher()
+    original = http.post
+
+    def post(url, **kwargs):
+        answer = original(url, **kwargs)
+        if "/api/v3/stream/" in url:
+            answer._body["data"]["size"] += 1
+        return answer
+
+    http.post = post
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
+    assert http.events == []
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 413, 422])
+def test_a_permanent_refusal_is_set_aside_with_a_record(tmp_path, status):
+    sha = _store(tmp_path, b"refused for good")
+    http = _Dispatcher(event_status=status)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 0, 1, 0)
+    record = _dead(tmp_path)[sha]
+    assert record["kind"] == "delivery-permanent"
+    assert record["status"] == status
+    again = _Dispatcher(event_status=status)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], again, _clock) == (
+        0,
+        0,
+        0,
+        1,
+    )
+    assert again.uploads == []
+
+
+def test_a_permanent_refusal_for_one_dispatcher_does_not_block_another(tmp_path):
+    _store(tmp_path, b"wrong azul")
+    azul_sync.push_samples(
+        tmp_path, "http://azul", [PASSWORD], _Dispatcher(event_status=404), _clock
+    )
+    assert azul_sync.push_samples(tmp_path, "http://other", [PASSWORD], _Dispatcher(), _clock) == (
+        1,
+        0,
+        0,
+        0,
+    )
+
+
+def test_consecutive_delivery_failures_trip_a_circuit_breaker(tmp_path, capsys):
+    for index in range(6):
+        _store(tmp_path, f"sample {index}".encode())
+    http = _Dispatcher(event_status=500)
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert counts.failed == 6
+    assert len(http.uploads) == azul_sync.DELIVERY_FAILURE_LIMIT
+    assert "circuit" in capsys.readouterr().err
+
+
+def test_a_run_deadline_stops_the_push_and_names_what_is_left(tmp_path, capsys):
+    for index in range(3):
+        _store(tmp_path, f"deadline {index}".encode())
+    ticks = iter([0.0, 0.0] + [10_000.0] * 20)
+    counts = azul_sync.push_samples(
+        tmp_path,
+        "http://azul",
+        [PASSWORD],
+        _Dispatcher(),
+        _clock,
+        deadline_seconds=60,
+        monotonic=lambda: next(ticks),
+    )
+    assert counts.sent == 1
+    assert counts.failed == 2
+    assert "deadline" in capsys.readouterr().err
+
+
+def test_a_crash_after_acceptance_does_not_republish(tmp_path, monkeypatch):
+    _store(tmp_path, b"accepted then crash")
+    real_save = azul_sync.save_state
+    calls = {"n": 0}
+
+    def flaky(path, state):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise azul_sync.SyncError("disk went away")
+        return real_save(path, state)
+
+    monkeypatch.setattr(azul_sync, "save_state", flaky)
+    with pytest.raises(azul_sync.SyncError):
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    monkeypatch.setattr(azul_sync, "save_state", real_save)
+    http = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 1, 0, 0)
+    assert http.uploads == [] and http.events == []
+    assert not (tmp_path / azul_sync.JOURNAL_FILE).exists()
+
+
+def test_a_crash_after_upload_reposts_only_the_identical_event(tmp_path):
+    sha = _store(tmp_path, b"uploaded then silence")
+    http = _Dispatcher()
+    original = http.post
+
+    def post(url, **kwargs):
+        if "/api/v2/event" in url:
+            http.events.append((url, kwargs.get("params"), kwargs["json"]))
+            raise azul_sync.requests.ConnectionError("connection dropped")
+        return original(url, **kwargs)
+
+    http.post = post
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert counts.failed == 1
+    journal = json.loads((tmp_path / azul_sync.JOURNAL_FILE).read_text())
+    assert journal["sha256"] == sha and journal["phase"] == "uploaded"
+
+    retry = _Dispatcher()
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], retry, _clock) == (
+        1,
+        0,
+        0,
+        0,
+    )
+    assert retry.uploads == []
+    assert retry.events[0][2] == http.events[0][2]
