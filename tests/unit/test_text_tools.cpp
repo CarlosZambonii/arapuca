@@ -65,6 +65,16 @@ TEST(TextTools, DownloadsInADecodedScriptAreCaptured) {
     EXPECT_EQ("http://198.51.100.7/x.sh", result.urls.front());
 }
 
+TEST(TextTools, AwkFilenameAssignmentsAndErrorLines) {
+    auto sh = make();
+    EXPECT_EQ("-\n", sh.execute("printf 'x\\n' | awk '{ print FILENAME }'").output);
+    sh.execute("printf 'a\\n' > /tmp/awk-a; printf 'b\\n' > /tmp/awk-b");
+    EXPECT_EQ("1 a\n2 b\n",
+              sh.execute("awk '{ print x, $0 }' x=1 /tmp/awk-a x=2 /tmp/awk-b").output);
+    const auto bad = sh.execute("awk 'BEGIN { print 1 }\n{ print }\n{ print $ }'");
+    EXPECT_NE(std::string::npos, bad.error.find("line 3")) << bad.error;
+}
+
 TEST(TextTools, AwkSystemRunsNothing) {
     auto sh = make();
     const auto result =
