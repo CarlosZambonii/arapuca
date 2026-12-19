@@ -336,20 +336,32 @@ only). `push` opens each archive in memory, checks the bytes against the
 archive's hash, uploads them to the dispatcher as source `arapuca` and
 publishes a `sourced` binary event with the sensor, session, download URL
 and capture time. The attacker's address is not sent. A state file in the
-local directory records what each dispatcher was sent, so a rerun sends
-nothing twice and a different Azul gets everything. After rebuilding Azul at
-the same address, run `push --resend`. The dispatcher is reached without
-proxies or credentials from the environment and without following redirects,
-and plain `http://` is refused unless it points at this machine's loopback
-(`--allow-plain-http` overrides that for a network you trust). An archive that
-fails on its own side (it will not open, its hash or sidecar is wrong) three
-runs in a row is set aside in `.azul-dead-letter.json` and no longer fails the
-run; `push --retry-dead` tries those again. A delivery failure is never set
-aside, and a dispatcher that cannot be reached ends the run at once.
+local directory records what each dispatcher was sent, and each send is
+journaled before it happens, so a rerun does not send a sample twice: a run
+that dies after the dispatcher accepted a sample is recorded from the
+journal, and one that dies after the upload reposts only the identical
+event. The one residue is an event whose confirmation was lost in transit;
+whether Azul took the first copy cannot be known from here without a
+server-side idempotency key, so that duplicate, if it happens, is Azul's to
+deduplicate on the hash. A different Azul gets everything. After rebuilding
+Azul at the same address, run `push --resend`. The dispatcher is reached
+without proxies or credentials from the environment and without following
+redirects, and plain `http://` is refused unless it points at this machine's
+loopback (`--allow-plain-http` overrides that for a network you trust). An
+archive that fails on its own side (it will not open, its hash or sidecar is
+wrong) three runs in a row is set aside in `.azul-dead-letter.json` and no
+longer fails the run; so is a sample the dispatcher refuses permanently
+(401, 403, 404, 413, 422), with the status recorded. `push --retry-dead`
+tries those again once the cause is fixed. Other delivery failures are
+never set aside; three in a row, an unreachable dispatcher, or the run
+deadline ends the push. Example systemd units in `deploy/systemd/` run the
+sync hourly; nothing is scheduled until the operator installs them.
 
-`prune` deletes the local copies of samples the dispatcher already has and that
-were captured more than `--older-than-days` ago (30 by default; `--dry-run`
-lists them). Samples not yet sent are never deleted. What it deletes is
+`prune` deletes the local copies of samples the dispatcher already has and
+that were both captured and sent more than `--older-than-days` ago (30 by
+default; `--dry-run` lists them), and, past the same age, archives turned
+away for a broken sidecar and orphan sidecars. A valid sample not yet sent
+is never deleted. What it deletes is
 recorded in `.azul-pruned.json`, and `pull` leaves those on the VPS instead of
 copying them back. A state file that cannot be read stops
 the run instead of being taken as empty, and so does a missing local

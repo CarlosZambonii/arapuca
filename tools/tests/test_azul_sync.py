@@ -562,12 +562,14 @@ def test_a_state_from_before_destinations_is_taken_as_this_dispatcher(tmp_path, 
     assert _state(tmp_path) == {
         "version": azul_sync.STATE_VERSION,
         "destinations": {"http://azul": [sha]},
+        "sent_at": {},
     }
     other = _store(tmp_path, b"new sample")
     azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
     assert _state(tmp_path) == {
         "version": azul_sync.STATE_VERSION,
         "destinations": {"http://azul": sorted([sha, other])},
+        "sent_at": {"http://azul": {other: "2026-12-17T16:00:00Z"}},
     }
 
 
@@ -656,7 +658,8 @@ def test_sync_holds_one_lock_across_pull_and_push(tmp_path, monkeypatch):
 
     monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
     assert azul_sync.main(["--local-dir", str(tmp_path), "sync", "--host", "h"]) == 0
-    assert calls == ["rsync"]
+    # The listing dry run and the transfer itself, both under the one lock.
+    assert calls == ["rsync", "rsync"]
 
 
 def test_a_dry_run_needs_no_lock(tmp_path, capsys):
@@ -1075,6 +1078,7 @@ def test_prune_over_a_legacy_state_records_the_adoption_before_deleting(tmp_path
     assert _state(tmp_path) == {
         "version": azul_sync.STATE_VERSION,
         "destinations": {"http://azul": [sha]},
+        "sent_at": {},
     }
     assert set(_pruned(tmp_path)) == {sha}
 
@@ -1395,20 +1399,27 @@ def test_a_run_deadline_stops_the_push_and_names_what_is_left(tmp_path, capsys):
     assert "deadline" in capsys.readouterr().err
 
 
-def test_a_crash_after_acceptance_does_not_republish(tmp_path, monkeypatch):
+def test_a_crash_after_acceptance_does_not_republish(tmp_path, monkeypatch, capsys):
+    # The state compaction fails after the sample was accepted and logged:
+    # the sent log, not a republication, is what the next run reads.
     _store(tmp_path, b"accepted then crash")
     real_save = azul_sync.save_state
     calls = {"n": 0}
 
-    def flaky(path, state):
+    def flaky(path, state, sent_at=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise azul_sync.SyncError("disk went away")
-        return real_save(path, state)
+        return real_save(path, state, sent_at)
 
     monkeypatch.setattr(azul_sync, "save_state", flaky)
-    with pytest.raises(azul_sync.SyncError):
-        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock) == (
+        1,
+        0,
+        0,
+        0,
+    )
+    assert "sent log keeps the record" in capsys.readouterr().err
     monkeypatch.setattr(azul_sync, "save_state", real_save)
     http = _Dispatcher()
     assert azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock) == (0, 1, 0, 0)
@@ -1442,3 +1453,134 @@ def test_a_crash_after_upload_reposts_only_the_identical_event(tmp_path):
     )
     assert retry.uploads == []
     assert retry.events[0][2] == http.events[0][2]
+
+
+def test_pull_compares_checksums_not_just_size_and_time(tmp_path):
+    command = azul_sync.pull_command("h", 22, tmp_path / "key", "/q", tmp_path)
+    assert "--checksum" in command
+
+
+def _pull_with_listing(tmp_path, monkeypatch, listing, extra=()):
+    calls = []
+
+    def rsync(command, **kwargs):
+        calls.append(command)
+        if "--dry-run" in command:
+            return subprocess.CompletedProcess(command, 0, stdout=listing.encode())
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    code = azul_sync.main(["--local-dir", str(tmp_path), "pull", "--host", "h", *extra])
+    return code, calls
+
+
+def test_pull_refuses_a_transfer_past_the_total_quota(tmp_path, monkeypatch, capsys):
+    listing = f"900\t{'a' * 64}.zip\n900\t{'b' * 64}.zip\n"
+    code, calls = _pull_with_listing(
+        tmp_path, monkeypatch, listing, extra=("--max-pull-bytes", "1000")
+    )
+    assert code == 2
+    assert len(calls) == 1  # the listing only; nothing was transferred
+    assert "quota" in capsys.readouterr().err
+
+
+def test_pull_names_oversized_archives_instead_of_skipping_them_silently(
+    tmp_path, monkeypatch, capsys
+):
+    big = azul_sync.MAX_ARCHIVE_BYTES + 1
+    listing = f"{big}\t{'c' * 64}.zip\n10\t{'d' * 64}.zip\n"
+    code, calls = _pull_with_listing(tmp_path, monkeypatch, listing)
+    assert code == 0
+    assert len(calls) == 2
+    err = capsys.readouterr().err
+    assert "oversized" in err and "c" * 12 in err
+
+
+def test_a_partial_pull_still_pushes_what_arrived(tmp_path, monkeypatch, capsys):
+    _store(tmp_path, b"arrived despite the partial pull")
+
+    def rsync(command, **kwargs):
+        if "--dry-run" in command:
+            return subprocess.CompletedProcess(command, 0, stdout=b"")
+        return subprocess.CompletedProcess(command, 23)
+
+    monkeypatch.setattr(azul_sync.subprocess, "run", rsync)
+    monkeypatch.setenv("ARAPUCA_QUARANTINE_PASSWORD", PASSWORD)
+    sent = []
+    monkeypatch.setattr(
+        azul_sync,
+        "push_samples",
+        lambda *a, **k: sent.append(True) or azul_sync.Counts(sent=1),
+    )
+    assert azul_sync.main(["--local-dir", str(tmp_path), "sync", "--host", "h"]) == 1
+    assert sent == [True]
+    assert "partial" in capsys.readouterr().err
+
+
+def test_prune_does_not_delete_a_sample_sent_recently(tmp_path):
+    # Captured long ago, sent today: the local copy is the only proof of
+    # what went until the sent record itself is old.
+    sha = _store(tmp_path, b"old capture, fresh send")
+    azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock)
+    soon = azul_sync.datetime(2027, 1, 10, tzinfo=azul_sync.UTC)
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, now=soon) == (0, 1)
+    assert (tmp_path / f"{sha}.zip").exists()
+    later = azul_sync.datetime(2027, 2, 1, tzinfo=azul_sync.UTC)
+    assert azul_sync.prune_samples(tmp_path, "http://azul", 30, now=later) == (1, 0)
+
+
+def test_prune_eventually_deletes_rejected_and_orphaned_files(tmp_path):
+    rejected = _store(tmp_path, b"broken sidecar forever")
+    (tmp_path / f"{rejected}.zip.json").write_text("{broken")
+    orphan = "e" * 64
+    (tmp_path / f"{orphan}.zip.json").write_text("{}")
+    old = _NOW.timestamp() - 40 * 86400
+    for name in (f"{rejected}.zip", f"{rejected}.zip.json", f"{orphan}.zip.json"):
+        os.utime(tmp_path / name, (old, old))
+    done, _kept = azul_sync.prune_samples(tmp_path, "http://azul", 30, now=_NOW)
+    assert done == 2
+    assert not (tmp_path / f"{rejected}.zip").exists()
+    assert not (tmp_path / f"{orphan}.zip.json").exists()
+    assert rejected in _pruned(tmp_path)
+
+
+def test_a_crash_mid_push_keeps_every_accepted_sample_recorded(tmp_path):
+    for index in range(4):
+        _store(tmp_path, f"log {index}".encode())
+    http = _Dispatcher()
+    original = http.post
+    events = {"n": 0}
+
+    def post(url, **kwargs):
+        if "/api/v2/event" in url:
+            events["n"] += 1
+            if events["n"] == 4:
+                raise azul_sync.requests.ConnectionError("dropped")
+        return original(url, **kwargs)
+
+    http.post = post
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], http, _clock)
+    assert counts.sent == 3
+    again = _Dispatcher()
+    counts = azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], again, _clock)
+    assert counts.sent == 1
+    assert len(again.uploads) == 0  # the fourth was journaled as uploaded
+    assert len(again.events) == 1
+
+
+def test_recording_sends_does_not_rewrite_the_whole_state_per_sample(tmp_path, monkeypatch):
+    for index in range(10):
+        _store(tmp_path, f"batch {index}".encode())
+    real_save = azul_sync.save_state
+    saves = {"n": 0}
+
+    def counting(path, state, sent_at=None):
+        saves["n"] += 1
+        return real_save(path, state, sent_at)
+
+    monkeypatch.setattr(azul_sync, "save_state", counting)
+    assert (
+        azul_sync.push_samples(tmp_path, "http://azul", [PASSWORD], _Dispatcher(), _clock).sent
+        == 10
+    )
+    assert saves["n"] <= 2
