@@ -12,6 +12,7 @@
 #include <arapuca/telnet/telnet_service.hpp>
 #include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
+#include <arapuca/util/socket_options.hpp>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -223,6 +224,24 @@ void TelnetService::Session::emit_auth(std::string_view user,
 void TelnetService::Session::emit_command(const std::string& line,
                                           const ssh::Shell::Result& result,
                                           std::chrono::steady_clock::time_point received) {
+    if (result.sudo_password_input) {
+        // A sudo password is not a command: it is recorded as a
+        // placeholder, counts toward nothing, and carries no MITRE
+        // mapping, classifier signal or transcript text.
+        Event event = make_event(EventType::TelnetCommand);
+        event.detail = {{"command", "[sudo password]"},
+                        {"command_argv0", ""},
+                        {"seq", command_count_},
+                        {"since_prev_ms", std::int64_t{0}},
+                        {"response_bytes", result.output.size()},
+                        {"stderr_bytes", result.error.size()},
+                        {"status", result.status},
+                        {"unknown", false},
+                        {"segments", std::size_t{0}},
+                        {"sudo_password", true}};
+        publish(std::move(event));
+        return;
+    }
     const auto since =
         command_count_ == 0 ? std::int64_t{0} : enrich::gap_ms(last_received_, received);
     if (command_count_ > 0) {
@@ -235,21 +254,22 @@ void TelnetService::Session::emit_command(const std::string& line,
     signals_.note_command(line, result.segments.size());
 
     Event event = make_event(EventType::TelnetCommand);
-    event.detail = {{"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
-                    {"command_argv0",
-                     result.segments.empty() || result.segments.front().argv.empty()
-                         ? std::string()
-                         : safe(result.segments.front().argv.front(), 256)},
-                    {"seq", command_count_},
-                    {"since_prev_ms", since},
-                    {"response_bytes", result.output.size()},
-                    // Always 0: a Telnet session is interactive, and its
-                    // error output reaches the terminal with the rest. Kept
-                    // so the two services' command events have one shape.
-                    {"stderr_bytes", result.error.size()},
-                    {"status", result.status},
-                    {"unknown", !result.unknown_commands.empty()},
-                    {"segments", result.segments.size()}};
+    event.detail = {
+        {"command", safe(util::redact_urls_in_text(line), limits::kMaxCommandLine)},
+        {"command_argv0",
+         result.segments.empty() || result.segments.front().argv.empty()
+             ? std::string()
+             : safe(util::redact_urls_in_text(result.segments.front().argv.front()), 256)},
+        {"seq", command_count_},
+        {"since_prev_ms", since},
+        {"response_bytes", result.output.size()},
+        // Always 0: a Telnet session is interactive, and its
+        // error output reaches the terminal with the rest. Kept
+        // so the two services' command events have one shape.
+        {"stderr_bytes", result.error.size()},
+        {"status", result.status},
+        {"unknown", !result.unknown_commands.empty()},
+        {"segments", result.segments.size()}};
     if (result.output_truncated) {
         event.detail["output_truncated"] = true;
     }
@@ -519,6 +539,14 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
                 : std::format("{}:{}", context.client_address, context.client_port),
             context.login_time));
     shell_ = std::make_unique<ssh::Shell>(*service_.deps_.registry, std::move(context));
+    // However the session ends, a line held at its sudo prompt keeps
+    // what ran before it, as on the SSH side.
+    const std::unique_ptr<ssh::Shell, std::function<void(ssh::Shell*)>> abandon_held(
+        shell_.get(), [](ssh::Shell* shell) {
+            if (!shell->context().pending_sudo.empty()) {
+                shell->cancel_pending_sudo();
+            }
+        });
     // The device's -sh is a login shell: /etc/profile sets its PATH and its
     // stack limit before the first prompt.
     shell_->source_login_profile("/etc/profile");
@@ -527,13 +555,25 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
     send(shell_->prompt());
 
     std::string line;
-    while (read_line(line, deadline)) {
-        if (command_count_ >= limits::kMaxCommandsPerSession) {
+    for (;;) {
+        // Echo is off while a sudo password is typed, as sudo
+        // leaves the terminal; it was echoed in clear before.
+        const bool sudo_password = !shell_->context().pending_sudo.empty();
+        echo_input_ = !sudo_password;
+        if (!read_line(line, deadline)) {
+            break;
+        }
+        echo_input_ = true;
+        if (sudo_password && decoder_.echo()) {
+            send("\r\n");
+        }
+        if (command_count_ >= limits::kMaxCommandsPerSession &&
+            shell_->context().pending_sudo.empty()) {
             command_limit_reached_ = true;
             end_reason_ = "command_limit";
             break;
         }
-        if (line.empty()) {
+        if (line.empty() && shell_->context().pending_sudo.empty()) {
             send(shell_->prompt());
             continue;
         }
@@ -821,6 +861,9 @@ void TelnetService::accept_loop() {
             }
             continue;
         }
+        // Character echo is a byte at a time; Nagle held each one for
+        // the peer's delayed ACK, a constant plateau no telnetd shows.
+        (void)util::set_tcp_nodelay(fd);
 
         const int cancellation_fd = ::dup(fd);
         if (cancellation_fd < 0) {

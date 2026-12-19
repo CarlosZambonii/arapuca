@@ -1,5 +1,6 @@
 #include <arapuca/core/config.hpp>
 #include <arapuca/core/limits.hpp>
+#include <arapuca/core/persona_example_guard.hpp>
 
 #include <yaml-cpp/yaml.h>
 
@@ -9,6 +10,7 @@
 #include <initializer_list>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -116,6 +118,19 @@ bool clamp_to(T& value, T ceiling, const char* label, std::vector<std::string>& 
     return false;
 }
 
+/// The floor twin of clamp_to, for the one limit a too-small value
+/// breaks instead of tightening: events.max_bytes.
+template<typename T>
+bool raise_to(T& value, T floor, const char* label, std::vector<std::string>& clamped) {
+    if (value < floor) {
+        clamped.emplace_back(std::string(label) + " raised from " + std::to_string(value) + " to " +
+                             std::to_string(floor));
+        value = floor;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 Config Config::parse(const std::string& yaml_text) {
@@ -164,11 +179,12 @@ Config Config::parse_checked(const std::string& yaml_text) {
     if (const YAML::Node events = root["events"]) {
         check_keys(events,
                    "events",
-                   {"path", "flush_every", "bus_capacity", "flush_interval_ms"},
+                   {"path", "flush_every", "bus_capacity", "flush_interval_ms", "max_bytes"},
                    warnings);
         read_path(events, "path", config.events.path);
         read(events, "flush_every", config.events.flush_every);
         read(events, "bus_capacity", config.events.bus_capacity);
+        read(events, "max_bytes", config.events.max_bytes);
         auto interval_ms = static_cast<std::size_t>(config.events.flush_interval.count());
         read(events, "flush_interval_ms", interval_ms);
         config.events.flush_interval =
@@ -474,7 +490,19 @@ bool valid_aws_secret(const std::string& secret) {
 /// The persona a sensor presents. A malformed value here does not make the
 /// honeypot stricter, it makes the impersonation contradict itself, so it
 /// is refused at startup like a malformed hostname.
-void validate_persona(const PersonaConfig& persona) {
+void validate_persona(const Config& config) {
+    const PersonaConfig& persona = config.persona;
+    // The collection template is not an identity. A sensor still
+    // wearing any of its published example values shares its face
+    // with every other copy of the file, so it is refused here, at
+    // startup, rather than discovered by whoever probes it first.
+    // The showcase defaults are a different set and pass.
+    if (const std::string_view example = example_persona_field(config); !example.empty()) {
+        throw ConfigError(std::string(example) +
+                          " still holds the example value from "
+                          "config/arapuca.collection.example.yaml; generate a value "
+                          "for this sensor and keep it out of the repository");
+    }
     if (!valid_machine_id(persona.machine_id)) {
         throw ConfigError("persona.machine_id must be 32 lowercase hex digits");
     }
@@ -536,42 +564,49 @@ void validate_identity(const Config& config) {
     }
 }
 
+/// The listeners and the paths they need. Kept out of
+/// validate_and_clamp so that function stays under the cognitive
+/// complexity threshold; the checks themselves are unchanged.
+void validate_listeners(const Config& config) {
+    if (config.events.path.empty()) {
+        throw ConfigError("events.path must not be empty");
+    }
+    if (config.ssh.enabled && config.ssh.port == 0) {
+        throw ConfigError("ssh.port must not be zero");
+    }
+    if (config.http.enabled && config.http.port == 0) {
+        throw ConfigError("http.port must not be zero");
+    }
+    if (config.telnet.enabled && config.telnet.port == 0) {
+        throw ConfigError("telnet.port must not be zero");
+    }
+    if (config.ssh.enabled && config.http.enabled && config.ssh.port == config.http.port) {
+        throw ConfigError("ssh.port and http.port must differ");
+    }
+    // Every enabled listener needs its own port. The honeypot binds them in
+    // one process, so a collision is a startup failure either way; caught
+    // here it names which two rather than surfacing as a bind error.
+    if (config.telnet.enabled) {
+        if (config.ssh.enabled && config.telnet.port == config.ssh.port) {
+            throw ConfigError("telnet.port and ssh.port must differ");
+        }
+        if (config.http.enabled && config.telnet.port == config.http.port) {
+            throw ConfigError("telnet.port and http.port must differ");
+        }
+    }
+    if (config.capture.enabled && config.capture.quarantine_dir.empty()) {
+        throw ConfigError("capture.quarantine_dir must not be empty");
+    }
+}
+
 }  // namespace
 
 std::vector<std::string> Config::validate_and_clamp() {
     std::vector<std::string> clamped;
 
     validate_identity(*this);
-    validate_persona(persona);
-    if (events.path.empty()) {
-        throw ConfigError("events.path must not be empty");
-    }
-    if (ssh.enabled && ssh.port == 0) {
-        throw ConfigError("ssh.port must not be zero");
-    }
-    if (http.enabled && http.port == 0) {
-        throw ConfigError("http.port must not be zero");
-    }
-    if (telnet.enabled && telnet.port == 0) {
-        throw ConfigError("telnet.port must not be zero");
-    }
-    if (ssh.enabled && http.enabled && ssh.port == http.port) {
-        throw ConfigError("ssh.port and http.port must differ");
-    }
-    // Every enabled listener needs its own port. The honeypot binds them in
-    // one process, so a collision is a startup failure either way; caught
-    // here it names which two rather than surfacing as a bind error.
-    if (telnet.enabled) {
-        if (ssh.enabled && telnet.port == ssh.port) {
-            throw ConfigError("telnet.port and ssh.port must differ");
-        }
-        if (http.enabled && telnet.port == http.port) {
-            throw ConfigError("telnet.port and http.port must differ");
-        }
-    }
-    if (capture.enabled && capture.quarantine_dir.empty()) {
-        throw ConfigError("capture.quarantine_dir must not be empty");
-    }
+    validate_persona(*this);
+    validate_listeners(*this);
 
     // Zero is never a stricter limit here, it is a broken one: a zero timeout
     // ends every session at once, a zero sample cap refuses every download,
@@ -582,6 +617,7 @@ std::vector<std::string> Config::validate_and_clamp() {
             throw ConfigError(std::string(name) + " must be greater than zero");
         }
     };
+    require_positive(events.max_bytes, "events.max_bytes");
     require_positive(ssh.session_timeout.count(), "ssh.session_timeout_seconds");
     require_positive(telnet.session_timeout.count(), "telnet.session_timeout_seconds");
     if (capture.enabled) {
@@ -594,6 +630,20 @@ std::vector<std::string> Config::validate_and_clamp() {
         require_positive(capture.vt_requests_per_minute, "capture.virustotal.requests_per_minute");
         require_positive(capture.vt_requests_per_day, "capture.virustotal.requests_per_day");
     }
+    // A zero session cap on a running listener refuses every connection
+    // in silence, which reads as a dead sensor, not a strict one. A
+    // disabled listener never reads its cap, so zero is left alone there.
+    if (ssh.enabled) {
+        require_positive(ssh.max_sessions, "ssh.max_sessions");
+        require_positive(ssh.max_sessions_per_ip, "ssh.max_sessions_per_ip");
+    }
+    if (telnet.enabled) {
+        require_positive(telnet.max_sessions, "telnet.max_sessions");
+        require_positive(telnet.max_sessions_per_ip, "telnet.max_sessions_per_ip");
+    }
+    if (http.enabled) {
+        require_positive(http.max_sessions, "http.max_sessions");
+    }
 
     if (events.flush_every == 0) {
         events.flush_every = 1;
@@ -601,45 +651,92 @@ std::vector<std::string> Config::validate_and_clamp() {
     if (events.bus_capacity == 0) {
         events.bus_capacity = 1;
     }
+    if (events.flush_interval.count() < 1) {
+        // Zero flushed (and fdatasynced) on every event.
+        events.flush_interval = std::chrono::milliseconds{1};
+        clamped.emplace_back("events.flush_interval_ms raised to 1");
+    }
 
-    // Everything below is a ceiling, never a floor. A configuration file can
-    // ask for stricter limits than the compiled ones and gets them.
+    // Everything below is a ceiling, with one floor: events.max_bytes,
+    // where a tiny cap destroys telemetry instead of tightening a
+    // limit. A configuration file can ask for stricter limits than
+    // the compiled ones and gets them.
     clamp_to(events.bus_capacity, limits::kEventBusCapacity, "events.bus_capacity", clamped);
-    clamp_to(ssh.max_sessions, limits::kMaxSshSessions, "ssh.max_sessions", clamped);
-    clamp_to(
-        ssh.max_sessions_per_ip, limits::kMaxSshSessionsPerIp, "ssh.max_sessions_per_ip", clamped);
-    clamp_to(telnet.max_sessions, limits::kMaxTelnetSessions, "telnet.max_sessions", clamped);
-    clamp_to(telnet.max_sessions_per_ip,
-             limits::kMaxTelnetSessionsPerIp,
-             "telnet.max_sessions_per_ip",
-             clamped);
-    clamp_to(
-        http.max_body_recorded, limits::kMaxHttpBodyRecorded, "http.max_body_recorded", clamped);
-    clamp_to(http.max_sessions, limits::kMaxHttpSessions, "http.max_sessions", clamped);
-    clamp_to(
-        capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
-    clamp_to(capture.max_captures_per_hour,
-             limits::kMaxCapturesPerHour,
-             "capture.max_captures_per_hour",
-             clamped);
+    clamp_to(events.flush_every, limits::kMaxFlushEvery, "events.flush_every", clamped);
+    clamp_to(events.max_bytes, limits::kMaxEventLogBytes, "events.max_bytes", clamped);
+    raise_to(events.max_bytes, limits::kMinEventLogBytes, "events.max_bytes", clamped);
+    // A disabled feature's ceilings are not clamped or warned
+    // about: the warning named a limit nothing reads.
+    if (ssh.enabled) {
+        clamp_to(ssh.max_sessions, limits::kMaxSshSessions, "ssh.max_sessions", clamped);
+        clamp_to(ssh.max_sessions_per_ip,
+                 limits::kMaxSshSessionsPerIp,
+                 "ssh.max_sessions_per_ip",
+                 clamped);
+    }
+    if (telnet.enabled) {
+        clamp_to(telnet.max_sessions, limits::kMaxTelnetSessions, "telnet.max_sessions", clamped);
+        clamp_to(telnet.max_sessions_per_ip,
+                 limits::kMaxTelnetSessionsPerIp,
+                 "telnet.max_sessions_per_ip",
+                 clamped);
+    }
+    if (http.enabled) {
+        clamp_to(http.max_body_recorded,
+                 limits::kMaxHttpBodyRecorded,
+                 "http.max_body_recorded",
+                 clamped);
+        clamp_to(http.max_sessions, limits::kMaxHttpSessions, "http.max_sessions", clamped);
+    }
+    if (capture.enabled) {
+        clamp_to(
+            capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
+        clamp_to(capture.max_captures_per_hour,
+                 limits::kMaxCapturesPerHour,
+                 "capture.max_captures_per_hour",
+                 clamped);
+        clamp_to(capture.quarantine_max_total_bytes,
+                 limits::kMaxQuarantineTotalBytes,
+                 "capture.quarantine_max_total_bytes",
+                 clamped);
+        clamp_to(capture.quarantine_max_files,
+                 limits::kMaxQuarantineFiles,
+                 "capture.quarantine_max_files",
+                 clamped);
+        if (capture.virustotal_enabled) {
+            clamp_to(capture.vt_requests_per_minute,
+                     limits::kMaxVtRequestsPerMinute,
+                     "capture.virustotal.requests_per_minute",
+                     clamped);
+            clamp_to(capture.vt_requests_per_day,
+                     limits::kMaxVtRequestsPerDay,
+                     "capture.virustotal.requests_per_day",
+                     clamped);
+        }
+    }
     const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {
         auto count = value.count();
         if (clamp_to(count, static_cast<decltype(count)>(ceiling), label, clamped)) {
             value = std::remove_reference_t<decltype(value)>(count);
         }
     };
-    clamp_duration(
-        ssh.session_timeout, limits::kMaxConfigTimeoutSeconds, "ssh.session_timeout_seconds");
-    clamp_duration(
-        telnet.session_timeout, limits::kMaxConfigTimeoutSeconds, "telnet.session_timeout_seconds");
+    if (ssh.enabled) {
+        clamp_duration(
+            ssh.session_timeout, limits::kMaxConfigTimeoutSeconds, "ssh.session_timeout_seconds");
+    }
+    if (telnet.enabled) {
+        clamp_duration(telnet.session_timeout,
+                       limits::kMaxConfigTimeoutSeconds,
+                       "telnet.session_timeout_seconds");
+    }
     clamp_duration(
         events.flush_interval, limits::kMaxFlushIntervalMillis, "events.flush_interval_ms");
 
-    if (telnet.max_sessions_per_ip > telnet.max_sessions) {
+    if (telnet.enabled && telnet.max_sessions_per_ip > telnet.max_sessions) {
         telnet.max_sessions_per_ip = telnet.max_sessions;
         clamped.emplace_back("telnet.max_sessions_per_ip reduced to telnet.max_sessions");
     }
-    if (ssh.max_sessions_per_ip > ssh.max_sessions) {
+    if (ssh.enabled && ssh.max_sessions_per_ip > ssh.max_sessions) {
         clamped.emplace_back("ssh.max_sessions_per_ip reduced to ssh.max_sessions");
         ssh.max_sessions_per_ip = ssh.max_sessions;
     }

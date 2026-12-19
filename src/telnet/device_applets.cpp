@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -1840,61 +1841,43 @@ struct WgetTarget {
     std::string name;
 };
 
-/// FNV-1a, 64 bit: the same text gives the same number in every session,
-/// process and build, so a URL fetched twice looks the same both times.
-std::uint64_t stable_hash(std::string_view text) {
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (const char c : text) {
-        hash ^= static_cast<unsigned char>(c);
-        hash *= 1099511628211ULL;
-    }
-    return hash;
-}
-
-/// How long wget says the file is: the length of a typical dropper script,
-/// one per URL. Nothing is fetched while the command runs, so the real
-/// length is not known here.
-std::size_t wget_length(std::string_view url) {
-    return 700 + (stable_hash(url) % 3000U);
-}
-
-/// The address wget says a name resolved to. The camera asks no resolver
-/// (the capture worker resolves the name on its own, later), so each name
-/// gets one address of its own in a block that hosting providers announce,
-/// never a documentation, private or reserved one.
-std::string wget_address(std::string_view host) {
-    static constexpr std::array<unsigned, 10> kFirst = {5, 31, 45, 46, 77, 91, 103, 176, 185, 193};
-    std::string lower(host);
-    std::ranges::transform(
-        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    const std::uint64_t hash = stable_hash(lower);
-    return std::format("{}.{}.{}.{}",
-                       kFirst.at(hash % kFirst.size()),
-                       (hash >> 8U) & 0xFFU,
-                       (hash >> 16U) & 0xFFU,
-                       1 + ((hash >> 24U) % 254U));
-}
-
 WgetTarget wget_target(const std::string& url) {
     WgetTarget target;
-    // scheme://host[:port]/path
+    // scheme://host[:port]/path, with an IPv6 literal in brackets.
     const auto start = url.find("://");
     const std::string_view rest =
         std::string_view(url).substr(start == std::string::npos ? 0 : start + 3);
     const std::string_view authority = rest.substr(0, rest.find('/'));
-    const auto colon = authority.rfind(':');
-    target.host = std::string(authority.substr(0, colon));
-    if (colon != std::string_view::npos) {
-        target.port = std::string(authority.substr(colon + 1));
-    } else if (url.starts_with("https")) {
-        target.port = "443";
+    if (authority.starts_with('[')) {
+        const std::size_t close = authority.find(']');
+        target.host = std::string(authority.substr(
+            1, close == std::string_view::npos ? std::string_view::npos : close - 1));
+        if (close != std::string_view::npos && close + 1 < authority.size() &&
+            authority[close + 1] == ':') {
+            target.port = std::string(authority.substr(close + 2));
+        }
     } else {
-        target.port = "80";
+        const auto colon = authority.rfind(':');
+        target.host = std::string(authority.substr(0, colon));
+        if (colon != std::string_view::npos) {
+            target.port = std::string(authority.substr(colon + 1));
+        }
+    }
+    if (target.port.empty()) {
+        std::string scheme = start == std::string::npos ? "" : url.substr(0, start);
+        std::ranges::transform(scheme, scheme.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        target.port = scheme == "https" ? "443" : "80";
     }
     const std::string_view path = rest.substr(authority.size());
     const auto slash = path.rfind('/');
     if (slash != std::string_view::npos) {
         target.name = std::string(path.substr(slash + 1));
+    }
+    // The query and the fragment address the server, not the file.
+    if (const std::size_t query = target.name.find_first_of("?#"); query != std::string::npos) {
+        target.name.erase(query);
     }
     if (target.name.empty()) {
         target.name = "index.html";
@@ -1906,6 +1889,8 @@ WgetTarget wget_target(const std::string& url) {
 /// work (the URLs the capture fetches, the files it leaves); only the words
 /// on stderr are the camera's: a "Connecting to" line and a progress bar
 /// 80 columns wide, with no date and no resolver.
+// One BusyBox wget staging pass, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
                            ShellContext& context,
                            const std::vector<std::string>& argv) {
@@ -1924,25 +1909,97 @@ CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
         plain.push_back(word);
     }
     CommandOutcome outcome = host_wget(context, plain);
-    if (outcome.status != 0 || outcome.urls.empty()) {
+    if (outcome.status != 0) {
+        if (outcome.urls.empty()) {
+            outcome.error =
+                "BusyBox v1.19.4 (2018-11-15 13:19:42 CST) multi-call binary.\n\n"
+                "Usage: wget [-c|--continue] [-s|--spider] [-q|--quiet] "
+                "[-O|--output-document FILE]\n"
+                "\t[--header 'header: value'] [-Y|--proxy on/off] "
+                "[-U|--user-agent AGENT] URL...\n";
+            outcome.status = 1;
+            return outcome;
+        }
+        // Only a name that does not resolve is a bad address. A file
+        // that cannot be opened says so, as BusyBox's fopen failure
+        // does; the URL is still captured either way.
+        const WgetTarget target = wget_target(outcome.urls.front());
+        const bool numeric =
+            !target.host.empty() &&
+            target.host.find_first_not_of("0123456789.:abcdefABCDEF") == std::string::npos;
+        const bool dotted_numbers = !target.host.empty() && target.host.find_first_not_of(
+                                                                "0123456789.") == std::string::npos;
+        // Dotted numbers that are not an address (999.999.999.999) are
+        // a bad address, never a permission problem.
+        bool valid_ipv4 = dotted_numbers;
+        if (dotted_numbers) {
+            std::size_t start = 0;
+            int parts = 0;
+            while (valid_ipv4 && start <= target.host.size()) {
+                const std::size_t dot = target.host.find('.', start);
+                const std::string piece = target.host.substr(start, dot - start);
+                int value = 0;
+                const char* const piece_end =
+                    std::next(piece.data(), static_cast<std::ptrdiff_t>(piece.size()));
+                const auto [end, failure] = std::from_chars(piece.data(), piece_end, value);
+                valid_ipv4 =
+                    !piece.empty() && failure == std::errc{} && end == piece_end && value <= 255;
+                ++parts;
+                if (dot == std::string::npos) {
+                    break;
+                }
+                start = dot + 1;
+            }
+            valid_ipv4 = valid_ipv4 && parts == 4;
+        }
+        if ((dotted_numbers && !valid_ipv4) ||
+            (!numeric && !ssh::staged_resolve(context, target.host))) {
+            outcome.error = "wget: bad address '" + target.host + "'\n";
+        } else if (outcome.error.find("invalid port") != std::string::npos) {
+            outcome.error = "wget: bad address '" + target.host + ":" + target.port + "'\n";
+        } else {
+            const std::string name = output_name.empty() ? target.name : output_name;
+            const std::string resolved = context.resolve(name);
+            const VfsNode* existing = context.vfs.find(resolved);
+            const std::size_t slash = resolved.rfind('/');
+            const std::string parent = slash == 0 ? "/" : resolved.substr(0, slash);
+            std::string reason = "Permission denied";
+            if (existing != nullptr && existing->is_directory) {
+                reason = "Is a directory";
+            } else if (context.vfs.find(parent) == nullptr) {
+                reason = "No such file or directory";
+            }
+            outcome.error = "wget: can't open '" + name + "': " + reason + "\n";
+        }
+        outcome.status = 1;
+        return outcome;
+    }
+    if (outcome.urls.empty()) {
         return outcome;
     }
     std::string err;
     for (const auto& url : outcome.urls) {
         const WgetTarget target = wget_target(url);
-        const bool numeric = !target.host.empty() &&
-                             target.host.find_first_not_of("0123456789.") == std::string::npos;
-        const std::string address = numeric ? target.host : wget_address(target.host);
-        const std::size_t length = wget_length(url);
+        const bool numeric =
+            !target.host.empty() &&
+            target.host.find_first_not_of("0123456789.:abcdefABCDEF") == std::string::npos;
+        const std::string address =
+            numeric ? target.host : ssh::staged_resolve(context, target.host).value_or(target.host);
+        const std::size_t length = ssh::staged_download_size(url);
         const std::string name = output_name.empty() ? target.name : output_name;
-        if (name != "-") {
-            (void)context.vfs.set_declared_size(context.resolve(name), length);
+        const std::string resolved_name = context.resolve(name);
+        const std::string canonical_name =
+            context.vfs.canonical(resolved_name, true).value_or(resolved_name);
+        if (name != "-" && canonical_name != "/dev/null" && canonical_name != "/dev/zero") {
+            (void)context.vfs.set_declared_size(resolved_name, length);
         }
         if (quiet) {
             continue;
         }
         std::string shown(base_name(name));
-        shown.resize(20, ' ');
+        if (shown.size() < 20) {
+            shown.resize(20, ' ');
+        }
         err += std::format("Connecting to {} ({}:{})\n", target.host, address, target.port);
         err +=
             std::format("{} 100% |{}| {:>5}   0:00:00 ETA\n", shown, std::string(31, '*'), length);

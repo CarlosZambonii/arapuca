@@ -466,28 +466,6 @@ def test_build_keeps_an_hourly_series_beside_the_daily_one():
     assert payload["hourly"][0]["at"] == "2023-11-14T22:13:20Z"
 
 
-def test_build_carries_the_classification_breakdown():
-    # The verdicts for sessions long enough to carry one, by protocol: the
-    # page can now show whether the classifier is deciding at all, instead
-    # of that being visible only in the weekly report.
-    payload = live_export.build(_results_for_build(), None)
-    assert payload["classification"] == [
-        {"service": "ssh", "classification": "bot", "sessions": 120},
-        {"service": "ssh", "classification": "human", "sessions": 3},
-        {"service": "telnet", "classification": "unknown", "sessions": 41},
-    ]
-
-
-def test_build_allows_an_empty_classification():
-    # A sensor with no session of three commands yet has no verdicts to
-    # show, and that is a legitimate answer rather than a partial export.
-    results = _results_for_build()
-    results["classification"] = []
-    payload = live_export.build(results, None)
-    assert payload["classification"] == []
-    assert live_export.sanity_problems(payload) == []
-
-
 def test_build_carries_the_technique_the_sensor_mapped_each_command_to():
     # The grouping on the page is the sensor's own classification, not a
     # second set of rules in the browser.
@@ -575,7 +553,9 @@ def test_sanity_refuses_a_partial_snapshot():
     results["recent"] = []
     problems = live_export.sanity_problems(live_export.build(results, None))
     assert any("origins is empty" in problem for problem in problems)
-    assert any("recent is empty" in problem for problem in problems)
+    # Recent covers two days of auth attempts; attacks older than that,
+    # or commands only, leave it legitimately empty.
+    assert not any("recent" in problem for problem in problems)
     assert not any("countries" in problem for problem in problems)
 
 
@@ -607,7 +587,10 @@ def _name_of(query):
 def test_pin_window_gives_every_query_the_same_end():
     now = 1_765_000_000_000
     pinned = live_export.pin_window("SELECT 1 FROM Log SINCE 30 days ago", now)
-    assert pinned == f"SELECT 1 FROM Log SINCE {now - 30 * 86_400_000} UNTIL {now}"
+    # Calendar aligned: the 30 days ending today, the same window the
+    # daily chart buckets, so the columns sum to the totals.
+    day_start = now - now % 86_400_000
+    assert pinned == f"SELECT 1 FROM Log SINCE {day_start - 29 * 86_400_000} UNTIL {now}"
     hourly = live_export.pin_window("TIMESERIES 1 hour SINCE 2 days ago", now)
     assert hourly.endswith(f"UNTIL {now}")
     for query in live_export.QUERIES.values():
@@ -758,3 +741,182 @@ def test_collect_sessions_offers_the_most_readable_first(monkeypatch):
     sessions = live_export.collect_sessions(_api(), results)
     assert len(sessions) == live_export.REPLAY_SESSIONS
     assert any(live_export.readable_lines(item) == 5 for item in sessions)
+
+
+def test_build_hides_the_city_of_a_single_attacker_origin():
+    payload = live_export.build(_results_for_build(), None)
+    origin = payload["origins"][0]
+    assert origin["attackers"] == 1
+    assert origin["city"] == ""
+    assert origin["lat"] is None and origin["lon"] is None
+    assert origin["country"] == "France"
+
+
+def test_build_recent_timestamps_carry_no_second():
+    payload = live_export.build(_results_for_build(), None)
+    assert payload["recent"][0]["at"].endswith(":00Z")
+
+
+def test_build_does_not_publish_the_classification_breakdown():
+    # The page does not render it; publishing it only tells an attacker
+    # how often the classifier stays undecided.
+    payload = live_export.build(_results_for_build(), None)
+    assert "classification" not in payload
+    assert "classification" not in live_export.QUERIES
+
+
+def test_collecting_since_says_when_it_is_only_a_lower_bound():
+    payload = live_export.build(_results_for_build(), None)
+    assert payload["collecting_since_exact"] is False
+    payload = live_export.build(_results_for_build(), None, collecting_since="2026-11-03T00:00:00Z")
+    assert payload["collecting_since"] == "2026-11-03T00:00:00Z"
+    assert payload["collecting_since_exact"] is True
+
+
+def test_series_buckets_are_calendar_aligned_and_the_last_is_partial():
+    from datetime import UTC, datetime
+
+    now_ms = int(datetime(2026, 12, 18, 15, 30, tzinfo=UTC).timestamp() * 1000)
+    pinned = live_export.pin_window(live_export.QUERIES["daily"], now_ms)
+    assert "TIMESERIES 1 day" in pinned
+    start = int(pinned.split("SINCE ")[1].split(" ")[0])
+    assert start % 86_400_000 == 0
+    results = _results_for_build()
+    results["daily"] = [
+        {"beginTimeSeconds": 1_766_102_400, "count": 5},  # 2025-12-19T00:00Z
+        {"beginTimeSeconds": 1_766_188_800, "count": 7},  # 2025-12-20T00:00Z
+    ]
+    payload = live_export.build(results, None, now=datetime(2025, 12, 20, 6, 0, tzinfo=UTC))
+    assert payload["daily"][0]["partial"] is False
+    assert payload["daily"][-1]["partial"] is True
+
+
+def test_build_merges_single_attacker_origins_by_country():
+    results = _results_for_build()
+    results["origins"] = [
+        {
+            "facet": ["Paris", "FR", "France"],
+            "events": 10,
+            "attackers": 1,
+            "lat": 48.85,
+            "lon": 2.35,
+        },
+        {"facet": ["Lyon", "FR", "France"], "events": 5, "attackers": 1, "lat": 45.76, "lon": 4.83},
+        {
+            "facet": ["Berlin", "DE", "Germany"],
+            "events": 7,
+            "attackers": 3,
+            "lat": 52.52,
+            "lon": 13.4,
+        },
+    ]
+    payload = live_export.build(results, None)
+    france = [origin for origin in payload["origins"] if origin["iso2"] == "FR"]
+    assert len(france) == 1
+    assert france[0]["events"] == 15
+    # Per-city unique counts do not sum to a country unique count.
+    assert france[0]["attackers"] is None
+    assert france[0]["city"] == "" and france[0]["lat"] is None
+
+
+def test_map_queries_count_attack_events_like_the_origins():
+    for key in ("countries", "countries_total", "located"):
+        assert "ssh.channel_denied" in live_export.QUERIES[key], key
+        assert "decoy IS NOT NULL" in live_export.QUERIES[key], key
+    assert "attack_events" in live_export.QUERIES["totals"]
+
+
+def test_zero_attack_events_does_not_fall_back_to_all_events():
+    results = _results_for_build()
+    results["totals"] = [{"events": 50, "attack_events": 0, "attackers": 0, "sessions": 3}]
+    results["located"] = [{"located": 0}]
+    payload = live_export.build(results, None)
+    assert payload["totals"]["attack_events"] == 0
+    assert payload["totals"]["unlocated_events"] == 0
+
+
+def test_sanity_accepts_a_visits_only_snapshot():
+    results = _results_for_build()
+    results["totals"] = [{"events": 50, "attack_events": 0, "attackers": 0, "sessions": 3}]
+    results["located"] = [{"located": 0}]
+    results["countries"] = []
+    results["countries_total"] = [{"total": 0}]
+    results["origins"] = []
+    results["recent"] = []
+    payload = live_export.build(results, None)
+    assert live_export.sanity_problems(payload) == []
+
+
+def test_sanity_refuses_an_inconsistent_partial_snapshot():
+    results = _results_for_build()
+    # Located events past the attack total cannot both be true.
+    results["totals"] = [{"events": 100, "attack_events": 40, "attackers": 5, "sessions": 3}]
+    results["located"] = [{"located": 90}]
+    payload = live_export.build(results, None)
+    assert live_export.sanity_problems(payload)
+    # Attack events with no attacker at all.
+    results["totals"] = [{"events": 100, "attack_events": 40, "attackers": 0, "sessions": 3}]
+    results["located"] = [{"located": 40}]
+    payload = live_export.build(results, None)
+    assert live_export.sanity_problems(payload)
+
+
+def test_countries_aggregate_by_iso2_not_by_name():
+    results = _results_for_build()
+    results["countries"] = [
+        {"facet": ["FR", "France"], "events": 10, "attackers": 3},
+        {"facet": ["FR", "French Republic"], "events": 5, "attackers": 2},
+    ]
+    results["countries_total"] = [{"total": 1}]
+    payload = live_export.build(results, None)
+    assert len(payload["countries"]) == 1
+    assert payload["countries"][0]["events"] == 15
+    assert payload["totals"]["countries"] == 1
+    assert payload["totals"]["countries_truncated"] is False
+
+
+def test_single_attacker_origins_do_not_sum_attackers():
+    results = _results_for_build()
+    results["origins"] = [
+        {
+            "facet": ["Paris", "FR", "France"],
+            "events": 4,
+            "attackers": 1,
+            "lat": 48.85,
+            "lon": 2.35,
+        },
+        {"facet": ["Lyon", "FR", "France"], "events": 3, "attackers": 1, "lat": 45.76, "lon": 4.83},
+    ]
+    payload = live_export.build(results, None)
+    merged = [o for o in payload["origins"] if not o["city"]]
+    assert len(merged) == 1
+    assert merged[0]["events"] == 7
+    # Per-city unique counts do not add up to a country unique count;
+    # the merged row must not claim one.
+    assert merged[0]["attackers"] is None
+
+
+def test_the_chart_window_matches_the_totals_window():
+    now_ms = 1_700_100_000_000  # not a day boundary
+    daily = live_export.pin_window(live_export.QUERIES["daily"], now_ms)
+    totals = live_export.pin_window(live_export.QUERIES["totals"], now_ms)
+    import re
+
+    def bounds(query):
+        match = re.search(r"SINCE (\d+) UNTIL (\d+)", query)
+        return int(match.group(1)), int(match.group(2))
+
+    assert bounds(daily) == bounds(totals)
+
+
+def test_collecting_since_in_the_future_is_ignored():
+    from datetime import UTC, datetime
+
+    payload = live_export.build(
+        _results_for_build(),
+        None,
+        collecting_since="2999-01-01T00:00:00Z",
+        now=datetime(2026, 12, 19, tzinfo=UTC),
+    )
+    assert payload["collecting_since"] != "2999-01-01T00:00:00Z"
+    assert payload["collecting_since_exact"] is False

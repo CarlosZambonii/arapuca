@@ -10,6 +10,35 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ## [Unreleased]
 
+### Fixed
+
+- An awk program with `break`, `continue` or `next` outside the
+  place mawk allows them (for example `END {break}`) aborted the
+  process instead of reporting an error. Found by the fuzz nightly
+  on 18 December 2026; the crashing input is kept in
+  `tests/fuzz/crashes/shell/`, and the nightly now opens a tracking
+  issue when a campaign fails instead of leaving the crash in an
+  artifact nobody is told about.
+- A collection sensor could start with the example persona values
+  from `config/arapuca.collection.example.yaml` unchanged. The
+  daemon now refuses and names the field; the showcase defaults
+  still pass. The guard covers the whole template identity, not
+  only the persona block: the sensor name, hostnames, banners,
+  device address and server-status counters are refused too.
+- The Azul sync could lose a journaled sample: a new sample that
+  sorted first overwrote the pending journal, and an ambiguous
+  dispatcher answer or a journal write failure after acceptance
+  erased it and resent under a new timestamp. The pending sample
+  now resumes first and the journal survives anything that does
+  not prove refusal. A 401, 403 or 404 aborts the push instead of
+  setting the whole backlog aside in silence; only 413 and 422 set
+  a sample aside.
+- A pure HTTP attacker who only took decoy files, and an SSH client
+  who only asked for a proxy channel, never reached the IoC feed
+  or the origin map. Both count as attacks now; a plain page fetch
+  still does not. The map totals count the same attack clause as
+  the origins they sit beside.
+
 ### Added
 
 - The personas live in time. Each persona's boot epoch, the HTTP access
@@ -233,5 +262,7 @@ First public release: the sensor is live on a public address and collecting.
   a committed corpus, clang-tidy, and a CI check that fails the build if a
   process spawning primitive appears anywhere in the sources.
 
-[Unreleased]: https://github.com/CarlosZambonii/arapuca/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/CarlosZambonii/arapuca/releases/tag/v0.1.0
+<!-- No tag has been cut yet, so the version headings above carry no
+     compare or release links: the links that used to sit here pointed
+     at a v0.1.0 tag and release that do not exist. Add the links back
+     in the commit that cuts the first tag. -->

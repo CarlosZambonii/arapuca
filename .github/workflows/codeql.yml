@@ -8,8 +8,18 @@ name: CodeQL
 on:
   push:
     branches: [main]
+    # Data only: iocs/ and reports/ are written by their own workflows
+    # and contain nothing CodeQL analyses, so a data-only commit needs
+    # no scan. The weekly schedule below still scans the whole tree
+    # regardless of what changed.
+    paths-ignore:
+      - "iocs/**"
+      - "reports/**"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "iocs/**"
+      - "reports/**"
   schedule:
     # Weekly, so a query pack published after the last commit still finds the
     # code. A repository that only scans on push stops being scanned the day
@@ -44,6 +54,8 @@ jobs:
             build-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         if: matrix.language == 'c-cpp'

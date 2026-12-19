@@ -54,6 +54,12 @@ public:
     struct Streams {
         std::string out;
         std::string err;
+        /// Terminal output muted while a held line replays up to the
+        /// sudo that prompted. Kept, not discarded: if the replay
+        /// takes another path and never reaches that sudo, this is
+        /// output no one has seen, and it is shown instead of being
+        /// swallowed in silence.
+        std::string muted;
         std::vector<std::string> urls;
         std::vector<std::string> unknown;
         /// Set when output, or errors, for the terminal were dropped at the
@@ -69,10 +75,37 @@ public:
         deadline_ = deadline;
     }
 
+    /// Run `wait` without holding an interpreter slot, returning how
+    /// long it took in all. sleep parks through this: a sleeping
+    /// session interprets nothing, and holding its slot for up to
+    /// thirty seconds starved every other session behind the cap.
+    /// The shell installs the hook; without one, sleep waits inline.
+    using ParkHook =
+        std::function<std::chrono::steady_clock::duration(const std::function<void()>&)>;
+
+    void set_park_hook(ParkHook hook) {
+        park_hook_ = std::move(hook);
+    }
+
+    /// A child shell on the same line shares the line's wait budget:
+    /// run() must not reset what the parent already slept.
+    void preserve_wait_budget() {
+        preserve_wait_budget_ = true;
+    }
+
     /// Parse and run a script. Throws script::SyntaxError, which the caller
     /// formats, because the message depends on the persona and on whether the
     /// shell is interactive. Returns the exit status of the last command.
     int run(std::string_view source, std::string_view stdin_data);
+
+    /// Name this shell as `sh -c script name` names it, and speak the
+    /// dialect that name speaks: find -exec sh runs a child shell
+    /// through here, with $0 and the error prefix to match.
+    void set_shell(std::string name, script::Dialect dialect) {
+        arg0_ = std::move(name);
+        dialect_ = dialect;
+    }
+
     /// Run one captured sudo continuation frame with the sudo's own
     /// status as its starting point.
     int run_frame(const script::Node& node, bool and_or, int status);
@@ -284,7 +317,7 @@ private:
     int dispatch(Args argv, Io& io, std::size_t line);
     int call_function(const ShellContext::Function& function, Args argv, Io& io, std::size_t line);
     int run_handler(const CommandHandler& handler, const Args& argv, Io& io, std::size_t line);
-    void refresh_proc_self(std::string_view program);
+    void refresh_proc_self(const Args& argv);
     int apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io);
     int run_path(const std::string& path, Args argv, Io& io, std::size_t line);
     /// On a device, whether the file at `resolved` is the BusyBox binary:
@@ -661,6 +694,13 @@ private:
     int b_xargs(Args& argv, Io& io);
     int run_program(Args argv, Io& io, const std::string& caller);
     int b_sleep(Args& argv, Io& io);
+    /// A foreground wait of up to `seconds`, under the caps sleep keeps
+    /// (15 s for one wait, 30 s for the line) and parked like sleep: no
+    /// interpreter slot held, the deadline and session budget given the
+    /// parked time back. Used by wait and fg on a running job.
+    void wait_parked(double seconds);
+    /// The parking itself, for a wait already capped.
+    void park_for(double wait);
     /// What sh -c says with no command after it.
     [[nodiscard]] std::string missing_command_message(const std::string& self, bool ash) const;
     /// type's answer for a name it cannot find, and its status.
@@ -852,6 +892,12 @@ private:
     /// What sleep would have slept, for time to report; a year at most.
     static constexpr std::uint64_t kMaxSleptMs = 365ULL * 86400 * 1000;
     std::uint64_t slept_ms_ = 0;
+    /// Sleep asked for inside the background job now starting: it
+    /// sets when the job ends instead of holding the shell.
+    std::uint64_t job_sleep_ms_ = 0;
+    /// Seconds a wrapping `timeout` allows the command to sleep before
+    /// it is cut off with status 124. Empty: no timeout wraps it.
+    std::optional<double> timeout_budget_;
     std::size_t loop_depth_ = 0;
     std::size_t function_depth_ = 0;
     std::size_t source_depth_ = 0;
@@ -889,6 +935,8 @@ private:
     /// last read.
     std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
     std::size_t charges_ = 0;
+    ParkHook park_hook_;
+    bool preserve_wait_budget_ = false;
     /// $0 inside `sh -c` or a script file; empty for the shell itself.
     std::string arg0_;
     /// True while ash runs a script file rather than -c text: the file's

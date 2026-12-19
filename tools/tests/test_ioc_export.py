@@ -234,3 +234,127 @@ def test_a_part_that_still_reaches_the_cap_refuses_the_feed(monkeypatch, tmp_pat
     assert ioc_export.main() == 2
     assert list(tmp_path.iterdir()) == []
     assert "cut feed" in capsys.readouterr().err
+
+
+def test_the_ip_feed_counts_only_attack_events():
+    # A visitor who only fetched the fake page, or connected and left, is
+    # not an indicator; auth attempts, commands, captures, channel
+    # requests and decoy takes are. A bare http.request is not: only
+    # one carrying a decoy counts.
+    for query in (ioc_export.IPS_QUERY, ioc_export.IPS_TOTAL_QUERY):
+        assert "event_type IN" in query
+        assert "event_type = 'http.request' AND decoy IS NOT NULL" in query
+        assert "ssh.session_start" not in query
+
+
+def test_a_duplicate_verdict_row_does_not_erase_the_real_verdict(monkeypatch):
+    samples = [{"facet": "a" * 64, "md5": "", "size_bytes": 1, "captures": 2, "first_seen": 1}]
+    seen_queries = []
+
+    def fake_run(query, **_):
+        seen_queries.append(query)
+        if "vt_lookup" in query:
+            # The query itself must not let the duplicate row (0/0, no
+            # label) win latest() over the real verdict.
+            assert "vt_status != 'duplicate'" in query
+            return [
+                {
+                    "facet": "a" * 64,
+                    "detections": 40.0,
+                    "engines": 70.0,
+                    "label": "trojan.mirai",
+                    "status": "ok",
+                }
+            ]
+        return samples
+
+    monkeypatch.setattr(ioc_export, "run_nrql", fake_run)
+    out = ioc_export.collect_hashes("1 day ago", {"account_id": 1, "api_key": "k"})
+    assert out[0]["vt_detections"] == 40
+    assert out[0]["vt_label"] == "trojan.mirai"
+    assert out[0]["vt_status"] == "ok"
+    # Verdicts are cumulative: the lookup may predate the sample window.
+    vt_query = next(q for q in seen_queries if "vt_lookup" in q)
+    assert "90 days ago" in vt_query
+
+
+def test_the_feed_includes_pure_http_and_channel_denied_attackers():
+    # A scanner that only takes decoys over HTTP, and an SSH client that
+    # only asks for a proxy channel, are attackers; a page fetch is not.
+    for query in (ioc_export.IPS_QUERY, ioc_export.IPS_TOTAL_QUERY):
+        assert "ssh.channel_denied" in query
+        assert "http.request" in query
+        assert "decoy IS NOT NULL" in query
+        assert "ssh.session_start" not in query
+
+
+def test_an_error_verdict_does_not_borrow_counts_from_an_older_ok(monkeypatch):
+    samples = [{"facet": "a" * 64, "md5": "", "size_bytes": 1, "captures": 2, "first_seen": 1}]
+
+    def fake_run(query, **_):
+        if "vt_lookup" in query:
+            return [
+                {
+                    "facet": "a" * 64,
+                    "detections": 40.0,
+                    "engines": 70.0,
+                    "label": "trojan.mirai",
+                    "status": "error",
+                    "checked_at": 1_700_000_000_000,
+                }
+            ]
+        return samples
+
+    monkeypatch.setattr(ioc_export, "run_nrql", fake_run)
+    out = ioc_export.collect_hashes("1 day ago", {"account_id": 1, "api_key": "k"})
+    assert out[0]["vt_status"] == "error"
+    assert out[0]["vt_detections"] is None
+    assert out[0]["vt_label"] == ""
+    assert out[0]["vt_checked_at"] == "2023-11-14T22:13:20Z"
+
+
+def test_the_split_counts_each_address_once_under_case_insensitive_like(monkeypatch):
+    # NRQL's LIKE ignores case: emulate that, with IPv6 addresses recorded in
+    # both cases, and every address must come back once with its own figures.
+    addresses = {"2a01:db8::1": 5, "2A01:DB8::2": 7, "fe80::1": 1, "10.0.0.1": 3}
+
+    def run(query, **settings):
+        if "LIKE" not in query:
+            return [{"facet": f"10.9.{i // 250}.{i % 250}", "events": 1} for i in range(5000)]
+        first = query.split("LIKE '")[1][0]
+        return [
+            {"facet": address, "events": events}
+            for address, events in addresses.items()
+            if address[0].lower() == first.lower()
+        ]
+
+    monkeypatch.setattr(ioc_export, "run_nrql", run)
+    rows = ioc_export._address_rows("1 day ago", {})
+    assert sorted(ioc_export.facet_of(row) for row in rows) == sorted(addresses)
+    assert sum(row["events"] for row in rows) == sum(addresses.values())
+
+
+def test_a_truncated_verdict_feed_is_refused(monkeypatch):
+    def fake(query, **_kwargs):
+        if "vt_lookup" in query:
+            return [{"facet": f"{i:064x}"} for i in range(ioc_export.MAX_FACETS)]
+        return []
+
+    monkeypatch.setattr(ioc_export, "run_nrql", fake)
+    try:
+        ioc_export.collect_hashes("1 day ago", {"account_id": 1, "api_key": "k"})
+    except ioc_export.FeedTruncated:
+        pass
+    else:
+        raise AssertionError("a verdict feed at the facet cap must refuse")
+
+
+def test_csv_cells_cannot_carry_a_formula(tmp_path):
+    path = tmp_path / "feed.csv"
+    ioc_export.write_csv(
+        path,
+        [{"network": "=2+5", "country": "+FR"}, {"network": "@SUM(A1)", "country": "-x"}],
+        ["network", "country"],
+    )
+    text = path.read_text()
+    assert "'=2+5" in text and "'+FR" in text and "'@SUM(A1)" in text and "'-x" in text

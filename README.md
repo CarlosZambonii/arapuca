@@ -71,6 +71,48 @@ a private Azul instance from the operator's own machine.
 **Enrichment.** GeoIP, MITRE ATT&CK mapping from rules in YAML, and a session
 classifier that calls a session bot or likely human from its typing rhythm.
 
+## Casa Viva: a persona that lives in time
+
+The three services are one machine with a memory, not three scripts.
+Each sensor presents a persona: its machine-id, MAC addresses, decoy
+secrets and server-status counters come from its configuration, and
+the state that should move with the clock does. Boot epoch, uptime,
+load averages, the HTTP access counter, the last SSH logins and a
+curated handful of `/tmp` files persist in `persona-state.txt` beside
+the SSH host key (mode 0600, written by rename), so a restart does
+not reset the story and a mark left in `/tmp` is still there at the
+next login. Remembered content is data only: it is put back into the
+fake filesystem and never executed.
+
+The shell answers the probes bots use to tell a real machine from a
+decoy: `find`, `ping`, `stat` and `file` work on the SSH host (ping
+is staged, the neighbours in the story answer and no socket is
+opened), `sudo` follows the sudo group with its password prompt
+before the command runs, and `/etc/shadow` and `/root` stay closed
+to non-root through every tool that reads a file. On the wire the
+SSH service presents the algorithm lists and order of OpenSSH 8.9
+on Ubuntu 22.04, with RSA and ECDSA host keys beside the ed25519
+one; it is still libssh underneath, which is a known limit, not a
+claim of byte identity. Failed logins and command answers carry
+small bounded delays in the ranges the real programs show, different
+per persona, so the two personas do not share one latency signature.
+
+Sessions are also labelled `agent_compatible` when their shape
+(deliberate pauses, narrating or long commands, no line editing) is
+compatible with an LLM agent driving the shell. Compatible, not
+detected: a person pasting long commands at a deliberate pace can
+earn the label, and it is a triage hint beside the bot or human
+classification, never instead of it.
+
+The public sensor is a showcase: declared, linked from the project
+page, and wearing the identity published in this repository on
+purpose. A second sensor run to collect must not wear the same
+face, so it generates its own persona values and keeps the filled
+configuration out of git.
+[`docs/SHOWCASE-AND-COLLECTION.md`](docs/SHOWCASE-AND-COLLECTION.md)
+is the checklist, and the daemon refuses to start on the example
+persona values from the collection template.
+
 ## Architecture
 
 On Telnet, Arapuca presents an embedded camera running BusyBox ash. Each session has a simulated process table, `/proc`, and network state.
@@ -302,13 +344,39 @@ have a New Relic account, and so anyone reading about it can try to get in and
 watch their own country appear.
 
 The New Relic key never reaches a browser. A scheduled job runs
-`tools/live_export.py`, commits `web/data/live.json`, and GitHub Pages deploys
-on that push, so the key lives only in GitHub secrets.
+`tools/live_export.py` and commits `web/data/live.json`; the Pages workflow
+deploys when that job finishes (a push made with the workflow token does not
+trigger other workflows, so the deploy keys off the job, not the push), and
+the key lives only in GitHub secrets.
 
 What the page publishes is deliberately coarser than the IoC feed: source
 addresses are shown with the host part masked, because an attacker should
 recognise their own attempt while a bystander on a shared address is not
 named.
+
+The scheduled exports read their configuration from repository secrets and
+variables, which a fork does not inherit; create them before enabling the
+workflows, or the exports run without them:
+
+```bash
+gh secret set NEW_RELIC_ACCOUNT_ID
+gh secret set NEW_RELIC_API_KEY
+# The operator's own addresses, comma separated, kept out of the feed,
+# the page and the report. A secret: the list names the access path.
+gh secret set ARAPUCA_EXCLUDED_SOURCES
+gh variable set NEW_RELIC_REGION --body US
+gh variable set ARAPUCA_SENSOR_NAME --body arapuca-sa-saopaulo-1
+# Older names the sensor reported under, comma separated, if it was renamed.
+gh variable set ARAPUCA_SENSOR_ALIASES --body "<old-name>"
+gh variable set ARAPUCA_SENSOR_LOCATION --body "<lat>,<lon>,<city>,<country>"
+# When collection really started, ISO 8601; without it the page dates
+# collection from the earliest retained event and says "at least".
+gh variable set ARAPUCA_COLLECTING_SINCE --body "2026-11-03T00:00:00Z"
+gh variable set ARAPUCA_PUBLIC_HOST --body "<public host>"
+```
+
+An unset `ARAPUCA_EXCLUDED_SOURCES` excludes nobody, so the operator's own
+testing is published as attacks until it is set.
 
 ### IoC feed
 
@@ -336,25 +404,48 @@ only). `push` opens each archive in memory, checks the bytes against the
 archive's hash, uploads them to the dispatcher as source `arapuca` and
 publishes a `sourced` binary event with the sensor, session, download URL
 and capture time. The attacker's address is not sent. A state file in the
-local directory records what each dispatcher was sent, so a rerun sends
-nothing twice and a different Azul gets everything. After rebuilding Azul at
-the same address, run `push --resend`. The dispatcher is reached without
-proxies or credentials from the environment and without following redirects,
-and plain `http://` is refused unless it points at this machine's loopback
-(`--allow-plain-http` overrides that for a network you trust). An archive that
-fails on its own side (it will not open, its hash or sidecar is wrong) three
-runs in a row is set aside in `.azul-dead-letter.json` and no longer fails the
-run; `push --retry-dead` tries those again. A delivery failure is never set
-aside, and a dispatcher that cannot be reached ends the run at once.
+local directory records what each dispatcher was sent, and each send is
+journaled before it happens, so a rerun does not send a sample twice: a run
+that dies after the dispatcher accepted a sample is recorded from the
+journal, and one that dies after the upload reposts only the identical
+event. The one residue is an event whose confirmation was lost in transit;
+whether Azul took the first copy cannot be known from here without a
+server-side idempotency key, so that duplicate, if it happens, is Azul's to
+deduplicate on the hash. A different Azul gets everything. After rebuilding
+Azul at the same address, run `push --resend`. The dispatcher is reached
+without proxies or credentials from the environment and without following
+redirects, and plain `http://` is refused unless it points at this machine's
+loopback (`--allow-plain-http` overrides that for a network you trust). An
+archive that fails on its own side (it will not open, its hash or sidecar is
+wrong) three runs in a row is set aside in `.azul-dead-letter.json` and no
+longer fails the run; so is a sample the dispatcher refuses for its own
+sake (413, 422), with the status recorded. `push --retry-dead` tries those
+again once the cause is fixed. A refusal of the run itself (401, 403, 404:
+credentials or endpoint) aborts the push at the first sample and sets
+nothing aside. Other delivery failures are never set aside; three in a
+row, an unreachable dispatcher, an answer that does not prove refusal, or
+the run deadline ends the push. Example systemd units in `deploy/systemd/` run the
+sync hourly; nothing is scheduled until the operator installs them.
 
-`prune` deletes the local copies of samples the dispatcher already has and that
-were captured more than `--older-than-days` ago (30 by default; `--dry-run`
-lists them). Samples not yet sent are never deleted. What it deletes is
-recorded in `.azul-pruned.json`, and `pull` leaves those on the VPS instead of
-copying them back. A state file that cannot be read stops
+`prune` deletes the local copies of samples the dispatcher already has and
+that were both captured and sent more than `--older-than-days` ago (30 by
+default, at least 1; `--dry-run` lists them), and, past the same age,
+archives turned away for a broken sidecar and orphan sidecars. A valid
+sample not yet sent is never deleted. Sent samples it deletes are recorded
+in `.azul-pruned.json` under that dispatcher, and `pull` for the same
+dispatcher (its `--dispatcher`, defaulting to the loopback one) leaves
+those on the VPS instead of copying them back, while a pull for a
+different Azul brings them back to be sent there; a never-sent archive
+is not recorded, so one whose
+sidecar is repaired on the VPS can return. A state file that cannot be read stops
 the run instead of being taken as empty, and so does a missing local
 directory; an archive whose sidecar cannot be read makes the run exit 1. The
 dispatcher must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).
+The contract test against a real dispatcher
+(`tools/tests/test_azul_contract.py`) is operator-run against a throwaway
+Azul, not part of CI: no Azul runs there, and the test proves the upload
+and event acceptance counters only, without reading the event back, since
+no read-back endpoint is assumed.
 
 ## Project layout
 
@@ -377,7 +468,9 @@ docs/                         event schema, deployment, dependencies
 
 ## Quality gates
 
-Run everything CI runs, locally:
+Run the local gate, most of what CI runs, in one command.
+CodeQL, the container build and the signed-image check stay in CI,
+where the registry and the OIDC identity are:
 
 ```bash
 ./scripts/verify.sh          # formatting, both build types, sanitizers, clang-tidy

@@ -7,6 +7,7 @@ that matters when this runs unattended on a schedule.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import random
 import re
@@ -47,6 +48,97 @@ def aliases_for(sensor: str) -> tuple[str, ...]:
 
 
 EU_ENDPOINT = "https://api.eu.newrelic.com/graphql"
+
+
+def exclusion_clause() -> str:
+    """NRQL keeping the operator's own addresses out of every export.
+
+    ARAPUCA_EXCLUDED_SOURCES is a comma separated list of addresses and
+    IPv4 networks on octet boundaries (/8, /16, /24): the operator testing
+    from home, a researcher given the address, a monitoring probe. Without
+    it those visitors are published in the IoC feed and on the live page
+    as attackers, masked but with country, network and timestamps.
+
+    Only shapes that translate exactly to NRQL are accepted; anything else
+    is refused loudly rather than silently ignored, because an exclusion
+    that does not exclude is worse than none. Events with no source
+    address are kept: they are lifecycle and verdicts, not visitors."""
+    if (
+        "ARAPUCA_EXCLUDED_SOURCES" in os.environ
+        and not os.environ["ARAPUCA_EXCLUDED_SOURCES"].strip()
+    ):
+        # Set but empty: the secret was created empty, or the workflow
+        # passed an unset secret through. Either way the operator
+        # believes addresses are excluded and none are, which publishes
+        # the access path the list exists to hide. Unset is the only
+        # spelling of "no exclusions".
+        raise ValueError("ARAPUCA_EXCLUDED_SOURCES is set but empty; unset it for no exclusions")
+    entries = [
+        entry.strip()
+        for entry in os.environ.get("ARAPUCA_EXCLUDED_SOURCES", "").split(",")
+        if entry.strip()
+    ]
+    conditions: list[str] = []
+    for entry in entries:
+        try:
+            # Strict: 198.51.100.7/24 written for one address silently
+            # widened to the whole /24. A network must be written as
+            # its network address, so the widening is a choice the
+            # operator can see in what they typed.
+            network = ipaddress.ip_network(entry, strict=True)
+        except ValueError as error:
+            raise ValueError(f"invalid entry in ARAPUCA_EXCLUDED_SOURCES: {entry!r}") from error
+        if network.num_addresses == 1:
+            address = network.network_address
+            # Every form the sensor can record the address in: the
+            # canonical text inet_ntop produces, the expanded IPv6 an
+            # entry may be written in, the upper case forms, and the
+            # IPv4-mapped forms an HTTP event can carry (dotted, hex
+            # and expanded). Comparing one spelling excluded only the
+            # events that happened to use it.
+            forms = {str(address)}
+            mapped = address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) else None
+            v4 = (
+                mapped
+                if mapped is not None
+                else (address if isinstance(address, ipaddress.IPv4Address) else None)
+            )
+            if isinstance(address, ipaddress.IPv6Address):
+                forms.add(address.exploded)
+                forms.add(str(address).upper())
+                forms.add(address.exploded.upper())
+            if v4 is not None:
+                octets = [int(part) for part in str(v4).split(".")]
+                hex_pair = f"{octets[0] * 256 + octets[1]:04x}:{octets[2] * 256 + octets[3]:04x}"
+                forms.update(
+                    {
+                        str(v4),
+                        f"::ffff:{v4}",
+                        f"::FFFF:{v4}",
+                        f"::ffff:{hex_pair}",
+                        f"::FFFF:{hex_pair.upper()}",
+                        f"0000:0000:0000:0000:0000:ffff:{hex_pair}",
+                        f"0000:0000:0000:0000:0000:FFFF:{hex_pair.upper()}",
+                    }
+                )
+            conditions.extend(f"src_ip != '{form}'" for form in sorted(forms))
+        elif isinstance(network, ipaddress.IPv4Network) and network.prefixlen in (8, 16, 24):
+            prefix_octets = str(network.network_address).split(".")[: network.prefixlen // 8]
+            prefix = ".".join(prefix_octets)
+            conditions.append(f"src_ip NOT LIKE '{prefix}.%'")
+            conditions.append(f"src_ip NOT LIKE '::ffff:{prefix}.%'")
+            conditions.append(f"src_ip NOT LIKE '::FFFF:{prefix}.%'")
+        else:
+            raise ValueError(
+                f"unsupported entry in ARAPUCA_EXCLUDED_SOURCES: {entry!r} "
+                "(use an address, or an IPv4 /8, /16 or /24 written as its "
+                "network address)"
+            )
+    if not conditions:
+        return ""
+    joined = " AND ".join(conditions)
+    return f" AND (src_ip IS NULL OR src_ip = '' OR ({joined}))"
+
 
 _QUERY = """
 query($accountId: Int!, $nrql: Nrql!) {
@@ -105,7 +197,17 @@ class ApiSettings(TypedDict):
 
 
 def endpoint_for(region: str) -> str:
-    return EU_ENDPOINT if region.upper() == "EU" else US_ENDPOINT
+    """The endpoint for a region, refusing anything unrecognised.
+
+    A typo used to fall back to US, so an EU account queried the wrong
+    endpoint forever and the export failed (or worse, read another
+    account's shape) with nothing naming the cause."""
+    normalised = region.strip().upper()
+    if normalised == "EU":
+        return EU_ENDPOINT
+    if normalised == "US":
+        return US_ENDPOINT
+    raise ValueError(f"unknown NEW_RELIC_REGION {region!r}: expected US or EU")
 
 
 def run_nrql(
@@ -119,9 +221,12 @@ def run_nrql(
 ) -> list[dict[str, Any]]:
     """Run one NRQL query and return its rows.
 
-    Retries on transport errors and on 5xx, because this runs on a schedule
-    with nobody watching and a transient failure should not produce an empty
-    feed. A 4xx is not retried: a bad key or a bad query will not fix itself.
+    Retries on transport errors, on 429 and on 5xx, because this runs on a
+    schedule with nobody watching and a transient failure should not
+    produce an empty feed. Other 4xx are not retried: a bad key or a bad
+    query will not fix itself. Redirects are not followed: requests
+    resends the API-Key header to the redirect target, so a moved or
+    spoofed endpoint would collect the key.
     """
     if sensor is not None:
         if not SENSOR_NAME.fullmatch(sensor):
@@ -135,6 +240,12 @@ def run_nrql(
         else:
             condition = "sensor IN (" + ", ".join(f"'{name}'" for name in names) + ")"
         nrql = nrql.replace(scope, f"{scope} AND {condition}", 1)
+    clause = exclusion_clause()
+    if clause:
+        scope = "logtype = 'arapuca'"
+        if scope not in nrql:
+            raise ValueError("source exclusion requires an Arapuca query")
+        nrql = nrql.replace(scope, scope + clause, 1)
     payload = {"query": _QUERY, "variables": {"accountId": account_id, "nrql": nrql}}
     headers = {"API-Key": api_key, "Content-Type": "application/json"}
 
@@ -142,7 +253,11 @@ def run_nrql(
     for attempt in range(1, attempts + 1):
         try:
             response = requests.post(
-                endpoint_for(region), json=payload, headers=headers, timeout=90
+                endpoint_for(region),
+                json=payload,
+                headers=headers,
+                timeout=90,
+                allow_redirects=False,
             )
         except requests.RequestException as error:  # network level
             last_error = error
@@ -150,6 +265,18 @@ def run_nrql(
                 time.sleep(_backoff(attempt))
             continue
 
+        if response.status_code == 429:
+            last_error = NerdGraphError("NerdGraph returned 429 (rate limited)")
+            if attempt < attempts:
+                retry_after = response.headers.get("Retry-After", "")
+                delay = float(retry_after) if retry_after.isdigit() else _backoff(attempt)
+                time.sleep(min(delay, 60.0))
+            continue
+        if 300 <= response.status_code < 400:
+            raise NerdGraphError(
+                f"NerdGraph answered with a redirect ({response.status_code}), "
+                "which is not followed with the API key"
+            )
         if 400 <= response.status_code < 500:
             try:
                 detail = _messages(response.json().get("errors"))
@@ -169,6 +296,8 @@ def run_nrql(
         except ValueError as error:
             raise NerdGraphError("NerdGraph answered with something that is not JSON") from error
 
+        if not isinstance(body, dict):
+            raise NerdGraphError(f"unexpected response shape, top level: {type(body).__name__}")
         # GraphQL reports query errors with a 200, so the status code alone
         # is not enough to know the query worked.
         if body.get("errors"):
@@ -206,6 +335,11 @@ def settings_from_environment() -> ApiSettings:
         print(f"missing required environment: {', '.join(missing)}", file=sys.stderr)
         raise SystemExit(2)
 
+    try:
+        endpoint_for(region)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(2) from None
     try:
         return {"account_id": int(account), "api_key": key, "region": region}
     except ValueError:

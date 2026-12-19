@@ -65,6 +65,16 @@ TEST(TextTools, DownloadsInADecodedScriptAreCaptured) {
     EXPECT_EQ("http://198.51.100.7/x.sh", result.urls.front());
 }
 
+TEST(TextTools, AwkFilenameAssignmentsAndErrorLines) {
+    auto sh = make();
+    EXPECT_EQ("-\n", sh.execute("printf 'x\\n' | awk '{ print FILENAME }'").output);
+    sh.execute("printf 'a\\n' > /tmp/awk-a; printf 'b\\n' > /tmp/awk-b");
+    EXPECT_EQ("1 a\n2 b\n",
+              sh.execute("awk '{ print x, $0 }' x=1 /tmp/awk-a x=2 /tmp/awk-b").output);
+    const auto bad = sh.execute("awk 'BEGIN { print 1 }\n{ print }\n{ print $ }'");
+    EXPECT_NE(std::string::npos, bad.error.find("line 3")) << bad.error;
+}
+
 TEST(TextTools, AwkSystemRunsNothing) {
     auto sh = make();
     const auto result =
@@ -119,6 +129,67 @@ TEST(TextTools, LoopsInAwkAndSedStop) {
     EXPECT_LE(sed.output.size(), arapuca::limits::kMaxPipeBytes);
     EXPECT_EQ(0, sed.status);
     EXPECT_LT(std::chrono::steady_clock::now() - started, 3 * one_line_limit());
+}
+
+// break, continue and next outside the place mawk allows them are
+// refused as errors, status 2. END {break} once threw out of the awk
+// machine and aborted the process: the 18 December 2026 fuzz nightly
+// crash, kept in tests/fuzz/crashes/shell/.
+TEST(TextTools, AwkBreakContinueNextOutsideTheirPlaceAreErrors) {
+    auto sh = make();
+    for (const char* program : {"awk 'BEGIN { break }'",
+                                "awk 'BEGIN { continue }'",
+                                "awk 'BEGIN { next }'",
+                                "awk 'END { break }'",
+                                "awk 'END { continue }'",
+                                "awk 'END { next }'",
+                                "printf 'x\\n' | awk '{ break }'",
+                                "printf 'x\\n' | awk '{ continue }'"}) {
+        const auto outcome = sh.execute(program);
+        EXPECT_EQ(2, outcome.status) << program;
+        EXPECT_NE(std::string::npos, outcome.error.find("awk:")) << program;
+    }
+    // And in their place they still work.
+    EXPECT_EQ("1\n", sh.execute("awk 'BEGIN { while (1) { print 1; break } }'").output);
+    EXPECT_EQ("x\ny\n", sh.execute("printf 'x\\ny\\n' | awk '{ print; next } { print }'").output);
+}
+
+// mawk refuses those programs before running anything: no partial
+// output from before the error, and END does not run. It refuses even
+// a break no path reaches. nextfile is a statement of its own: in a
+// main rule it skips to the next file, in BEGIN or END it is refused
+// the same way, instead of reading as a variable that does nothing.
+// Every misplaced awk control and nextfile, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+TEST(TextTools, AwkMisplacedControlRefusesWithoutOutputAndNextfileWorks) {
+    auto sh = make();
+    for (const char* program : {"awk 'BEGIN { print 1; break } END { print 2 }'",
+                                "awk 'BEGIN { print 1; continue } END { print 2 }'",
+                                "awk 'BEGIN { print 1; next } END { print 2 }'",
+                                "awk 'BEGIN { print 1; nextfile } END { print 2 }'",
+                                "awk 'END { print 1; break }'",
+                                "awk 'END { print 1; next }'",
+                                "awk 'END { print 1; nextfile }'",
+                                "awk 'BEGIN { if (0) break; print 1 }'",
+                                "printf 'x\\n' | awk '{ print; break } END { print 2 }'"}) {
+        const auto outcome = sh.execute(program);
+        EXPECT_EQ(2, outcome.status) << program;
+        EXPECT_EQ("", outcome.output) << program;
+        EXPECT_NE(std::string::npos, outcome.error.find("awk:")) << program;
+    }
+    EXPECT_NE(std::string::npos,
+              sh.execute("awk 'BEGIN { nextfile }'").error.find("improper use of nextfile"));
+
+    (void)sh.execute(R"(printf 'a\nb\n' > /tmp/f1; printf 'c\nd\n' > /tmp/f2)");
+    EXPECT_EQ("a\nc\n", sh.execute("awk '{ print; nextfile }' /tmp/f1 /tmp/f2").output);
+    EXPECT_EQ(
+        "end\n",
+        sh.execute("printf 'x\\ny\\n' | awk '{ while (1) { nextfile } } END { print \"end\" }'")
+            .output);
+    EXPECT_EQ("e\n",
+              sh.execute("printf 'x\\ny\\n' | awk '{ for (i = 0; i < 3; i++) next } "
+                         "END { print \"e\" }'")
+                  .output);
 }
 
 TEST(TextTools, HostilePatternsAreLinear) {
@@ -261,6 +332,20 @@ TEST(TextTools, LongCutListsAndTrClassesAreQuick) {
     (void)sh.execute("seq 2000 | tr '\\n' ' ' | cut -d' ' -f" + repeat("1,", 20000) + "1");
     (void)sh.execute("echo hello | tr '" + repeat("[:alpha:]", 3000) + "' x");
     EXPECT_LT(std::chrono::steady_clock::now() - started, 2 * one_line_limit());
+}
+
+// awk gathers its file operands one at a time (VAR=value operands sit
+// between them), and the input bound holds across all of them: repeating a
+// large binary reads it once, not once per copy.
+TEST(TextTools, AwkRepeatedLargeOperandIsReadOnce) {
+    auto sh = make();
+    const std::string once = sh.execute("awk 'END { print NR }' /usr/bin/docker").output;
+    ASSERT_NE("0\n", once);
+    EXPECT_EQ(once,
+              sh.execute("awk 'END { print NR }' /usr/bin/docker /usr/bin/docker /usr/bin/docker")
+                  .output);
+    EXPECT_EQ(once,
+              sh.execute("awk 'END { print NR }' /usr/bin/docker x=1 /usr/bin/docker").output);
 }
 
 TEST(TextTools, AwkGetlineFromACommandRunsNothing) {

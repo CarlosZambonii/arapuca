@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+from live_export import mask
 from nerdgraph import DEFAULT_SENSOR, run_nrql, settings_from_environment
 
 SCOPE = "logtype = 'arapuca' AND event_type != 'honeypot.lifecycle'"
@@ -55,13 +56,28 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"FACET mitre.technique_id, mitre.technique LIMIT {FACET_LIMIT} {{window}}",
     decoys=f"SELECT count(*) AS hits FROM Log WHERE {SCOPE} AND decoy IS NOT NULL "
     f"FACET decoy LIMIT {FACET_LIMIT} {{window}}",
-    samples=f"SELECT latest(size_bytes) AS size FROM Log WHERE {SCOPE} AND "
+    # Ordered by the first aggregate, so latest(timestamp) first makes
+    # the cap keep the most recent samples; latest(size_bytes) first
+    # kept the largest and the summary called them the most recent.
+    samples=f"SELECT latest(timestamp) AS last_seen, latest(size_bytes) AS size "
+    f"FROM Log WHERE {SCOPE} AND "
     f"event_type = 'capture.download' AND quarantined IS TRUE AND duplicate IS FALSE "
     f"FACET sha256 LIMIT {SAMPLE_LIMIT} {{window}}",
+    # Only ok lookups carry a label worth printing: latest() over every
+    # row let an error or duplicate row's empty label, or an older ok
+    # label beside a newer error, stand as the verdict.
+    # The verdict window is wider than the week (see main): a verdict
+    # is cumulative, and a sample recaptured this week whose lookup ran
+    # last week read as unknown to VirusTotal.
     verdicts=f"SELECT latest(vt_popular_label) AS label FROM Log WHERE {SCOPE} "
-    f"AND event_type = 'capture.vt_lookup' FACET sha256 LIMIT MAX {{window}}",
+    f"AND event_type = 'capture.vt_lookup' AND vt_status = 'ok' "
+    f"FACET sha256 LIMIT MAX {{window}}",
     blocked=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
     f"outcome = 'blocked_address' FACET blocked_range LIMIT 10 {{window}}",
+    # The total beside the top 10: summing the table published the
+    # ten busiest ranges as every refused attempt.
+    blocked_total=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
+    f"outcome = 'blocked_address' {{window}}",
     denied=f"SELECT count(*) AS attempts FROM Log WHERE {SCOPE} AND "
     f"event_type = 'ssh.channel_denied' FACET request_type LIMIT 10 {{window}}",
     session_depth=f"SELECT count(*) AS sessions, "
@@ -81,6 +97,26 @@ QUERIES: OrderedDict[str, str] = OrderedDict(
     f"event_type IN ('ssh.session_end', 'telnet.session_end') "
     f"AND command_count >= {MIN_COMMANDS_FOR_VERDICT} AND classification = 'unknown' "
     f"FACET classification_reason LIMIT 5 {{window}}",
+    # The agent-compatible axis has no other consumer: without this list
+    # the label is telemetry nobody reads. One row per session (or HTTP
+    # connection aggregate), with the reasons, for a person to review.
+    # Faceted by address as well as session: an HTTP aggregate spans
+    # connections, and one row per connection listed the same address
+    # again and again. The address is masked before it is printed and
+    # the rows dedupe on the masked form; the limit is wider than the
+    # list so the duplicates do not crowd out other sessions first.
+    # Raw rows, newest first, not latest() per field: latest() mixes
+    # fields from different rows, so a session could print one row's
+    # score beside another row's reason. One row per session_end (or
+    # HTTP aggregate); the dedupe in agent_session_lines is by the
+    # address itself, not its masked /24, which dropped every other
+    # attacker sharing the prefix.
+    agent_sessions=f"SELECT session_id, service, src_ip, agent_score AS score, "
+    f"agent_reason AS reason, command_count AS commands, "
+    f"session_request_count AS requests FROM Log WHERE {SCOPE} "
+    f"AND agent_compatible IS TRUE "
+    f"AND event_type IN ('ssh.session_end', 'telnet.session_end', 'http.request') "
+    f"{{window}} ORDER BY timestamp DESC LIMIT 100",
 )
 
 
@@ -99,8 +135,22 @@ def first_number(row: dict[str, Any]) -> int:
 
 
 def escaped(name: str) -> str:
-    """A facet name safe inside a Markdown table cell."""
-    return name.replace("|", "\\|")
+    """A facet name safe inside a Markdown table cell.
+
+    Facet values are attacker-influenced (decoy names, labels, reasons):
+    a pipe breaks the table, a backtick breaks the code span, a link
+    or raw HTML renders as the attacker's markup in the committed
+    report, and a newline breaks the row."""
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in name)
+    return (
+        cleaned.replace("\\", "\\\\")
+        .replace("`", "\\`")
+        .replace("|", "\\|")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
 
 
 def table(
@@ -137,7 +187,10 @@ def table(
             if facet_of(row) not in prev and previous_full:
                 line += f" not in last week's top {FACET_LIMIT} |"
             else:
-                line += f" {change(first_number(row), prev.get(facet_of(row), 0))} |"
+                delta = change(
+                    first_number(row), prev.get(facet_of(row), 0), had_previous=bool(prev)
+                )
+                line += f" {delta} |"
         lines.append(line)
     if prev:
         current = {facet_of(row) for row in rows}
@@ -155,15 +208,83 @@ def table(
     return "\n".join(lines) + "\n"
 
 
-def change(current: int, previous: int) -> str:
-    """Describe a change without pretending to more precision than exists."""
+def change(current: int, previous: int, *, had_previous: bool = False) -> str:
+    """Describe a change without pretending to more precision than exists.
+
+    Zero last week is only the first week with data when last week had
+    no data at all; a row that is merely new says so, instead of every
+    new country reading as the sensor's first week."""
     if previous == 0:
-        return "no comparable week" if current == 0 else "first week with data"
+        if current == 0:
+            return "about the same as the week before" if had_previous else "no comparable week"
+        return "new this week" if had_previous else "first week with data"
     delta = (current - previous) / previous * 100
     if abs(delta) < 5:
         return "about the same as the week before"
     direction = "up" if delta > 0 else "down"
     return f"{direction} {abs(delta):.0f}% on the week before"
+
+
+def agent_session_lines(rows: list[dict[str, Any]]) -> list[str]:
+    if not rows:
+        return ["_None this week._"]
+    # One line per HTTP address: the aggregate spans connections, so
+    # each connection's row restated the same address with a slightly
+    # older count. The fullest row wins. The key is the address itself,
+    # never printed; deduping on the masked /24 dropped every other
+    # attacker in the prefix. Shell sessions stay one line each; their
+    # session id is the identity.
+    deduped: list[dict[str, Any]] = []
+    http_by_address: dict[str, int] = {}
+
+    def fields(row: dict[str, Any]) -> tuple[str, str, str]:
+        facet_value = row.get("facet")
+        if isinstance(facet_value, list):
+            names = facet_value
+            return (
+                str(names[0] or "") if names else "",
+                str(names[1]) if len(names) > 1 else "",
+                str(names[2]) if len(names) > 2 and names[2] else "",
+            )
+        return (
+            str(row.get("session_id") or ""),
+            str(row.get("service") or ""),
+            str(row.get("src_ip") or ""),
+        )
+
+    for row in rows:
+        session_id, service, address = fields(row)
+        if service != "http":
+            deduped.append(row)
+            continue
+        key = address or session_id
+        volume = int(row.get("commands") or row.get("requests") or 0)
+        if key in http_by_address:
+            kept = deduped[http_by_address[key]]
+            if volume > int(kept.get("commands") or kept.get("requests") or 0):
+                deduped[http_by_address[key]] = row
+            continue
+        http_by_address[key] = len(deduped)
+        deduped.append(row)
+    capped = len(deduped) > 25
+    deduped = deduped[:25]
+    lines = [
+        "| Session | Protocol | Score | Commands/requests | Why |",
+        "|---|---|---:|---:|---|",
+    ]
+    for row in deduped:
+        session_id, service, address = fields(row)
+        if service == "http" and address:
+            session = escaped(mask(address) or session_id)
+        else:
+            session = escaped(session_id)
+        score = float(row.get("score") or 0)
+        volume = int(row.get("commands") or row.get("requests") or 0)
+        reason = escaped(str(row.get("reason") or ""))
+        lines.append(f"| `{session}` | {escaped(service)} | {score:.2f} | {volume:,} | {reason} |")
+    if capped:
+        lines += ["", "The list is capped at 25; there may be more."]
+    return lines
 
 
 def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: str = "") -> str:
@@ -180,21 +301,32 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
     samples = results["samples"]
     prev_samples = previous.get("samples") or []
     blocked = results["blocked"]
-    blocked_total = sum(first_number(row) for row in blocked)
-    before_blocked = sum(first_number(row) for row in previous.get("blocked") or [])
+    blocked_total = int(
+        ((results.get("blocked_total") or [{}])[0]).get("attempts")
+        or sum(first_number(row) for row in blocked)
+    )
+    before_blocked = int(
+        ((previous.get("blocked_total") or [{}])[0]).get("attempts")
+        or sum(first_number(row) for row in previous.get("blocked") or [])
+    )
     auth_total = sum(first_number(row) for row in results["authentication"])
     before_auth = sum(first_number(row) for row in previous.get("authentication") or [])
 
     prev_depth = {
         facet_of(row): int(row.get("sessions") or 0) for row in previous.get("session_depth") or []
     }
-    session_depth = [
-        f"| {facet_of(row)} | {int(row.get('sessions') or 0):,} | "
-        f"{int(row.get('single_command') or 0):,} | "
-        f"{float(row.get('average_commands') or 0):.1f} | "
-        f"{change(int(row.get('sessions') or 0), prev_depth.get(facet_of(row), 0))} |"
-        for row in results["session_depth"]
-    ]
+    session_depth = []
+    for row in results["session_depth"]:
+        depth_change = change(
+            int(row.get("sessions") or 0),
+            prev_depth.get(facet_of(row), 0),
+            had_previous=bool(prev_depth),
+        )
+        session_depth.append(
+            f"| {facet_of(row)} | {int(row.get('sessions') or 0):,} | "
+            f"{int(row.get('single_command') or 0):,} | "
+            f"{float(row.get('average_commands') or 0):.1f} | {depth_change} |"
+        )
 
     # The sample list is capped at SAMPLE_LIMIT, so a count comparison is
     # only honest when neither week hit the cap.
@@ -219,12 +351,16 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         "",
         "## Summary",
         "",
-        f"- **{events:,} events** ({change(events, before_events)}) from "
-        f"**{attackers:,} distinct addresses** ({change(attackers, before_attackers)}) "
-        f"across **{sessions:,} sessions** ({change(sessions, before_sessions)}).",
+        f"- **{events:,} events** "
+        f"({change(events, before_events, had_previous=before_events > 0)}) from "
+        f"**{attackers:,} distinct addresses** "
+        f"({change(attackers, before_attackers, had_previous=before_events > 0)}) "
+        f"across **{sessions:,} sessions** "
+        f"({change(sessions, before_sessions, had_previous=before_events > 0)}).",
         f"- **{plural(len(samples), 'new sample')}** captured and quarantined" + samples_note,
         f"- **{blocked_total:,} download attempts refused** "
-        f"by the address policy ({change(blocked_total, before_blocked)}).",
+        f"by the address policy "
+        f"({change(blocked_total, before_blocked, had_previous=before_events > 0)}).",
         "",
     ]
 
@@ -239,7 +375,8 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
     parts += [
         "## Authentication attempts",
         "",
-        f"{auth_total:,} authentication attempts in total ({change(auth_total, before_auth)}).",
+        f"{auth_total:,} authentication attempts in total "
+        f"({change(auth_total, before_auth, had_previous=before_events > 0)}).",
         "",
         table(results["authentication"], "service", "attempts"),
         "",
@@ -275,6 +412,16 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         "",
         table(results["undecided"], "reason", "sessions"),
         "",
+        "### Agent-compatible sessions",
+        "",
+        "Sessions whose rhythm and narration are compatible with an LLM agent",
+        "driving the shell, listed for review. Compatible is not a detection:",
+        "a person pasting long commands at a deliberate pace earns the same",
+        "label, and an agent that does not narrate earns none. There is no",
+        "labelled ground truth behind the score, so no precision is claimed.",
+        "",
+        *agent_session_lines(results.get("agent_sessions") or []),
+        "",
         "## Decoy files taken",
         "",
         "Whoever took these credentials will use them somewhere, and that use is",
@@ -293,9 +440,9 @@ def build(results: dict[str, Any], previous: dict[str, Any], week: str, sensor: 
         ]
         for row in samples:
             sha = facet_of(row)
-            label = str(row.get("label") or "unknown to VirusTotal")
+            label = escaped(str(row.get("label") or "unknown to VirusTotal"))
             size = int(row.get("size") or 0)
-            parts.append(f"| `{sha[:16]}...` | {size:,} | {label} |")
+            parts.append(f"| `{escaped(sha[:16])}...` | {size:,} | {label} |")
         parts += [
             "",
             "Each one is in quarantine as `<sha256>.zip`, encrypted with the",
@@ -360,8 +507,12 @@ def main() -> int:
     earlier = completed - timedelta(days=7)
     window = f"SINCE '{completed.isoformat()}' UNTIL '{monday.isoformat()}'"
     previous_window = f"SINCE '{earlier.isoformat()}' UNTIL '{completed.isoformat()}'"
+    verdict_window = (
+        f"SINCE '{(completed - timedelta(days=90)).isoformat()}' UNTIL '{monday.isoformat()}'"
+    )
     results = {
-        name: run_nrql(query.format(window=window), **api) for name, query in QUERIES.items()
+        name: run_nrql(query.format(window=verdict_window if name == "verdicts" else window), **api)
+        for name, query in QUERIES.items()
     }
     labels = {facet_of(row): row.get("label") for row in results["verdicts"]}
     for sample in results["samples"]:
@@ -381,6 +532,7 @@ def main() -> int:
             "totals",
             "authentication",
             "blocked",
+            "blocked_total",
             "techniques",
             "countries",
             "session_depth",

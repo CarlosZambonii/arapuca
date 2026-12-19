@@ -48,6 +48,9 @@ enum class Persona : std::uint8_t {
 
 /// Everything one session knows about itself. Each session owns its own copy,
 /// so a file an attacker creates is theirs alone and is gone afterwards.
+// Field order is by topic, and there is one of these per session, so the
+// padding is not worth scattering related fields for.
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
 struct ShellContext {
     std::string username = "root";
     std::string hostname = "srv-web-03";
@@ -177,6 +180,10 @@ struct ShellContext {
     /// children take pids from first_child_pid on; next_pid is the one the
     /// command now being run has.
     int pid = 41124;
+    /// $BASHPID: the pid of the (sub)shell now running, which a child
+    /// shell and a subshell change while $$ stays the login shell's.
+    /// Zero means the same as pid.
+    int bash_pid = 0;
     /// $PPID of the SSH shell: the sshd process of the session, which
     /// `ps aux` shows as "sshd: user [priv]".
     int parent_pid = 41122;
@@ -187,6 +194,11 @@ struct ShellContext {
         int status;
         /// The command as jobs prints it.
         std::string command;
+        /// Steady-clock millisecond when the job ends; a job whose
+        /// sleep has not run out is Running until then. 0: finished.
+        std::int64_t finish_at_ms = 0;
+        /// Ended by a signal: status is 128+signal.
+        bool terminated = false;
     };
 
     std::map<int, BackgroundJob> background_jobs;
@@ -274,9 +286,30 @@ struct ShellContext {
     /// Set by such a sudo while the line unwinds; the shell then moves
     /// the line into pending_sudo_line.
     bool sudo_hold_line = false;
-    /// Set while a line whose sudo got three wrong passwords runs again:
-    /// that sudo fails without asking, its message already printed.
-    bool sudo_refused = false;
+    /// A sudo inside a pipeline, if, loop, subshell or $(...) cannot be
+    /// resumed where it stopped, so its line is replayed whole once the
+    /// password is in. The replay must not repeat the line's effects or
+    /// its output, and must not ask again at the sudo that already
+    /// prompted (a `sudo -k` earlier in the line would clear the
+    /// timestamp the password just set, for ever). Each sudo invocation
+    /// in a run takes an ordinal; the ones already answered for this
+    /// held line are remembered here, by ordinal, and the replay's
+    /// terminal output stays muted until the answered sudo is reached,
+    /// because the output before it was shown before the prompt.
+    int sudo_call_count = 0;
+    int pending_sudo_ordinal = 0;
+    std::set<int> sudo_preapproved;
+    std::set<int> sudo_refused_ordinals;
+    /// The wrapped command the answered/refused ordinal named. An
+    /// ordinal alone can land on a different sudo when a replay takes
+    /// another path; the approval answers only for the same command.
+    std::map<int, std::vector<std::string>> sudo_preapproved_commands;
+    std::map<int, std::vector<std::string>> sudo_refused_commands;
+    /// Set when a held line's replay reaches the sudo that prompted:
+    /// only then is its prefix capture a duplicate of the prompt's.
+    bool sudo_replay_reached = false;
+    int sudo_mute_until = 0;
+    bool sudo_muted = false;
     /// When sudo stops trusting the password typed last, as its
     /// timestamp_timeout (15 minutes on Ubuntu) has it. Until then a sudo
     /// in this session runs without asking again. Empty: never typed.
@@ -287,6 +320,11 @@ struct ShellContext {
     /// memory, so the service can tell a mark the attacker deleted from
     /// one that was never there.
     std::set<std::string> remembered_tmp;
+    /// What each remembered /tmp file looked like when this session
+    /// was handed it (or last harvested it): harvest only upserts a
+    /// file this session actually changed, so a mark another session
+    /// deleted is not resurrected by this one still holding it.
+    std::map<std::string, std::string> remembered_tmp_seen;
 
     /// This session's share of the process wide budget for files written,
     /// variables and function bodies.
@@ -320,6 +358,20 @@ struct ShellContext {
     /// The port the attacker connected to: 22 for SSH, 23 for Telnet.
     std::uint16_t local_port = 22;
     /// The name of the command now being run, which /proc/self/comm shows.
+    /// True while a background job runs: it does not hold the shell,
+    /// so a sleep in one does not wait.
+    bool in_background = false;
+    /// Seconds of real waiting this line has already spent in sleep,
+    /// against the per-line cap.
+    double slept_this_line = 0.0;
+    /// Wall time this line spent parked in sleep (the wait plus
+    /// queueing to resume). The shell subtracts it from the session
+    /// budget: waiting is not interpreter work.
+    std::chrono::nanoseconds parked_this_line{0};
+    /// Run a wait without holding an interpreter slot, installed by
+    /// the interpreter around a handler call so a staged sleep (find
+    /// -exec sh -c sleep) parks like the builtin. Empty outside one.
+    std::function<std::chrono::steady_clock::duration(const std::function<void()>&)> park_hook;
     std::string current_command;
     /// The pid /proc/self/status last named: the same command run again
     /// takes a new pid, so the status is rewritten even when the name is
@@ -390,13 +442,25 @@ struct KnownProgram {
 [[nodiscard]] const std::vector<KnownProgram>& known_programs();
 
 /// Whether the session's user may write `path`, which must be canonical
-/// (no links in it): root anywhere but /proc and /sys, anyone else only in
-/// their home and the world writable directories.
+/// (no links in it). Mode, owner and group decide as the kernel reads
+/// them: an existing file needs its w bit for this user, a new entry
+/// needs w and x on its directory, every directory above needs x, and
+/// root writes anywhere but /proc, /sys and a read-only mount.
 [[nodiscard]] bool may_write(const ShellContext& context, std::string_view path);
 /// Why a write to `path` fails, as the kernel words it: "Read-only file
 /// system" when the mount holding it is read only in /proc/mounts (for root
 /// too), "Permission denied" for the rules above, empty when it may write.
 [[nodiscard]] std::string_view write_denial(const ShellContext& context, std::string_view path);
+/// Why taking the entry at `path` out of its directory fails: the
+/// directory needs w and x for this user, and a sticky directory keeps
+/// other users' files ("Operation not permitted"), however writable
+/// it is. Removing a file is its directory's business, not the file's
+/// mode: a 444 file of one's own still goes.
+[[nodiscard]] std::string_view unlink_denial(const ShellContext& context, std::string_view path);
+/// Whether the session's user may execute (or enter) the node at
+/// canonical `path`: its x bit for this user's class, and x on every
+/// directory above it.
+[[nodiscard]] bool may_execute(const ShellContext& context, std::string_view path);
 
 /// Whether the session's user is kept out of `path`, which must be
 /// canonical: /root is closed to everyone but root.
@@ -451,6 +515,9 @@ struct SystemProcess {
     const char* state = "Ss";
     /// CPU seconds per second of uptime, for the TIME column.
     double cpu_rate = 0.0;
+    /// The parent `ps -ef` shows: 1 for a daemon, 2 for a kernel
+    /// thread, the master for a worker.
+    int ppid = 1;
 };
 
 [[nodiscard]] const std::vector<SystemProcess>& host_system_processes();
@@ -474,6 +541,60 @@ void seed_persona_memory(ShellContext& context);
 /// PersonaState enforces. Called after each command, so a mark survives
 /// however the session ends.
 void harvest_persona_memory(ShellContext& context);
+
+/// Resolve a name the way the persona can, staged: /etc/hosts first,
+/// then the public names a resolver would know, then a deterministic
+/// public address for any other plausible domain. Nothing for a name
+/// no resolver would answer: a bad label, a one-letter or reserved
+/// TLD, a single label /etc/hosts does not name. No socket is opened;
+/// wget, curl, ping and the DNS tools all read this one answer, so
+/// they cannot disagree about where a host is.
+[[nodiscard]] std::optional<std::string> staged_resolve(const ShellContext& context,
+                                                        std::string_view name);
+
+/// The size a staged download of `url` announces and saves: one size
+/// per URL, the same through wget, curl and the camera's wget, so the
+/// Length line and the file on disk always agree.
+[[nodiscard]] std::size_t staged_download_size(std::string_view url);
+/// The staged body of that download, exactly that size: a script for
+/// a script name, an ELF header and padding for the rest. Data only;
+/// nothing here is ever run (invariant S1).
+[[nodiscard]] std::string staged_download_body(std::string_view url);
+
+/// One socket the persona holds, as netstat, ss, lsof and
+/// /proc/net/{tcp,tcp6,udp,unix} all read it: one table, so the four
+/// cannot disagree about what listens where or who owns it.
+struct StagedSocket {
+    std::string proto;   ///< tcp, tcp6, udp or unix
+    std::string local;   ///< 0.0.0.0:22, :::22, or a unix path
+    std::string remote;  ///< 0.0.0.0:* or the peer
+    std::string state;   ///< LISTEN, ESTABLISHED, or empty for udp/unix
+    int pid = 0;
+    std::string program;  ///< sshd, nginx, ...
+    std::string user;
+    std::uint64_t inode = 0;
+    std::uint64_t send_queue = 0;
+    bool stream = true;  ///< unix: stream or datagram
+};
+
+/// The persona's sockets: the listeners behind its daemons and this
+/// session's own established connection. The Bash persona only; the
+/// camera builds its own from /proc.
+[[nodiscard]] std::vector<StagedSocket> staged_sockets(const ShellContext& context);
+
+/// Major and minor numbers of a character device path, as ls -l and
+/// stat %t/%T print them. {0, 0} for anything that is not one of the
+/// staged devices.
+[[nodiscard]] std::pair<int, int> device_numbers(std::string_view path);
+/// Bytes a staged device yields when read: zeros from /dev/zero and
+/// /dev/full, fresh bytes from /dev/random and /dev/urandom, at most
+/// `limit` of them. Empty for any other path.
+[[nodiscard]] std::string device_content(ShellContext& context,
+                                         std::string_view path,
+                                         std::size_t limit);
+/// Which standard stream a resolved path names (/dev/stdin,
+/// /dev/fd/1, /proc/self/fd/2 and their kin): 0, 1 or 2, or -1.
+[[nodiscard]] int standard_stream_of(std::string_view path);
 
 struct CommandOutcome {
     /// What the command writes to standard output.
@@ -614,6 +735,12 @@ public:
         /// The same for standard error, which is apart from the output only
         /// in a one shot command; at a terminal it joins the output first.
         bool error_truncated = false;
+        /// This line was a sudo password, not a command: services
+        /// record a placeholder event and do not count it.
+        bool sudo_password_input = false;
+        /// Unknown commands with their occurrence counts, before the
+        /// distinct-name list above collapses repeats.
+        std::map<std::string, std::size_t> unknown_occurrences;
     };
 
     /// Run one line, or one script for a one shot command. Nothing is
@@ -622,11 +749,34 @@ public:
     /// `ssh host sh < script`.
     Result execute(std::string_view line, std::string_view stdin_data = {});
 
+    /// Execute work that must not be dropped under contention: the
+    /// command a sudo wrapped and the replay of a held line, run
+    /// once the password is in. An ordinary line that cannot get an
+    /// interpreter slot in time is dropped silently, as a slow
+    /// server looks; dropping these instead lost the line, and the
+    /// password typed for it was then read as a command and
+    /// recorded. These wait for a slot however long the holders,
+    /// themselves deadline bounded, take.
+    Result execute_must_run(std::string_view line, std::string_view stdin_data = {});
+
+    /// Replay a line held at its sudo prompt. The prefix before the
+    /// sudo was captured when the prompt was shown, so what the
+    /// replay records again for that prefix is removed from the
+    /// result: one fetch, one capture, whichever way the prompt
+    /// ends. The line is already in the history as typed, so the
+    /// replay leaves no second entry there.
+    Result execute_held_line(const std::string& held, std::string_view stdin_data = {});
+
     /// Read a login script such as /etc/profile into this session, as a
     /// login shell does before its first prompt. Nothing when it is missing.
     void source_login_profile(const std::string& path);
 
     [[nodiscard]] std::string prompt() const;
+
+    /// Ctrl-C at a sudo prompt: the wrapped command never runs, the
+    /// rest of the line is dropped, and what ran before the sudo
+    /// stands, as it does on a real terminal.
+    void cancel_pending_sudo();
 
     [[nodiscard]] const ShellContext& context() const {
         return context_;
@@ -669,10 +819,29 @@ public:
 #endif
 
 private:
+    enum class SlotPolicy : std::uint8_t { Timed, WaitForever };
+
+    Result execute_with_policy(std::string_view line,
+                               std::string_view stdin_data,
+                               SlotPolicy policy);
+
     const CommandRegistry* registry_;
     ShellContext context_;
     /// Lines of a command still waiting for its closing keyword or quote.
     std::string pending_;
+    /// The session as it stood when a held line stopped at its sudo
+    /// prompt, effects before the sudo included. Kept while the prompt
+    /// waits so Ctrl-C can adopt it; the password path replays the line
+    /// from the pre-line context instead and discards this.
+    std::optional<ShellContext> sudo_prefix_context_;
+    std::size_t sudo_prefix_held_ = 0;
+    /// The parked prefix context is a second copy of the session;
+    /// its bytes are charged to the same lease while it waits.
+    bool sudo_prefix_charged_ = false;
+    /// What the prefix of the held line already reported at the
+    /// prompt, so the replay does not report it a second time.
+    std::vector<std::string> sudo_prefix_urls_;
+    std::map<std::string, std::size_t> sudo_prefix_unknown_;
 };
 
 /// The error a real bash gives, which is what makes an unknown command look

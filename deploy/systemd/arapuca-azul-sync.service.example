@@ -1,0 +1,39 @@
+# Example only: copy to ~/.config/systemd/user/arapuca-azul-sync.service,
+# fill in the paths and host, then enable the timer. Nothing in this
+# repository activates it.
+#
+# The quarantine password is read from an environment file that only the
+# operator can read (chmod 600), never from the unit itself:
+#   ARAPUCA_QUARANTINE_PASSWORD=...
+#   ARAPUCA_SSH_HOST=ubuntu@<vps>
+[Unit]
+Description=Copy Arapuca quarantine samples into the private Azul instance
+# No network-online.target: that is a system unit, and this is a user
+# unit, whose manager has no such target to wait for. A run that
+# starts before the network is up fails and the next timer tick
+# retries; the pull's own timeouts bound the wait.
+# Alert on failure: point this at a unit that notifies the operator
+# (mail, a webhook, a chat bot). Without it a broken sync is silent.
+#OnFailure=arapuca-azul-sync-alert.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/arapuca/azul-sync.env
+WorkingDirectory=%h/arapuca
+ExecStart=%h/arapuca/.venv/bin/python tools/azul_sync.py sync --dispatcher http://127.0.0.1:8111
+# A run that cannot finish should not overlap the next timer tick; the
+# tool's own lock already refuses a second run, this bounds the first.
+# The bound sits above the tool's own worst case: the pull listing and
+# the transfer each allow an hour, the push deadline another, and a
+# sample already in flight when the deadline passes can add its two
+# request timeouts (a slow drip is capped by the reply deadline), so
+# 2h killed a healthy run the tool would have finished.
+TimeoutStartSec=4h
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# The default --local-dir. A different --local-dir in ExecStart needs
+# its path added here, or ProtectSystem makes it read-only and the
+# run fails writing state.
+ReadWritePaths=%h/.local/share/arapuca

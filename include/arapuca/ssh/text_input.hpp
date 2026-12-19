@@ -8,6 +8,7 @@
 
 #include <arapuca/ssh/shell.hpp>
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,16 +17,24 @@ namespace arapuca::ssh {
 
 struct TextSource {
     std::string name;  ///< as given, or "-" for standard input
-    std::string_view text;
+    std::string text;  ///< owned: a staged binary's bytes are built on read
 };
 
 /// The inputs for `files`, or standard input when it is empty. Errors go to
-/// `outcome` as "<tool>: <name>: No such file or directory". The views point
-/// into `context`, so they live as long as the call.
+/// `outcome` as "<tool>: <name>: No such file or directory".
 [[nodiscard]] std::vector<TextSource> gather_sources(const ShellContext& context,
                                                      const std::vector<std::string>& files,
                                                      std::string_view tool,
                                                      CommandOutcome& outcome);
+
+/// The same, for a tool that gathers its operands one call at a time (awk,
+/// whose VAR=value operands sit between files): `total` carries what the
+/// earlier calls already read, so the bound holds across all of them.
+[[nodiscard]] std::vector<TextSource> gather_sources(const ShellContext& context,
+                                                     const std::vector<std::string>& files,
+                                                     std::string_view tool,
+                                                     CommandOutcome& outcome,
+                                                     std::size_t& total);
 
 /// Lines without their newlines. A last line without one still counts.
 [[nodiscard]] std::vector<std::string_view> split_lines(std::string_view text);

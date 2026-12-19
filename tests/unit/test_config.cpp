@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -243,6 +244,65 @@ TEST(ConfigClamp, BodyAndSampleCeilingsAreEnforced) {
     EXPECT_EQ(arapuca::limits::kMaxSampleBytes, config.capture.max_sample_bytes);
 }
 
+// The quarantine budget, the VirusTotal allowance and the flush cadence
+// are limits like the session caps: a file may tighten them, never
+// loosen them past the compiled ceiling.
+TEST(ConfigClamp, QuarantineVtAndFlushCeilingsAreEnforced) {
+    Config config = Config::parse(
+        "events:\n  flush_every: 999999999\n"
+        "capture:\n  quarantine_max_total_bytes: 99999999999999\n"
+        "  quarantine_max_files: 999999\n"
+        "  virustotal:\n    requests_per_minute: 9999\n    requests_per_day: 999999\n");
+    const auto clamped = config.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMaxFlushEvery, config.events.flush_every);
+    EXPECT_EQ(arapuca::limits::kMaxQuarantineTotalBytes, config.capture.quarantine_max_total_bytes);
+    EXPECT_EQ(arapuca::limits::kMaxQuarantineFiles, config.capture.quarantine_max_files);
+    EXPECT_EQ(arapuca::limits::kMaxVtRequestsPerMinute, config.capture.vt_requests_per_minute);
+    EXPECT_EQ(arapuca::limits::kMaxVtRequestsPerDay, config.capture.vt_requests_per_day);
+    EXPECT_EQ(5U, clamped.size());
+}
+
+// A zero session cap on a running listener would refuse every
+// connection in silence. It is refused at startup instead; a disabled
+// listener never reads its cap, so zero there is left alone.
+// One scenario per listener kind, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+TEST(ConfigValidate, ZeroSessionCapsAreRefusedOnEnabledListeners) {
+    for (const char* yaml : {"ssh:\n  max_sessions: 0\n",
+                             "ssh:\n  max_sessions_per_ip: 0\n",
+                             "http:\n  max_sessions: 0\n",
+                             "telnet:\n  enabled: true\n  max_sessions: 0\n",
+                             "telnet:\n  enabled: true\n  max_sessions_per_ip: 0\n"}) {
+        Config config = Config::parse(yaml);
+        EXPECT_THROW({ (void)config.validate_and_clamp(); }, ConfigError) << yaml;
+    }
+    Config disabled = Config::parse(
+        "ssh:\n  enabled: false\n  max_sessions: 0\n"
+        "telnet:\n  max_sessions: 0\n");
+    EXPECT_NO_THROW({ (void)disabled.validate_and_clamp(); });
+}
+
+TEST(ConfigClamp, EventLogSizeCeilingIsEnforcedAndZeroRefused) {
+    Config config = Config::parse("events:\n  max_bytes: 999999999999\n");
+    const auto clamped = config.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMaxEventLogBytes, config.events.max_bytes);
+    ASSERT_FALSE(clamped.empty());
+    EXPECT_NE(std::string::npos, clamped.front().find("events.max_bytes"));
+
+    Config zero = Config::parse("events:\n  max_bytes: 0\n");
+    EXPECT_THROW({ (void)zero.validate_and_clamp(); }, ConfigError);
+
+    // A cap smaller than a few events is a self-inflicted denial of
+    // telemetry: every event rotates and discards the last. It is
+    // raised to the compiled floor, with the same warning a ceiling
+    // clamp gets.
+    Config tiny = Config::parse("events:\n  max_bytes: 128\n");
+    const auto raised = tiny.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMinEventLogBytes, tiny.events.max_bytes);
+    ASSERT_FALSE(raised.empty());
+    EXPECT_NE(std::string::npos, raised.front().find("events.max_bytes"));
+}
+
 TEST(ConfigClamp, PerIpLimitCannotExceedTheGlobalLimit) {
     Config config = Config::parse("ssh:\n  max_sessions: 4\n  max_sessions_per_ip: 8\n");
     (void)config.validate_and_clamp();
@@ -311,9 +371,12 @@ TEST(ConfigValidate, PersonaIsValidated) {
                              "persona:\n  server_status_started_at: 12345\n"}) {
         EXPECT_TRUE(refused(Config::parse(yaml))) << yaml;
     }
+    // A well formed machine_id that is the sensor's own passes. The
+    // collection template's example value is refused instead, which
+    // test_persona_example_guard.cpp covers field by field.
     EXPECT_FALSE(
         refused(Config::parse("persona:\n  machine_id: "
-                              "\"0123456789abcdef0123456789abcdef\"\n")));
+                              "\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n")));
 }
 
 // The name reaches NRQL in the export tools and a file name in the
@@ -351,10 +414,23 @@ TEST(ConfigValidate, CollidingPortsAreRejected) {
 }
 
 TEST(ConfigValidate, ZeroesAreClampedUpToOne) {
-    Config config = Config::parse("events:\n  flush_every: 0\n  bus_capacity: 0\n");
+    Config config =
+        Config::parse("events:\n  flush_every: 0\n  bus_capacity: 0\n  flush_interval_ms: 0\n");
     (void)config.validate_and_clamp();
     EXPECT_EQ(1U, config.events.flush_every);
     EXPECT_EQ(1U, config.events.bus_capacity);
+    EXPECT_GE(config.events.flush_interval.count(), 1);
+}
+
+TEST(ConfigClamp, DisabledFeaturesDoNotWarnAboutTheirCeilings) {
+    Config config = Config::parse(
+        "ssh:\n  enabled: false\n  max_sessions: 999999\n"
+        "capture:\n  enabled: false\n  max_sample_bytes: 999999999\n");
+    const auto notes = config.validate_and_clamp();
+    for (const std::string& note : notes) {
+        EXPECT_EQ(std::string::npos, note.find("ssh.max_sessions")) << note;
+        EXPECT_EQ(std::string::npos, note.find("capture.max_sample_bytes")) << note;
+    }
 }
 
 TEST(ConfigLoad, MissingFileIsReported) {
@@ -388,14 +464,29 @@ TEST(ConfigKeys, ASectionThatIsNotAMappingIsAnError) {
 
 // The files that ship are read by the real parser, so a key renamed in the
 // code and not in the file shows up here instead of on the sensor.
+// Every shipped file through the real parser, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(ConfigKeys, TheShippedFilesHaveNoUnknownKey) {
-    for (const char* name :
-         {"/arapuca.yaml", "/arapuca.dev.yaml", "/arapuca.collection.example.yaml"}) {
+    for (const char* name : {"/arapuca.yaml", "/arapuca.dev.yaml"}) {
         const Config config = Config::load(std::string(ARAPUCA_CONFIG_DIR) + name);
         for (const auto& warning : config.warnings) {
             EXPECT_EQ(std::string::npos, warning.find("unknown key")) << name << ": " << warning;
         }
     }
+    // The collection template parses with no unknown key either, and
+    // then load refuses it: its persona values are the published
+    // examples, and a sensor must generate its own. See
+    // test_persona_example_guard.cpp.
+    const std::ifstream input(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml");
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    const Config template_config = Config::parse(buffer.str());
+    for (const auto& warning : template_config.warnings) {
+        EXPECT_EQ(std::string::npos, warning.find("unknown key")) << warning;
+    }
+    EXPECT_THROW(
+        (void)Config::load(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml"),
+        ConfigError);
 }
 
 TEST(ConfigValidate, ZeroLimitsAreRefused) {

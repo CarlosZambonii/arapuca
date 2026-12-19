@@ -1,6 +1,7 @@
 #include <arapuca/capture/hashing.hpp>
 #include <arapuca/capture/quarantine.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/util/private_file.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <system_error>
@@ -51,12 +53,19 @@ bool replace_metadata(const std::filesystem::path& path, mode_t mode, Write writ
     if (fd < 0) {
         return false;
     }
-    std::ofstream output(temporary, std::ios::binary);
-    const bool protected_file = ::fchmod(fd, mode) == 0;
-    bool ok = protected_file && output && write(output);
-    output.close();
-    ok = ok && output && ::fdatasync(fd) == 0;
-    ::close(fd);
+    // Through the mkstemp descriptor itself, not by reopening the name:
+    // the descriptor is the file that was created private, whatever the
+    // name points at by the time of the write.
+    std::FILE* stream = ::fdopen(fd, "wb");
+    if (stream == nullptr) {
+        ::close(fd);
+        std::filesystem::remove(temporary, error);
+        return false;
+    }
+    bool ok = ::fchmod(fd, mode) == 0 && write(stream);
+    ok = std::fflush(stream) == 0 && ok;
+    ok = ok && ::fdatasync(fd) == 0;
+    ok = std::fclose(stream) == 0 && ok;
     if (ok) {
         std::filesystem::last_write_time(temporary, stored_at, error);
         if (!error) {
@@ -95,9 +104,9 @@ bool scrub_sidecar(const std::filesystem::path& path) {
     if (data.erase("zip_password") == 0) {
         return true;
     }
-    return replace_metadata(path, S_IRUSR | S_IWUSR, [&](std::ostream& output) {
-        output << data.dump(2) << '\n';
-        return static_cast<bool>(output);
+    return replace_metadata(path, S_IRUSR | S_IWUSR, [&](std::FILE* output) {
+        const std::string scrubbed = data.dump(2) + "\n";
+        return std::fwrite(scrubbed.data(), 1, scrubbed.size(), output) == scrubbed.size();
     });
 }
 
@@ -128,18 +137,20 @@ bool scrub_zip_comment(const std::filesystem::path& path) {
         return true;
     }
     input.seekg(0);
-    return replace_metadata(path, S_IRUSR, [&](std::ostream& output) {
+    return replace_metadata(path, S_IRUSR, [&](std::FILE* output) {
         constexpr std::size_t kBufferSize = std::size_t{64} * 1024;
         std::array<char, kBufferSize> buffer{};
         auto remaining = size - kTailBytes + static_cast<std::streamoff>(kRecordBytes - 2);
         while (remaining > 0) {
             const auto count = std::min(remaining, static_cast<std::streamoff>(buffer.size()));
-            if (!input.read(buffer.data(), count) || !output.write(buffer.data(), count)) {
+            if (!input.read(buffer.data(), count) ||
+                std::fwrite(buffer.data(), 1, static_cast<std::size_t>(count), output) !=
+                    static_cast<std::size_t>(count)) {
                 return false;
             }
             remaining -= count;
         }
-        return static_cast<bool>(output.write("\0\0", 2));
+        return std::fwrite("\0\0", 1, 2, output) == 2;
     });
 }
 
@@ -445,16 +456,14 @@ StoreResult Quarantine::store(std::string_view data,
         if (origin.tls_unverified) {
             metadata["tls_unverified"] = true;
         }
+        // The sidecar names where the sample came from, so it is
+        // private like the archive: staged under a unique 0600 name,
+        // never through a fixed temporary a planted link could aim
+        // somewhere else.
         const auto sidecar = target.string() + ".json";
-        const auto staged_sidecar = sidecar + ".tmp";
-        std::ofstream output(staged_sidecar);
-        output << metadata.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
-        output.close();
-        if (output) {
-            std::filesystem::rename(staged_sidecar, sidecar, ec);
-        }
-        if (!output || ec) {
-            std::filesystem::remove(staged_sidecar, ec);
+        const std::string text =
+            metadata.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+        if (!util::write_private_file_atomically(sidecar, text)) {
             core::log().warn("could not publish quarantine metadata for {}", result.sha256);
         }
     }

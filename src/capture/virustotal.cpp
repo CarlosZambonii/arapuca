@@ -1,11 +1,9 @@
 #include <arapuca/capture/virustotal.hpp>
 #include <arapuca/core/logging.hpp>
+#include <arapuca/util/private_file.hpp>
 #include <arapuca/util/redaction.hpp>
 
 #include <curl/curl.h>
-
-#include <fcntl.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -23,6 +21,53 @@ bool is_hex_sha256(const std::string& value) {
     return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
                return std::isxdigit(static_cast<unsigned char>(c)) != 0;
            });
+}
+
+/// A count out of untrusted JSON, clamped before any narrowing: the fuzz
+/// smoke fed `790e+10` as a stat and nlohmann's value<int> converted the
+/// double out of range, which is undefined behaviour, not a big number.
+int json_count(const nlohmann::json& object, const char* key) {
+    if (!object.is_object() || !object.contains(key)) {
+        return 0;
+    }
+    const auto& value = object.at(key);
+    if (value.is_number_unsigned()) {
+        return static_cast<int>(std::min<std::uint64_t>(value.get<std::uint64_t>(), 1000000U));
+    }
+    if (value.is_number_integer()) {
+        return static_cast<int>(std::clamp<std::int64_t>(value.get<std::int64_t>(), 0, 1000000));
+    }
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (!(number > 0.0)) {
+            return 0;
+        }
+        return static_cast<int>(std::min(number, 1000000.0));
+    }
+    return 0;
+}
+
+/// Same clamp for an epoch: a double past int64 range is UB to convert.
+std::int64_t json_epoch(const nlohmann::json& object, const char* key) {
+    if (!object.is_object() || !object.contains(key)) {
+        return 0;
+    }
+    const auto& value = object.at(key);
+    if (value.is_number_unsigned()) {
+        return static_cast<std::int64_t>(
+            std::min<std::uint64_t>(value.get<std::uint64_t>(), 4102444800ULL));
+    }
+    if (value.is_number_integer()) {
+        return std::clamp<std::int64_t>(value.get<std::int64_t>(), 0, 4102444800LL);
+    }
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (!(number > 0.0)) {
+            return 0;
+        }
+        return static_cast<std::int64_t>(std::min(number, 4102444800.0));
+    }
+    return 0;
 }
 
 struct CurlDeleter {
@@ -127,27 +172,12 @@ void RateLimiter::persist_locked() const {
                               "\n";
     // Written in place it was truncated first, so a crash mid write left an
     // empty file, load() started from zero, and the day's budget was spent a
-    // second time against the key.
-    const std::string temporary = state_file_.string() + ".tmp";
-    bool ok = false;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-    const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd >= 0) {
-        ok = ::write(fd, state.data(), state.size()) == static_cast<ssize_t>(state.size()) &&
-             ::fsync(fd) == 0;
-        ok = (::close(fd) == 0) && ok;
-    }
-    std::error_code error;
-    if (ok) {
-        std::filesystem::rename(temporary, state_file_, error);
-    }
-    if (!ok || error) {
-        std::filesystem::remove(temporary, error);
-        if (!persist_warned_) {
-            persist_warned_ = true;
-            core::log().warn("could not persist the VirusTotal rate limit state to {}",
-                             state_file_.string());
-        }
+    // second time against the key. Staged under a unique private name and
+    // renamed, for the same reason and against a planted temporary.
+    if (!util::write_private_file_atomically(state_file_, state) && !persist_warned_) {
+        persist_warned_ = true;
+        core::log().warn("could not persist the VirusTotal rate limit state to {}",
+                         state_file_.string());
     }
 }
 
@@ -163,10 +193,10 @@ void RateLimiter::load() {
     try {
         nlohmann::json state;
         in >> state;
-        minute_epoch_ = state.value("minute_epoch", std::int64_t{0});
-        minute_count_ = state.value("minute_count", std::size_t{0});
-        day_epoch_ = state.value("day_epoch", std::int64_t{0});
-        day_count_ = state.value("day_count", std::size_t{0});
+        minute_epoch_ = json_epoch(state, "minute_epoch");
+        minute_count_ = static_cast<std::size_t>(json_count(state, "minute_count"));
+        day_epoch_ = json_epoch(state, "day_epoch");
+        day_count_ = static_cast<std::size_t>(json_count(state, "day_count"));
     } catch (const nlohmann::json::exception& error) {
         // A corrupt state file must not stop the honeypot. Starting from zero
         // risks one burst against the quota, which is recoverable; refusing to
@@ -211,22 +241,22 @@ VtReport parse_file_report(const nlohmann::json& body) {
     }
     {
         const auto& stats = attributes.at("last_analysis_stats");
-        const int malicious = stats.value("malicious", 0);
-        const int suspicious = stats.value("suspicious", 0);
-        report.detections = malicious + suspicious;
-        report.total_engines = report.detections + stats.value("undetected", 0) +
-                               stats.value("harmless", 0) + stats.value("timeout", 0) +
-                               stats.value("type-unsupported", 0) + stats.value("failure", 0);
+        report.detections = json_count(stats, "malicious") + json_count(stats, "suspicious");
+        report.total_engines = report.detections + json_count(stats, "undetected") +
+                               json_count(stats, "harmless") + json_count(stats, "timeout") +
+                               json_count(stats, "type-unsupported") + json_count(stats, "failure");
     }
 
     if (attributes.contains("popular_threat_classification")) {
         const auto& classification = attributes.at("popular_threat_classification");
-        report.popular_label =
-            util::sanitize(classification.value("suggested_threat_label", ""), 256).text;
+        if (classification.is_object()) {
+            report.popular_label =
+                util::sanitize(classification.value("suggested_threat_label", ""), 256).text;
+        }
     }
 
     if (attributes.contains("first_submission_date")) {
-        const auto seconds = attributes.value("first_submission_date", std::int64_t{0});
+        const auto seconds = json_epoch(attributes, "first_submission_date");
         if (seconds > 0) {
             report.first_seen =
                 core::to_rfc3339_millis(core::TimePoint{} + std::chrono::seconds{seconds});
@@ -283,6 +313,7 @@ VtReport VirusTotalClient::lookup(const std::string& sha256, const std::atomic<b
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, config_.timeout_seconds);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "arapuca-honeypot");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_callback);

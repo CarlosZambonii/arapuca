@@ -14,6 +14,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <new>
@@ -292,6 +293,10 @@ std::string Interpreter::prefix(std::size_t line) const {
 }
 
 int Interpreter::run(std::string_view source, std::string_view stdin_data) {
+    if (!preserve_wait_budget_) {
+        ctx_->slept_this_line = 0.0;
+        ctx_->parked_this_line = std::chrono::nanoseconds{0};
+    }
     const auto tree = script::parse(source, dialect_);
 
     Io io;
@@ -382,6 +387,20 @@ void Interpreter::write(std::string* target, std::string_view text) {
         return;
     }
     charge(1 + text.size() / 16);
+    if (ctx_->sudo_muted && target == terminal_) {
+        // A held line replaying: this output was already shown before
+        // the password prompt. Only the terminal is muted; pipes, files
+        // and substitutions still receive their bytes, so the rest of
+        // the line computes on the same values it did the first time.
+        // It is kept aside rather than dropped, bounded like the
+        // terminal stream: a replay that never reaches the sudo it
+        // was muted for took another path, and its output has not
+        // been shown to anyone.
+        const std::size_t room =
+            limits::kMaxPipeBytes - std::min(limits::kMaxPipeBytes, streams_->muted.size());
+        streams_->muted.append(text.substr(0, room));
+        return;
+    }
     const std::size_t room =
         limits::kMaxPipeBytes - std::min(limits::kMaxPipeBytes, target->size());
     if (text.size() > room && target == &streams_->out) {
@@ -617,6 +636,9 @@ int Interpreter::run_background(const Node& job, Io& io) {
         return 1;
     }
     const util::ScopedValue job_scope(job_pid_, job.kind == Node::Kind::Simple ? *job_pid : 0);
+    const util::ScopedValue background_scope(ctx_->in_background, true);
+    const std::uint64_t saved_job_sleep = job_sleep_ms_;
+    job_sleep_ms_ = 0;
     int job_status = 0;
     try {
         job_status = execute(job, io);
@@ -631,6 +653,8 @@ int Interpreter::run_background(const Node& job, Io& io) {
         throw;
     }
     restore(std::move(saved));
+    const std::uint64_t job_sleep = job_sleep_ms_;
+    job_sleep_ms_ = saved_job_sleep;
     ctx_->last_background_pid = *job_pid;
     if (ctx_->pid_lease != nullptr) {
         (void)ctx_->pid_lease->claim(*job_pid);
@@ -642,8 +666,19 @@ int Interpreter::run_background(const Node& job, Io& io) {
     // follow the highest one in use.
     const int id = ctx_->background_jobs.empty() ? 1 : ctx_->background_jobs.rbegin()->first + 1;
     ctx_->next_job_id = id + 1;
-    ctx_->background_jobs.emplace(id,
-                                  ShellContext::BackgroundJob{*job_pid, job_status, job_text(job)});
+    const std::int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+    ctx_->background_jobs.emplace(
+        id,
+        ShellContext::BackgroundJob{
+            *job_pid,
+            job_status,
+            job_text(job),
+            job_sleep == 0 ? 0
+                           : now_ms + static_cast<std::int64_t>(
+                                          std::min<std::uint64_t>(job_sleep, 3600000ULL)),
+            false});
     // bash and BusyBox ash on a terminal both announce the job; a telnetd
     // login has one. dash only runs scripts here.
     if (ctx_->interactive && depth_ == 0 &&
@@ -666,7 +701,7 @@ int Interpreter::run_list(const Node& node, Io& io) {
                 status = execute(*node.children[i], io);
             }
         } catch (const SudoSignal&) {
-            if (i + 1 < node.children.size() && !ctx_->sudo_hold_line) {
+            if (i + 1 < node.children.size()) {
                 auto rest = std::make_shared<Node>();
                 rest->kind = Node::Kind::List;
                 rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i + 1),
@@ -708,7 +743,7 @@ int Interpreter::run_and_or(const Node& node, Io& io) {
         try {
             status = last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
         } catch (const SudoSignal&) {
-            if (!last && !ctx_->sudo_hold_line) {
+            if (!last) {
                 auto rest = std::make_shared<Node>();
                 rest->kind = Node::Kind::AndOr;
                 rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i),
@@ -1210,13 +1245,28 @@ bool Interpreter::open_output(
         sink = nullptr;
         return true;
     }
-    if (target == "/dev/stdout" || target == "/dev/fd/1") {
-        sink = scope.io.fds[1];
-        return true;
-    }
-    if (target == "/dev/stderr" || target == "/dev/fd/2") {
-        sink = scope.io.fds[2];
-        return true;
+    {
+        const std::string resolved_stream = ctx_->resolve(target);
+        const int stream = standard_stream_of(resolved_stream);
+        if (stream == 1 || stream == 0) {
+            sink = scope.io.fds[1];
+            return true;
+        }
+        if (stream == 2) {
+            sink = scope.io.fds[2];
+            return true;
+        }
+        if (resolved_stream == "/dev/tty" || resolved_stream == "/dev/pts/0") {
+            sink = terminal_ != nullptr ? terminal_ : scope.io.fds[1];
+            return true;
+        }
+        if (resolved_stream == "/dev/zero" || resolved_stream == "/dev/full") {
+            if (resolved_stream == "/dev/full") {
+                return open_failure(scope, target, "No space left on device", false);
+            }
+            sink = nullptr;
+            return true;
+        }
     }
     if (target.starts_with("/dev/tcp/") || target.starts_with("/dev/udp/")) {
         // bash opens a socket for these. The honeypot opens nothing, and a
@@ -1281,8 +1331,19 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         return redirect_failure(scope, target + ": Connection refused");
     }
     auto input = std::make_shared<Input>();
-    if (target == "/dev/null" || target == "/dev/zero") {
-        input->path = target;
+    const std::string resolved_input = ctx_->resolve(target);
+    const std::string canonical_input =
+        ctx_->vfs.canonical(resolved_input, true).value_or(resolved_input);
+    if (standard_stream_of(resolved_input) == 0) {
+        if (scope.io.input) {
+            input = scope.io.input;
+        }
+        input->path = resolved_input;
+    } else if (canonical_input == "/dev/null" || canonical_input == "/dev/zero" ||
+               canonical_input == "/dev/full" || canonical_input == "/dev/random" ||
+               canonical_input == "/dev/urandom") {
+        input->path = canonical_input;
+        input->data = device_content(*ctx_, canonical_input, limits::kMaxPipeBytes);
     } else {
         const std::string path = ctx_->resolve(target);
         const VfsNode* file = ctx_->vfs.find(path);
@@ -1298,7 +1359,7 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         } else if (!may_read(*ctx_, ctx_->vfs.canonical(path, true).value_or(path))) {
             return open_failure(scope, target, "Permission denied", true);
         } else {
-            input->data = file->content.substr(0, limits::kMaxPipeBytes);
+            input->data = file->staged_content(limits::kMaxPipeBytes);
             input->path = path;
         }
     }
@@ -1548,7 +1609,7 @@ void Interpreter::seed_exec_fds(Io& io) {
                 if (record->path != "/dev/null" && record->path != "/dev/zero") {
                     if (const VfsNode* file = ctx_->vfs.find(record->path);
                         file != nullptr && !file->is_directory) {
-                        input->data = file->content.substr(0, limits::kMaxPipeBytes);
+                        input->data = file->staged_content(limits::kMaxPipeBytes);
                     }
                 }
                 input->pos = std::min(record->offset, input->data.size());
@@ -1756,17 +1817,13 @@ void Interpreter::builtin_fatal(Io& io, std::string_view name, const std::string
 
 /// /proc/self is the process that reads it, so its files are written for
 /// each command just before it runs: `cat /proc/self/comm` answers cat.
-void Interpreter::refresh_proc_self(std::string_view program) {
+void Interpreter::refresh_proc_self(const Args& argv) {
     if (ctx_->before_command) {
         ctx_->before_command(*ctx_);
     }
-    std::string comm(basename_of(program));
+    std::string comm(basename_of(argv.front()));
     comm.resize(std::min<std::size_t>(comm.size(), 15));  // TASK_COMM_LEN less the NUL
     const int pid = ctx_->command_pid != 0 ? ctx_->command_pid : ctx_->next_pid;
-    if (ctx_->current_command == comm && ctx_->persona != Persona::Busybox &&
-        ctx_->current_command_pid == pid) {
-        return;
-    }
     ctx_->current_command = comm;
     ctx_->current_command_pid = pid;
     // The device's /proc/self is a link to the command's own /proc/<pid>,
@@ -1775,6 +1832,7 @@ void Interpreter::refresh_proc_self(std::string_view program) {
         return;
     }
     const std::string pid_text = std::to_string(pid);
+    const std::string base = "/proc/" + pid_text;
     const Identity identity = identity_of(*ctx_);
     const std::string id = std::to_string(identity.uid);
     const std::string gid = std::to_string(identity.gid);
@@ -1783,9 +1841,9 @@ void Interpreter::refresh_proc_self(std::string_view program) {
         (void)group_name;
         groups += std::to_string(group_id) + " ";
     }
-    ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
-    ctx_->vfs.set_generated(
-        "/proc/self/status",
+    ctx_->vfs.add_generated(base + "/comm", comm + "\n");
+    ctx_->vfs.add_generated(
+        base + "/status",
         "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid_text +
             "\nNgid:\t0\nPid:\t" + pid_text + "\nPPid:\t" + std::to_string(ctx_->pid) +
             "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + gid +
@@ -1812,6 +1870,56 @@ void Interpreter::refresh_proc_self(std::string_view program) {
             "SpeculationIndirectBranch:\tconditional enabled\nCpus_allowed:\t3\n"
             "Cpus_allowed_list:\t0-1\nMems_allowed:\t00000000,00000001\nMems_allowed_list:\t0\n"
             "voluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n");
+    std::string cmdline;
+    for (const std::string& word : argv) {
+        cmdline += word;
+        cmdline += '\0';
+    }
+    ctx_->vfs.add_generated(base + "/cmdline", cmdline);
+    std::string environ;
+    for (const auto& [name, value] : ctx_->env) {
+        environ += name;
+        environ += '=';
+        environ += value;
+        environ += '\0';
+    }
+    ctx_->vfs.add_generated(base + "/environ", environ);
+    const std::string exe = command_path(argv.front());
+    ctx_->vfs.add_generated(base + "/exe", "", exe.empty() ? "/usr/bin/" + comm : exe);
+    ctx_->vfs.add_generated(base + "/cwd", "", ctx_->cwd);
+    ctx_->vfs.add_generated(base + "/root", "", "/");
+    ctx_->vfs.add_generated(
+        base + "/stat",
+        std::format("{} ({}) R {} {} {} 34816 {} 4194304 120 0 0 0 0 0 0 0 20 0 1 0 {} "
+                    "5812224 262144 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
+                    pid,
+                    comm,
+                    ctx_->pid,
+                    pid,
+                    ctx_->pid,
+                    pid,
+                    pid));
+    ctx_->vfs.add_generated(
+        base + "/maps",
+        "00400000-0040c000 r--p 00000000 08:01 262145                     " +
+            (exe.empty() ? "/usr/bin/" + comm : exe) +
+            "\n7f0000000000-7f0000021000 r--p 00000000 08:01 262200                     "
+            "/usr/lib/x86_64-linux-gnu/libc.so.6\n"
+            "7ffd00000000-7ffd00021000 rw-p 00000000 00:00 0                          [stack]\n");
+    ctx_->vfs.add_generated(base + "/cgroup",
+                            "0::/user.slice/user-" + id + ".slice/session-1.scope\n");
+    for (int fd = 0; fd < 3; ++fd) {
+        ctx_->vfs.add_generated(base + "/fd/" + std::to_string(fd), "", "/dev/pts/0");
+    }
+    (void)ctx_->vfs.set_owner(base, ctx_->username, ctx_->username);
+    for (const char* name : {"comm", "status", "cmdline", "environ", "stat", "maps", "cgroup"}) {
+        (void)ctx_->vfs.set_owner(base + "/" + name, ctx_->username, ctx_->username);
+    }
+    for (const char* name : {"exe", "cwd", "root"}) {
+        (void)ctx_->vfs.set_link_owner(base + "/" + name, ctx_->username, ctx_->username);
+    }
+    ctx_->vfs.remove_generated("/proc/self");
+    ctx_->vfs.add_generated("/proc/self", "", pid_text);
 }
 
 int Interpreter::run_handler(const CommandHandler& handler,
@@ -1847,15 +1955,28 @@ int Interpreter::run_handler(const CommandHandler& handler,
         telnet::add_device_command(*ctx_, argv);
     }
     const auto remove_process = [this, command_pid, device](const ShellContext*) {
-        if (device && command_pid != 0) {
+        if (command_pid != 0 && command_pid != ctx_->pid) {
             ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
-            telnet::point_proc_self(*ctx_, ctx_->pid);
+            if (device) {
+                telnet::point_proc_self(*ctx_, ctx_->pid);
+            } else {
+                ctx_->vfs.remove_generated("/proc/self");
+                ctx_->vfs.add_generated("/proc/self", "", std::to_string(ctx_->pid));
+            }
         }
     };
     const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,
                                                                                 remove_process);
-    refresh_proc_self(argv.front());
+    refresh_proc_self(argv);
     CommandOutcome outcome;
+    // A handler that waits (find -exec sh -c sleep) parks through the
+    // same hook the sleep builtin uses, and its parked time is
+    // returned to the line deadline like the builtin's.
+    const auto saved_park_hook = ctx_->park_hook;
+    const auto parked_before = ctx_->parked_this_line;
+    if (park_hook_) {
+        ctx_->park_hook = park_hook_;
+    }
     try {
         outcome = handler(*ctx_, argv);
     } catch (const std::bad_alloc&) {
@@ -1865,6 +1986,10 @@ int Interpreter::run_handler(const CommandHandler& handler,
         outcome = CommandOutcome{};
         outcome.error = argv.front() + ": memory exhausted\n";
         outcome.status = 1;
+    }
+    ctx_->park_hook = saved_park_hook;
+    if (deadline_ != std::chrono::steady_clock::time_point::max()) {
+        deadline_ += ctx_->parked_this_line - parked_before;
     }
     ctx_->input.clear();
     charge(1 + outcome.output.size() / 16 + outcome.error.size() / 16);
@@ -1884,12 +2009,35 @@ int Interpreter::run_handler(const CommandHandler& handler,
     return apply_writes(outcome, argv.front(), io);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one write-routing pass, kept whole
 int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io) {
     int status = outcome.status;
     for (const auto& write : outcome.writes) {
         std::string problem;
         const std::string target = ctx_->vfs.canonical(write.path, true).value_or(write.path);
-        if (target == "/dev/null") {
+        const int stream = standard_stream_of(write.path);
+        if (stream == 1 || stream == 0 || write.path == "/dev/tty" || write.path == "/dev/pts/0") {
+            if (!account(write.content.size())) {
+                err(io, command + ": " + write.path + ": No space left on device\n");
+                status = 1;
+            } else if (io.fds[1] != nullptr) {
+                io.fds[1]->append(write.content);
+            }
+            (void)account();
+            continue;
+        }
+        if (stream == 2) {
+            if (io.fds[2] != nullptr) {
+                io.fds[2]->append(write.content);
+            }
+            continue;
+        }
+        if (target == "/dev/null" || target == "/dev/zero") {
+            continue;
+        }
+        if (target == "/dev/full") {
+            err(io, command + ": " + write.path + ": No space left on device\n");
+            status = 1;
             continue;
         }
         if (!can_write(target)) {
@@ -1984,6 +2132,7 @@ std::string Interpreter::command_path(std::string_view name) const {
                                                              "route",
                                                              "modprobe",
                                                              "sysctl",
+                                                             "ip",
                                                              "ip6tables"};
     if (registry_->requires_files()) {
         return search_path(*ctx_, name);
@@ -2273,9 +2422,19 @@ int Interpreter::run_text(std::string_view text,
 
     ++depth_;
     std::optional<Snapshot> saved;
+    const int saved_pid = ctx_->pid;
+    const int saved_parent = ctx_->parent_pid;
+    const int saved_bash_pid = ctx_->bash_pid;
     if (subshell) {
         saved = snapshot();
         ctx_->traps.clear();  // a new shell starts with no trap
+        // A child shell is a new process: its $$ and $BASHPID are its
+        // own pid, and its $PPID is the shell that started it.
+        if (const auto child = ctx_->allocate_pid()) {
+            ctx_->parent_pid = saved_pid;
+            ctx_->pid = *child;
+            ctx_->bash_pid = *child;
+        }
     }
     Args saved_positional;
     if (positional) {
@@ -2297,6 +2456,9 @@ int Interpreter::run_text(std::string_view text,
         if (saved) {
             restore(std::move(*saved));
         }
+        ctx_->pid = saved_pid;
+        ctx_->parent_pid = saved_parent;
+        ctx_->bash_pid = saved_bash_pid;
         --depth_;
     };
 
@@ -2355,6 +2517,22 @@ int Interpreter::run_exit_trap(Io& io, int status) {
     } catch (const ContinueSignal&) {  // NOLINT(bugprone-empty-catch)
     } catch (const AbortSignal& abort) {
         return abort.status;
+    } catch (const SudoSignal&) {
+        // The shell is ending; there is no prompt to resume from and
+        // no line to hold. Refuse as sudo does without a terminal,
+        // and clear what the attempt left pending, instead of letting
+        // the signal escape and abort the daemon. The rest of the
+        // trap after the sudo does not run, as after a failed sudo
+        // in a trap whose remaining commands a real shell would run:
+        // a declared deviation, chosen over a prompt nobody can
+        // answer in order.
+        ctx_->pending_sudo.clear();
+        ctx_->pending_sudo_frames.clear();
+        ctx_->sudo_hold_line = false;
+        err(io,
+            "sudo: a terminal is required to read the password; either use the -S option "
+            "to read from standard input or configure an askpass helper\n");
+        return status == 0 ? 1 : status;
     }
     return status;
 }
@@ -2507,13 +2685,14 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
     if (name == "LINENO" && !dash()) {  // dash's -c text has none
         return std::to_string(line_);
     }
+    if (name == "BASHPID" && !dash()) {
+        return std::to_string(ctx_->bash_pid != 0 ? ctx_->bash_pid : ctx_->pid);
+    }
     if (name == "PPID") {
-        // The camera's login shell is telnetd's child, and a shell it starts
-        // is the login shell's. The login shell's parent is the session's
-        // parent_pid, as the SSH shell's is its sshd: no literal pid.
-        if (ctx_->persona == Persona::Busybox) {
-            return arg0_.empty() ? std::to_string(ctx_->parent_pid) : std::to_string(ctx_->pid);
-        }
+        // The login shell's parent is the session's parent_pid (telnetd
+        // on the camera, sshd on the host), and a child shell's parent
+        // is the shell that started it: run_text sets parent_pid to
+        // that shell when it allocates the child's own pid.
         return std::to_string(ctx_->parent_pid);
     }
     if (dash()) {

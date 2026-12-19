@@ -8,6 +8,8 @@
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/http/http_service.hpp>
 
+#include "../support/accepted_socket.hpp"
+
 #include <httplib.h>
 
 #include <arpa/inet.h>
@@ -21,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <regex>
 #include <string>
 #include <utility>
@@ -175,6 +178,12 @@ TEST(HttpServer, LoginAlwaysFails) {
         ASSERT_TRUE(response);
         EXPECT_NE(std::string::npos, response->body.find("Invalid username or password"));
     }
+}
+
+// The HTTP service accepts with TCP_NODELAY, like the SSH and Telnet ones.
+TEST(HttpServer, AcceptedSocketHasTcpNodelay) {
+    const Honeypot honeypot;
+    EXPECT_EQ(std::optional<int>(1), arapuca::testing::accepted_tcp_nodelay(honeypot.port()));
 }
 
 TEST(HttpServer, DecoyFilesAreServedAndFlagged) {
@@ -407,6 +416,7 @@ TEST(HttpServer, TheQueryBodyAndUserAgentAreMappedToo) {
     const auto requests = Honeypot::of_type(honeypot.events(), EventType::HttpRequest);
     ASSERT_EQ(3U, requests.size());
     std::vector<std::string> techniques;
+    techniques.reserve(requests.size());
     for (const auto& request : requests) {
         ASSERT_TRUE(request.mitre.has_value()) << request.detail.dump();
         techniques.push_back(request.mitre.value_or(arapuca::core::Mitre{}).technique_id);
@@ -614,6 +624,11 @@ TEST(HttpServer, ServerStatusCountsTheRequestsItServed) {
     ASSERT_TRUE(second);
     EXPECT_NE(first->body, second->body);
     EXPECT_NE(std::string::npos, second->body.find("Server Version: Apache/2.4.52 (Ubuntu)"));
+    // The build date belongs to the Apache 2.4.52 era, not to this year.
+    const std::size_t built = second->body.find("Server Built: ");
+    ASSERT_NE(std::string::npos, built);
+    const std::string built_line = second->body.substr(built, 64);
+    EXPECT_EQ(std::string::npos, built_line.find("2026")) << built_line;
     EXPECT_NE(std::string::npos, second->body.find("Total accesses: "));
     EXPECT_NE(std::string::npos, second->body.find("Restart Time: "));
 }
@@ -633,6 +648,7 @@ struct RawResponse {
 
     [[nodiscard]] std::vector<std::string> names() const {
         std::vector<std::string> out;
+        out.reserve(headers.size());
         for (const auto& [name, value] : headers) {
             (void)value;
             out.push_back(name);
@@ -766,6 +782,25 @@ TEST(HttpWire, RootResponseHasApacheHeaderShape) {
     EXPECT_EQ(std::to_string(response.body.size()), response.header("Content-Length"));
 }
 
+// A decoy file answers with the same wire shape a scanner sees on the
+// index page: the same headers in Apache's order, a real Date and a
+// Content-Length that matches the body.
+TEST(HttpWire, DecoyEnvHasApacheHeaderShape) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse response = client.request(raw_get("/.env"));
+    EXPECT_EQ("HTTP/1.1 200 OK", response.status_line);
+    EXPECT_EQ((std::vector<std::string>{"Date", "Server", "Content-Length", "Content-Type"}),
+              response.names());
+    EXPECT_TRUE(std::regex_match(
+        response.header("Date"),
+        std::regex(R"([A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT)")))
+        << response.header("Date");
+    EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
+    EXPECT_EQ(std::to_string(response.body.size()), response.header("Content-Length"));
+    EXPECT_NE(std::string::npos, response.body.find("DB_PASSWORD"));
+}
+
 TEST(HttpWire, HeadAnswersWithTheGetHeaders) {
     const Honeypot honeypot;
     RawClient client(honeypot.port());
@@ -789,9 +824,17 @@ TEST(HttpWire, KeepAliveOnlyWhenAskedAndMaxDecrements) {
               first.names());
     const RawResponse second = client.request(raw_get("/", ask));
     EXPECT_EQ("timeout=5, max=99", second.header("Keep-Alive"));
-    // An error keeps the connection, as Apache does.
+    // An error keeps the connection, as Apache does, and says so in
+    // the same headers a 200 carries: the max counts down across the
+    // error too. Asserting only the status line once let a 404
+    // without Keep-Alive pass this test.
     const RawResponse missing = client.request(raw_get("/nothing-here", ask));
     EXPECT_EQ("HTTP/1.1 404 Not Found", missing.status_line);
+    EXPECT_EQ("timeout=5, max=98", missing.header("Keep-Alive"));
+    EXPECT_EQ("Keep-Alive", missing.header("Connection"));
+    EXPECT_EQ((std::vector<std::string>{
+                  "Date", "Server", "Content-Length", "Keep-Alive", "Connection", "Content-Type"}),
+              missing.names());
     const RawResponse after = client.request(raw_get("/", ask));
     EXPECT_EQ("HTTP/1.1 200 OK", after.status_line);
 }

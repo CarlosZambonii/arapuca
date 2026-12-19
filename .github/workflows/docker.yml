@@ -12,12 +12,22 @@ on:
       - "reports/**"
     tags: ["v*"]
   pull_request:
+    # Every path the Dockerfile COPYs, plus the Dockerfile and the
+    # .dockerignore that decides what reaches the build context. A
+    # config-only pull request once skipped this workflow entirely, so a
+    # broken config was first built on the push to main, already
+    # publishing. Keep this list in step with the COPY lines in
+    # deploy/docker/Dockerfile.
     paths:
       - "deploy/docker/**"
+      - ".dockerignore"
       - "src/**"
       - "include/**"
+      - "config/**"
       - "CMakeLists.txt"
+      - "CMakePresets.json"
       - "cmake/**"
+      - "scripts/build-deps.txt"
   workflow_dispatch:
 
 # Granted per job. Only the publish job signs, so only it can mint an OIDC
@@ -27,16 +37,20 @@ permissions:
 
 concurrency:
   group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull requests cancel: cancelling a publish between the
+  # manifest push and the signature left :latest pointing at an
+  # unsigned image until the next run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
+    # Read only: this job builds and runs pull request code. The arch
+    # images and the SARIF leave as artifacts; the jobs that publish
+    # them hold the write permissions and run no pull request code.
     permissions:
       contents: read
-      packages: write
-      security-events: write
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -52,6 +66,8 @@ jobs:
             arch: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -144,13 +160,15 @@ jobs:
           ignore-unfixed: true
           exit-code: "0"
 
-      # Uploaded before the gate below, so the findings are readable in the
-      # security tab even on the run that fails.
-      - name: Upload the findings
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+      # Kept as an artifact for the sarif job below, which holds the
+      # security-events write this job must not: it runs pull request
+      # code, and on a fork the upload could never succeed anyway.
+      - name: Keep the findings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          sarif_file: trivy.sarif
-          category: trivy-container-${{ matrix.arch }}
+          name: trivy-sarif-${{ matrix.arch }}
+          path: trivy.sarif
+          retention-days: 14
 
       - name: Fail on a fixable critical or high
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -161,23 +179,51 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
-      - name: Log in to the registry
-        if: github.event_name == 'push'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push the tested architecture image
+      # The tested image leaves as an artifact. Pushing it from here
+      # needed packages: write in the job that builds pull request
+      # code; the publish job loads and pushes it instead.
+      - name: Keep the tested architecture image
         if: github.event_name == 'push'
         env:
           ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:build-${GITHUB_RUN_ID}-${ARCH}"
-          docker tag arapuca:ci "$image"
-          docker push "$image"
+        run: docker save arapuca:ci -o "image-${ARCH}.tar"
+
+      - name: Upload the tested architecture image
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: image-${{ matrix.arch }}.tar
+          retention-days: 1
+
+  sarif:
+    name: Upload Trivy findings
+    needs: build
+    # A fork pull request token cannot write security events; the
+    # findings stay readable as the build job's artifact there.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Fetch the findings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trivy-sarif-${{ matrix.arch }}
+
+      - name: Upload the findings
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-container-${{ matrix.arch }}
 
   publish:
     name: Publish multi-arch image
@@ -194,6 +240,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -214,12 +262,14 @@ jobs:
           name="${GITHUB_REPOSITORY,,}"
           echo "name=${name}" >> "$GITHUB_OUTPUT"
 
-          # A build of main is :latest and its commit. A release tag is also
-          # its own version, which is the only tag anyone can pin to and still
-          # know what they are running.
+          # A build of main is :latest and its commit. A release tag is
+          # its version and its commit, never :latest: tagging an old
+          # commit for a release used to move :latest backwards to it.
           {
             echo "tags<<EOF"
-            echo "ghcr.io/${name}:latest"
+            if [[ "${GITHUB_REF}" == refs/heads/main ]]; then
+              echo "ghcr.io/${name}:latest"
+            fi
             echo "ghcr.io/${name}:${GITHUB_SHA}"
             if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
               echo "ghcr.io/${name}:${GITHUB_REF_NAME}"
@@ -232,6 +282,24 @@ jobs:
       # installing it when missing makes the dependency explicit.
       - name: Make sure jq is installed
         run: command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends jq; }
+
+      - name: Fetch the tested architecture images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+
+      - name: Push the tested architecture images
+        env:
+          IMAGE: ghcr.io/${{ steps.image.outputs.name }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            docker load -i "image-${arch}.tar"
+            docker tag arapuca:ci "${IMAGE}:build-${GITHUB_RUN_ID}-${arch}"
+            docker push "${IMAGE}:build-${GITHUB_RUN_ID}-${arch}"
+            docker rmi arapuca:ci "${IMAGE}:build-${GITHUB_RUN_ID}-${arch}"
+          done
 
       - name: Publish the tested architecture images as a manifest
         id: push
@@ -262,6 +330,8 @@ jobs:
               | sort == [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]
             ' > /dev/null
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "amd64=$amd64" >> "$GITHUB_OUTPUT"
+          echo "arm64=$arm64" >> "$GITHUB_OUTPUT"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -293,27 +363,53 @@ jobs:
           cosign verify --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "${IMAGE}@${DIGEST}"
 
-      - name: Write the bill of materials for the published image
+      # The SBOM describes the image: the Ubuntu packages Trivy finds
+      # in it. The FetchContent libraries compiled into the binary
+      # (nlohmann/json, spdlog, cpp-httplib, minizip-ng) are not in it,
+      # because they are not packages in the image. Their record is
+      # the pin, tag and commit hash, in cmake/Dependencies.cmake and
+      # docs/DEPENDENCIES.md. That limit is stated here and in
+      # docs/DEPLOYMENT.md rather than papered over.
+      # One SBOM per architecture, attested separately: scanning the
+      # manifest from this amd64 runner described only the amd64
+      # variant while the attestation claimed the whole image.
+      - name: Write the amd64 bill of materials
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ghcr.io/${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
+          image-ref: ghcr.io/${{ steps.image.outputs.name }}@${{ steps.push.outputs.amd64 }}
           format: cyclonedx
-          output: arapuca-sbom.cdx.json
+          output: arapuca-sbom-amd64.cdx.json
           scanners: vuln,secret
 
-      - name: Attest the bill of materials
+      - name: Write the arm64 bill of materials
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ steps.image.outputs.name }}@${{ steps.push.outputs.arm64 }}
+          format: cyclonedx
+          output: arapuca-sbom-arm64.cdx.json
+          scanners: vuln,secret
+
+      - name: Attest the bills of materials
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
           IMAGE: ghcr.io/${{ steps.image.outputs.name }}
         run: |
-          cosign attest --yes --type cyclonedx \
-            --predicate arapuca-sbom.cdx.json "${IMAGE}@${DIGEST}"
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            cosign attest --yes --type cyclonedx \
+              --predicate "arapuca-sbom-${arch}.cdx.json" "${IMAGE}@${DIGEST}"
+          done
 
       # The signature says this workflow published the image; the provenance
       # says what it was built from: the commit, the workflow file and the
       # run. It goes to the registry beside the image, so
-      #   gh attestation verify oci://ghcr.io/<owner>/arapuca@<digest> --owner <owner>
-      # checks it without this repository's help.
+      #   gh attestation verify oci://ghcr.io/<owner>/arapuca@<digest> \
+      #     --repo <owner>/arapuca \
+      #     --signer-workflow <owner>/arapuca/.github/workflows/docker.yml \
+      #     --source-ref refs/heads/main \
+      #     --predicate-type https://slsa.dev/provenance/v1
+      # checks it without this repository's help, anchored to this
+      # repository and workflow rather than to the owner alone.
       - name: Attest the build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -325,5 +421,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
-          path: arapuca-sbom.cdx.json
+          path: |
+            arapuca-sbom-amd64.cdx.json
+            arapuca-sbom-arm64.cdx.json
           retention-days: 90

@@ -65,6 +65,51 @@ a partir da máquina do próprio operador.
 e um classificador que decide se a sessão é bot ou provável humano pelo ritmo
 da digitação.
 
+## Casa Viva: uma persona que vive no tempo
+
+Os três serviços são uma máquina com memória, não três scripts. Cada
+sensor apresenta uma persona: machine-id, endereços MAC, segredos
+isca e contadores do server-status vêm da configuração dele, e o
+estado que deve andar com o relógio anda. Época de boot, uptime,
+load averages, o contador de acessos HTTP, os últimos logins SSH e
+um punhado curado de arquivos em `/tmp` persistem em
+`persona-state.txt` ao lado da chave de host SSH (modo 0600,
+escrito por rename), então um restart não reinicia a história e uma
+marca deixada em `/tmp` continua lá no próximo login. Conteúdo
+lembrado é só dado: volta para o filesystem falso e nunca é
+executado.
+
+O shell responde às sondas que os bots usam para distinguir uma
+máquina real de uma isca: `find`, `ping`, `stat` e `file` funcionam
+no host SSH (o ping é encenado, os vizinhos da história respondem e
+nenhum socket é aberto), o `sudo` segue o grupo sudo com o prompt
+de senha antes de o comando rodar, e `/etc/shadow` e `/root`
+continuam fechados para não-root em toda ferramenta que lê arquivo.
+No fio, o serviço SSH apresenta as listas de algoritmos e a ordem
+do OpenSSH 8.9 no Ubuntu 22.04, com chaves de host RSA e ECDSA ao
+lado da ed25519; por baixo continua sendo libssh, um limite
+conhecido, não uma promessa de identidade byte a byte. Logins que
+falham e respostas de comando carregam atrasos pequenos e
+limitados, nas faixas que os programas reais mostram, diferentes
+por persona, para as duas personas não dividirem uma única
+assinatura de latência.
+
+As sessões também recebem o rótulo `agent_compatible` quando o
+formato delas (pausas deliberadas, comandos longos ou narrados, sem
+edição de linha) é compatível com um agente LLM dirigindo o shell.
+Compatível, não detectado: uma pessoa colando comandos longos num
+ritmo deliberado pode ganhar o rótulo, e ele é uma dica de triagem
+ao lado da classificação bot ou humano, nunca no lugar dela.
+
+O sensor público é uma vitrine (showcase): declarado, linkado da
+página do projeto, vestindo de propósito a identidade publicada
+neste repositório. Um segundo sensor rodando para coletar não pode
+vestir o mesmo rosto, então gera os próprios valores de persona e
+mantém a configuração preenchida fora do git.
+[`docs/SHOWCASE-AND-COLLECTION.md`](docs/SHOWCASE-AND-COLLECTION.md)
+é o checklist, e o daemon recusa subir com os valores de persona de
+exemplo do template de coleta.
+
 ## Arquitetura
 
 No Telnet, o Arapuca simula uma câmera embarcada com BusyBox ash. Cada sessão tem uma tabela de processos, um `/proc` e um estado de rede simulados.
@@ -278,13 +323,39 @@ quem não tem conta no New Relic, e para quem ler sobre ele poder tentar entrar
 e ver o próprio país aparecer.
 
 A chave do New Relic nunca chega ao navegador. Um job agendado roda o
-`tools/live_export.py`, commita o `web/data/live.json`, e o GitHub Pages
-publica nesse push, então a chave vive só nos secrets do GitHub.
+`tools/live_export.py` e commita o `web/data/live.json`; o workflow do
+Pages publica quando esse job termina (um push feito com o token do
+workflow não dispara outros workflows, então o deploy depende do job,
+não do push), e a chave vive só nos secrets do GitHub.
 
 O que a página publica é deliberadamente mais grosso que o feed de IoCs: os
 endereços de origem aparecem com a parte de host mascarada, porque o atacante
 precisa reconhecer a própria tentativa enquanto quem divide um endereço
 compartilhado não é nomeado.
+
+Os exports agendados leem a configuração de secrets e variáveis do
+repositório, que um fork não herda; crie-os antes de habilitar os
+workflows, ou os exports rodam sem eles:
+
+```bash
+gh secret set NEW_RELIC_ACCOUNT_ID
+gh secret set NEW_RELIC_API_KEY
+# Os endereços do próprio operador, separados por vírgula, fora do feed,
+# da página e do relatório. Um secret: a lista nomeia o caminho de acesso.
+gh secret set ARAPUCA_EXCLUDED_SOURCES
+gh variable set NEW_RELIC_REGION --body US
+gh variable set ARAPUCA_SENSOR_NAME --body arapuca-sa-saopaulo-1
+# Nomes antigos do sensor, separados por vírgula, se ele foi renomeado.
+gh variable set ARAPUCA_SENSOR_ALIASES --body "<nome-antigo>"
+gh variable set ARAPUCA_SENSOR_LOCATION --body "<lat>,<lon>,<cidade>,<país>"
+# Quando a coleta realmente começou, ISO 8601; sem isso a página data a
+# coleta pelo evento retido mais antigo e diz "pelo menos".
+gh variable set ARAPUCA_COLLECTING_SINCE --body "2026-11-03T00:00:00Z"
+gh variable set ARAPUCA_PUBLIC_HOST --body "<host público>"
+```
+
+Sem `ARAPUCA_EXCLUDED_SOURCES`, ninguém é excluído, e os testes do
+próprio operador são publicados como ataques até ele ser definido.
 
 ### Feed de IoCs
 
@@ -313,24 +384,50 @@ arquivo na memória, confere os bytes com o hash do arquivo, envia ao
 dispatcher como fonte `arapuca` e publica um evento binário `sourced` com o
 sensor, a sessão, a URL do download e a hora da captura. O endereço do
 atacante não é enviado. Um arquivo de estado na pasta local registra o que
-cada dispatcher recebeu, então uma nova rodada não manda nada duas vezes e um
-Azul diferente recebe tudo. Depois de reconstruir o Azul no mesmo endereço,
-rode `push --resend`. O dispatcher é acessado sem proxy nem credenciais do
-ambiente e sem seguir redirects, e `http://` puro é recusado fora do loopback
-desta máquina (`--allow-plain-http` libera isso numa rede de confiança). Um arquivo que falha
-por conta própria (não abre, hash ou sidecar errado) em três rodadas seguidas
-vai para `.azul-dead-letter.json` e deixa de falhar a rodada; `push
---retry-dead` tenta esses de novo. Uma falha de entrega nunca vai para lá, e um
-dispatcher inacessível encerra a rodada na hora.
+cada dispatcher recebeu, e cada envio é registrado num journal antes de
+acontecer, então uma nova rodada não manda nada duas vezes: uma rodada que
+morre depois que o dispatcher aceitou uma amostra é registrada a partir do
+journal, e uma que morre depois do upload reposta só o evento idêntico. O
+único resíduo é um evento cuja confirmação se perdeu no caminho; se o Azul
+aceitou a primeira cópia não dá para saber daqui sem uma chave de
+idempotência do lado do servidor, então essa duplicata, se acontecer, é do
+Azul para deduplicar pelo hash. Um Azul diferente recebe tudo. Depois de
+reconstruir o Azul no mesmo endereço, rode `push --resend`. O dispatcher é
+acessado sem proxy nem credenciais do ambiente e sem seguir redirects, e
+`http://` puro é recusado fora do loopback desta máquina
+(`--allow-plain-http` libera isso numa rede de confiança). Um arquivo que
+falha por conta própria (não abre, hash ou sidecar errado) em três rodadas
+seguidas vai para `.azul-dead-letter.json` e deixa de falhar a rodada; o
+mesmo vale para uma amostra que o dispatcher recusa por ela mesma (413,
+422), com o status registrado. `push --retry-dead` tenta essas de novo
+depois que a causa é corrigida. Uma recusa da rodada em si (401, 403, 404:
+credenciais ou endpoint) aborta o push na primeira amostra e não separa
+nada. Outras falhas de entrega nunca vão para lá; três seguidas, um
+dispatcher inacessível, uma resposta que não prova a recusa ou o prazo da
+rodada encerram o push. Unidades systemd de exemplo em `deploy/systemd/`
+rodam a sincronização de hora em hora; nada é agendado até o operador
+instalá-las.
 
-`prune` apaga as cópias locais das amostras que o dispatcher já tem e que foram
-capturadas há mais de `--older-than-days` dias (30 por padrão; `--dry-run` só
-lista). Amostras ainda não enviadas nunca são apagadas. O que ele apaga fica
-registrado em `.azul-pruned.json`, e o `pull` deixa essas na VPS em vez de
-copiá-las de volta. Um arquivo de estado ilegível interrompe a rodada em vez
-de ser tratado como vazio, e o mesmo vale para uma pasta local inexistente; um
-arquivo cujo sidecar não pode ser lido faz a rodada sair com código 1. O
-dispatcher precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
+`prune` apaga as cópias locais das amostras que o dispatcher já tem e que
+foram capturadas e enviadas há mais de `--older-than-days` dias (30 por
+padrão, no mínimo 1; `--dry-run` só lista) e, passada a mesma idade,
+arquivos recusados por sidecar quebrado e sidecars órfãos. Uma amostra
+válida ainda não enviada nunca é apagada. As amostras enviadas que ele
+apaga ficam registradas em `.azul-pruned.json` sob aquele dispatcher, e
+o `pull` para o mesmo dispatcher (o `--dispatcher` dele, por padrão o
+de loopback) deixa essas na VPS em vez de copiá-las de volta, enquanto
+um pull para um Azul diferente as traz de volta para serem enviadas
+para lá; um arquivo nunca enviado não é
+registrado, então um cujo sidecar for reparado na VPS pode voltar. Um
+arquivo de estado ilegível interrompe a rodada em vez de ser tratado como
+vazio, e o mesmo vale para uma pasta local inexistente; um arquivo cujo
+sidecar não pode ser lido faz a rodada sair com código 1. O dispatcher
+precisa ter a fonte `arapuca` configurada (`DP__EVENTS__SOURCES`).
+O teste de contrato contra um dispatcher real
+(`tools/tests/test_azul_contract.py`) é rodado pelo operador contra um
+Azul descartável, não faz parte do CI: nenhum Azul roda lá, e o teste
+prova só o upload e os contadores de aceitação do evento, sem ler o
+evento de volta, já que nenhum endpoint de leitura é assumido.
 
 ## Organização do projeto
 
@@ -353,7 +450,10 @@ docs/                         schema de eventos, deploy, dependências
 
 ## Critérios de qualidade
 
-Para rodar localmente tudo que o CI roda:
+Para rodar localmente o portão local, a maior parte do que o CI
+roda, num comando só. CodeQL, o build do contêiner e a checagem da
+imagem assinada ficam no CI, onde estão o registry e a identidade
+OIDC:
 
 ```bash
 ./scripts/verify.sh          # formatação, os dois tipos de build, sanitizers, clang-tidy

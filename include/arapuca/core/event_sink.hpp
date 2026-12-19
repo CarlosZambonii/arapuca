@@ -2,6 +2,10 @@
 // Infrastructure Agent tails.
 //
 // Rotation: the file is opened in append mode and can be reopened on demand.
+// The sink also rotates by size itself, keeping one rotated file beside
+// the log: logrotate runs on a timer, and a flood between runs must not
+// fill the volume first. Events that cannot be written because rotation
+// failed are dropped and counted, never silently.
 // logrotate is configured with `create` plus a postrotate signal rather than
 // `copytruncate`, because copytruncate races with an appending writer and can
 // lose or duplicate the tail of the file. On the signal the sink calls
@@ -9,6 +13,7 @@
 #pragma once
 
 #include <arapuca/core/event.hpp>
+#include <arapuca/core/limits.hpp>
 
 #include <cstdio>
 #include <filesystem>
@@ -64,7 +69,8 @@ public:
     /// it values write throughput, so the defaults are deliberately eager.
     JsonlFileSink(std::filesystem::path path,
                   std::size_t flush_every = 16,
-                  std::chrono::milliseconds flush_interval = std::chrono::milliseconds{1000});
+                  std::chrono::milliseconds flush_interval = std::chrono::milliseconds{1000},
+                  std::uint64_t max_bytes = limits::kMaxEventLogBytes);
 
     JsonlFileSink(const JsonlFileSink&) = delete;
     JsonlFileSink& operator=(const JsonlFileSink&) = delete;
@@ -93,9 +99,31 @@ public:
     /// worse than a noisy one.
     [[nodiscard]] std::uint64_t write_failures() const;
 
+    /// Times the sink rotated the log aside by size.
+    [[nodiscard]] std::uint64_t rotations() const;
+
+    /// Events dropped because the log was at its size cap and rotation
+    /// failed. Counted and reported in the lifecycle event, so a gap
+    /// made by the cap is visible rather than silent.
+    [[nodiscard]] std::uint64_t quota_dropped() const;
+
+    /// Bytes of previous rotated files a rotation overwrote. The sink
+    /// keeps one rotated file, so each rotation discards the one
+    /// before it; counted and reported, so that loss is visible
+    /// instead of silent.
+    [[nodiscard]] std::uint64_t rotation_discarded_bytes() const;
+
 private:
-    bool open_locked();
+    /// Open the path in append mode and swap it in on success; on
+    /// failure the descriptor already held stays, so one failed
+    /// reopen never silences the sink. With `preserve_mode` the new
+    /// file takes the mode of the one it replaces, so rotating a
+    /// 0600 log under a 0022 umask does not bring it back 0644. The
+    /// logrotate reopen does not preserve: logrotate created that
+    /// file with the mode the operator chose for it.
+    bool open_locked(bool preserve_mode = false);
     void flush_locked();
+    bool rotate_locked();
 
     mutable std::mutex mutex_;
     std::filesystem::path path_;
@@ -103,9 +131,25 @@ private:
     std::size_t flush_every_;
     std::chrono::milliseconds flush_interval_;
     std::size_t since_flush_ = 0;
+    /// Lines not yet written to the descriptor: the flush cadence
+    /// is the sink's, not stdio's, so a short write's stopping
+    /// point is known and repairable.
+    std::string pending_;
     TimePoint last_flush_;
     std::uint64_t written_ = 0;
     std::uint64_t write_failures_ = 0;
+    std::uint64_t max_bytes_;
+    std::uint64_t bytes_in_file_ = 0;
+    std::uint64_t rotations_ = 0;
+    std::uint64_t quota_dropped_ = 0;
+    std::uint64_t rotation_discarded_bytes_ = 0;
+    /// A rotation renamed the log aside but could not open its
+    /// replacement: the descriptor held points at the rotated file,
+    /// and the next write retries the open before dropping anything.
+    bool needs_reopen_ = false;
+    /// A logrotate reopen failed: retried on the next write, which
+    /// meanwhile still lands in the file already held.
+    bool reopen_pending_ = false;
 };
 
 /// Sends every event to every attached sink, in attach order, so a second

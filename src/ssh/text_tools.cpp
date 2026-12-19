@@ -25,6 +25,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -61,6 +62,15 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
                                        const std::vector<std::string>& files,
                                        std::string_view tool,
                                        CommandOutcome& outcome) {
+    std::size_t total = 0;
+    return gather_sources(context, files, tool, outcome, total);
+}
+
+std::vector<TextSource> gather_sources(const ShellContext& context,
+                                       const std::vector<std::string>& files,
+                                       std::string_view tool,
+                                       CommandOutcome& outcome,
+                                       std::size_t& total) {
     std::vector<TextSource> sources;
     if (files.empty()) {
         sources.push_back({"-", context.input});
@@ -68,7 +78,6 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
     // The same operand given a thousand times is read a thousand times by
     // the real tools. Here what all the operands add up to is bounded, so a
     // repeated operand cannot multiply a large input.
-    std::size_t total = 0;
     for (const auto& file : files) {
         if (total > limits::kMaxToolInputBytes) {
             break;
@@ -90,8 +99,8 @@ std::vector<TextSource> gather_sources(const ShellContext& context,
             outcome.error += missing_file_error(context, tool, file, "Permission denied");
             outcome.status = tool == "sed" || tool == "awk" || tool == "sort" ? 2 : 1;
         } else {
-            sources.push_back({file, node->content});
-            total += node->content.size();
+            sources.push_back({file, node->staged_content(limits::kMaxToolInputBytes * 32)});
+            total += sources.back().text.size();
         }
     }
     return sources;
@@ -1280,7 +1289,8 @@ CommandOutcome cmd_uniq(ShellContext& context, const std::vector<std::string>& a
     }
     std::vector<std::string> lines;
     std::vector<std::string_view> all;
-    for (const auto& source : gather_sources(context, files, "uniq", outcome)) {
+    const auto sources = gather_sources(context, files, "uniq", outcome);
+    for (const auto& source : sources) {
         for (const auto line : split_lines(source.text)) {
             all.push_back(line);
         }
@@ -1423,8 +1433,52 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
         }
         const std::string key = word.substr(0, equals);
         const std::string value = word.substr(equals + 1);
-        const auto number =
-            std::min<std::size_t>(std::strtoull(value.c_str(), nullptr, 10), limits::kMaxPipeBytes);
+        const auto parse_number = [](const std::string& text) {
+            char* end = nullptr;
+            const unsigned long long parsed = std::strtoull(text.c_str(), &end, 10);
+            std::size_t multiplier = 1;
+            if (end != nullptr && *end != '\0') {
+                switch (*end) {
+                    case 'c':
+                        multiplier = 1;
+                        break;
+                    case 'w':
+                        multiplier = 2;
+                        break;
+                    case 'b':
+                        multiplier = 512;
+                        break;
+                    case 'k':
+                    case 'K':
+                        multiplier = 1024;
+                        break;
+                    case 'M':
+                        multiplier = 1024ULL * 1024;
+                        break;
+                    case 'G':
+                        multiplier = 1024ULL * 1024 * 1024;
+                        break;
+                    default:
+                        break;
+                }
+                const std::string_view suffix(end);
+                if (suffix.size() > 1 && suffix[1] == 'B') {
+                    if (*end == 'k' || *end == 'K') {
+                        multiplier = 1000;
+                    } else if (*end == 'M') {
+                        multiplier = 1000ULL * 1000;
+                    } else if (*end == 'G') {
+                        multiplier = 1000ULL * 1000 * 1000;
+                    }
+                }
+            }
+            const unsigned long long scaled = parsed > limits::kMaxPipeBytes / multiplier
+                                                  ? limits::kMaxPipeBytes
+                                                  : parsed * multiplier;
+            return static_cast<std::size_t>(
+                std::min<unsigned long long>(scaled, limits::kMaxPipeBytes));
+        };
+        const auto number = parse_number(value);
         if (key == "if") {
             input_file = value;
         } else if (key == "of") {
@@ -1473,13 +1527,19 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
     std::string zeros;
     std::string_view data = context.input;
     if (!input_file.empty()) {
-        if (input_file == "/dev/zero") {
-            // An endless source of NUL bytes, bounded by what the caller
-            // asked for (or a pipe's worth with no count).
-            const std::size_t wanted = count == static_cast<std::size_t>(-1)
-                                           ? limits::kMaxPipeBytes
-                                           : std::min(count * ibs, limits::kMaxPipeBytes);
-            zeros.assign(wanted, '\0');
+        const std::string canonical_input =
+            context.vfs.canonical(context.resolve(input_file), true).value_or(input_file);
+        if (standard_stream_of(context.resolve(input_file)) == 0) {
+            data = context.input;
+        } else if (canonical_input == "/dev/zero" || canonical_input == "/dev/full" ||
+                   canonical_input == "/dev/random" || canonical_input == "/dev/urandom") {
+            // An endless source, bounded by what the caller asked for
+            // (or a pipe's worth with no count).
+            const std::size_t wanted =
+                count == static_cast<std::size_t>(-1)
+                    ? limits::kMaxPipeBytes
+                    : std::min(count * ibs + skip * ibs, limits::kMaxPipeBytes);
+            zeros = device_content(context, canonical_input, wanted);
             data = zeros;
         } else {
             const VfsNode* node = context.vfs.find(context.resolve(input_file));

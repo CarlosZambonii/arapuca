@@ -37,8 +37,16 @@ def test_report_uses_completed_week_and_joins_labels_for_selected_sensor(monkeyp
     assert "fixture-label" in report
     assert "sensor `arapuca-au-sydney-1`" in report
     assert (tmp_path / "latest.md").read_text(encoding="utf-8") == report
-    assert all("SINCE '2026-12-28' UNTIL '2027-01-04'" in query for query in queries[:-8])
-    assert all("SINCE '2026-12-21' UNTIL '2026-12-28'" in query for query in queries[-8:])
+    # Every query covers the completed week, except the verdict join,
+    # which reaches 90 days back: a verdict is cumulative.
+    current = queries[:-9]
+    assert all(
+        "SINCE '2026-12-28' UNTIL '2027-01-04'" in query
+        or "SINCE '2026-09-29' UNTIL '2027-01-04'" in query
+        for query in current
+    )
+    assert any("capture.vt_lookup" in q and "2026-09-29" in q for q in current)
+    assert all("SINCE '2026-12-21' UNTIL '2026-12-28'" in query for query in queries[-9:])
 
 
 def test_report_refuses_a_week_with_zero_events(monkeypatch, tmp_path, capsys):
@@ -118,10 +126,10 @@ def test_build_compares_facet_tables_with_the_week_before():
     # A row present both weeks carries its own change, a new row says so,
     # and a facet that vanished is named instead of dropped silently.
     assert "| `T1110 / Brute Force` | 20 | up 100% on the week before |" in report
-    assert "| `T1078 / Valid Accounts` | 5 | first week with data |" in report
+    assert "| `T1078 / Valid Accounts` | 5 | new this week |" in report
     assert "Not seen this week, seen last week: `T1027 / Obfuscated Files` (7)." in report
     assert "| `China` | 30 | about the same as the week before |" in report
-    assert "| `Brazil` | 8 | first week with data |" in report
+    assert "| `Brazil` | 8 | new this week |" in report
     assert "| `id_rsa` | 12 | up 100% on the week before |" in report
 
 
@@ -180,7 +188,7 @@ def test_build_compares_session_depth_and_sample_count():
     report = weekly_report.build(results, previous, "2026-W53", sensor="arapuca-test")
 
     assert "| ssh | 40 | 5 | 3.5 | up 100% on the week before |" in report
-    assert "| telnet | 10 | 2 | 1.2 | first week with data |" in report
+    assert "| telnet | 10 | 2 | 1.2 | new this week |" in report
     assert "**3 new samples** captured and quarantined (up 200% on the week before)." in report
 
 
@@ -256,3 +264,100 @@ def test_build_names_what_vanished_when_a_table_is_empty():
         "**10 download attempts refused** by the address policy "
         "(down 50% on the week before)" in report
     )
+
+
+def test_report_lists_agent_compatible_sessions_for_review():
+    results = _results(
+        agent_sessions=[
+            {
+                "facet": ["01JBQ3ABCDEF", "ssh"],
+                "score": 0.85,
+                "reason": "2 narrating commands, median gap 3000ms is a deliberate pace",
+                "commands": 12,
+            }
+        ]
+    )
+    report = weekly_report.build(results, _results(), "2026-W50")
+    assert "Agent-compatible sessions" in report
+    assert "01JBQ3ABCDEF" in report
+    assert "2 narrating commands" in report
+    # Compatible, never detected: the report must not claim an agent.
+    assert "not a detection" in report
+
+
+def test_report_says_when_no_session_was_agent_compatible():
+    report = weekly_report.build(_results(agent_sessions=[]), _results(), "2026-W50")
+    assert "Agent-compatible sessions" in report
+    assert "None this week" in report
+
+
+def test_agent_http_rows_dedupe_by_masked_address():
+    rows = [
+        {
+            "facet": [f"session-{index}", "http", "203.0.113.7"],
+            "score": 0.75,
+            "reason": "2 user agents across 3 connections from one address",
+            "requests": 10 + index,
+        }
+        for index in range(4)
+    ]
+    lines = weekly_report.agent_session_lines(rows)
+    body = [line for line in lines if line.startswith("| `")]
+    assert len(body) == 1
+    assert "203.0.113.x" in body[0]
+    assert "203.0.113.7" not in body[0]
+    assert "| 13 |" in body[0]
+
+
+def test_weekly_verdict_labels_come_from_ok_lookups_only():
+    assert "vt_status = 'ok'" in weekly_report.QUERIES["verdicts"]
+
+
+def test_blocked_total_is_not_the_top_ten_sum():
+    results = _results(
+        blocked=[{"facet": f"range{i}", "attempts": 10} for i in range(10)],
+        blocked_total=[{"attempts": 4321}],
+    )
+    previous = _results(blocked_total=[{"attempts": 4000}])
+    report = weekly_report.build(results, previous, "2026-W53")
+    assert "**4,321 download attempts refused**" in report
+
+
+def test_a_new_row_is_not_the_first_week_with_data():
+    results = _results(countries=[{"facet": "Brazil", "count": 8}])
+    previous = _results(countries=[{"facet": "China", "count": 30}])
+    report = weekly_report.build(results, previous, "2026-W53")
+    assert "| `Brazil` | 8 | new this week |" in report
+    assert "first week with data" not in report
+
+
+def test_markdown_injection_in_facet_names_is_escaped():
+    results = _results(
+        countries=[{"facet": "x` | [link](http://evil) <b>", "count": 3}],
+        samples=[{"facet": "a" * 64, "size": 10, "label": "trojan | `x`"}],
+    )
+    report = weekly_report.build(results, _results(), "2026-W53")
+    assert "[link](http://evil)" not in report
+    assert "trojan | `x`" not in report
+
+
+def test_http_agent_rows_dedupe_by_address_not_masked_prefix():
+    rows = [
+        {
+            "facet": ["s1", "http", "198.51.100.1"],
+            "score": 0.9,
+            "reason": "r",
+            "commands": 0,
+            "requests": 10,
+        },
+        {
+            "facet": ["s2", "http", "198.51.100.2"],
+            "score": 0.8,
+            "reason": "r",
+            "commands": 0,
+            "requests": 9,
+        },
+    ]
+    lines = weekly_report.agent_session_lines(rows)
+    body = [line for line in lines if line.startswith("| `")]
+    assert len(body) == 2

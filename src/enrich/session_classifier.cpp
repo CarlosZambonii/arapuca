@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 namespace arapuca::enrich {
 namespace {
@@ -70,10 +72,39 @@ std::string_view trimmed(std::string_view line) {
     return line.substr(first, last - first + 1);
 }
 
-// An echo or printf of a quoted phrase with spaces in it: narration, not
-// the echo of a marker a script checks for, which is one word.
+// A trailing comment of two or more words, outside any quotes: the agent
+// explaining the command it just ran. A hash inside a quoted string or a
+// URL fragment is not a comment, and a one word comment is a marker.
+bool trailing_comment(std::string_view line) {
+    char quote = '\0';
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+        const char c = line[i];
+        if (quote != '\0') {
+            if (c == quote) {
+                quote = '\0';
+            }
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+            continue;
+        }
+        if (c == ' ' && line[i + 1] == '#') {
+            const std::string_view comment = trimmed(line.substr(i + 2));
+            return comment.find(' ') != std::string_view::npos;
+        }
+    }
+    return false;
+}
+
+// Narration: a comment (leading or trailing), markdown leaked into the
+// shell, or an echo/printf of a quoted phrase with spaces in it. Not the
+// echo of a marker a script checks for, which is one word.
 bool narrates(std::string_view line) {
-    if (line.starts_with("#")) {
+    if (line.starts_with("#") || line.starts_with("**") || line.starts_with("```")) {
+        return true;
+    }
+    if (trailing_comment(line)) {
         return true;
     }
     for (const std::string_view verb : {"echo ", "printf "}) {
@@ -199,8 +230,9 @@ void score_agent_compatibility(const SessionSignals& signals, Classification& re
         // Near constant is a sleep in a script; wildly irregular is a
         // person away from the keyboard. Inference pauses in the
         // simulations sat between, at a variation of about 0.28.
-        deliberate = signals.inter_command_gaps_ms.size() < kMinimumGapsForRhythm ||
-                     (variation >= 0.10 && variation <= 0.65);
+        // No exemption for short sessions: three near-identical gaps are
+        // a metronome, not a deliberate pace, however few they are.
+        deliberate = variation >= 0.10 && variation <= 0.65;
     }
     if (deliberate) {
         score += kDeliberatePaceWeight;
@@ -314,6 +346,79 @@ Classification classify_session(const SessionSignals& signals) {
     return result;
 }
 
+HttpSignals HttpAddressAggregates::observe(const std::string& address,
+                                           int port,
+                                           std::size_t user_agent_hash,
+                                           std::size_t path_hash,
+                                           bool tool_user_agent,
+                                           bool browser_user_agent,
+                                           std::int64_t now_ms) {
+    // Long enough for an agent pausing between steps, short enough that
+    // yesterday's scanner does not merge with today's visitor at a reused
+    // address.
+    constexpr std::int64_t kIdleMs = 10LL * 60 * 1000;
+    // Continuous traffic never goes idle, so the idle window alone let
+    // one aggregate merge a reused address for as long as it kept
+    // talking. An hour is longer than an enumeration session and short
+    // enough that the next tenant of the address starts clean.
+    constexpr std::int64_t kMaxAgeMs = 60LL * 60 * 1000;
+    // Gaps kept per address, the most recent ones: the first 64 judged
+    // a long enumeration on its opening burst forever.
+    constexpr std::size_t kMaxGaps = 64;
+
+    auto found = entries_.find(address);
+    const bool expired =
+        found != entries_.end() && (now_ms - found->second.last_seen_ms >= kIdleMs ||
+                                    now_ms - found->second.first_seen_ms >= kMaxAgeMs);
+    if (found == entries_.end() || expired) {
+        if (expired) {
+            recency_.erase(found->second.recency);
+            entries_.erase(found);
+        }
+        while (entries_.size() >= cap_) {
+            entries_.erase(recency_.front());
+            recency_.pop_front();
+        }
+        recency_.push_back(address);
+        Entry fresh;
+        fresh.first_seen_ms = now_ms;
+        fresh.last_seen_ms = now_ms;
+        fresh.recency = std::prev(recency_.end());
+        found = entries_.emplace(address, std::move(fresh)).first;
+    } else {
+        recency_.splice(recency_.end(), recency_, found->second.recency);
+    }
+    Entry& entry = found->second;
+    if (entry.requests > 0) {
+        entry.gaps.push_back(std::max<std::int64_t>(0, now_ms - entry.last_seen_ms));
+        if (entry.gaps.size() > kMaxGaps) {
+            entry.gaps.erase(entry.gaps.begin());
+        }
+    }
+    entry.last_seen_ms = now_ms;
+    ++entry.requests;
+    if (entry.ports.size() < 64) {
+        entry.ports.insert(port);
+    }
+    if (entry.user_agents.size() < 16) {
+        entry.user_agents.insert(user_agent_hash);
+    }
+    if (entry.paths.size() < 64) {
+        entry.paths.insert(path_hash);
+    }
+    entry.tool_user_agent = entry.tool_user_agent || tool_user_agent;
+    entry.browser_user_agent = entry.browser_user_agent || browser_user_agent;
+
+    HttpSignals signals;
+    signals.requests = entry.requests;
+    signals.connections = entry.ports.size();
+    signals.distinct_user_agents = entry.user_agents.size();
+    signals.distinct_paths = entry.paths.size();
+    signals.tool_and_browser_user_agent = entry.tool_user_agent && entry.browser_user_agent;
+    signals.inter_request_gaps_ms = entry.gaps;
+    return signals;
+}
+
 }  // namespace arapuca::enrich
 
 namespace arapuca::enrich {
@@ -340,9 +445,13 @@ AgentCompatibility http_agent_compatibility(const HttpSignals& signals) {
     if (signals.distinct_user_agents >= 2) {
         score += kUserAgentSwitchWeight;
         ++families;
+        const std::string span =
+            signals.connections > 1
+                ? " across " + std::to_string(signals.connections) + " connections from one address"
+                : " on one connection";
         note(reason,
              first,
-             std::to_string(signals.distinct_user_agents) + " user agents on one connection" +
+             std::to_string(signals.distinct_user_agents) + " user agents" + span +
                  (signals.tool_and_browser_user_agent ? ", tool and browser" : ""));
     }
     if (signals.distinct_paths >= kEnumerationPaths) {
@@ -351,8 +460,12 @@ AgentCompatibility http_agent_compatibility(const HttpSignals& signals) {
         note(reason, first, std::to_string(signals.distinct_paths) + " distinct paths");
     }
     const double gap = median(signals.inter_request_gaps_ms);
+    // The same variation gate as the shell axis: a metronome at a
+    // deliberate-looking pace is a sleep in a script, and without the
+    // gate enumeration plus a fixed sleep earned the pace family.
+    const double variation = coefficient_of_variation(signals.inter_request_gaps_ms);
     if (signals.inter_request_gaps_ms.size() >= 2 && gap >= kAgentPaceMinMs &&
-        gap <= kAgentPaceMaxMs) {
+        gap <= kAgentPaceMaxMs && variation >= 0.10 && variation <= 0.65) {
         score += kHttpPaceWeight;
         ++families;
         note(reason,

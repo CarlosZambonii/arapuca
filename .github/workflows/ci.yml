@@ -37,6 +37,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install clang-format
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format-18
@@ -78,6 +80,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -90,7 +94,7 @@ jobs:
           done
       - name: Validate the Ansible playbook
         run: |
-          python3 -m pip install ansible==14.7.0
+          python3 -m pip install --require-hashes -r tools/requirements-ansible.lock
           ansible-galaxy collection install -r deploy/ansible/requirements.yml
           ansible-playbook -i localhost, deploy/ansible/site.yml --syntax-check
 
@@ -106,8 +110,14 @@ jobs:
     permissions:
       contents: read
       packages: read
+      # gh attestation verify reads the attestation store; without
+      # this the job's token could not, and the check failed on
+      # permissions rather than on the image.
+      attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
@@ -120,20 +130,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify the pinned digest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           pinned=$(grep -oP '^\s*arapuca_image_digest: "\Ksha256:[0-9a-f]{64}(?=")' deploy/ansible/site.yml)
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          identity='^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$'
+          identity='^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/(heads/main|tags/v[^/]+)$'
           issuer=https://token.actions.githubusercontent.com
 
-          echo "the pinned image is signed by a main build of docker.yml"
+          echo "the pinned image is signed by a main or release-tag build of docker.yml"
           cosign verify "${image}@${pinned}" \
             --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
 
           echo "and carries its SBOM attestation"
           cosign verify-attestation --type cyclonedx "${image}@${pinned}" \
             --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+
+          echo "and its build provenance attestation verifies"
+          # docker.yml generates the provenance on every publish; until
+          # now nothing ever checked it, an attestation nobody verifies
+          # is decoration. This is the same command an operator runs by
+          # hand, see docs/DEPLOYMENT.md.
+          # Anchored to this repository, this workflow and the SLSA
+          # provenance predicate: --owner alone accepted any
+          # attestation any of the owner's repositories produced. No
+          # --source-ref: a pinned release image's provenance names
+          # its tag, which this job does not know, and the cosign
+          # identity above already anchors the ref to main or a
+          # release tag of this workflow.
+          gh attestation verify "oci://${image}@${pinned}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/docker.yml" \
+            --predicate-type https://slsa.dev/provenance/v1 >/dev/null
 
           latest=$(docker buildx imagetools inspect "${image}:latest" --format '{{.Manifest.Digest}}')
           if [ "$latest" != "$pinned" ]; then
@@ -152,6 +181,8 @@ jobs:
     # the checks that were missing.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -188,6 +219,8 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache compiled objects
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -240,6 +273,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The sanitizer presets use GCC, whose runtime ships with the compiler.
       # Clang needs libclang-rt-<version>-dev as a separate package, and the
@@ -272,6 +307,8 @@ jobs:
     # first commit without anything ever running it.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -301,6 +338,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -311,8 +350,10 @@ jobs:
         with:
           python-version: "3.12"
 
+      # From the hashed dev lock, like every other Python install:
+      # an inline pin here was the one install no hash covered.
       - name: Install gcovr
-        run: pip install gcovr==8.9
+        run: pip install --require-hashes -r tools/requirements-dev.lock
 
       # The floors live in the script, so the same numbers apply locally.
       - name: Measure
@@ -334,6 +375,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # libFuzzer needs clang's sanitizer runtime, which is a separate package
       # from clang itself.
@@ -391,6 +434,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         run: |

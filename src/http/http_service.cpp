@@ -982,29 +982,22 @@ public:
         const std::lock_guard lock(sessions_mutex_);
         Connection& connection = connection_for(address, port, false);
         const auto now = std::chrono::steady_clock::now();
-        if (connection.requests > 0 && connection.gaps.size() < 16) {
-            connection.gaps.push_back(enrich::gap_ms(connection.last_seen, now));
-        }
         connection.last_seen = now;
         ++connection.requests;
-        // Hashes, capped: the counts are the signal, and an attacker
-        // minting user agents must not mint memory with them.
-        if (connection.user_agents.size() < 16) {
-            connection.user_agents.insert(std::hash<std::string>{}(user_agent));
-        }
-        if (connection.paths.size() < 64) {
-            connection.paths.insert(std::hash<std::string>{}(path));
-        }
-        connection.tool_user_agent = connection.tool_user_agent || is_tool_user_agent(user_agent);
-        connection.browser_user_agent =
-            connection.browser_user_agent || user_agent.starts_with("Mozilla/");
-        enrich::HttpSignals signals;
-        signals.requests = connection.requests;
-        signals.distinct_user_agents = connection.user_agents.size();
-        signals.distinct_paths = connection.paths.size();
-        signals.tool_and_browser_user_agent =
-            connection.tool_user_agent && connection.browser_user_agent;
-        signals.inter_request_gaps_ms = connection.gaps;
+        // The agent signals aggregate by source address over a window, not
+        // by connection: a client opening a connection per request (curl,
+        // an agent) never accumulated anything within one connection, so
+        // the enumeration was invisible. See HttpAddressAggregates.
+        const auto now_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        const enrich::HttpSignals signals =
+            aggregates_.observe(address,
+                                port,
+                                std::hash<std::string>{}(user_agent),
+                                std::hash<std::string>{}(path),
+                                is_tool_user_agent(user_agent),
+                                user_agent.starts_with("Mozilla/"),
+                                now_ms);
         return {connection.id, signals};
     }
 
@@ -1021,14 +1014,7 @@ public:
         const std::lock_guard lock(sessions_mutex_);
         auto found = sessions_.find(key);
         if (found == sessions_.end() || now - found->second.last_seen >= idle) {
-            if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
-                std::erase_if(sessions_, [now, idle](const auto& entry) {
-                    return now - entry.second.last_seen >= idle;
-                });
-                if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
-                    sessions_.erase(sessions_.begin());
-                }
-            }
+            make_room(sessions_, now, idle);
             Connection fresh;
             fresh.id = core::new_id();
             fresh.last_seen = now;
@@ -1047,11 +1033,6 @@ private:
         std::chrono::steady_clock::time_point last_seen;
         std::size_t responses = 0;
         std::size_t requests = 0;
-        std::unordered_set<std::size_t> user_agents;
-        std::unordered_set<std::size_t> paths;
-        std::vector<std::int64_t> gaps;
-        bool tool_user_agent = false;
-        bool browser_user_agent = false;
     };
 
     static bool is_tool_user_agent(const std::string& user_agent) {
@@ -1064,6 +1045,25 @@ private:
                                                             "libwww-perl/"};
         return std::ranges::any_of(
             kTools, [&user_agent](std::string_view tool) { return user_agent.starts_with(tool); });
+    }
+
+    /// Make room in a capped map: expired entries first, then the oldest,
+    /// never an arbitrary one. Under a flood of fresh addresses the
+    /// arbitrary eviction could drop the very aggregate being built.
+    template<typename Map>
+    static void make_room(Map& map,
+                          std::chrono::steady_clock::time_point now,
+                          std::chrono::steady_clock::duration idle) {
+        if (map.size() < limits::kMaxConnectionRateKeys) {
+            return;
+        }
+        std::erase_if(
+            map, [now, idle](const auto& entry) { return now - entry.second.last_seen >= idle; });
+        while (map.size() >= limits::kMaxConnectionRateKeys) {
+            const auto oldest = std::ranges::min_element(
+                map, {}, [](const auto& entry) { return entry.second.last_seen; });
+            map.erase(oldest);
+        }
     }
 
     /// The live connection for this peer, or a fresh one when the last
@@ -1082,14 +1082,7 @@ private:
             }
             return found->second;
         }
-        if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
-            std::erase_if(sessions_, [now, idle](const auto& entry) {
-                return now - entry.second.last_seen >= idle;
-            });
-            if (sessions_.size() >= limits::kMaxConnectionRateKeys) {
-                sessions_.erase(sessions_.begin());
-            }
-        }
+        make_room(sessions_, now, idle);
         Connection fresh;
         fresh.id = core::new_id();
         fresh.last_seen = now;
@@ -1098,6 +1091,7 @@ private:
 
     std::mutex sessions_mutex_;
     std::unordered_map<std::string, Connection> sessions_;
+    enrich::HttpAddressAggregates aggregates_{limits::kMaxConnectionRateKeys};
 };
 
 namespace {
@@ -1110,6 +1104,9 @@ void apply_transport_limits(httplib::Server& server) {
             limits::kHttpWorkers, limits::kHttpWorkers, limits::kHttpQueuedConnections);
     };
     server.set_payload_max_length(limits::kMaxHttpBodyRead);
+    // Responses are small and interactive; Nagle against the client's
+    // delayed ACK added a constant ~40 ms Apache does not show.
+    server.set_tcp_nodelay(true);
     server.set_read_timeout(10, 0);
     server.set_write_timeout(10, 0);
     // Apache's defaults, MaxKeepAliveRequests and KeepAliveTimeout. The

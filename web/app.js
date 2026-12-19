@@ -56,18 +56,18 @@
       disclaimer: "Tudo nesta p\u00e1gina foi registrado pelo pr\u00f3prio sensor. Os " +
                   "endere\u00e7os de origem aparecem com a parte de host mascarada: " +
                   "endere\u00e7os s\u00e3o reaproveitados, e o CGNAT faz um endere\u00e7o " +
-                  "representar milhares de pessoas. As senhas aparecem inteiras porque " +
-                  "s\u00e3o o que est\u00e1 sendo jogado na internet, n\u00e3o segredo de " +
-                  "ningu\u00e9m. As amostras capturadas ficam cifradas e somente leitura, " +
-                  "nunca s\u00e3o publicadas, e s\u00f3 s\u00e3o copiadas para o sistema " +
-                  "privado de an\u00e1lise do pr\u00f3prio projeto.",
+                  "representar milhares de pessoas. S\u00f3 senhas comuns, tentadas de " +
+                  "pelo menos cinco endere\u00e7os, aparecem inteiras; o resto fica " +
+                  "oculto. As amostras capturadas ficam cifradas e somente leitura, " +
+                  "nunca s\u00e3o publicadas, e s\u00f3 o hash delas \u00e9 consultado no " +
+                  "VirusTotal.",
 
       /* dynamic */
       statEvents: "eventos registrados",
       statAddresses: "endere\u00e7os \u00fanicos",
       statCountries: "pa\u00edses",
       statSamples: "amostras capturadas",
-      samplesNote: "As amostras em si nunca s\u00e3o publicadas. O <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">feed p\u00fablico de hashes</a> lista o SHA-256 de cada amostra capturada.",
+      samplesNote: "As amostras em si nunca s\u00e3o publicadas. O <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">feed p\u00fablico de hashes</a> lista o SHA-256 das amostras capturadas no \u00faltimo dia; os snapshots di\u00e1rios em iocs/ guardam os dias anteriores.",
       statusLive: "dados recentes",
       statusStale: "dados atrasados",
       statusPending: "dados indisponíveis",
@@ -76,6 +76,7 @@
          normal state, not a failure. */
       updateCadence: "atualizado algumas vezes ao dia",
       collectingFor: "coletando h\u00e1 ",
+      collectingForAtLeast: "coletando h\u00e1 pelo menos ",
       dayOne: "1 dia",
       dayMany: " dias",
       collectingToday: "coletando desde hoje",
@@ -193,6 +194,7 @@
       timelineCaptionSince: "eventos por dia, desde que o sensor ligou",
       timelineAt: " eventos \u00e0s ",
       timelineDay: " eventos em ",
+      timelinePartial: " (até agora, período ainda aberto)",
       liveOn: "ao vivo, atualizando sozinho",
       focusCleared: "clique numa origem no mapa para focar",
       focusOn: "focando ",
@@ -220,12 +222,13 @@
     statAddresses: "unique addresses",
     statCountries: "countries",
     statSamples: "samples captured",
-    samplesNote: "The samples themselves are never published. The <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">public hash feed</a> lists the SHA-256 of each captured sample.",
+    samplesNote: "The samples themselves are never published. The <a href=\"https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv\" target=\"_blank\" rel=\"noopener\">public hash feed</a> lists the SHA-256 of the samples captured in the last day; the daily snapshots in iocs/ hold the days before.",
     statusLive: "recent data",
     statusStale: "data delayed",
     statusPending: "data unavailable",
     updateCadence: "updated a few times a day",
     collectingFor: "collecting for ",
+    collectingForAtLeast: "collecting for at least ",
     dayOne: "1 day",
     dayMany: " days",
     collectingToday: "collecting since today",
@@ -346,6 +349,7 @@
     timelineCaptionSince: "events per day, since the sensor came up",
     timelineAt: " events at ",
     timelineDay: " events on ",
+    timelinePartial: " (so far, period still open)",
     liveOn: "live, refreshing on its own",
     focusCleared: "click an origin on the map to focus it",
     focusOn: "focusing ",
@@ -1118,7 +1122,11 @@
       topCountry = Math.max(topCountry, eventsOf(country));
     });
 
-    var origins = (data.origins || []).slice(0, 60);
+    /* Origins from a single attacker carry no city or coordinates (the
+       export withholds them); they are listed by country, not drawn. */
+    var origins = (data.origins || []).filter(function (origin) {
+      return typeof origin.lat === "number" && typeof origin.lon === "number";
+    }).slice(0, 60);
     var sensor = data.sensor_location || null;
     var topOrigin = origins.reduce(function (max, o) { return Math.max(max, eventsOf(o)); }, 1);
 
@@ -1191,7 +1199,8 @@
         shape.addEventListener("mousemove", function (event) {
           showTip(box.frame, event, [
             countryName(hit),
-            num(eventsOf(hit)) + t("eventsAddresses") + num(hit.attackers) + t("addresses")
+            num(eventsOf(hit)) + (hit.attackers != null
+              ? t("eventsAddresses") + num(hit.attackers) + t("addresses") : "")
           ]);
         });
         shape.addEventListener("mouseleave", hideTip);
@@ -1251,7 +1260,8 @@
         else { mapIndex[key] = { arc: null, dot: dot, iso: (origin.iso2 || origin.country_iso || "") }; }
         var lines = [
           origin.city + ", " + countryName(origin),
-          num(eventsOf(origin)) + t("eventsAddresses") + num(origin.attackers) + t("addresses")
+          num(eventsOf(origin)) + (origin.attackers != null
+            ? t("eventsAddresses") + num(origin.attackers) + t("addresses") : "")
         ];
         dot.addEventListener("mousemove", function (event) { showTip(box.frame, event, lines); });
         dot.addEventListener("mouseleave", hideTip);
@@ -2089,7 +2099,7 @@
      figure "15 attackers" means little without the window it was gathered in;
      a sensor that has been public three days and a sensor public three months
      are different claims, and this line is which one it is. */
-  function renderUptime(since) {
+  function renderUptime(since, exact) {
     var holder = el("uptime");
     if (!since) { holder.textContent = ""; return; }
     var start = new Date(since);
@@ -2098,7 +2108,10 @@
     if (days <= 0) {
       holder.textContent = t("collectingToday");
     } else {
-      holder.textContent = t("collectingFor") + (days === 1 ? t("dayOne") : days + t("dayMany"));
+      /* Without an operator-recorded start, collecting_since is the
+         earliest retained event: a lower bound, and the page says so. */
+      holder.textContent = t(exact ? "collectingFor" : "collectingForAtLeast") +
+        (days === 1 ? t("dayOne") : days + t("dayMany"));
     }
   }
 
@@ -2204,7 +2217,9 @@
       if (count > 0) {
         var h = Math.max(2, Math.sqrt(count / top) * (baseline - topPad - 2));
         rect = svgEl("rect", {
-          class: "bar",
+          // The still-filling bucket is drawn fainter: it is a partial
+          // count, and a solid bar read as a quiet day.
+          class: day.partial ? "bar partial" : "bar",
           x: (index * slot).toFixed(1),
           y: (baseline - h).toFixed(1),
           width: barWidth.toFixed(1),
@@ -2241,14 +2256,14 @@
       // The value as a tooltip, for a reader who cannot hover the caption
       // into place, and for touch, where there is no hover at all.
       var tip = svgEl("title", {});
-      tip.textContent = chosen.hours
+      tip.textContent = (chosen.hours
         ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
-        : num(count) + t("timelineDay") + date;
+        : num(count) + t("timelineDay") + date) + (day.partial ? t("timelinePartial") : "");
       hit.appendChild(tip);
       hit.addEventListener("mouseenter", function () {
-        el("timeline-caption").textContent = chosen.hours
+        el("timeline-caption").textContent = (chosen.hours
           ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
-          : num(count) + t("timelineDay") + date;
+          : num(count) + t("timelineDay") + date) + (day.partial ? t("timelinePartial") : "");
         if (rect) { rect.classList.add("on"); }
       });
       hit.addEventListener("mouseleave", function () {
@@ -2469,7 +2484,7 @@
     el("window-note").textContent = t("windowPrefix") + (data.window === "30 days" || !data.window ? t("days30") : data.window);
 
     renderFreshness(data);
-    renderUptime(data.collecting_since);
+    renderUptime(data.collecting_since, data.collecting_since_exact);
 
     if (!data.totals.events) {
       renderEmpty();
@@ -2495,7 +2510,7 @@
     }));
     renderRank("cities", (data.origins || []).slice(0, 12).map(function (origin) {
       return {
-        label: origin.city + ", " + countryName(origin),
+        label: origin.city ? origin.city + ", " + countryName(origin) : countryName(origin),
         value: eventsOf(origin),
         key: originKey(origin)
       };
@@ -2915,7 +2930,15 @@
   function renderCaveat() {
     var data = state.data || {};
     var note = el("map-caveat");
-    var total = (data.totals && data.totals.events) || 0;
+    // The map draws attack events, so the caveat's denominator is the
+    // attack count, not every event: against the all-events total the
+    // share claimed coverage of visits the map never tried to place.
+    // Older exports carry only the total, and fall back to it.
+    // Zero attack events is a real answer (visits only); fall back to
+    // all events only for snapshots from before the field existed.
+    var total = data.totals && data.totals.attack_events != null
+      ? data.totals.attack_events
+      : (data.totals && data.totals.events) || 0;
     // The export may send the unlocated count directly; otherwise it is the
     // gap between the total and what GeoIP placed.
     var unlocated = data.totals && typeof data.totals.unlocated_events === "number"

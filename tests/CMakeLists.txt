@@ -21,10 +21,13 @@ add_executable(arapuca_unit_tests
     unit/test_interpreter.cpp
     unit/test_mitre_mapper.cpp
     unit/test_pattern.cpp
+    unit/test_persona_example_guard.cpp
     unit/test_persona_state.cpp
     unit/test_script_parser.cpp
     unit/test_session_classifier.cpp
     unit/test_shell.cpp
+    unit/test_shell_persona_round1.cpp
+    unit/test_shell_persona_round2.cpp
     unit/test_text_commands.cpp
     unit/test_shell_builtins.cpp
     unit/test_shell_bash_parity.cpp
@@ -42,6 +45,7 @@ add_executable(arapuca_unit_tests
     unit/test_rate_buckets.cpp
     unit/test_redaction.cpp
     unit/test_regex.cpp
+    unit/test_util.cpp
     unit/test_version.cpp)
 
 target_link_libraries(arapuca_unit_tests

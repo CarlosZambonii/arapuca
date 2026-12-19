@@ -11,8 +11,10 @@ def test_endpoint_defaults_to_us_and_is_case_insensitive():
     assert nerdgraph.endpoint_for("us") == nerdgraph.US_ENDPOINT
     assert nerdgraph.endpoint_for("EU") == nerdgraph.EU_ENDPOINT
     assert nerdgraph.endpoint_for("eu") == nerdgraph.EU_ENDPOINT
-    # Anything unrecognised falls back to US rather than failing a scheduled job.
-    assert nerdgraph.endpoint_for("mars") == nerdgraph.US_ENDPOINT
+    # Anything unrecognised is refused: a typo silently querying the US
+    # endpoint for an EU account fails forever with nothing naming it.
+    with pytest.raises(ValueError, match="REGION"):
+        nerdgraph.endpoint_for("mars")
 
 
 def test_settings_reads_the_environment(monkeypatch):
@@ -51,6 +53,7 @@ class _Response:
         self.status_code = status_code
         self._body = body
         self.text = str(body)
+        self.headers = {}
 
     def json(self):
         return self._body
@@ -174,3 +177,106 @@ def test_backoff_is_jittered_and_skipped_after_the_last_attempt(monkeypatch):
         nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k", attempts=3)
     assert len(sleeps) == 2
     assert 1.0 <= sleeps[0] <= 3.0 and 2.0 <= sleeps[1] <= 6.0
+
+
+def test_excluded_sources_are_filtered_out_of_every_query(monkeypatch):
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "203.0.113.7, 198.51.100.0/24")
+    clause = nerdgraph.exclusion_clause()
+    assert "src_ip != '203.0.113.7'" in clause
+    assert "src_ip NOT LIKE '198.51.100.%'" in clause
+    # Events with no source address (lifecycle, verdicts) are not excluded.
+    assert "src_ip IS NULL" in clause
+
+
+def test_an_unsupported_exclusion_is_refused_not_ignored(monkeypatch):
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "203.0.113.0/25")
+    with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
+        nerdgraph.exclusion_clause()
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "not-an-ip")
+    with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
+        nerdgraph.exclusion_clause()
+
+
+def test_an_exclusion_network_must_be_written_as_its_network_address(monkeypatch):
+    # 198.51.100.7/24 silently widened to the whole /24, excluding 254
+    # addresses the operator never named.
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "198.51.100.7/24")
+    with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
+        nerdgraph.exclusion_clause()
+
+
+def test_exclusions_cover_the_forms_the_sensor_can_record(monkeypatch):
+    monkeypatch.setenv(
+        "ARAPUCA_EXCLUDED_SOURCES", "203.0.113.7, 2001:0db8:0000:0000:0000:0000:0000:0001"
+    )
+    clause = nerdgraph.exclusion_clause()
+    # The IPv4-mapped form an HTTP event can carry, and the canonical
+    # compressed IPv6 the sensor records, from an expanded entry.
+    assert "src_ip != '::ffff:203.0.113.7'" in clause
+    assert "src_ip != '2001:db8::1'" in clause
+    assert "2001:0db8:0000" in clause
+
+
+def test_a_region_typo_is_refused_not_silently_us():
+    with pytest.raises(ValueError, match="REGION"):
+        nerdgraph.endpoint_for("mars")
+    with pytest.raises(ValueError, match="REGION"):
+        nerdgraph.endpoint_for("UE")
+
+
+def test_a_redirect_is_not_followed_with_the_api_key(monkeypatch):
+    seen = {}
+
+    def post(url, **kwargs):
+        seen.update(kwargs)
+        return _Response(302, {})
+
+    monkeypatch.setattr(nerdgraph.requests, "post", post)
+    with pytest.raises(nerdgraph.NerdGraphError, match="302"):
+        nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k")
+    assert seen.get("allow_redirects") is False
+
+
+def test_a_list_body_is_a_clean_error(monkeypatch):
+    monkeypatch.setattr(nerdgraph.requests, "post", lambda *a, **k: _Response(200, [1, 2]))
+    with pytest.raises(nerdgraph.NerdGraphError, match="unexpected"):
+        nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k")
+
+
+def test_429_is_retried(monkeypatch):
+    calls = []
+    ok = {
+        "data": {"actor": {"account": {"nrql": {"results": [{"count": 1}]}}}},
+    }
+
+    def post(url, **kwargs):
+        calls.append(url)
+        return _Response(429, {}) if len(calls) == 1 else _Response(200, ok)
+
+    monkeypatch.setattr(nerdgraph.requests, "post", post)
+    monkeypatch.setattr(nerdgraph.time, "sleep", lambda _s: None)
+    assert nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k") == [{"count": 1}]
+    assert len(calls) == 2
+
+
+def test_operator_exclusion_covers_mapped_upper_and_expanded_forms(monkeypatch):
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "198.51.100.7")
+    clause = nerdgraph.exclusion_clause()
+    for form in (
+        "198.51.100.7",
+        "::ffff:198.51.100.7",
+        "::FFFF:198.51.100.7",
+        "::ffff:c633:6407",
+        "0000:0000:0000:0000:0000:ffff:c633:6407",
+        "0000:0000:0000:0000:0000:FFFF:C633:6407",
+    ):
+        assert f"src_ip != '{form}'" in clause, form
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "::ffff:198.51.100.7")
+    clause = nerdgraph.exclusion_clause()
+    assert "src_ip != '198.51.100.7'" in clause
+
+
+def test_an_excluded_sources_variable_set_but_empty_is_loud(monkeypatch):
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "  ")
+    with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
+        nerdgraph.exclusion_clause()

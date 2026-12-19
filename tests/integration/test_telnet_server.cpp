@@ -16,6 +16,8 @@
 #include <arapuca/telnet/telnet_service.hpp>
 #include <arapuca/util/peer_address.hpp>
 
+#include "../support/accepted_socket.hpp"
+
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
@@ -27,6 +29,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -217,6 +220,13 @@ private:
     std::mutex capture_mutex_;
     std::vector<arapuca::ssh::CaptureRequest> captured_;
 };
+
+// Telnet echoes every keystroke: the accepted socket carries TCP_NODELAY
+// so no echo waits on a delayed ACK.
+TEST(TelnetServer, AcceptedSocketHasTcpNodelay) {
+    const TelnetHoneypot honeypot;
+    EXPECT_EQ(std::optional<int>(1), arapuca::testing::accepted_tcp_nodelay(honeypot.port()));
+}
 
 TEST(TelnetServer, AcceptsAWeakCredentialAndDropsIntoBusybox) {
     TelnetHoneypot honeypot;

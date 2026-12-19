@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -127,6 +128,37 @@ bool valid_duration(std::string_view text) {
     errno = 0;
     const double parsed = std::strtod(number.c_str(), &end);
     return end != nullptr && *end == '\0' && errno == 0 && parsed >= 0 && std::isfinite(parsed);
+}
+
+/// A duration as seconds: 2, 0.5, 1m, inf.
+double duration_seconds(std::string_view text) {
+    if (text == "inf" || text == "infinity") {
+        return std::numeric_limits<double>::infinity();
+    }
+    std::string number(text);
+    double scale = 1.0;
+    if (!number.empty()) {
+        switch (number.back()) {
+            case 'm':
+                scale = 60.0;
+                number.pop_back();
+                break;
+            case 'h':
+                scale = 3600.0;
+                number.pop_back();
+                break;
+            case 'd':
+                scale = 86400.0;
+                number.pop_back();
+                break;
+            case 's':
+                number.pop_back();
+                break;
+            default:
+                break;
+        }
+    }
+    return std::strtod(number.c_str(), nullptr) * scale;
 }
 
 /// The value of a `set -o` option name, as `set -o` lists it and `test -o`
@@ -238,6 +270,8 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"setsid", &Interpreter::b_wrapper},
         {"stdbuf", &Interpreter::b_wrapper},
         {"sudo", &Interpreter::b_wrapper},
+        {"flock", &Interpreter::b_wrapper},
+        {"script", &Interpreter::b_wrapper},
         {"env", &Interpreter::b_env},
         {"xargs", &Interpreter::b_xargs},
         {"sleep", &Interpreter::b_sleep},
@@ -417,13 +451,22 @@ std::optional<bool> Interpreter::test_special_file(std::string_view op,
         const VfsNode* node = ctx_->vfs.find_link(path);
         return node != nullptr && node->is_link();
     }
-    if (op == "-c") {
-        static const std::set<std::string, std::less<>> kCharacter = {
-            "/dev/null", "/dev/zero", "/dev/tty", "/dev/random", "/dev/urandom", "/dev/full"};
-        return kCharacter.contains(path);
+    if (op == "-c" || op == "-b" || op == "-p" || op == "-S") {
+        const VfsNode* node = ctx_->vfs.find(path);
+        if (node == nullptr || node->mode.empty()) {
+            return false;
+        }
+        char wanted = 's';
+        if (op == "-c") {
+            wanted = 'c';
+        } else if (op == "-b") {
+            wanted = 'b';
+        } else if (op == "-p") {
+            wanted = 'p';
+        }
+        return node->mode.front() == wanted;
     }
-    static const std::set<std::string, std::less<>> kNever = {
-        "-b", "-p", "-S", "-g", "-u", "-k", "-N"};
+    static const std::set<std::string, std::less<>> kNever = {"-g", "-u", "-k", "-N"};
     if (kNever.contains(op)) {
         return false;
     }
@@ -440,7 +483,7 @@ bool Interpreter::test_file(std::string_view op,
         return true;
     }
     if (op == "-f") {
-        return !node.is_directory;
+        return !node.is_directory && (node.mode.empty() || node.mode.front() == '-');
     }
     if (op == "-d") {
         return node.is_directory;
@@ -455,13 +498,10 @@ bool Interpreter::test_file(std::string_view op,
         return !denied;
     }
     if (op == "-w") {
-        return !denied && can_write(real);
+        return can_write(real);
     }
     if (op == "-x") {
-        const std::string& mode = node.mode;
-        const bool execute_bit =
-            mode.size() >= 10 && (mode[3] == 'x' || mode[6] == 'x' || mode[9] == 'x');
-        return !denied && (node.is_directory || execute_bit);
+        return may_execute(*ctx_, real);
     }
     if (op == "-O" || op == "-G") {
         return node.owner == (ctx_->username == "root" ? std::string("root") : ctx_->username);
@@ -2968,8 +3008,29 @@ bool terminates(std::size_t signal) {
     }
 }
 
-/// Drop the background job a fatal signal reached. True when one matched.
-bool end_job(ShellContext& context, std::int64_t pid) {
+std::int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+bool job_running(const ShellContext::BackgroundJob& job) {
+    return !job.terminated && job.finish_at_ms > steady_now_ms();
+}
+
+/// End the background job a fatal signal reached: it stays in the
+/// table, terminated, so wait reports 128+signal. True when matched.
+bool end_job(ShellContext& context, std::int64_t pid, std::size_t signal = 15) {
+    for (auto& entry : context.background_jobs) {
+        if (entry.second.pid == pid && job_running(entry.second)) {
+            entry.second.terminated = true;
+            entry.second.status = 128 + static_cast<int>(signal);
+            entry.second.finish_at_ms = steady_now_ms();
+            return true;
+        }
+    }
+    // A job that already finished is a zombie until reported: the
+    // signal reaches it and the table forgets it.
     return std::erase_if(context.background_jobs,
                          [pid](const auto& entry) { return entry.second.pid == pid; }) > 0;
 }
@@ -3499,9 +3560,12 @@ int Interpreter::b_disown(Args& argv, Io& io) {
         keep = keep || argv[i].find('h') != std::string::npos;
     }
     if (i == argv.size() && (all || running)) {
-        // Every job here has finished, so -r alone finds none to take.
-        if (all && !running && !keep) {
-            jobs.clear();
+        if (!keep) {
+            if (all && !running) {
+                jobs.clear();
+            } else {
+                std::erase_if(jobs, [](const auto& entry) { return job_running(entry.second); });
+            }
         }
         return 0;
     }
@@ -3547,7 +3611,16 @@ std::string Interpreter::job_line(int id,
                                   const ShellContext::BackgroundJob& job,
                                   char mark,
                                   bool long_form) const {
-    const std::string state = job.status == 0 ? "Done" : std::format("Exit {}", job.status);
+    std::string state;
+    if (job_running(job)) {
+        state = "Running";
+    } else if (job.terminated) {
+        state = "Terminated";
+    } else if (job.status == 0) {
+        state = "Done";
+    } else {
+        state = std::format("Exit {}", job.status);
+    }
     if (!dash()) {
         // "[%d]%c " then, with -l, "%5d", then the state in 24 columns.
         const std::string lead =
@@ -3563,6 +3636,7 @@ std::string Interpreter::job_line(int id,
     return lead + std::string(pad, ' ') + job.command + "\n";
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_jobs(Args& argv, Io& io) {
     std::size_t i = 1;
     if (!dash() && i + 1 < argv.size() && argv[i] == "-x") {
@@ -3580,11 +3654,10 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
     };
     const bool print_pids = has_flag('p');
     const bool long_form = has_flag('l');
-    // Every job here has finished: -r lists none of them, and -n and -s
-    // only what changed or stopped, which a reported job has not.
-    if (has_flag('r') || has_flag('s')) {
-        return 0;
+    if (has_flag('s')) {
+        return 0;  // nothing here is stopped
     }
+    const bool running_only = has_flag('r');
     auto& jobs = ctx_->background_jobs;
     const int current = jobs.empty() ? 0 : jobs.rbegin()->first;
     const int previous = jobs.size() < 2 ? 0 : std::prev(jobs.end(), 2)->first;
@@ -3605,8 +3678,13 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
     std::vector<int> reported;
     if (i == argv.size()) {
         for (const auto& entry : jobs) {
+            if (running_only && !job_running(entry.second)) {
+                continue;
+            }
             print_job(entry);
-            reported.push_back(entry.first);
+            if (!job_running(entry.second)) {
+                reported.push_back(entry.first);
+            }
         }
     }
     int status = 0;
@@ -3616,7 +3694,9 @@ int Interpreter::b_jobs(Args& argv, Io& io) {
             status = no_such_job("jobs", argv[i], io);
         } else {
             print_job(*job);
-            reported.push_back(job->first);
+            if (!job_running(job->second)) {
+                reported.push_back(job->first);
+            }
         }
     }
     // A finished job is dropped once it has been reported, -p aside.
@@ -3653,7 +3733,20 @@ int Interpreter::b_fg(Args& argv, Io& io) {
         }
         const std::string spec = argv.size() > 1 ? argv[1] : "%+";
         if (const auto job = find_job(spec); job != ctx_->background_jobs.end()) {
-            // Every job here has finished by the time fg or bg could reach it.
+            if (name == "bg") {
+                err(io, job_line(job->first, job->second, '+', false));
+                return 0;
+            }
+            if (job_running(job->second)) {
+                err(io, job->second.command + "\n");
+                const std::int64_t remaining = job->second.finish_at_ms - steady_now_ms();
+                if (remaining > 0) {
+                    wait_parked(static_cast<double>(remaining) / 1000.0);
+                }
+                const int status = job->second.status;
+                ctx_->background_jobs.erase(job);
+                return status;
+            }
             ctx_->background_jobs.erase(job);
             err(io, builtin_prefix(name) + "job has terminated\n");
             return 1;
@@ -3717,6 +3810,12 @@ int Interpreter::wait_next(const Args& argv,
     if (chosen == jobs.end()) {
         return 127;
     }
+    if (job_running(chosen->second)) {
+        const std::int64_t remaining = chosen->second.finish_at_ms - steady_now_ms();
+        if (remaining > 0) {
+            wait_parked(static_cast<double>(remaining) / 1000.0);
+        }
+    }
     const int status = chosen->second.status;
     if (!pid_variable.empty()) {
         (void)set_var(pid_variable, std::to_string(chosen->second.pid), io);
@@ -3731,6 +3830,12 @@ std::pair<int, bool> Interpreter::wait_id(const std::string& word,
     if (const auto job = find_job(word); job != ctx_->background_jobs.end()) {
         if (!pid_variable.empty()) {
             (void)set_var(pid_variable, std::to_string(job->second.pid), io);
+        }
+        if (job_running(job->second)) {
+            const std::int64_t remaining = job->second.finish_at_ms - steady_now_ms();
+            if (remaining > 0) {
+                wait_parked(static_cast<double>(remaining) / 1000.0);
+            }
         }
         // Waiting reaps the job, as in bash: a second wait for the same
         // job is "no such job", not a second report of its status.
@@ -3770,6 +3875,16 @@ int Interpreter::b_wait(Args& argv, Io& io) {
     }
     if (i == argv.size() && !ctx_->background_jobs.empty()) {
         // wait with no id waits for them all, reaps them and returns 0.
+        std::int64_t latest = 0;
+        for (const auto& entry : ctx_->background_jobs) {
+            if (job_running(entry.second)) {
+                latest = std::max(latest, entry.second.finish_at_ms);
+            }
+        }
+        const std::int64_t remaining = latest - steady_now_ms();
+        if (remaining > 0) {
+            wait_parked(static_cast<double>(remaining) / 1000.0);
+        }
         ctx_->background_jobs.clear();
         return 0;
     }
@@ -3941,7 +4056,7 @@ int Interpreter::ash_kill(Args& argv, Io& io) {
             telnet::stop_device_daemon(*ctx_, pid)) {
             continue;
         }
-        if (terminates(signal) && end_job(*ctx_, pid)) {
+        if (terminates(signal) && end_job(*ctx_, pid, signal)) {
             continue;
         }
         const bool background = std::ranges::any_of(
@@ -4062,6 +4177,7 @@ int Interpreter::kill_list(const Args& argv, Io& io) {
     return 0;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_kill(Args& argv, Io& io) {
     if (ash()) {
         return ash_kill(argv, io);
@@ -4094,8 +4210,13 @@ int Interpreter::b_kill(Args& argv, Io& io) {
         }
         any = true;
         if (word.starts_with('%')) {
-            err(io, prefix() + "kill: " + word + ": no such job\n");
-            status = 1;
+            const auto job = find_job(word);
+            if (job == ctx_->background_jobs.end()) {
+                err(io, prefix() + "kill: " + word + ": no such job\n");
+                status = 1;
+            } else if (terminates(signal)) {
+                (void)end_job(*ctx_, job->second.pid, signal);
+            }
             continue;
         }
         if (!is_integer(word)) {
@@ -4106,7 +4227,7 @@ int Interpreter::b_kill(Args& argv, Io& io) {
         const std::int64_t pid = to_integer(word);
         // A fatal signal to a job ends it, so `jobs` and `wait` stop
         // reporting it. kill used to validate the pid and change nothing.
-        if (terminates(signal) && end_job(*ctx_, pid)) {
+        if (terminates(signal) && end_job(*ctx_, pid, signal)) {
             continue;
         }
         const bool background =
@@ -4243,6 +4364,11 @@ int Interpreter::b_shell(Args& argv, Io& io) {
         dialect = base == "bash" ? script::Dialect::Bash : script::Dialect::Dash;
     }
     const util::ScopedValue<script::Dialect> scope(dialect_, dialect);
+    // Aliases are not exported: a dash child starts with none, however
+    // the bash session that launched it was aliased.
+    const util::ScopedValue<std::map<std::string, std::string>> alias_scope(
+        ctx_->aliases,
+        dialect == script::Dialect::Dash ? std::map<std::string, std::string>{} : ctx_->aliases);
 
     if (call.command) {
         if (rest.empty()) {
@@ -4316,7 +4442,12 @@ int Interpreter::run_nohup(Args rest, Io& io) {
     const int status = dispatch(std::move(rest), redirected, line_);
     const std::string path = ctx_->resolve("nohup.out");
     if (can_write(path) && account(captured.size())) {
-        (void)ctx_->vfs.write_file(path, captured, true);
+        const VfsNode* existing = ctx_->vfs.find(path);
+        const std::string before =
+            existing != nullptr && !existing->is_directory ? existing->content : std::string();
+        // Through the context, so a new nohup.out belongs to the user
+        // who ran nohup, not to root.
+        (void)ctx_->create_file(path, before + captured);
     }
     (void)account();
     return status;
@@ -4408,6 +4539,49 @@ int Interpreter::wrapper_missing(const std::string& self, Io& io) {
     return 0;
 }
 
+namespace {
+
+/// sudo's identity switch: username, HOME, USER, LOGNAME and SHELL
+/// all become the target's for the command, and come back after.
+/// `sudo -u mdias sh -c 'echo $HOME'` used to print deploy's home.
+struct SudoIdentity {
+    ShellContext* ctx;
+    std::string user;
+    std::map<std::string, std::string> env;
+    std::string cwd;
+    bool moved = false;
+
+    SudoIdentity(ShellContext* context, const std::string& target, bool login)
+        : ctx(context), user(context->username), env(context->env), cwd(context->cwd) {
+        ctx->username = target;
+        const std::string home = target == "root" ? "/root" : "/home/" + target;
+        ctx->env["HOME"] = home;
+        ctx->env["USER"] = target;
+        ctx->env["LOGNAME"] = target;
+        ctx->env["SHELL"] = "/bin/bash";
+        ctx->env["MAIL"] = "/var/mail/" + target;
+        if (login) {
+            ctx->cwd = home;
+            moved = true;
+        }
+    }
+
+    ~SudoIdentity() {
+        ctx->username = user;
+        ctx->env = env;
+        if (moved) {
+            ctx->cwd = cwd;
+        }
+    }
+
+    SudoIdentity(const SudoIdentity&) = delete;
+    SudoIdentity& operator=(const SudoIdentity&) = delete;
+    SudoIdentity(SudoIdentity&&) = delete;
+    SudoIdentity& operator=(SudoIdentity&&) = delete;
+};
+
+}  // namespace
+
 int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io) {
     std::string password;
     if (io.input) {
@@ -4421,14 +4595,15 @@ int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io)
         return 1;
     }
     ctx_->sudo_valid_until = std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
-    const std::string user = ctx_->username;
-    ctx_->username = target_user;
-    const int status = dispatch(std::move(rest), io, line_);
-    ctx_->username = user;
-    return status;
+    const SudoIdentity identity(ctx_, target_user, false);
+    return dispatch(std::move(rest), io, line_);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_sudo(Args& argv, Io& io) {
+    // This invocation's ordinal in the run, so a held line's replay can
+    // tell the sudo that already prompted from the others on the line.
+    const int ordinal = ++ctx_->sudo_call_count;
     // The sudo group in /etc/group is the sudoers story: a member is
     // asked for their password and the command runs as the target
     // user, anyone else is told they are not in the sudoers file.
@@ -4440,6 +4615,7 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         return 1;
     }
     bool list = false;
+    bool login_shell = false;
     bool non_interactive = false;
     bool stdin_password = false;
     bool forget = false;
@@ -4459,6 +4635,11 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
             target_user = option.substr(2);
             continue;
         }
+        login_shell = login_shell || option == "-i" || option == "--login" || option == "-s" ||
+                      option == "--shell" ||
+                      (option.size() > 1 && option[1] != '-' &&
+                       option.find_first_of("is") != std::string::npos &&
+                       option.find_first_not_of("-isSnkK", 1) == std::string::npos);
         list = list || option.find('l') != std::string::npos;
         forget = forget || option.find_first_of("kK") != std::string::npos;
         non_interactive = non_interactive || option.find('n') != std::string::npos;
@@ -4481,21 +4662,53 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
             return 0;
         }
     }
-    if (at >= argv.size()) {
+    if (at >= argv.size() && !login_shell) {
         err(io, "usage: sudo -h | -K | -k | -V\n");
         return 1;
     }
     Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
-    if (ctx_->sudo_valid_until && std::chrono::steady_clock::now() < *ctx_->sudo_valid_until) {
-        // The password typed a moment ago still holds: no prompt.
-        const std::string user = ctx_->username;
-        ctx_->username = target_user;
-        const int status = dispatch(std::move(rest), io, line_);
-        ctx_->username = user;
-        return status;
+    if (rest.empty()) {
+        // sudo -i / -s with no command: the target's shell.
+        rest = {"bash"};
     }
-    if (ctx_->sudo_refused) {
+    // This ordinal was answered for a different command: the replay
+    // diverged, so neither the approval nor the timestamp the
+    // password set may answer for this sudo. It prompts as itself.
+    const auto preapproved = ctx_->sudo_preapproved_commands.find(ordinal);
+    const auto refused = ctx_->sudo_refused_commands.find(ordinal);
+    const bool divergent_ordinal =
+        (preapproved != ctx_->sudo_preapproved_commands.end() && preapproved->second != rest) ||
+        (refused != ctx_->sudo_refused_commands.end() && refused->second != rest);
+    if (refused != ctx_->sudo_refused_commands.end() && refused->second == rest) {
+        ctx_->sudo_replay_reached = true;
+        // Three wrong passwords for this sudo on the held line's first
+        // run: it fails without asking again, its message already
+        // printed, and the replay's output is shown from here on.
+        if (ctx_->sudo_mute_until == ordinal) {
+            ctx_->sudo_muted = false;
+        }
         return 1;
+    }
+    if (preapproved != ctx_->sudo_preapproved_commands.end() && preapproved->second == rest) {
+        ctx_->sudo_replay_reached = true;
+        // The password for this sudo was typed at the prompt the held
+        // line stopped at. A `sudo -k` earlier in the replay cleared
+        // the timestamp that password set, so the approval is carried
+        // by ordinal, and the timestamp is set again here, where the
+        // real sudo would have set it.
+        if (ctx_->sudo_mute_until == ordinal) {
+            ctx_->sudo_muted = false;
+        }
+        ctx_->sudo_valid_until =
+            std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
+        const SudoIdentity identity(ctx_, target_user, login_shell);
+        return dispatch(std::move(rest), io, line_);
+    }
+    if (!divergent_ordinal && ctx_->sudo_valid_until &&
+        std::chrono::steady_clock::now() < *ctx_->sudo_valid_until) {
+        // The password typed a moment ago still holds: no prompt.
+        const SudoIdentity identity(ctx_, target_user, login_shell);
+        return dispatch(std::move(rest), io, line_);
     }
     if (non_interactive) {
         err(io, "sudo: a password is required\n");
@@ -4513,10 +4726,13 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
     ctx_->pending_sudo = std::move(rest);
     ctx_->pending_sudo_user = target_user;
     ctx_->pending_sudo_tries = 0;
+    ctx_->pending_sudo_ordinal = ordinal;
     if (sudo_barrier_ > 0 || simple_depth_ > 1) {
         // Inside a pipeline, if, loop, subshell, function or $(...): the
         // rest cannot be resumed from here, so the shell holds the whole
-        // line until the password is in and then runs it again whole.
+        // line until the password is in and then replays it whole, with
+        // the effects and output before this sudo shown and applied
+        // exactly once. See Shell::execute.
         ctx_->sudo_hold_line = true;
         throw SudoSignal{};
     }
@@ -4527,8 +4743,72 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
     throw SudoSignal{};
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_wrapper(Args& argv, Io& io) {
     const std::string self = argv.front();
+    if (self == "flock") {
+        std::size_t at = 1;
+        std::string command;
+        while (at < argv.size() && argv[at].starts_with('-') && argv[at] != "-") {
+            if (argv[at] == "-c" && at + 1 < argv.size()) {
+                command = argv[at + 1];
+                at += 2;
+                break;
+            }
+            if ((argv[at] == "-w" || argv[at] == "--timeout") && at + 1 < argv.size()) {
+                ++at;
+            }
+            ++at;
+        }
+        if (at >= argv.size()) {
+            err(io, "flock: missing operand\n");
+            return 1;
+        }
+        const std::string lock = argv[at++];
+        // The lock file is created if missing, as flock(1) opens it.
+        if (lock.find_first_not_of("0123456789") != std::string::npos &&
+            ctx_->vfs.find_link(ctx_->resolve(lock)) == nullptr) {
+            (void)ctx_->create_file(ctx_->resolve(lock), "");
+        }
+        if (!command.empty()) {
+            return dispatch({"sh", "-c", command}, io, line_);
+        }
+        if (at >= argv.size()) {
+            return 0;
+        }
+        return dispatch(
+            Args(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end()), io, line_);
+    }
+    if (self == "script") {
+        std::string command;
+        std::string typescript;
+        for (std::size_t at = 1; at < argv.size(); ++at) {
+            const std::string& word = argv[at];
+            // -c, --command, or a bundled -qec: the c takes the next word.
+            if (word == "-c" || word == "--command" ||
+                (word.starts_with('-') && word.size() > 1 && word.find('c') != std::string::npos &&
+                 word[1] != '-')) {
+                if (at + 1 < argv.size()) {
+                    command = argv[++at];
+                }
+            } else if (!word.starts_with('-')) {
+                typescript = word;
+            }
+        }
+        std::string captured;
+        Io inner = io;
+        if (!typescript.empty() && typescript != "/dev/null") {
+            inner.fds[1] = &captured;
+        }
+        const int status = command.empty() ? dispatch({"sh"}, inner, line_)
+                                           : dispatch({"sh", "-c", command}, inner, line_);
+        if (!typescript.empty() && typescript != "/dev/null") {
+            out(io, captured);
+            (void)ctx_->create_file(ctx_->resolve(typescript),
+                                    "Script started\n" + captured + "Script done\n");
+        }
+        return status;
+    }
     if (self == "sudo" && ctx_->username != "root") {
         return b_sudo(argv, io);
     }
@@ -4540,6 +4820,7 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
             return *refused;
         }
     }
+    std::optional<double> budget;
     if (self == "timeout" && i < argv.size()) {
         if (!valid_duration(argv[i])) {
             err(io,
@@ -4547,6 +4828,7 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
                     "'\nTry 'timeout --help' for more information.\n");
             return 125;
         }
+        budget = duration_seconds(argv[i]);
         ++i;
     } else if (self == "timeout") {
         return wrapper_missing(self, io);
@@ -4561,6 +4843,11 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
     }
     // The kernel keeps a niceness between -20 and 19.
     const util::ScopedValue nice_scope(niceness_, std::clamp(niceness_ + adjustment, -20, 19));
+    std::optional<double> scoped_budget = timeout_budget_;
+    if (budget) {
+        scoped_budget = scoped_budget ? std::min(*scoped_budget, *budget) : budget;
+    }
+    const util::ScopedValue budget_scope(timeout_budget_, scoped_budget);
     return dispatch(std::move(rest), io, line_);
 }
 
@@ -4568,8 +4855,9 @@ int Interpreter::run_program(Args argv, Io& io, const std::string& caller) {
     // env and xargs run programs, not shell builtins: `env cd` fails. These
     // builtins also exist as programs under /usr/bin, so they still run.
     static const std::set<std::string, std::less<>> kAlsoPrograms = {
-        "echo",    "printf", "test",   "[",      "true", "false", "kill", "sleep", "env",  "nohup",
-        "timeout", "nice",   "setsid", "stdbuf", "sudo", "sh",    "bash", "dash",  "time", "xargs"};
+        "echo", "printf", "test",    "[",     "true",   "false",  "kill", "sleep",
+        "env",  "nohup",  "timeout", "nice",  "setsid", "stdbuf", "sudo", "sh",
+        "bash", "dash",   "time",    "xargs", "flock",  "script"};
     const std::string name = argv.front();
     if (name.find('/') != std::string::npos) {
         return run_path(name, std::move(argv), io, line_);
@@ -4599,6 +4887,7 @@ struct XargsOptions {
     char delimiter = 0;
     bool no_run_if_empty = false;
     bool trace = false;
+    std::string arg_file;   ///< -a: read items from this file
     std::size_t first = 0;  ///< where the command starts in argv
 };
 
@@ -4658,6 +4947,12 @@ bool xargs_flag(const std::vector<std::string>& argv, std::size_t& i, XargsOptio
         options.no_run_if_empty = true;
     } else if (word == "-t" || word == "--verbose") {
         options.trace = true;
+    } else if ((word == "-a" || word == "--arg-file") && has_value) {
+        options.arg_file = argv[++i];
+    } else if (word.starts_with("--arg-file=")) {
+        options.arg_file = word.substr(11);
+    } else if (word.starts_with("-a") && word.size() > 2) {
+        options.arg_file = word.substr(2);
     } else {
         return false;
     }
@@ -4848,6 +5143,7 @@ std::vector<std::vector<std::string>> xargs_line_calls(const std::vector<std::st
 
 }  // namespace
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int Interpreter::b_xargs(Args& argv, Io& io) {
     const XargsOptions options = parse_xargs(argv);
     if (!options.superseded_warning.empty()) {
@@ -4859,7 +5155,14 @@ int Interpreter::b_xargs(Args& argv, Io& io) {
         command.emplace_back("echo");
     }
     std::string input;
-    if (io.input) {
+    if (!options.arg_file.empty()) {
+        const VfsNode* node = ctx_->vfs.find(ctx_->resolve(options.arg_file));
+        if (node == nullptr || node->is_directory) {
+            err(io, "xargs: " + options.arg_file + ": No such file or directory\n");
+            return 1;
+        }
+        input = node->staged_content(1U << 20U);
+    } else if (io.input) {
         input = std::string(io.input->rest());
         io.input->pos = io.input->data.size();
     }
@@ -4963,6 +5266,23 @@ int Interpreter::b_env(Args& argv, Io& io) {
 }
 
 int Interpreter::b_sleep(Args& argv, Io& io) {
+    if (argv.size() >= 2 && ctx_->persona != Persona::Busybox && argv[1] == "--help") {
+        out(io,
+            "Usage: sleep NUMBER[SUFFIX]...\n"
+            "  or:  sleep OPTION\n"
+            "Pause for NUMBER seconds.  SUFFIX may be 's' for seconds (the default),\n"
+            "'m' for minutes, 'h' for hours or 'd' for days.  Unlike most\n"
+            "implementations that require NUMBER be an integer, here NUMBER may be\n"
+            "an arbitrary floating point number.  Given two or more arguments, pause\n"
+            "for the amount of time specified by the sum of their values.\n\n"
+            "      --help        display this help and exit\n"
+            "      --version     output version information and exit\n");
+        return 0;
+    }
+    if (argv.size() >= 2 && ctx_->persona != Persona::Busybox && argv[1] == "--version") {
+        out(io, "sleep (GNU coreutils) 8.32\n");
+        return 0;
+    }
     if (argv.size() < 2) {
         err(io,
             argv.front() + ": missing operand\nTry '" + argv.front() +
@@ -4981,38 +5301,79 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
             return 1;
         }
     }
-    // The session does not wait, but the time it would have slept is kept
-    // for time to report. GNU sleep adds its operands up.
+    // GNU sleep adds its operands up; usleep counts microseconds.
+    const bool micros = argv.front().ends_with("usleep");
+    double total = 0.0;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        std::string number = argv[i];
-        double scale = 1000;
-        if (number == "inf" || number == "infinity") {
-            slept_ms_ = kMaxSleptMs;
-            continue;
-        }
-        if (const char unit = number.back();
-            std::string_view("smhd").find(unit) != std::string_view::npos) {
-            switch (unit) {
-                case 'm':
-                    scale = 60000;
-                    break;
-                case 'h':
-                    scale = 3600000;
-                    break;
-                case 'd':
-                    scale = 86400000;
-                    break;
-                default:
-                    scale = 1000;
-                    break;
-            }
-            number.pop_back();
-        }
-        const double ms = std::strtod(number.c_str(), nullptr) * scale;
-        slept_ms_ = std::min<std::uint64_t>(
-            kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(std::min(ms, 1e15)));
+        total +=
+            micros ? std::strtod(argv[i].c_str(), nullptr) / 1000000.0 : duration_seconds(argv[i]);
     }
-    return 0;
+    const double requested_ms = std::min(total * 1000.0, 1e15);
+    if (ctx_->in_background) {
+        // A background job does not hold the shell; its sleep sets
+        // when the job ends, and time never sees it.
+        job_sleep_ms_ = std::min<std::uint64_t>(
+            kMaxSleptMs, job_sleep_ms_ + static_cast<std::uint64_t>(requested_ms));
+        return 0;
+    }
+    // The wait is real, so the clock moves inside the line, but capped:
+    // 15 seconds for one sleep, 30 for the line, and a wrapping
+    // timeout cuts it off sooner with status 124.
+    constexpr double kMaxWaitSeconds = 15.0;
+    constexpr double kMaxLineWaitSeconds = 30.0;
+    double wait = std::min(
+        {total, kMaxWaitSeconds, std::max(0.0, kMaxLineWaitSeconds - ctx_->slept_this_line)});
+    bool cut_off = false;
+    if (timeout_budget_ && total > *timeout_budget_) {
+        wait = std::min(wait, *timeout_budget_);
+        cut_off = true;
+    }
+    // time reports what was waited, capped or cut off, not the ask.
+    slept_ms_ =
+        std::min<std::uint64_t>(kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(wait * 1000.0));
+    park_for(wait);
+    return cut_off ? 124 : 0;
+}
+
+void Interpreter::park_for(double wait) {
+    if (wait <= 0.0) {
+        return;
+    }
+    // The wait itself interprets nothing, so it parks without holding an
+    // interpreter slot; rejoining the queue behind the sessions that ran
+    // meanwhile is the fair order. How long parking took in all, the wait
+    // plus any queueing to resume, is not shell work: the deadline and the
+    // session budget both get it back.
+    const auto sleep = [wait] { std::this_thread::sleep_for(std::chrono::duration<double>(wait)); };
+    std::chrono::steady_clock::duration parked;
+    if (park_hook_) {
+        parked = park_hook_(sleep);
+    } else {
+        const auto began = std::chrono::steady_clock::now();
+        sleep();
+        parked = std::chrono::steady_clock::now() - began;
+    }
+    if (deadline_ != std::chrono::steady_clock::time_point::max()) {
+        deadline_ += parked;
+    }
+    ctx_->slept_this_line += wait;
+    // Returned to the session budget by the shell when it accounts the
+    // line: subtracting here was undone by that accounting adding the
+    // whole elapsed time back.
+    ctx_->parked_this_line += std::chrono::duration_cast<std::chrono::nanoseconds>(parked);
+}
+
+void Interpreter::wait_parked(double seconds) {
+    constexpr double kMaxWaitSeconds = 15.0;
+    constexpr double kMaxLineWaitSeconds = 30.0;
+    const double wait = std::min(
+        {seconds, kMaxWaitSeconds, std::max(0.0, kMaxLineWaitSeconds - ctx_->slept_this_line)});
+    if (wait <= 0.0) {
+        return;
+    }
+    slept_ms_ =
+        std::min<std::uint64_t>(kMaxSleptMs, slept_ms_ + static_cast<std::uint64_t>(wait * 1000.0));
+    park_for(wait);
 }
 
 int Interpreter::b_time(Args& argv, Io& io) {

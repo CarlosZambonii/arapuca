@@ -16,6 +16,9 @@ on:
 
 permissions:
   contents: read
+  # A crash nobody is told about is a crash that stays. The failure
+  # step at the end opens or updates a tracking issue per target.
+  issues: write
 
 concurrency:
   group: fuzz-nightly
@@ -25,7 +28,7 @@ jobs:
   campaign:
     name: Fuzz ${{ matrix.target }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -56,20 +59,39 @@ jobs:
           - virustotal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
+      # clang-18 by package name, as in CI: the unversioned clang
+      # package is whatever noble points it at, and the campaign must
+      # fuzz with the compiler the pull request gate uses, runtime
+      # included. The preset calls the compiler `clang`, so the
+      # versioned binaries get the unversioned names.
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) clang libclang-rt-18-dev
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/build-deps.txt) \
+            clang-18 libclang-rt-18-dev
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
+          clang --version | grep -q 'version 18\.' || { clang --version; echo "expected clang 18"; exit 1; }
 
       # The corpus is the memory of every previous night. Without it each run
       # starts from the committed seeds and rediscovers the same shallow paths
       # instead of going deeper.
+      # Restore and save are split: the combined cache action saves in
+      # a post step that only runs when the job succeeded, so a night
+      # that found a crash threw away the corpus that found it. The
+      # save below runs always, after the minimise step.
       - name: Restore the accumulated corpus
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus-cache/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          # run_attempt too: a rerun reuses run_id, restored its own
+          # exact cache, and the save below was skipped as an exact
+          # hit, losing everything the rerun's corpus learned.
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             fuzz-corpus-${{ matrix.target }}-
 
@@ -87,8 +109,8 @@ jobs:
         run: |
           set -euo pipefail
           target="${{ matrix.target }}"
-          if ! [[ "$MINUTES" =~ ^[0-9]{1,2}$ ]] || [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 25 ]; then
-            echo "::error::minutes must be a whole number from 1 to 25 (the job times out at 30)" >&2
+          if ! [[ "$MINUTES" =~ ^[0-9]{1,2}$ ]] || [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 60 ]; then
+            echo "::error::minutes must be a whole number from 1 to 60 (the job times out at 90, build and minimise included)" >&2
             exit 1
           fi
           minutes="$MINUTES"
@@ -103,9 +125,12 @@ jobs:
 
       # Minimised, because a crash is only useful if someone can read it. The
       # raw input is kept as well: minimisation can lose the shape that made
-      # it interesting.
+      # it interesting. Runs even when the campaign crashed: the corpus
+      # accumulated up to the crash is still tomorrow's starting point,
+      # and skipping the merge on failure threw it away exactly when it
+      # had found something.
       - name: Minimise the corpus for tomorrow
-        if: success()
+        if: always() && hashFiles('build/fuzz/tests/fuzz/arapuca_fuzz_*') != ''
         run: |
           set -euo pipefail
           target="${{ matrix.target }}"
@@ -115,6 +140,13 @@ jobs:
           rm -rf "corpus-cache/${target}"
           mv "corpus-min/${target}" "corpus-cache/${target}"
 
+      - name: Save the accumulated corpus, crash or not
+        if: always() && steps.corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: corpus-cache/${{ matrix.target }}
+          key: ${{ steps.corpus.outputs.cache-primary-key }}
+
       - name: Upload any crashing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -122,3 +154,46 @@ jobs:
           name: fuzz-crash-${{ matrix.target }}
           path: artifacts/
           retention-days: 90
+
+      # The cache is volatile: GitHub evicts it after seven days
+      # without a hit, and a quiet week would reset the campaign to
+      # the committed seeds. The artifact is the durable copy, kept
+      # ninety days, from which the cache can be reseeded by hand.
+      - name: Persist the corpus as an artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: corpus-cache/${{ matrix.target }}
+          retention-days: 90
+          if-no-files-found: ignore
+
+      # The 18 December 2026 crash sat in an artifact nobody was told
+      # about. A failure now opens one tracking issue per target, or
+      # comments on the open one, with the run and the artifact name.
+      - name: Open or update the failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          title="fuzz: nightly campaign failed for ${TARGET}"
+          body=$(printf 'The fuzz nightly failed for `%s` on %s.\n\nRun: %s/%s/actions/runs/%s\nCrashing input artifact, if the campaign crashed: `fuzz-crash-%s` (90 days).\n\nReplay it against the current tree, fix the cause, and commit the input under `tests/fuzz/crashes/%s/` so the replay test keeps it from coming back. Close this issue when that commit lands.\n' \
+            "$TARGET" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$TARGET" "$TARGET")
+          # The label may be created by a parallel target between the
+          # check and the create; that race is not a failure. The
+          # existing issue is matched on its exact title: a search
+          # query tokenises, so one target's title could match
+          # another's and the comment would land on the wrong issue.
+          gh label list --search fuzz --json name --jq '.[].name' | grep -qx fuzz \
+            || gh label create fuzz --color b60205 --description "Fuzz campaign failures" \
+            || gh label list --search fuzz --json name --jq '.[].name' | grep -qx fuzz
+          existing=$(gh issue list --state open --label fuzz --limit 1000 \
+            --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body" --label fuzz
+          fi

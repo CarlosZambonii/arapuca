@@ -587,6 +587,28 @@ TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
     EXPECT_FALSE(metadata.contains("zip_password"));
 }
 
+// The sidecar names where a sample came from, so it is private like the
+// archive, and a link planted at the old fixed staging name is not
+// followed.
+TEST_F(QuarantineTest, SidecarIsPrivateAndAPlantedTemporaryIsNotFollowed) {
+    Quarantine quarantine(config());
+    // Plant the staging name this sample's sidecar would have used
+    // under the old fixed scheme, pointing at a file that must not be
+    // written through.
+    const auto victim = dir_ / "victim.txt";
+    std::filesystem::create_directories(dir_);
+    { std::ofstream(victim) << "untouched"; }
+    const std::string sample = "planted sidecar sample";
+    const auto staged = dir_ / (digests_of(sample).sha256 + ".zip.json.tmp");
+    std::filesystem::create_symlink(victim, staged);
+
+    const auto result = quarantine.store(sample, "a.bin");
+    ASSERT_TRUE(result.stored);
+    EXPECT_EQ("untouched", arapuca::testing::read_whole_file(victim));
+    EXPECT_EQ(std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+              std::filesystem::status(result.path.string() + ".json").permissions());
+}
+
 TEST_F(QuarantineTest, ReopeningMigratesLegacyMetadataWithoutChangingEncryptedEntries) {
     Quarantine quarantine(config());
     const auto result = quarantine.store("sample payload", "legacy.bin");
@@ -777,6 +799,28 @@ TEST(RateLimiter, CorruptStateStartsFreshRatherThanFailing) {
 
 // --- VirusTotal report parsing --------------------------------------------
 
+// The budget state is staged under a unique private name: a link
+// planted at the old fixed temporary is not followed, and the state
+// file itself is private.
+TEST(RateLimiter, APlantedTemporaryLinkIsNotFollowed) {
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-rate-planted";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto state = dir / "budget.json";
+    const auto victim = dir / "victim.txt";
+    { std::ofstream(victim) << "untouched"; }
+    std::filesystem::create_symlink(victim, state.string() + ".tmp");
+    {
+        RateLimiter limiter(4, 500, state);
+        ASSERT_TRUE(limiter.try_acquire(arapuca::core::Clock::now()));
+    }
+    EXPECT_EQ("untouched", arapuca::testing::read_whole_file(victim));
+    EXPECT_EQ(std::filesystem::perms::none,
+              std::filesystem::status(state).permissions() &
+                  (std::filesystem::perms::group_all | std::filesystem::perms::others_all));
+    std::filesystem::remove_all(dir);
+}
+
 TEST(VirusTotalParse, RealShapedResponse) {
     const auto body = nlohmann::json::parse(R"({
       "data": {
@@ -816,6 +860,22 @@ TEST(VirusTotalParse, MissingOrMalformedBodyIsNotFoundNotACrash) {
     EXPECT_EQ(VtStatus::NotFound, parse_file_report(nlohmann::json::array()).status);
     EXPECT_EQ(VtStatus::NotFound,
               parse_file_report(nlohmann::json::parse(R"({"data":{}})")).status);
+}
+
+TEST(VirusTotalParse, OutOfRangeStatsAreClampedNotConverted) {
+    // The 2026-12-19 fuzz smoke crash: 790e+10 as a stat converted to int
+    // through nlohmann, which is undefined behaviour. Counts clamp, the
+    // report still parses, and a non-object classification is ignored.
+    const auto body = nlohmann::json::parse(
+        R"({"data":{"attributes":{"last_analysis_stats":{"malicious":6,"suspicious":1,)"
+        R"("undetected":5,"timeout":0,"type-unsupported":790e+10,"failure":-3},)"
+        R"("popular_threat_classification":"trojan","first_submission_date":1e30}}})");
+    const auto report = parse_file_report(body);
+    EXPECT_EQ(VtStatus::Ok, report.status);
+    EXPECT_EQ(7, report.detections);
+    EXPECT_EQ(7 + 5 + 1000000, report.total_engines);
+    EXPECT_TRUE(report.popular_label.empty());
+    EXPECT_FALSE(report.first_seen.empty());
 }
 
 TEST(VirusTotalClientTest, WithoutAKeyItIsDisabledAndNeverCalls) {

@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -176,6 +177,37 @@ void collect_nodes(VfsNode& node, std::vector<VfsNode*>& out) {
     }
 }
 
+// NOLINTNEXTLINE(misc-no-recursion)
+void collect_paths(VfsNode& node,
+                   const std::string& path,
+                   std::vector<std::pair<std::string, VfsNode*>>& out) {
+    out.emplace_back(path, &node);
+    for (auto& [name, child] : node.children) {
+        std::string child_path = path == "/" ? std::string{} : path;
+        child_path += '/';
+        child_path += name;
+        collect_paths(child, child_path, out);
+    }
+}
+
+/// A scattered inode for a path: FNV-1a through a splitmix finalizer,
+/// spread over the range a 79G ext4 numbers its files in. The same
+/// path numbers the same on every load, and neighbours in a listing
+/// are not neighbours in number, as on a filesystem that has lived.
+std::size_t scattered_inode(std::string_view path) {
+    std::uint64_t hash = 1469598103934665603ULL;
+    for (const char c : path) {
+        hash ^= static_cast<unsigned char>(c);
+        hash *= 1099511628211ULL;
+    }
+    hash ^= hash >> 33U;
+    hash *= 0xff51afd7ed558ccdULL;
+    hash ^= hash >> 33U;
+    hash *= 0xc4ceb9fe1a85ec53ULL;
+    hash ^= hash >> 33U;
+    return 262144 + static_cast<std::size_t>(hash % (1ULL << 20U));
+}
+
 // Recursion is how a tree is built. The depth argument bounds it, and the
 // bound is checked on the first line.
 // NOLINTNEXTLINE(misc-no-recursion)
@@ -273,6 +305,29 @@ bool append_normalized(std::vector<std::string_view>& parts, std::string_view pa
 
 }  // namespace
 
+std::string VfsNode::staged_content(std::size_t limit) const {
+    const std::size_t wanted = std::min(size(), limit);
+    if (content.size() >= wanted) {
+        return content.substr(0, wanted);
+    }
+    std::string out = content;
+    out.resize(wanted);
+    // Deterministic bytes after the header, seeded by the header and
+    // the declared size so a copy hashes like the original.
+    std::uint64_t state = 1469598103934665603ULL ^ declared_size;
+    for (const char c : content) {
+        state = (state ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+    }
+    state |= 1ULL;
+    for (std::size_t i = content.size(); i < wanted; ++i) {
+        state ^= state << 13U;
+        state ^= state >> 7U;
+        state ^= state << 17U;
+        out[i] = static_cast<char>(state >> 32U);
+    }
+    return out;
+}
+
 std::size_t VfsNode::size() const {
     if (is_directory) {
         return 4096;
@@ -304,8 +359,11 @@ std::vector<std::string_view> split_path(std::string_view path) {
 Vfs::Vfs() {
     root_.is_directory = true;
     root_.mode = "drwxr-xr-x";
+    root_.inode = 2;  // ext4's root
 }
 
+// One load pass over the declared tree, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 Vfs Vfs::from_yaml(const std::string& yaml_text) {
     Vfs vfs;
 
@@ -384,6 +442,28 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
         node->mtime_order = order;
     }
     vfs.mtime_order_ = order;
+
+    // Every node an inode, scattered by path so the same tree numbers
+    // the same on every load but a listing does not read 1, 2, 3 in
+    // name order: stat, ls -i and find -ls agree, and none of them
+    // prints the 0 a fresh node starts with. Collisions step forward
+    // until free, which is rare in a range this wide.
+    std::vector<std::pair<std::string, VfsNode*>> in_tree_order;
+    collect_paths(vfs.root_, "/", in_tree_order);
+    std::set<std::size_t> taken{2};
+    for (auto& [path, node] : in_tree_order) {
+        if (node->inode != 0) {
+            taken.insert(node->inode);
+            continue;
+        }
+        std::size_t inode = scattered_inode(path);
+        while (taken.contains(inode)) {
+            ++inode;
+        }
+        node->inode = inode;
+        taken.insert(inode);
+        vfs.next_inode_ = std::max(vfs.next_inode_, inode);
+    }
 
     return vfs;
 }
@@ -604,16 +684,26 @@ std::vector<std::string> Vfs::list(std::string_view absolute_path) const {
 }
 
 bool Vfs::create_file(std::string_view absolute_path, std::string content) {
+    // The character devices are sinks, not files: writing one keeps
+    // nothing, so a download to /dev/null cannot poison the session's
+    // /dev/null for the next cat. /dev/full refuses, as it does.
+    const auto sink = canonical(absolute_path, true);
+    if (sink && (*sink == "/dev/null" || *sink == "/dev/zero")) {
+        return true;
+    }
+    if (sink && *sink == "/dev/full") {
+        return false;
+    }
     if (created_ >= kMaxCreatedNodes) {
         return false;
     }
-    // Through a link at the end, the file created is the link's target.
-    const auto target = canonical(absolute_path, true);
-    if (!target) {
+    // Through a link at the end, the file created is the link's target,
+    // which is what the canonical path already names.
+    if (!sink) {
         return false;
     }
     std::string leaf;
-    VfsNode* parent = parent_of(*target, leaf);
+    VfsNode* parent = parent_of(*sink, leaf);
     if (parent == nullptr || leaf.empty()) {
         return false;
     }
@@ -652,6 +742,12 @@ Vfs::WriteResult Vfs::write_file(std::string_view absolute_path,
     const auto target = canonical(absolute_path, true);
     if (!target) {
         return WriteResult::Loop;
+    }
+    if (*target == "/dev/null" || *target == "/dev/zero") {
+        return WriteResult::Ok;  // the sink keeps nothing
+    }
+    if (*target == "/dev/full") {
+        return WriteResult::Limit;
     }
     std::string leaf;
     VfsNode* parent = parent_of(*target, leaf);
@@ -875,8 +971,19 @@ void Vfs::share_inode(std::string_view source, std::string_view target) {
         }
         link->inode = original->inode;
         link->mtime = original->mtime;
+        link->mtime_epoch = original->mtime_epoch;
         link->mtime_order = original->mtime_order;
     }
+}
+
+bool Vfs::set_inode(std::string_view absolute_path, std::size_t inode) {
+    VfsNode* node = find_mutable(absolute_path);
+    if (node == nullptr || inode == 0) {
+        return false;
+    }
+    node->inode = inode;
+    next_inode_ = std::max(next_inode_, inode);
+    return true;
 }
 
 void Vfs::remove_generated(std::string_view absolute_path) {

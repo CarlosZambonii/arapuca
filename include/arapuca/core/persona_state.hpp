@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -31,13 +32,33 @@ namespace arapuca::core {
 /// A file an attacker left in /tmp that the persona remembers between
 /// sessions. Content is capped hard; see PersonaState.
 struct RememberedFile {
-    std::string name;  ///< base name only, never a path
+    /// Base name for a top-level /tmp mark, else a relative path
+    /// under a remembered root (tmp/sub/file, home/<user>/file,
+    /// dev/shm/file). Never absolute, never with "..".
+    std::string name;
     std::string content;
     std::string owner;
     std::int64_t mtime_epoch = 0;
     /// Which persona's /tmp it belongs to ("ssh" or "telnet"): a mark
     /// left on the camera must not appear on the Ubuntu host.
     std::string persona = "ssh";
+    /// The mode `ls -l` showed, so a mark chmodded 777 is still 777 on
+    /// the next visit. Empty keeps the default a new file gets.
+    // NOLINTNEXTLINE(readability-redundant-member-init): aggregate callers omit it
+    std::string mode{};
+    /// The inode it had, so stat does not renumber a returning mark.
+    /// Zero: the filesystem assigns one when it is seeded.
+    std::uint64_t inode = 0;
+    /// The size `ls -l` showed when the content was truncated to the
+    /// per-file cap: the file comes back that size, not vanished and
+    /// not shrunk. Zero means the size of the content.
+    std::uint64_t declared_size = 0;
+    /// Recency order within the remembered set, for files whose mtimes
+    /// tie: the cap evicts by this and the mtime, never by name.
+    std::uint64_t order = 0;
+    /// The group ls -l showed; empty keeps the owner's name.
+    // NOLINTNEXTLINE(readability-redundant-member-init): aggregate callers omit it
+    std::string group{};
 };
 
 /// The last successful login of one user, for the MOTD and auth.log.
@@ -96,9 +117,10 @@ public:
     /// Remembered /tmp files of one persona, oldest first.
     [[nodiscard]] std::vector<RememberedFile> remembered_files(const std::string& persona = "ssh");
     /// Replace the remembered set with `files`, applying every cap: names
-    /// must be plain base names, each file is truncated to the per-file
-    /// cap, and files past the count or total cap are dropped oldest
-    /// first. Returns what was actually kept.
+    /// must be plain base names (a space in one is fine), each file is
+    /// truncated to the per-file cap with its declared size kept, and
+    /// files past the count or total cap are dropped oldest first, per
+    /// persona. Returns what was actually kept.
     std::vector<RememberedFile> remember_files(std::vector<RememberedFile> files);
 
     /// Merge one session's /tmp into the remembered set of `persona`:
@@ -120,6 +142,13 @@ public:
     [[nodiscard]] std::optional<LastLogin> last_login(const std::string& user);
     void record_login(const std::string& user, LastLogin login);
 
+    /// The sshd pid of the next session of `persona`, claimed from the
+    /// persisted counter: logins only ever move forward, across
+    /// restarts too, stepping by `step` the way other processes run
+    /// between two logins. The counter wraps inside the five digit
+    /// range ps gives a pid.
+    int claim_session_pid(const std::string& persona, int step);
+
     /// Whether the state file is being written. False for in-memory state
     /// and after a write failure, which is logged once.
     [[nodiscard]] bool persistent() const {
@@ -132,10 +161,20 @@ private:
         std::uint64_t accesses = 0;
         std::int64_t last_uptime = 0;
         std::int64_t last_noted_epoch = 0;
+        int next_session_pid = 0;  ///< 0: no session claimed yet
     };
 
     void load();
     void load_line(const std::string& line);
+    // One helper per state-file record kind, each reading the fields
+    // after the kind word. A malformed record is skipped, never fatal:
+    // the file is a cache of a persona, not a contract.
+    void load_persona_line(std::istream& fields);
+    void load_tmpfile3_line(std::istream& fields);
+    void load_tmpfile2_line(std::istream& fields);
+    void load_tmpfile_line(std::istream& fields);
+    void load_authlog_line(std::istream& fields);
+    void load_login_line(std::istream& fields);
     void save_locked();
     Persona& persona_locked(const std::string& name, double initial_uptime, std::int64_t now);
 
