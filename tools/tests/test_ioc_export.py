@@ -311,3 +311,33 @@ def test_an_error_verdict_does_not_borrow_counts_from_an_older_ok(monkeypatch):
     assert out[0]["vt_detections"] is None
     assert out[0]["vt_label"] == ""
     assert out[0]["vt_checked_at"] == "2023-11-14T22:13:20Z"
+
+
+def test_the_split_covers_uppercase_ipv6(monkeypatch):
+    assert set("ABCDEF") <= set(ioc_export.ADDRESS_FIRST_CHARACTERS)
+
+
+def test_a_truncated_verdict_feed_is_refused(monkeypatch):
+    def fake(query, **_kwargs):
+        if "vt_lookup" in query:
+            return [{"facet": f"{i:064x}"} for i in range(ioc_export.MAX_FACETS)]
+        return []
+
+    monkeypatch.setattr(ioc_export, "run_nrql", fake)
+    try:
+        ioc_export.collect_hashes("1 day ago", {"account_id": 1, "api_key": "k"})
+    except ioc_export.FeedTruncated:
+        pass
+    else:
+        raise AssertionError("a verdict feed at the facet cap must refuse")
+
+
+def test_csv_cells_cannot_carry_a_formula(tmp_path):
+    path = tmp_path / "feed.csv"
+    ioc_export.write_csv(
+        path,
+        [{"network": "=2+5", "country": "+FR"}, {"network": "@SUM(A1)", "country": "-x"}],
+        ["network", "country"],
+    )
+    text = path.read_text()
+    assert "'=2+5" in text and "'+FR" in text and "'@SUM(A1)" in text and "'-x" in text

@@ -34,12 +34,19 @@ LINK_MODE = "lrwxrwxrwx"
 
 # The page is a web page, not a shell account: a single enormous decoy file
 # would be paid for by every visitor on a phone. Nothing in the fake
-# filesystem is near this today, and the figure is reported when it bites.
+# filesystem is near this today; when it bites the export says so on
+# stderr and the entry keeps the file's real size, so ls on the page
+# does not claim the truncated length is the file's.
 MAX_FILE_BYTES = 8192
 TRUNCATION_NOTE = "\n... truncated for the web terminal ...\n"
 
 
-def walk(node: dict[str, Any], path: str, out: dict[str, Any]) -> None:
+def walk(
+    node: dict[str, Any],
+    path: str,
+    out: dict[str, Any],
+    truncated: list[str] | None = None,
+) -> None:
     """Flatten the YAML tree into {absolute path: entry}."""
     is_dir = node.get("type") == "dir"
     is_link = node.get("type") == "link"
@@ -53,11 +60,20 @@ def walk(node: dict[str, Any], path: str, out: dict[str, Any]) -> None:
 
     if is_dir:
         children = node.get("children") or {}
+        for name in children:
+            # A name with a slash, or a dot name, flattens onto another
+            # entry's path and silently overwrites it in the export
+            # while the daemon serves both.
+            if not name or "/" in name or name in (".", ".."):
+                raise SystemExit(f"filesystem.yaml: invalid child name {name!r} under {path}")
         entry["children"] = sorted(children.keys())
         out[path] = entry
         for name, child in children.items():
             separator = "" if path.endswith("/") else "/"
-            walk(child, f"{path}{separator}{name}", out)
+            child_path = f"{path}{separator}{name}"
+            if child_path in out:
+                raise SystemExit(f"filesystem.yaml: {child_path} is defined twice")
+            walk(child, child_path, out, truncated)
         return
 
     if is_link:
@@ -78,8 +94,12 @@ def walk(node: dict[str, Any], path: str, out: dict[str, Any]) -> None:
     encoded = content.encode("utf-8")
     if len(encoded) > MAX_FILE_BYTES:
         content = encoded[:MAX_FILE_BYTES].decode("utf-8", errors="ignore") + TRUNCATION_NOTE
+        if truncated is not None:
+            truncated.append(path)
     entry["content"] = content
-    entry["size"] = max(int(node.get("size") or 0), len(content.encode("utf-8")))
+    # The real size, not the truncated one: ls on the page must agree
+    # with ls in the honeypot about how big the file claims to be.
+    entry["size"] = max(int(node.get("size") or 0), len(encoded))
     out[path] = entry
 
 
@@ -89,7 +109,13 @@ def build(tree: dict[str, Any], hostname: str | None = None) -> dict[str, Any]:
         raise SystemExit("filesystem.yaml has no 'root' mapping")
 
     out: dict[str, Any] = {}
-    walk({"type": "dir", "children": root}, "/", out)
+    truncated: list[str] = []
+    walk({"type": "dir", "children": root}, "/", out, truncated)
+    for path in truncated:
+        print(
+            f"note: {path} truncated to {MAX_FILE_BYTES} bytes for the web terminal",
+            file=sys.stderr,
+        )
     # The fake machine's own name, from its /etc/hostname: the page prompt
     # shows this host, so it has to be the name the honeypot itself
     # answers with, not a second copy kept in this script. A tree without
@@ -103,6 +129,12 @@ def build(tree: dict[str, Any], hostname: str | None = None) -> dict[str, Any]:
         # every file, as Vfs::rename_host does for the daemon, so the page
         # and the honeypot do not name different hosts.
         for entry in out.values():
+            # Link targets name the host too; renaming only file content
+            # left the page's links pointing at the shipped host.
+            target = entry.get("link")
+            if isinstance(target, str) and shipped and shipped in target:
+                entry["link"] = target.replace(shipped, name)
+                entry["size"] = len(entry["link"].encode("utf-8"))
             content = entry.get("content")
             if not isinstance(content, str) or not shipped or shipped not in content:
                 continue

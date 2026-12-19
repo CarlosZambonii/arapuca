@@ -147,3 +147,38 @@ def test_links_and_program_sizes_reach_the_page() -> None:
     # The page has no use for the ELF header bytes, only for the size.
     assert files["/ls"]["content"] == ""
     assert files["/ls"]["size"] == 138208
+
+
+def test_a_truncated_file_keeps_its_real_size():
+    tree = {"root": {"big": {"type": "file", "content": "x" * 20000}}}
+    payload = shell_export.build(tree)
+    entry = payload["files"]["/big"]
+    assert entry["size"] == 20000
+    assert "truncated" in entry["content"]
+
+
+def test_a_child_name_that_collides_or_escapes_is_refused():
+    for name in ("a/b", ".", ".."):
+        tree = {"root": {name: {"type": "file", "content": "x"}}}
+        try:
+            shell_export.build(tree)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError(f"child name {name!r} must be refused")
+
+
+def test_renaming_the_host_renames_link_targets():
+    tree = {
+        "root": {
+            "etc": {
+                "type": "dir",
+                "children": {
+                    "hostname": {"type": "file", "content": "srv-old\n"},
+                    "link": {"type": "link", "target": "/srv/srv-old/data"},
+                },
+            }
+        }
+    }
+    payload = shell_export.build(tree, hostname="srv-new")
+    assert payload["files"]["/etc/link"]["link"] == "/srv/srv-new/data"

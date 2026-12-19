@@ -1199,7 +1199,8 @@
         shape.addEventListener("mousemove", function (event) {
           showTip(box.frame, event, [
             countryName(hit),
-            num(eventsOf(hit)) + t("eventsAddresses") + num(hit.attackers) + t("addresses")
+            num(eventsOf(hit)) + (hit.attackers != null
+              ? t("eventsAddresses") + num(hit.attackers) + t("addresses") : "")
           ]);
         });
         shape.addEventListener("mouseleave", hideTip);
@@ -1259,7 +1260,8 @@
         else { mapIndex[key] = { arc: null, dot: dot, iso: (origin.iso2 || origin.country_iso || "") }; }
         var lines = [
           origin.city + ", " + countryName(origin),
-          num(eventsOf(origin)) + t("eventsAddresses") + num(origin.attackers) + t("addresses")
+          num(eventsOf(origin)) + (origin.attackers != null
+            ? t("eventsAddresses") + num(origin.attackers) + t("addresses") : "")
         ];
         dot.addEventListener("mousemove", function (event) { showTip(box.frame, event, lines); });
         dot.addEventListener("mouseleave", hideTip);
@@ -2932,7 +2934,11 @@
     // attack count, not every event: against the all-events total the
     // share claimed coverage of visits the map never tried to place.
     // Older exports carry only the total, and fall back to it.
-    var total = (data.totals && (data.totals.attack_events || data.totals.events)) || 0;
+    // Zero attack events is a real answer (visits only); fall back to
+    // all events only for snapshots from before the field existed.
+    var total = data.totals && data.totals.attack_events != null
+      ? data.totals.attack_events
+      : (data.totals && data.totals.events) || 0;
     // The export may send the unlocated count directly; otherwise it is the
     // gap between the total and what GeoIP placed.
     var unlocated = data.totals && typeof data.totals.unlocated_events === "number"

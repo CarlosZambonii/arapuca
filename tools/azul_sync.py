@@ -646,7 +646,9 @@ def pull(args: argparse.Namespace) -> int:
                 continue
             transfer += size
         if oversized_count:
-            shown_names = ", ".join(oversized) + (", ..." if oversized_count > len(oversized) else "")
+            shown_names = ", ".join(oversized) + (
+                ", ..." if oversized_count > len(oversized) else ""
+            )
             print(
                 f"note: {oversized_count} oversized file(s) past "
                 f"{MAX_ARCHIVE_BYTES} bytes stay on the VPS: {shown_names}",
