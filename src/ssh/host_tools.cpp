@@ -17,13 +17,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <ctime>
 #include <format>
+#include <iterator>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -121,9 +124,10 @@ PingArgs parse_ping_args(const std::vector<std::string>& argv, bool busybox) {
     PingArgs args;
     const auto number = [&](const std::string& given, long& into, const char* what) {
         long parsed = 0;
-        const auto [end, failure] =
-            std::from_chars(given.data(), given.data() + given.size(), parsed);
-        if (failure != std::errc{} || end != given.data() + given.size() || parsed < 0) {
+        const auto* const last =
+            std::next(given.data(), static_cast<std::ptrdiff_t>(given.size()));
+        const auto [end, failure] = std::from_chars(given.data(), last, parsed);
+        if (failure != std::errc{} || end != last || parsed < 0) {
             args.error = busybox ? "ping: invalid number '" + given + "'\n"
                                  : "ping: " + std::string(what) + ": '" + given + "'\n";
             return;
@@ -756,10 +760,10 @@ struct FindParser {
         if (word == "-maxdepth" || word == "-mindepth") {
             const std::string given = value(word);
             long parsed = 0;
-            const auto [end, failure] =
-                std::from_chars(given.data(), given.data() + given.size(), parsed);
-            if (given.empty() || failure != std::errc{} || end != given.data() + given.size() ||
-                parsed < 0) {
+            const auto* const last =
+                std::next(given.data(), static_cast<std::ptrdiff_t>(given.size()));
+            const auto [end, failure] = std::from_chars(given.data(), last, parsed);
+            if (given.empty() || failure != std::errc{} || end != last || parsed < 0) {
                 if (error.empty()) {
                     error = "find: Expected a positive decimal integer argument to " + word +
                             ", but got '" + given + "'\n";
@@ -1018,7 +1022,13 @@ bool find_pattern_matches(std::string pattern, std::string subject, bool iname) 
 std::string find_ls_line(const FindItem& item, const VfsNode& node) {
     std::string mode = node.mode;
     if (mode.size() < 10) {
-        mode = node.is_link() ? "lrwxrwxrwx" : node.is_directory ? "drwxr-xr-x" : "-rw-r--r--";
+        if (node.is_link()) {
+            mode = "lrwxrwxrwx";
+        } else if (node.is_directory) {
+            mode = "drwxr-xr-x";
+        } else {
+            mode = "-rw-r--r--";
+        }
     }
     std::string shown = item.shown;
     if (node.is_link()) {
@@ -1123,34 +1133,34 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
     }
 
     struct Parser {
-        ShellContext& context;
-        const std::vector<std::string>& args;
+        ShellContext* context;
+        const std::vector<std::string>* args;
         std::size_t at = 0;
 
-        bool done() const {
-            return at >= args.size();
+        [[nodiscard]] bool done() const {
+            return at >= args->size();
         }
 
-        std::string peek() const {
-            return done() ? std::string() : args[at];
+        [[nodiscard]] std::string peek() const {
+            return done() ? std::string() : (*args)[at];
         }
 
         std::string take() {
-            return done() ? std::string() : args[at++];
+            return done() ? std::string() : (*args)[at++];
         }
 
-        const VfsNode* node_of(const std::string& path) const {
-            return context.vfs.find(context.resolve(path));
+        [[nodiscard]] const VfsNode* node_of(const std::string& path) const {
+            return context->vfs.find(context->resolve(path));
         }
 
-        bool unary(const std::string& op, const std::string& operand) {
+        bool unary(const std::string& op, const std::string& operand) const {
             if (op == "-z") {
                 return operand.empty();
             }
             if (op == "-n") {
                 return !operand.empty();
             }
-            const VfsNode* link = context.vfs.find_link(context.resolve(operand));
+            const VfsNode* link = context->vfs.find_link(context->resolve(operand));
             const VfsNode* node = node_of(operand);
             if (op == "-e" || op == "-a") {
                 return node != nullptr;
@@ -1161,8 +1171,8 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
             if (node == nullptr) {
                 return false;
             }
-            const std::string real = context.vfs.canonical(context.resolve(operand), true)
-                                         .value_or(context.resolve(operand));
+            const std::string real = context->vfs.canonical(context->resolve(operand), true)
+                                         .value_or(context->resolve(operand));
             if (op == "-f") {
                 return !node->is_directory;
             }
@@ -1173,19 +1183,19 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
                 return node->size() > 0;
             }
             if (op == "-r") {
-                return may_read(context, real);
+                return may_read(*context, real);
             }
             if (op == "-w") {
-                return may_write(context, real);
+                return may_write(*context, real);
             }
             if (op == "-x") {
-                return may_execute(context, real);
+                return may_execute(*context, real);
             }
             if (op == "-O") {
-                return node->owner == context.username;
+                return node->owner == context->username;
             }
             if (op == "-G") {
-                return identity_of(context).in_group(node->group);
+                return identity_of(*context).in_group(node->group);
             }
             if (op == "-b" || op == "-c" || op == "-p" || op == "-S") {
                 return !node->mode.empty() && node->mode[0] == op[1];
@@ -1193,7 +1203,7 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
             return false;
         }
 
-        bool binary(const std::string& left, const std::string& op, const std::string& right) {
+        bool binary(const std::string& left, const std::string& op, const std::string& right) const {
             if (op == "=" || op == "==") {
                 return left == right;
             }
@@ -1326,7 +1336,7 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
     if (args.empty()) {
         return false;
     }
-    Parser parser{context, args, 0};
+    Parser parser{&context, &args, 0};
     return parser.or_expr();
 }
 
@@ -1417,10 +1427,10 @@ bool find_exec_rm(ShellContext& context,
 std::string mode_string(char type, int bits) {
     std::string mode(10, '-');
     mode[0] = type;
-    const char* letters = "rwxrwxrwx";
+    const std::string_view letters = "rwxrwxrwx";
     for (int i = 0; i < 9; ++i) {
         if ((bits & (1 << (8 - i))) != 0) {
-            mode[static_cast<std::size_t>(i + 1)] = letters[i];
+            mode[static_cast<std::size_t>(i) + 1] = letters[static_cast<std::size_t>(i)];
         }
     }
     if ((bits & 04000) != 0) {
@@ -1514,8 +1524,12 @@ bool find_exec_chmod(ShellContext& context,
             all = false;
             continue;
         }
-        const char type =
-            node->mode.size() >= 10 ? node->mode[0] : (node->is_directory ? 'd' : '-');
+        char type = '-';
+        if (node->mode.size() >= 10) {
+            type = node->mode[0];
+        } else if (node->is_directory) {
+            type = 'd';
+        }
         const int bits = chmod_bits(operands[0], find_mode_bits(*node));
         if (!context.vfs.set_mode(context.resolve(operands[i]), mode_string(type, bits))) {
             outcome.error +=
@@ -1562,7 +1576,7 @@ bool find_exec_copy_move(ShellContext& context,
         outcome.error += program + ": missing destination file operand\n";
         return false;
     }
-    const std::string destination = operands.back();
+    const std::string& destination = operands.back();
     const VfsNode* dest_node = context.vfs.find(context.resolve(destination));
     const bool dest_is_dir = dest_node != nullptr && dest_node->is_directory;
     if (operands.size() > 2 && !dest_is_dir) {
@@ -1574,8 +1588,10 @@ bool find_exec_copy_move(ShellContext& context,
         const std::string& source = operands[i];
         const VfsNode* node = context.vfs.find_link(context.resolve(source));
         if (node == nullptr) {
-            outcome.error +=
-                program + ": cannot stat '" + source + "': No such file or directory\n";
+            outcome.error += program;
+            outcome.error += ": cannot stat '";
+            outcome.error += source;
+            outcome.error += "': No such file or directory\n";
             all = false;
             continue;
         }
@@ -1597,15 +1613,23 @@ bool find_exec_copy_move(ShellContext& context,
                                                    : write_denial(context, to);
             if (!from_denial.empty() || !to_denial.empty()) {
                 const std::string_view denial = !from_denial.empty() ? from_denial : to_denial;
-                outcome.error += "mv: cannot move '" + source + "' to '" + target +
-                                 "': " + std::string(denial) + "\n";
+                outcome.error += "mv: cannot move '";
+                outcome.error += source;
+                outcome.error += "' to '";
+                outcome.error += target;
+                outcome.error += "': ";
+                outcome.error += denial;
+                outcome.error += "\n";
                 all = false;
                 continue;
             }
             if (context.vfs.rename(context.resolve(source), context.resolve(target)) !=
                 Vfs::RenameResult::Ok) {
-                outcome.error += "mv: cannot move '" + source + "' to '" + target +
-                                 "': Operation not permitted\n";
+                outcome.error += "mv: cannot move '";
+                outcome.error += source;
+                outcome.error += "' to '";
+                outcome.error += target;
+                outcome.error += "': Operation not permitted\n";
                 all = false;
             }
             continue;
@@ -1717,13 +1741,13 @@ bool find_exec_chown(ShellContext& context,
 /// the staging refuses, the way a process limit would: the script text
 /// shrinks every level, but a generated line can still nest a thousand
 /// deep, and each level is a stack frame here.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): per-thread nesting counter
 thread_local int exec_nesting = 0;
 
 struct ExecNesting {
-    bool allowed = false;
+    bool allowed = exec_nesting < 24;
 
     ExecNesting() {
-        allowed = exec_nesting < 24;
         if (allowed) {
             ++exec_nesting;
         }
@@ -1737,6 +1761,8 @@ struct ExecNesting {
 
     ExecNesting(const ExecNesting&) = delete;
     ExecNesting& operator=(const ExecNesting&) = delete;
+    ExecNesting(ExecNesting&&) = delete;
+    ExecNesting& operator=(ExecNesting&&) = delete;
 };
 
 bool find_exec_sh(ShellContext& context,
@@ -1848,9 +1874,9 @@ bool run_child_shell(ShellContext& context,
         context.bash_pid = *child;
     }
     context.interactive = false;
-    static const CommandRegistry registry = CommandRegistry::standard();
+    static const CommandRegistry kRegistry = CommandRegistry::standard();
     Interpreter::Streams streams;
-    Interpreter interpreter(registry, context, streams);
+    Interpreter interpreter(kRegistry, context, streams);
     interpreter.set_shell(name, dialect);
     // The wait budget belongs to the line, not to each child: a find
     // that sleeps per file shares the one cap, parked like the parent.
@@ -1931,7 +1957,10 @@ bool find_exec_sh(ShellContext& context,
             }
             const VfsNode* node = context.vfs.find(context.resolve(word));
             if (node == nullptr || node->is_directory) {
-                outcome.error += program + ": " + word + ": No such file or directory\n";
+                outcome.error += program;
+                outcome.error += ": ";
+                outcome.error += word;
+                outcome.error += ": No such file or directory\n";
                 return false;
             }
             const std::vector<std::string> positional(
@@ -1940,7 +1969,7 @@ bool find_exec_sh(ShellContext& context,
         }
         return true;
     }
-    const std::string script = rest[at + 1];
+    const std::string& script = rest[at + 1];
     std::string name = program;
     std::vector<std::string> positional;
     if (at + 2 < rest.size()) {
@@ -1956,12 +1985,9 @@ bool exec_program_known(const std::string& program) {
     if (kShell.contains(program)) {
         return true;
     }
-    for (const KnownProgram& known : known_programs()) {
-        if (known.name == program) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(known_programs(), [&program](const KnownProgram& known) {
+        return known.name == program;
+    });
 }
 
 /// `{}` replaced by `path` wherever it appears, as -exec ... ; does.
@@ -2102,8 +2128,54 @@ std::optional<std::int64_t> find_parse_date(const std::string& given) {
     int hour = 0;
     int minute = 0;
     int second = 0;
-    const int fields = std::sscanf(
-        given.c_str(), "%4d-%2d-%2d %2d:%2d:%2d", &year, &month, &day, &hour, &minute, &second);
+    // The sscanf("%4d-%2d-%2d %2d:%2d:%2d") grammar, read by hand:
+    // each number skips blanks, takes an optional sign and at most
+    // its width in characters, the separators must match exactly,
+    // and a partial time keeps the fields read so far.
+    std::string_view rest(given);
+    int fields = 0;
+    const auto number = [&](int width, int& into) {
+        while (!rest.empty() && std::isspace(static_cast<unsigned char>(rest.front())) != 0) {
+            rest.remove_prefix(1);
+        }
+        if (rest.empty()) {
+            return false;
+        }
+        int used = 0;
+        bool negative = false;
+        if (rest.front() == '+' || rest.front() == '-') {
+            negative = rest.front() == '-';
+            rest.remove_prefix(1);
+            ++used;
+        }
+        int value = 0;
+        bool any = false;
+        while (used < width && !rest.empty() &&
+               std::isdigit(static_cast<unsigned char>(rest.front())) != 0) {
+            value = value * 10 + (rest.front() - '0');
+            rest.remove_prefix(1);
+            ++used;
+            any = true;
+        }
+        if (!any) {
+            return false;
+        }
+        into = negative ? -value : value;
+        ++fields;
+        return true;
+    };
+    const auto literal = [&](char wanted) {
+        if (!rest.empty() && rest.front() == wanted) {
+            rest.remove_prefix(1);
+            return true;
+        }
+        return false;
+    };
+    if (number(4, year) && literal('-') && number(2, month) && literal('-') && number(2, day)) {
+        if (number(2, hour) && literal(':') && number(2, minute)) {
+            (void)(literal(':') && number(2, second));
+        }
+    }
     if (fields < 3 || month < 1 || month > 12 || day < 1 || day > 31) {
         return std::nullopt;
     }
@@ -2128,8 +2200,12 @@ std::string find_printf_format(ShellContext& context,
     std::string out;
     const std::string name = item.shown.substr(item.shown.find_last_of('/') + 1);
     const std::size_t slash = item.shown.find_last_of('/');
-    const std::string head = slash == std::string::npos || slash == 0 ? (slash == 0 ? "/" : ".")
-                                                                      : item.shown.substr(0, slash);
+    std::string head = ".";
+    if (slash == 0) {
+        head = "/";
+    } else if (slash != std::string::npos) {
+        head = item.shown.substr(0, slash);
+    }
     for (std::size_t i = 0; i < format.size(); ++i) {
         if (format[i] != '%' || i + 1 >= format.size()) {
             out += format[i];
@@ -2175,9 +2251,13 @@ std::string find_printf_format(ShellContext& context,
             case 'M': {
                 std::string mode = node.mode;
                 if (mode.size() < 10) {
-                    mode = node.is_link()      ? "lrwxrwxrwx"
-                           : node.is_directory ? "drwxr-xr-x"
-                                               : "-rw-r--r--";
+                    if (node.is_link()) {
+                        mode = "lrwxrwxrwx";
+                    } else if (node.is_directory) {
+                        mode = "drwxr-xr-x";
+                    } else {
+                        mode = "-rw-r--r--";
+                    }
                 }
                 piece = mode;
                 break;
@@ -2204,7 +2284,13 @@ std::string find_printf_format(ShellContext& context,
                 piece = std::to_string(item.depth);
                 break;
             case 'y':
-                piece = node.is_link() ? "l" : node.is_directory ? "d" : "f";
+                if (node.is_link()) {
+                    piece = "l";
+                } else if (node.is_directory) {
+                    piece = "d";
+                } else {
+                    piece = "f";
+                }
                 break;
             case 'l':
                 piece = node.is_link() ? node.link_target : "";
@@ -2227,7 +2313,11 @@ std::string find_printf_format(ShellContext& context,
         }
         if (piece.size() < width) {
             const std::string pad(width - piece.size(), ' ');
-            piece = left ? piece + pad : pad + piece;
+            if (left) {
+                piece += pad;
+            } else {
+                piece.insert(0, pad);
+            }
         }
         out += piece;
     }
@@ -2361,7 +2451,7 @@ struct FindEval {
                             // ARG_MAX flushes the real one: the queue
                             // never holds every match of a wide walk.
                             if (paths.size() >= 256) {
-                                std::vector<std::string> batch = std::move(paths);
+                                const std::vector<std::string> batch = std::move(paths);
                                 paths.clear();
                                 if (!find_exec_one(
                                         *context, expr.exec_argv, batch, true, *outcome) &&
@@ -2545,9 +2635,12 @@ struct FindEval {
                 frame.left = result;
                 // The comma operator always runs its right side; the
                 // result is the right side's, whatever the left said.
-                const bool decided = current.kind == Kind::Comma
-                                         ? false
-                                         : (current.kind == Kind::And ? !result : result);
+                bool decided = result;
+                if (current.kind == Kind::Comma) {
+                    decided = false;
+                } else if (current.kind == Kind::And) {
+                    decided = !result;
+                }
                 if (decided) {
                     stack.pop_back();
                     continue;
@@ -2800,7 +2893,7 @@ std::string stat_time(const ShellContext& context, const VfsNode& node, int kind
     if (::gmtime_r(&local, &parts) == nullptr) {
         return "1970-01-01 00:00:00.000000000 +0000";
     }
-    const unsigned nanos = static_cast<unsigned>(
+    const auto nanos = static_cast<unsigned>(
         (node.inode * 2654435761ULL + static_cast<std::uint64_t>(kind) * 7919U) % 1000000000U);
     return std::format("{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}.{:09d} {}",
                        parts.tm_year + 1900,
@@ -2936,13 +3029,20 @@ std::string stat_kind(const VfsNode& shown) {
 }
 
 int stat_raw_mode(const VfsNode& shown) {
-    const int type = shown.is_link()               ? 0120000
-                     : shown.is_directory          ? 0040000
-                     : shown.mode.starts_with('c') ? 0020000
-                     : shown.mode.starts_with('b') ? 0060000
-                     : shown.mode.starts_with('p') ? 0010000
-                     : shown.mode.starts_with('s') ? 0140000
-                                                   : 0100000;
+    int type = 0100000;
+    if (shown.is_link()) {
+        type = 0120000;
+    } else if (shown.is_directory) {
+        type = 0040000;
+    } else if (shown.mode.starts_with('c')) {
+        type = 0020000;
+    } else if (shown.mode.starts_with('b')) {
+        type = 0060000;
+    } else if (shown.mode.starts_with('p')) {
+        type = 0010000;
+    } else if (shown.mode.starts_with('s')) {
+        type = 0140000;
+    }
     return type + mode_value(shown);
 }
 
