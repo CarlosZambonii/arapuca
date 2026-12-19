@@ -651,6 +651,11 @@ std::vector<std::string> Config::validate_and_clamp() {
     if (events.bus_capacity == 0) {
         events.bus_capacity = 1;
     }
+    if (events.flush_interval.count() < 1) {
+        // Zero flushed (and fdatasynced) on every event.
+        events.flush_interval = std::chrono::milliseconds{1};
+        clamped.emplace_back("events.flush_interval_ms raised to 1");
+    }
 
     // Everything below is a ceiling, with one floor: events.max_bytes,
     // where a tiny cap destroys telemetry instead of tightening a
@@ -660,57 +665,78 @@ std::vector<std::string> Config::validate_and_clamp() {
     clamp_to(events.flush_every, limits::kMaxFlushEvery, "events.flush_every", clamped);
     clamp_to(events.max_bytes, limits::kMaxEventLogBytes, "events.max_bytes", clamped);
     raise_to(events.max_bytes, limits::kMinEventLogBytes, "events.max_bytes", clamped);
-    clamp_to(ssh.max_sessions, limits::kMaxSshSessions, "ssh.max_sessions", clamped);
-    clamp_to(
-        ssh.max_sessions_per_ip, limits::kMaxSshSessionsPerIp, "ssh.max_sessions_per_ip", clamped);
-    clamp_to(telnet.max_sessions, limits::kMaxTelnetSessions, "telnet.max_sessions", clamped);
-    clamp_to(telnet.max_sessions_per_ip,
-             limits::kMaxTelnetSessionsPerIp,
-             "telnet.max_sessions_per_ip",
-             clamped);
-    clamp_to(
-        http.max_body_recorded, limits::kMaxHttpBodyRecorded, "http.max_body_recorded", clamped);
-    clamp_to(http.max_sessions, limits::kMaxHttpSessions, "http.max_sessions", clamped);
-    clamp_to(
-        capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
-    clamp_to(capture.max_captures_per_hour,
-             limits::kMaxCapturesPerHour,
-             "capture.max_captures_per_hour",
-             clamped);
-    clamp_to(capture.quarantine_max_total_bytes,
-             limits::kMaxQuarantineTotalBytes,
-             "capture.quarantine_max_total_bytes",
-             clamped);
-    clamp_to(capture.quarantine_max_files,
-             limits::kMaxQuarantineFiles,
-             "capture.quarantine_max_files",
-             clamped);
-    clamp_to(capture.vt_requests_per_minute,
-             limits::kMaxVtRequestsPerMinute,
-             "capture.virustotal.requests_per_minute",
-             clamped);
-    clamp_to(capture.vt_requests_per_day,
-             limits::kMaxVtRequestsPerDay,
-             "capture.virustotal.requests_per_day",
-             clamped);
+    // A disabled feature's ceilings are not clamped or warned
+    // about: the warning named a limit nothing reads.
+    if (ssh.enabled) {
+        clamp_to(ssh.max_sessions, limits::kMaxSshSessions, "ssh.max_sessions", clamped);
+        clamp_to(ssh.max_sessions_per_ip,
+                 limits::kMaxSshSessionsPerIp,
+                 "ssh.max_sessions_per_ip",
+                 clamped);
+    }
+    if (telnet.enabled) {
+        clamp_to(telnet.max_sessions, limits::kMaxTelnetSessions, "telnet.max_sessions", clamped);
+        clamp_to(telnet.max_sessions_per_ip,
+                 limits::kMaxTelnetSessionsPerIp,
+                 "telnet.max_sessions_per_ip",
+                 clamped);
+    }
+    if (http.enabled) {
+        clamp_to(http.max_body_recorded,
+                 limits::kMaxHttpBodyRecorded,
+                 "http.max_body_recorded",
+                 clamped);
+        clamp_to(http.max_sessions, limits::kMaxHttpSessions, "http.max_sessions", clamped);
+    }
+    if (capture.enabled) {
+        clamp_to(
+            capture.max_sample_bytes, limits::kMaxSampleBytes, "capture.max_sample_bytes", clamped);
+        clamp_to(capture.max_captures_per_hour,
+                 limits::kMaxCapturesPerHour,
+                 "capture.max_captures_per_hour",
+                 clamped);
+        clamp_to(capture.quarantine_max_total_bytes,
+                 limits::kMaxQuarantineTotalBytes,
+                 "capture.quarantine_max_total_bytes",
+                 clamped);
+        clamp_to(capture.quarantine_max_files,
+                 limits::kMaxQuarantineFiles,
+                 "capture.quarantine_max_files",
+                 clamped);
+        if (capture.virustotal_enabled) {
+            clamp_to(capture.vt_requests_per_minute,
+                     limits::kMaxVtRequestsPerMinute,
+                     "capture.virustotal.requests_per_minute",
+                     clamped);
+            clamp_to(capture.vt_requests_per_day,
+                     limits::kMaxVtRequestsPerDay,
+                     "capture.virustotal.requests_per_day",
+                     clamped);
+        }
+    }
     const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {
         auto count = value.count();
         if (clamp_to(count, static_cast<decltype(count)>(ceiling), label, clamped)) {
             value = std::remove_reference_t<decltype(value)>(count);
         }
     };
-    clamp_duration(
-        ssh.session_timeout, limits::kMaxConfigTimeoutSeconds, "ssh.session_timeout_seconds");
-    clamp_duration(
-        telnet.session_timeout, limits::kMaxConfigTimeoutSeconds, "telnet.session_timeout_seconds");
+    if (ssh.enabled) {
+        clamp_duration(
+            ssh.session_timeout, limits::kMaxConfigTimeoutSeconds, "ssh.session_timeout_seconds");
+    }
+    if (telnet.enabled) {
+        clamp_duration(telnet.session_timeout,
+                       limits::kMaxConfigTimeoutSeconds,
+                       "telnet.session_timeout_seconds");
+    }
     clamp_duration(
         events.flush_interval, limits::kMaxFlushIntervalMillis, "events.flush_interval_ms");
 
-    if (telnet.max_sessions_per_ip > telnet.max_sessions) {
+    if (telnet.enabled && telnet.max_sessions_per_ip > telnet.max_sessions) {
         telnet.max_sessions_per_ip = telnet.max_sessions;
         clamped.emplace_back("telnet.max_sessions_per_ip reduced to telnet.max_sessions");
     }
-    if (ssh.max_sessions_per_ip > ssh.max_sessions) {
+    if (ssh.enabled && ssh.max_sessions_per_ip > ssh.max_sessions) {
         clamped.emplace_back("ssh.max_sessions_per_ip reduced to ssh.max_sessions");
         ssh.max_sessions_per_ip = ssh.max_sessions;
     }

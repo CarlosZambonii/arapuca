@@ -412,10 +412,23 @@ TEST(ConfigValidate, CollidingPortsAreRejected) {
 }
 
 TEST(ConfigValidate, ZeroesAreClampedUpToOne) {
-    Config config = Config::parse("events:\n  flush_every: 0\n  bus_capacity: 0\n");
+    Config config =
+        Config::parse("events:\n  flush_every: 0\n  bus_capacity: 0\n  flush_interval_ms: 0\n");
     (void)config.validate_and_clamp();
     EXPECT_EQ(1U, config.events.flush_every);
     EXPECT_EQ(1U, config.events.bus_capacity);
+    EXPECT_GE(config.events.flush_interval.count(), 1);
+}
+
+TEST(ConfigClamp, DisabledFeaturesDoNotWarnAboutTheirCeilings) {
+    Config config = Config::parse(
+        "ssh:\n  enabled: false\n  max_sessions: 999999\n"
+        "capture:\n  enabled: false\n  max_sample_bytes: 999999999\n");
+    const auto notes = config.validate_and_clamp();
+    for (const std::string& note : notes) {
+        EXPECT_EQ(std::string::npos, note.find("ssh.max_sessions")) << note;
+        EXPECT_EQ(std::string::npos, note.find("capture.max_sample_bytes")) << note;
+    }
 }
 
 TEST(ConfigLoad, MissingFileIsReported) {
