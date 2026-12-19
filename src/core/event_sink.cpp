@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -84,17 +85,18 @@ bool JsonlFileSink::open_locked(bool preserve_mode) {
     // Created here, it is 0600 from the first moment. Already
     // there (logrotate's `create`, an operator's file), its mode
     // stands unless a rotation is preserving the replaced file's.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    // open and fcntl are variadic C APIs; there is no typed spelling.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     int descriptor =
         ::open(path_.c_str(),
                O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
                0600);
     const bool created = descriptor >= 0;
     if (!created && errno == EEXIST) {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
         descriptor =
             ::open(path_.c_str(), O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     }
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     if (descriptor < 0) {
         return false;
     }
@@ -107,8 +109,11 @@ bool JsonlFileSink::open_locked(bool preserve_mode) {
     }
     // A regular file never blocks; clear the flag so writes keep
     // their ordinary semantics.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     const int flags = ::fcntl(descriptor, F_GETFL);
-    if (flags < 0 || ::fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) != 0) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    const bool cleared = flags >= 0 && ::fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) == 0;
+    if (!cleared) {
         (void)::close(descriptor);
         return false;
     }
@@ -273,8 +278,8 @@ void JsonlFileSink::flush_locked() {
     const int descriptor = ::fileno(file_.get());
     std::size_t produced = 0;
     while (produced < pending_.size()) {
-        const ssize_t count =
-            ::write(descriptor, pending_.data() + produced, pending_.size() - produced);
+        const std::string_view rest = std::string_view(pending_).substr(produced);
+        const ssize_t count = ::write(descriptor, rest.data(), rest.size());
         if (count < 0 && errno == EINTR) {
             continue;
         }

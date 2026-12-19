@@ -6,13 +6,14 @@
 #include <array>
 #include <cctype>
 #include <string>
+#include <string_view>
 
 namespace arapuca::core {
 namespace {
 
 struct ExampleValue {
     const char* field;
-    const std::string& value;
+    std::string_view value;
     const char* example;
 };
 
