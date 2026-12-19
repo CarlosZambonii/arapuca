@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -174,6 +175,34 @@ void collect_nodes(VfsNode& node, std::vector<VfsNode*>& out) {
     for (auto& [name, child] : node.children) {
         collect_nodes(child, out);
     }
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+void collect_paths(VfsNode& node,
+                   const std::string& path,
+                   std::vector<std::pair<std::string, VfsNode*>>& out) {
+    out.emplace_back(path, &node);
+    for (auto& [name, child] : node.children) {
+        collect_paths(child, path == "/" ? "/" + name : path + "/" + name, out);
+    }
+}
+
+/// A scattered inode for a path: FNV-1a through a splitmix finalizer,
+/// spread over the range a 79G ext4 numbers its files in. The same
+/// path numbers the same on every load, and neighbours in a listing
+/// are not neighbours in number, as on a filesystem that has lived.
+std::size_t scattered_inode(std::string_view path) {
+    std::uint64_t hash = 1469598103934665603ULL;
+    for (const char c : path) {
+        hash ^= static_cast<unsigned char>(c);
+        hash *= 1099511628211ULL;
+    }
+    hash ^= hash >> 33U;
+    hash *= 0xff51afd7ed558ccdULL;
+    hash ^= hash >> 33U;
+    hash *= 0xc4ceb9fe1a85ec53ULL;
+    hash ^= hash >> 33U;
+    return 262144 + static_cast<std::size_t>(hash % (1ULL << 20U));
 }
 
 // Recursion is how a tree is built. The depth argument bounds it, and the
@@ -409,15 +438,26 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
     }
     vfs.mtime_order_ = order;
 
-    // Every node an inode, assigned in tree order so the same tree
-    // numbers the same on every load: stat, ls -i and find -ls agree,
-    // and none of them prints the 0 a fresh node starts with.
-    std::vector<VfsNode*> in_tree_order;
-    collect_nodes(vfs.root_, in_tree_order);
-    for (VfsNode* node : in_tree_order) {
-        if (node->inode == 0) {
-            node->inode = ++vfs.next_inode_;
+    // Every node an inode, scattered by path so the same tree numbers
+    // the same on every load but a listing does not read 1, 2, 3 in
+    // name order: stat, ls -i and find -ls agree, and none of them
+    // prints the 0 a fresh node starts with. Collisions step forward
+    // until free, which is rare in a range this wide.
+    std::vector<std::pair<std::string, VfsNode*>> in_tree_order;
+    collect_paths(vfs.root_, "/", in_tree_order);
+    std::set<std::size_t> taken{2};
+    for (auto& [path, node] : in_tree_order) {
+        if (node->inode != 0) {
+            taken.insert(node->inode);
+            continue;
         }
+        std::size_t inode = scattered_inode(path);
+        while (taken.contains(inode)) {
+            ++inode;
+        }
+        node->inode = inode;
+        taken.insert(inode);
+        vfs.next_inode_ = std::max(vfs.next_inode_, inode);
     }
 
     return vfs;

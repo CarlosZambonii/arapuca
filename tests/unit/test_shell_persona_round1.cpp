@@ -12,6 +12,7 @@
 #include <fstream>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -641,6 +642,41 @@ TEST(PersonaRound1, LsofJournalDmesgAndFriends) {
         const std::string row = sh.execute(std::string("stat -c %s /usr/bin/") + name).output;
         EXPECT_TRUE(sizes.insert(row).second) << name << " size " << row;
     }
+}
+
+TEST(PersonaRound1, TimeoutStatusSurvivesSubshellAndFunction) {
+    auto sh = make();
+    EXPECT_TRUE(contains(sh.execute("timeout 0.2 sleep 2; echo rc=$?").output, "rc=124"));
+    EXPECT_TRUE(contains(sh.execute("(timeout 0.2 sleep 2); echo rc=$?").output, "rc=124"));
+    EXPECT_TRUE(
+        contains(sh.execute("f() { timeout 0.2 sleep 2; }; f; echo rc=$?").output, "rc=124"));
+    EXPECT_TRUE(contains(sh.execute("timeout 0.2 sh -c 'sleep 2'; echo rc=$?").output, "rc=124"));
+    EXPECT_TRUE(contains(sh.execute("timeout 2 sleep 0.1; echo rc=$?").output, "rc=0"));
+}
+
+TEST(PersonaRound1, InodesAreNotSequentialInNameOrder) {
+    auto sh = make();
+    const std::string listed = sh.execute("ls -i /usr/bin").output;
+    std::vector<long> inodes;
+    std::istringstream in(listed);
+    long inode = 0;
+    std::string name;
+    while (in >> inode >> name) {
+        inodes.push_back(inode);
+    }
+    ASSERT_GT(inodes.size(), 20U) << listed;
+    std::size_t adjacent = 0;
+    for (std::size_t i = 1; i < inodes.size(); ++i) {
+        if (inodes[i] == inodes[i - 1] + 1) {
+            ++adjacent;
+        }
+    }
+    // A real ext4 directory does not number its files 1,2,3 in the
+    // order ls prints them.
+    EXPECT_LT(adjacent, inodes.size() / 4) << listed;
+    const std::set<long> unique(inodes.begin(), inodes.end());
+    EXPECT_EQ(unique.size(), inodes.size());
+    EXPECT_TRUE(contains(sh.execute("stat -c %i /").output, "2"));
 }
 
 }  // namespace
