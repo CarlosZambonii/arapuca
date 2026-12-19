@@ -452,7 +452,7 @@ TEST(SshServer, AnEmptyHostKeyIsRegenerated) {
     const auto dir = std::filesystem::temp_directory_path() / "arapuca-key-empty";
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
-    { std::ofstream empty(dir / "host_key"); }
+    { const std::ofstream empty(dir / "host_key"); }
     ASSERT_EQ(0U, std::filesystem::file_size(dir / "host_key"));
 
     EXPECT_NO_THROW({ arapuca::ssh::SshService::ensure_host_key(dir / "host_key"); });
@@ -476,6 +476,7 @@ TEST(SshServer, AHardLinkedHostKeyIsRefusedAndConcurrentStartsAgree) {
     const auto race_dir = std::filesystem::temp_directory_path() / "arapuca-key-race";
     std::filesystem::remove_all(race_dir);
     std::vector<std::thread> starters;
+    starters.reserve(4);
     for (int i = 0; i < 4; ++i) {
         starters.emplace_back(
             [&] { arapuca::ssh::SshService::ensure_host_key(race_dir / "host_key"); });

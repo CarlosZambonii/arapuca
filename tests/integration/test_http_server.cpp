@@ -407,6 +407,7 @@ TEST(HttpServer, TheQueryBodyAndUserAgentAreMappedToo) {
     const auto requests = Honeypot::of_type(honeypot.events(), EventType::HttpRequest);
     ASSERT_EQ(3U, requests.size());
     std::vector<std::string> techniques;
+    techniques.reserve(requests.size());
     for (const auto& request : requests) {
         ASSERT_TRUE(request.mitre.has_value()) << request.detail.dump();
         techniques.push_back(request.mitre.value_or(arapuca::core::Mitre{}).technique_id);
@@ -638,6 +639,7 @@ struct RawResponse {
 
     [[nodiscard]] std::vector<std::string> names() const {
         std::vector<std::string> out;
+        out.reserve(headers.size());
         for (const auto& [name, value] : headers) {
             (void)value;
             out.push_back(name);
