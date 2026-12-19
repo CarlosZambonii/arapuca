@@ -402,9 +402,14 @@ TEST(HttpAgentCompatibility, EnumerationAcrossConnectionsAccumulates) {
 TEST(HttpAddressAggregates, AccumulatesAcrossConnections) {
     arapuca::enrich::HttpAddressAggregates aggregates;
     arapuca::enrich::HttpSignals signals;
-    for (int i = 0; i < 7; ++i) {
-        signals = aggregates.observe("203.0.113.9", 40000 + i, i % 3, i, i == 0, i == 1,
-                                     i * 3000);
+    for (std::size_t i = 0; i < 7; ++i) {
+        signals = aggregates.observe("203.0.113.9",
+                                     40000 + static_cast<int>(i),
+                                     i % 3,
+                                     i,
+                                     i == 0,
+                                     i == 1,
+                                     static_cast<std::int64_t>(i) * 3000);
     }
     EXPECT_EQ(7U, signals.requests);
     EXPECT_EQ(7U, signals.connections);
