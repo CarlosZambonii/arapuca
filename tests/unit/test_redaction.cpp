@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstddef>
 #include <string>
 
 namespace {
@@ -106,7 +107,7 @@ TEST(Redaction, SecretsWithoutASchemeAreRedacted) {
 TEST(Redaction, ManyBareSecretsAreRedactedInLinearTime) {
     std::string line;
     std::string expected;
-    while (line.size() < 64 * 1024) {
+    while (line.size() < std::size_t{64} * 1024) {
         line += "pw=1 Bearer t u:p@h ";
         expected += "pw=[redacted] Bearer [redacted] u:[redacted]@h ";
     }

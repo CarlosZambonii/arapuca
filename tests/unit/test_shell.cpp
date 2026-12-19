@@ -804,12 +804,6 @@ TEST(Shell, HeldSudoReplayThatMissesItsOrdinalShowsOutput) {
     EXPECT_NE(std::string::npos, out.find("diverged")) << out;
 }
 
-// Sixteen sessions sleeping must not starve everyone else: sleep does
-// not hold an interpreter slot, and answering a sudo prompt (the
-// wrapped command, and a held line's replay) is never dropped for
-// contention the way an ordinary line can be.
-// One starvation scenario end to end, kept in one test.
-// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 // wait and fg on a running job park like sleep: sessions waiting on their
 // background jobs hold no interpreter slot, so another session still runs.
 TEST(Shell, WaitingOnAJobDoesNotHoldAShellSlot) {
@@ -840,13 +834,22 @@ TEST(Shell, WaitingOnAJobDoesNotHoldAShellSlot) {
     for (auto& waiter : waiters) {
         waiter.join();
     }
-    // The wait came out of the line's sleep allowance like a sleep does,
-    // and the rest of the line still ran.
+}
+
+// A parked wait gives its time back to the line's deadline like a sleep
+// does, so the rest of the line still runs.
+TEST(Shell, WaitOnAJobLeavesTheRestOfTheLineRunning) {
     auto sh = shell();
     const std::string out = run(sh, "sleep 1 & wait; echo ok");
     EXPECT_TRUE(out.ends_with("ok\n")) << out;
 }
 
+// Sixteen sessions sleeping must not starve everyone else: sleep does
+// not hold an interpreter slot, and answering a sudo prompt (the
+// wrapped command, and a held line's replay) is never dropped for
+// contention the way an ordinary line can be.
+// One starvation scenario end to end, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(Shell, SleepingSessionsDoNotStarveSudoOrOtherLines) {
     auto held = shell("deploy");
     EXPECT_EQ("[sudo] password for deploy: ", run(held, "sudo whoami | cat; echo held-after"));
