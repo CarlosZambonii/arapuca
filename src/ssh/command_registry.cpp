@@ -25,6 +25,7 @@
 #include <ctime>
 #include <format>
 #include <iomanip>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -347,7 +348,9 @@ std::vector<ListedEntry> directory_entries(const ShellContext& context,
         if (!show_hidden && !name.empty() && name.front() == '.') {
             continue;
         }
-        entries.push_back({name, &child, (path == "/" ? "/" : path + "/") + name});
+        std::string shown = path == "/" ? "/" : path + "/";
+        shown += name;
+        entries.push_back({name, &child, shown});
     }
     return entries;
 }
@@ -1229,9 +1232,7 @@ CommandOutcome cmd_pgrep(ShellContext& context, const std::vector<std::string>& 
     std::vector<std::string> patterns;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
-        if (word == "-a" || word == "--list-full") {
-            list_name = true;
-        } else if (word == "-l" || word == "--list-name") {
+        if (word == "-a" || word == "--list-full" || word == "-l" || word == "--list-name") {
             list_name = true;
         } else if (word == "-f" || word == "--full") {
             full_match = true;
@@ -1305,7 +1306,7 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
         if (word == "--forest") {
             forest = true;
         } else if (word == "-o" && i + 1 < argv.size()) {
-            const std::string list = argv[++i];
+            const std::string& list = argv[++i];
             std::size_t start = 0;
             while (start <= list.size()) {
                 const std::size_t comma = list.find(',', start);
@@ -1318,7 +1319,7 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
         } else if (word.starts_with("-o") && word.size() > 2) {
             fields.push_back(word.substr(2));
         } else if (word == "-p" && i + 1 < argv.size()) {
-            const std::string list = argv[++i];
+            const std::string& list = argv[++i];
             std::size_t start = 0;
             while (start <= list.size()) {
                 const std::size_t comma = list.find(',', start);
@@ -1341,7 +1342,7 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                 picked.push_back(pid);
             }
         } else if ((word == "-u" || word == "-C" || word == "--user") && i + 1 < argv.size()) {
-            const std::string list = argv[++i];
+            const std::string& list = argv[++i];
             std::vector<std::string>& into = word == "-C" ? comm_filter : user_filter;
             std::size_t start = 0;
             while (start <= list.size()) {
@@ -1379,7 +1380,6 @@ CommandOutcome cmd_ps(ShellContext& context, const std::vector<std::string>& arg
                         bsd = true;
                         break;
                     case 'C':
-                        break;
                     case 'l':
                     case 'j':
                     case 'w':
@@ -2401,7 +2401,7 @@ StagedUrl parse_url(const std::string& url) {
     std::ranges::transform(out.scheme, out.scheme.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
-    std::string_view rest =
+    const std::string_view rest =
         std::string_view(url).substr(scheme_end == std::string::npos ? 0 : scheme_end + 3);
     const std::size_t slash = rest.find('/');
     std::string_view authority = rest.substr(0, slash);
@@ -2411,7 +2411,12 @@ StagedUrl parse_url(const std::string& url) {
     if (const std::size_t at = authority.rfind('@'); at != std::string_view::npos) {
         authority.remove_prefix(at + 1);
     }
-    out.port = out.scheme == "https" ? 443 : out.scheme == "ftp" ? 21 : 80;
+    out.port = 80;
+    if (out.scheme == "https") {
+        out.port = 443;
+    } else if (out.scheme == "ftp") {
+        out.port = 21;
+    }
     const auto read_port = [&out](std::string_view digits) {
         out.explicit_port = true;
         long long port = 0;
@@ -2776,7 +2781,11 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         const std::string stamp = wget_stamp();
         std::string err;
         if (!quiet && !no_verbose) {
-            err += "--" + stamp + "--  " + url + "\n";
+            err += "--";
+            err += stamp;
+            err += "--  ";
+            err += url;
+            err += "\n";
         }
         std::optional<std::string> address;
         if (target.numeric) {
@@ -2847,7 +2856,8 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
                 while (dir.size() > 1 && dir.ends_with('/')) {
                     dir.pop_back();
                 }
-                name = dir + "/" + name;
+                name.insert(0, "/");
+                name.insert(0, dir);
                 // wget makes the prefix directory it was told to save in.
                 const std::string resolved_dir = context.resolve(dir);
                 std::string partial;
@@ -2877,7 +2887,10 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         if (!spider && !to_stdout && !to_stderr) {
             if (const std::string problem = save_download(context, name, body); !problem.empty()) {
                 if (!quiet) {
-                    err += name + ": " + problem + "\n";
+                    err += name;
+                    err += ": ";
+                    err += problem;
+                    err += "\n";
                 }
                 outcome.error += err;
                 outcome.status = 1;
@@ -3091,10 +3104,11 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             outcome.status = 3;
             continue;
         }
-        const std::optional<std::string> address = target.numeric ? std::optional(target.host)
-                                                   : invalid_numeric_host(target)  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                       ? std::nullopt
-                                                       : staged_resolve(context, target.host);
+        const std::optional<std::string> address =
+            target.numeric ? std::optional(target.host)
+            : invalid_numeric_host(target)  // NOLINT(readability-avoid-nested-conditional-operator)
+                ? std::nullopt
+                : staged_resolve(context, target.host);
         if (!address) {
             if (verbose) {
                 outcome.error +=
@@ -3151,10 +3165,14 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             }
         }
         // -o - is stdout, as wget -O - is; it never makes a file '-'.
-        const std::string name = output_name == "-"     ? std::string()
-                                 : !output_name.empty() ? output_name  // NOLINT(readability-avoid-nested-conditional-operator)
-                                 : remote_name          ? basename_of(url)  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                        : std::string();
+        std::string name;
+        if (output_name == "-") {
+            name = std::string();
+        } else if (!output_name.empty()) {
+            name = output_name;
+        } else if (remote_name) {
+            name = basename_of(url);
+        }
         if (verbose) {
             outcome.error += std::format(
                 "*   Trying {}:{}...\n"
@@ -3703,9 +3721,12 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
     }
     // A new link needs its directory writable; replacing one with -f
     // takes the old entry out, which is unlink's gate, sticky and all.
-    const std::string_view denial = existing_link == nullptr ? write_denial(context, real_name)
-                                    : force                  ? unlink_denial(context, real_name)  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                             : std::string_view{};
+    std::string_view denial;
+    if (existing_link == nullptr) {
+        denial = write_denial(context, real_name);
+    } else if (force) {
+        denial = unlink_denial(context, real_name);
+    }
     if (!denial.empty()) {
         return fail("ln: failed to create " + kind + " '" + name + "': " + std::string(denial) +
                     "\n");
@@ -3952,7 +3973,7 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
             query.listening = true;
         } else if (word == "--all") {
             query.all = true;
-        } else if (word == "--numeric") {
+        } else if (word == "--numeric" || word == "--numeric-hosts" || word == "--numeric-users") {
             query.numeric = true;
         } else if (word == "--programs" || word == "--program" || word == "--processes") {
             query.programs = true;
@@ -3970,8 +3991,6 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
             query.wide = true;
         } else if (word == "--numeric-ports") {
             query.numeric_ports = true;
-        } else if (word == "--numeric-hosts" || word == "--numeric-users") {
-            query.numeric = true;
         } else if (word == "--route") {
             query.route = true;
         } else if (word == "--interfaces") {
@@ -3990,17 +4009,18 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
             SocketQuery::Filter filter;
             filter.kind = word;
             filter.op = "=";
-            std::string next = argv[++i];
+            const std::string& next = argv[++i];
             if (next == "=" || next == "!=" || next == "<" || next == ">" || next == "<=" ||
                 next == ">=" || next == "eq" || next == "ne" || next == "lt" || next == "gt" ||
                 next == "le" || next == "ge") {
-                filter.op = next == "eq"   ? "="
-                            : next == "ne" ? "!="  // NOLINT(readability-avoid-nested-conditional-operator)
-                            : next == "lt" ? "<"  // NOLINT(readability-avoid-nested-conditional-operator)
-                            : next == "gt" ? ">"  // NOLINT(readability-avoid-nested-conditional-operator)
-                            : next == "le" ? "<="  // NOLINT(readability-avoid-nested-conditional-operator)
-                            : next == "ge" ? ">="  // NOLINT(readability-avoid-nested-conditional-operator)
-                                           : next;
+                filter.op =
+                    next == "eq"   ? "="
+                    : next == "ne" ? "!="  // NOLINT(readability-avoid-nested-conditional-operator)
+                    : next == "lt" ? "<"   // NOLINT(readability-avoid-nested-conditional-operator)
+                    : next == "gt" ? ">"   // NOLINT(readability-avoid-nested-conditional-operator)
+                    : next == "le" ? "<="  // NOLINT(readability-avoid-nested-conditional-operator)
+                    : next == "ge" ? ">="  // NOLINT(readability-avoid-nested-conditional-operator)
+                                   : next;
                 if (i + 1 < argv.size()) {
                     filter.value = argv[++i];
                 }
@@ -4094,9 +4114,12 @@ SocketQuery parse_socket_query(const std::vector<std::string>& argv, bool ss_too
             }
         } else if (word.starts_with("--")) {
             if (query.error.empty()) {
-                query.error = tool + ": unrecognized option '" + word + "'\n" +
-                              (ss_tool ? "Try 'ss --help' for more information.\n"
-                                       : "Try 'netstat --help' for more information.\n");
+                query.error = tool;
+                query.error += ": unrecognized option '";
+                query.error += word;
+                query.error += "'\n";
+                query.error += ss_tool ? "Try 'ss --help' for more information.\n"
+                                       : "Try 'netstat --help' for more information.\n";
             }
         }
     }
@@ -4145,9 +4168,10 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
                 return -1;
             }
             int value = 0;
-            const auto [end, failure] =
-                std::from_chars(text.data(), text.data() + text.size(), value);
-            return failure == std::errc{} && end == text.data() + text.size() ? value : -1;
+            const auto* const last =
+                std::next(text.data(), static_cast<std::ptrdiff_t>(text.size()));
+            const auto [end, failure] = std::from_chars(text.data(), last, value);
+            return failure == std::errc{} && end == last ? value : -1;
         };
         if (filter.kind == "sport" || filter.kind == "dport") {
             std::string wanted = filter.value;
@@ -4160,12 +4184,18 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
                 wanted_port = service == kServicePorts.end() ? -1 : service->second;
             }
             const int actual = port_of(filter.kind == "sport" ? local_port : remote_port);
-            const bool ok = filter.op == "="    ? actual == wanted_port
-                            : filter.op == "!=" ? actual != wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
-                            : filter.op == "<"  ? actual >= 0 && actual < wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
-                            : filter.op == ">"  ? actual > wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
-                            : filter.op == "<=" ? actual >= 0 && actual <= wanted_port  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                : actual >= wanted_port;
+            bool ok = actual >= wanted_port;
+            if (filter.op == "=") {
+                ok = actual == wanted_port;
+            } else if (filter.op == "!=") {
+                ok = actual != wanted_port;
+            } else if (filter.op == "<") {
+                ok = actual >= 0 && actual < wanted_port;
+            } else if (filter.op == ">") {
+                ok = actual > wanted_port;
+            } else if (filter.op == "<=") {
+                ok = actual >= 0 && actual <= wanted_port;
+            }
             if (!ok) {
                 return false;
             }
@@ -4195,16 +4225,17 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
         }
     }
     if (!query.state_filter.empty()) {
-        const std::string state = socket.state == "ESTABLISHED" ? "ESTABLISHED"
-                                  : socket.state == "LISTEN"    ? "LISTENING"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                  : socket.proto == "udp"       ? "UNCONN"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                                : socket.state;
+        std::string state = socket.state;
+        if (socket.state == "ESTABLISHED") {
+            state = "ESTABLISHED";
+        } else if (socket.state == "LISTEN") {
+            state = "LISTENING";
+        } else if (socket.proto == "udp") {
+            state = "UNCONN";
+        }
         const std::string wanted =
             query.state_filter == "LISTEN" ? "LISTENING" : query.state_filter;
-        if (state != wanted && !(wanted == "CONNECTED" && state == "ESTABLISHED")) {
-            return false;
-        }
-        return true;
+        return state == wanted || (wanted == "CONNECTED" && state == "ESTABLISHED");
     }
     if (query.all) {
         return true;
@@ -4323,9 +4354,12 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
     std::string out;
     const bool want_inet = !any_protocol || query.tcp || query.udp;
     if (want_inet) {
-        const char* scope = query.all         ? "servers and established"
-                            : query.listening ? "only servers"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                              : "w/o servers";
+        const char* scope = "w/o servers";
+        if (query.all) {
+            scope = "servers and established";
+        } else if (query.listening) {
+            scope = "only servers";
+        }
         out += std::string("Active Internet connections (") + scope + ")\n";
         out += "Proto Recv-Q Send-Q Local Address           Foreign Address         State";
         if (query.extended) {
@@ -4371,9 +4405,12 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
         }
     }
     if (!any_protocol || query.unix_sockets || query.all) {
-        const char* scope = query.all         ? "servers and established"
-                            : query.listening ? "only servers"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                              : "w/o servers";
+        const char* scope = "w/o servers";
+        if (query.all) {
+            scope = "servers and established";
+        } else if (query.listening) {
+            scope = "only servers";
+        }
         out += std::string("Active UNIX domain sockets (") + scope + ")\n";
         out += "Proto RefCnt Flags       Type       State         I-Node   Path\n";
         for (const StagedSocket& socket : sockets) {
@@ -4381,9 +4418,12 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
                 continue;
             }
             const bool accepting = socket.state == "LISTEN";
-            const std::string state = accepting              ? "LISTENING"
-                                      : socket.state.empty() ? ""  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                             : socket.state;
+            std::string state = socket.state;
+            if (accepting) {
+                state = "LISTENING";
+            } else if (socket.state.empty()) {
+                state = "";
+            }
             out += std::format("unix  2      {:<12}{:<11}{:<14}{:<9}{}\n",
                                accepting ? "[ ACC ]" : "[ ]",
                                socket.stream ? "STREAM" : "DGRAM",
@@ -4488,12 +4528,14 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
     }
     out += query.programs ? " Process\n" : "\n";
     for (const StagedSocket* socket : shown) {
-        const std::string state = socket->state == "ESTABLISHED" ? "ESTAB"
-                                  : socket->state == "CONNECTED" ? "ESTAB"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                  : socket->state == "LISTEN"    ? "LISTEN"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                  : socket->proto == "udp"       ? "UNCONN"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                  : socket->proto == "unix"      ? "UNCONN"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                                 : "LISTEN";
+        std::string state = "LISTEN";
+        if (socket->state == "ESTABLISHED" || socket->state == "CONNECTED") {
+            state = "ESTAB";
+        } else if (socket->state == "LISTEN") {
+            state = "LISTEN";
+        } else if (socket->proto == "udp" || socket->proto == "unix") {
+            state = "UNCONN";
+        }
         const std::string local = socket->proto == "unix"
                                       ? socket->local + " " + std::to_string(socket->inode)
                                       : named_endpoint(context, socket->local, query.numeric);
@@ -4501,14 +4543,17 @@ CommandOutcome cmd_ss(ShellContext& context, const std::vector<std::string>& arg
                                        ? "* 0"
                                        : named_endpoint(context, socket->remote, query.numeric);
         if (netid) {
-            out += std::format(
-                "{:<6}{:<7}{:>6} {:>6} {:<21} {:<17}",
-                socket->proto == "unix" ? (socket->stream ? "u_str" : "u_dgr") : socket->proto,  // NOLINT(readability-avoid-nested-conditional-operator)
-                state,
-                0,
-                socket->send_queue,
-                local,
-                remote);
+            std::string proto_label = socket->proto;
+            if (socket->proto == "unix") {
+                proto_label = socket->stream ? "u_str" : "u_dgr";
+            }
+            out += std::format("{:<6}{:<7}{:>6} {:>6} {:<21} {:<17}",
+                               proto_label,
+                               state,
+                               0,
+                               socket->send_queue,
+                               local,
+                               remote);
         } else {
             out += std::format(
                 "{:<7}{:>6} {:>6} {:<21} {:<17}", state, 0, socket->send_queue, local, remote);
@@ -4821,7 +4866,7 @@ const Unit* find_unit(std::string name) {
 }
 
 std::string ago_text(double uptime_seconds) {
-    const long long total = static_cast<long long>(uptime_seconds);
+    const auto total = static_cast<long long>(uptime_seconds);
     if (total < 120) {
         return std::to_string(total) + "s ago";
     }
@@ -4967,12 +5012,12 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
             "{} 23min left    {} 36min ago    systemd-tmpfiles-clean.timer "
             "systemd-tmpfiles-clean.service\n\n"
             "3 timers listed.\n",
-            stamp(6 * 3600),
-            stamp(-18 * 3600),
+            stamp(6L * 3600),
+            stamp(-18L * 3600),
             stamp(3600),
-            stamp(-23 * 3600),
-            stamp(23 * 60),
-            stamp(-36 * 60)));
+            stamp(-23L * 3600),
+            stamp(23L * 60),
+            stamp(-36L * 60)));
     }
     if (action == "is-active" && argv.size() > 2) {
         std::string out;
@@ -5073,7 +5118,7 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
         for (std::size_t i = 2; i < argv.size(); ++i) {
             const std::string& word = argv[i];
             if ((word == "-p" || word == "--property") && i + 1 < argv.size()) {
-                const std::string list = argv[++i];
+                const std::string& list = argv[++i];
                 std::size_t start = 0;
                 while (start <= list.size()) {
                     const std::size_t comma = list.find(',', start);
@@ -5126,7 +5171,10 @@ CommandOutcome cmd_systemctl(ShellContext& context, const std::vector<std::strin
         std::string out;
         if (properties.empty()) {
             for (const auto& [name, value] : values) {
-                out += name + "=" + value + "\n";
+                out += name;
+                out += '=';
+                out += value;
+                out += '\n';
             }
         } else {
             for (const std::string& name : properties) {
@@ -5170,10 +5218,14 @@ CommandOutcome cmd_service(ShellContext& context, const std::vector<std::string>
         if (context.username != "root") {
             return fail(" * " + std::string(unit->name) + ": Permission denied\n", 1);
         }
-        const std::string verb = action == "stop"      ? "Stopping"
-                                 : action == "reload"  ? "Reloading"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                 : action == "restart" ? "Restarting"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                       : "Starting";
+        std::string verb = "Starting";
+        if (action == "stop") {
+            verb = "Stopping";
+        } else if (action == "reload") {
+            verb = "Reloading";
+        } else if (action == "restart") {
+            verb = "Restarting";
+        }
         return ok(" * " + verb + " " + unit->description + " " + unit->name + "\n   ...done.\n");
     }
     return fail(
@@ -5233,7 +5285,10 @@ CommandOutcome cmd_env(ShellContext& context, const std::vector<std::string>& ar
         int status = 0;
         if (names.empty()) {
             for (const auto& [key, value] : context.env) {
-                out += key + "=" + value + (nulls ? '\0' : '\n');
+                out += key;
+                out += '=';
+                out += value;
+                out += nulls ? '\0' : '\n';
             }
             return ok(std::move(out));
         }
@@ -5288,13 +5343,16 @@ CommandOutcome cmd_env(ShellContext& context, const std::vector<std::string>& ar
     if (i >= argv.size()) {
         std::string out;
         for (const auto& [key, value] : context.env) {
-            out += key + "=" + value + "\n";
+            out += key;
+            out += '=';
+            out += value;
+            out += '\n';
         }
         outcome = ok(std::move(out));
     } else {
-        static const CommandRegistry registry = CommandRegistry::standard();
+        static const CommandRegistry kRegistry = CommandRegistry::standard();
         const std::string program = argv[i].substr(argv[i].find_last_of('/') + 1);
-        const CommandHandler* handler = registry.find(program);
+        const CommandHandler* handler = kRegistry.find(program);
         if (handler == nullptr) {
             outcome = fail("env: '" + argv[i] + "': No such file or directory\n", 127);
         } else {
@@ -5468,7 +5526,7 @@ std::optional<std::int64_t> parse_date_when(const std::string& given) {
             if (::gmtime_r(&when, &utc) == nullptr) {
                 return std::nullopt;
             }
-            int delta = (weekday->second - utc.tm_wday + 7) % 7;
+            const int delta = (weekday->second - utc.tm_wday + 7) % 7;
             if (word == "next") {
                 base = midnight(now) + static_cast<std::int64_t>(delta == 0 ? 7 : delta) * 86400;
             } else {
@@ -5542,7 +5600,8 @@ std::optional<std::int64_t> parse_date_when(const std::string& given) {
                 hour > 23 || minute > 59 || second > 60) {
                 return std::nullopt;
             }
-            base = midnight(have_base ? base : now) + hour * 3600 + minute * 60 + second;
+            base = midnight(have_base ? base : now) + static_cast<std::int64_t>(hour) * 3600 +
+                   static_cast<std::int64_t>(minute) * 60 + second;
             have_base = true;
         } else {
             // [+-]N unit [ago], or a bare unit meaning one of it.
@@ -6839,8 +6898,9 @@ std::string reverse_name(const std::string& address) {
         start = dot + 1;
     }
     std::string out;
-    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-        out += *it + ".";
+    for (const std::string& part : std::views::reverse(parts)) {
+        out += part;
+        out += '.';
     }
     return out + "in-addr.arpa";
 }
@@ -6928,8 +6988,6 @@ CommandOutcome cmd_nslookup(ShellContext& context, const std::vector<std::string
         out += query.target + "\ttext = " + data + "\n";
     } else if (query.type == "NS") {
         out += query.target + "\tnameserver = " + data + "\n";
-    } else if (query.type == "AAAA") {
-        out += "Name:\t" + query.target + "\nAddress: " + data + "\n";
     } else {
         out += "Name:\t" + query.target + "\nAddress: " + data + "\n";
     }
@@ -6950,7 +7008,7 @@ CommandOutcome cmd_dig(ShellContext& context, const std::vector<std::string>& ar
         (query.type == "PTR" || is_ipv4(query.target)) ? reverse_name(query.target) : query.target;
     const std::uint64_t hash = std::hash<std::string>{}(query.target + query.type +
                                                         std::to_string(std::time(nullptr) / 60));
-    const unsigned id = static_cast<unsigned>(hash % 65536U);
+    const auto id = static_cast<unsigned>(hash % 65536U);
     const unsigned query_time = 4 + static_cast<unsigned>((hash >> 16U) % 40U);
     const unsigned msg_size =
         55 + static_cast<unsigned>(data.size()) + static_cast<unsigned>(question.size() % 17U);
@@ -7148,10 +7206,10 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
                 continue;
             }
             long parsed = 0;
-            const auto [end, failure] = std::from_chars(
-                lines_given.data(), lines_given.data() + lines_given.size(), parsed);
-            if (failure != std::errc{} || end != lines_given.data() + lines_given.size() ||
-                parsed < 0) {
+            const auto* const last =
+                std::next(lines_given.data(), static_cast<std::ptrdiff_t>(lines_given.size()));
+            const auto [end, failure] = std::from_chars(lines_given.data(), last, parsed);
+            if (failure != std::errc{} || end != last || parsed < 0) {
                 return fail("Failed to parse lines '" + lines_given + "'.\n");
             }
             lines = parsed;
@@ -7300,9 +7358,13 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
         }
         if (word.starts_with("+D") || word.starts_with("+d")) {
             dir_recursive = word[1] == 'D';
-            dir_filter = word.size() > 2       ? word.substr(2)
-                         : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
-                                               : std::string();
+            if (word.size() > 2) {
+                dir_filter = word.substr(2);
+            } else if (i + 1 < argv.size()) {
+                dir_filter = argv[++i];
+            } else {
+                dir_filter = std::string();
+            }
             dir_filter = context.resolve(dir_filter);
         } else if (word.starts_with("-i")) {
             internet = true;
@@ -7337,18 +7399,32 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
             }
             internet = true;
         } else if (word.starts_with("-p")) {
-            const std::string given = word.size() > 2       ? word.substr(2)
-                                      : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                            : std::string();
-            (void)std::from_chars(given.data(), given.data() + given.size(), pid_filter);
+            std::string given;
+            if (word.size() > 2) {
+                given = word.substr(2);
+            } else if (i + 1 < argv.size()) {
+                given = argv[++i];
+            }
+            (void)std::from_chars(
+                given.data(),
+                std::next(given.data(), static_cast<std::ptrdiff_t>(given.size())),
+                pid_filter);
         } else if (word.starts_with("-u")) {
-            user_filter = word.size() > 2       ? word.substr(2)
-                          : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                : std::string();
+            if (word.size() > 2) {
+                user_filter = word.substr(2);
+            } else if (i + 1 < argv.size()) {
+                user_filter = argv[++i];
+            } else {
+                user_filter = std::string();
+            }
         } else if (word.starts_with("-c")) {
-            command_filter = word.size() > 2       ? word.substr(2)
-                             : i + 1 < argv.size() ? argv[++i]  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                   : std::string();
+            if (word.size() > 2) {
+                command_filter = word.substr(2);
+            } else if (i + 1 < argv.size()) {
+                command_filter = argv[++i];
+            } else {
+                command_filter = std::string();
+            }
         } else if (word == "-n" || word == "-P" || word == "-l" || word == "-b" || word == "-w") {
             continue;  // numeric names are already the staged ones
         } else if (!word.starts_with('-')) {
@@ -7476,9 +7552,12 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
         if (internet && socket.proto == "unix") {
             continue;
         }
-        const std::string proto = socket.proto.starts_with("tcp") ? "TCP"
-                                  : socket.proto == "udp"         ? "UDP"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                                                  : "unix";
+        std::string proto = "unix";
+        if (socket.proto.starts_with("tcp")) {
+            proto = "TCP";
+        } else if (socket.proto == "udp") {
+            proto = "UDP";
+        }
         if (!proto_filter.empty() && proto != proto_filter) {
             continue;
         }
@@ -7513,15 +7592,19 @@ CommandOutcome cmd_lsof(ShellContext& context, const std::vector<std::string>& a
         }
         // DEVICE is the socket's inode, SIZE/OFF is 0t0, NODE is the
         // protocol; a unix socket's DEVICE is its kernel address.
+        std::string family = "IPv4";
+        if (socket.proto == "tcp6") {
+            family = "IPv6";
+        } else if (socket.proto == "unix") {
+            family = "unix";
+        }
         rows.push_back(
             {socket.program,
              socket.pid,
              socket.user,
              std::to_string(3 + (socket.inode + static_cast<std::uint64_t>(socket.pid)) % 10U) +
                  "u",
-             socket.proto == "tcp6"   ? "IPv6"
-             : socket.proto == "unix" ? "unix"  // NOLINT(readability-avoid-nested-conditional-operator)
-                                      : "IPv4",
+             family,
              socket.proto == "unix"
                  ? std::format("0x{:016x}", 0xffff880000000000ULL + socket.inode * 0x100ULL)
                  : std::to_string(socket.inode),
@@ -7623,7 +7706,14 @@ CommandOutcome cmd_mount(ShellContext& context, const std::vector<std::string>& 
         std::string type;
         std::string options;
         if (fields >> source >> target >> type >> options) {
-            out += source + " on " + target + " type " + type + " (" + options + ")\n";
+            out += source;
+            out += " on ";
+            out += target;
+            out += " type ";
+            out += type;
+            out += " (";
+            out += options;
+            out += ")\n";
         }
     }
     return ok(out);
@@ -7638,8 +7728,9 @@ CommandOutcome cmd_last(ShellContext& context, const std::vector<std::string>& a
         if ((word == "-n" || word == "--limit") && i + 1 < argv.size()) {
             const std::string& given = argv[++i];
             long parsed = 0;
-            if (std::from_chars(given.data(), given.data() + given.size(), parsed).ec ==
-                std::errc{}) {
+            const auto* const last =
+                std::next(given.data(), static_cast<std::ptrdiff_t>(given.size()));
+            if (std::from_chars(given.data(), last, parsed).ec == std::errc{}) {
                 limit = parsed;
             }
         } else if (word.starts_with("-n") && word.size() > 2) {
@@ -7843,10 +7934,10 @@ CommandOutcome cmd_openssl(ShellContext& context, const std::vector<std::string>
                             "\nrand: Use -help for summary.\n");
             } else {
                 long parsed = 0;
-                const auto [end, failure] =
-                    std::from_chars(argv[i].data(), argv[i].data() + argv[i].size(), parsed);
-                if (failure != std::errc{} || end != argv[i].data() + argv[i].size() ||
-                    parsed < 0) {
+                const auto* const last =
+                    std::next(argv[i].data(), static_cast<std::ptrdiff_t>(argv[i].size()));
+                const auto [end, failure] = std::from_chars(argv[i].data(), last, parsed);
+                if (failure != std::errc{} || end != last || parsed < 0) {
                     return fail("rand: '" + argv[i] +
                                 "' is not a valid number of bytes\n"
                                 "rand: Use -help for summary.\n");
@@ -7979,7 +8070,15 @@ std::optional<std::string> literal_print_value(std::string_view text, bool pytho
             }
             if (text[i] == '\\' && i + 1 < text.size()) {
                 const char next = text[++i];
-                out += next == 'n' ? '\n' : next == 't' ? '\t' : next == 'r' ? '\r' : next;
+                if (next == 'n') {
+                    out += '\n';
+                } else if (next == 't') {
+                    out += '\t';
+                } else if (next == 'r') {
+                    out += '\r';
+                } else {
+                    out += next;
+                }
             } else {
                 out += text[i];
             }
@@ -8090,11 +8189,11 @@ std::string staged_prints(const std::string& code, bool python) {
                 quote = c;
             } else if (c == '(') {
                 ++depth;
-            } else if (c == ')' && depth-- == 0) {
-                break;
-            } else if (c == ';' && depth == 0) {
-                break;
-            } else if (c == '\n' && depth == 0 && !python) {
+            } else if (c == ')') {
+                if (depth-- == 0) {
+                    break;
+                }
+            } else if ((c == ';' || (c == '\n' && !python)) && depth == 0) {
                 break;
             }
         }
@@ -8192,6 +8291,7 @@ CommandOutcome cmd_interpreter(ShellContext& context, const std::vector<std::str
 // realpath, pstree, lastlog, hostnamectl, lsb_release: staged, minimal
 // and coherent with the tree they read.
 
+// NOLINTNEXTLINE(misc-no-recursion): bounded by the depth check below
 std::uint64_t subtree_bytes(const ShellContext& context, const std::string& path, int depth) {
     const VfsNode* node = context.vfs.find_link(path);
     if (node == nullptr || depth > 32) {
@@ -8231,7 +8331,7 @@ CommandOutcome cmd_du(ShellContext& context, const std::vector<std::string>& arg
         }
     }
     if (targets.empty()) {
-        targets.push_back(".");
+        targets.emplace_back(".");
     }
     std::string out;
     int status = 0;
@@ -8246,14 +8346,15 @@ CommandOutcome cmd_du(ShellContext& context, const std::vector<std::string>& arg
         const auto shown = [&](std::uint64_t bytes, const std::string& name) {
             const std::uint64_t kib = (bytes + 1023) / 1024;
             if (human) {
-                const char* units = "KMGT";
-                double value = static_cast<double>(kib);
+                const std::string_view units = "KMGT";
+                auto value = static_cast<double>(kib);
                 int unit = 0;
                 while (value >= 1024.0 && unit < 3) {
                     value /= 1024.0;
                     ++unit;
                 }
-                out += std::format("{:.1f}{}\t{}\n", value, units[unit], name);
+                out += std::format(
+                    "{:.1f}{}\t{}\n", value, units[static_cast<std::size_t>(unit)], name);
             } else {
                 out += std::format("{}\t{}\n", kib, name);
             }
@@ -8676,7 +8777,9 @@ CommandOutcome cmd_mktemp(ShellContext& context, const std::vector<std::string>&
             state ^= state << 13U;
             state ^= state >> 7U;
             state ^= state << 17U;
-            c = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[state % 62U];
+            static constexpr std::string_view kAlphabet =
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+            c = kAlphabet[state % 62U];
         }
     }
     context.random_state = static_cast<std::uint32_t>(state >> 32U) + 1;
@@ -8743,7 +8846,10 @@ CommandOutcome cmd_pstree(ShellContext& context, const std::vector<std::string>&
             if (found == kids.end()) {
                 return;
             }
-            const std::string child_prefix = prefix + (prefix.empty() ? "" : last ? "  " : "| ");
+            std::string child_prefix = prefix;
+            if (!prefix.empty()) {
+                child_prefix += last ? "  " : "| ";
+            }
             for (std::size_t i = 0; i < found->second.size(); ++i) {
                 walk(found->second[i], child_prefix, i + 1 == found->second.size());
             }
