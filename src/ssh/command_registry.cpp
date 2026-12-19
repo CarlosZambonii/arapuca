@@ -4948,18 +4948,47 @@ CommandOutcome cmd_gzip(ShellContext& context, const std::vector<std::string>& a
                 continue;
             }
             const std::string name = file.substr(0, file.size() - 3);
+            // Skip the header the way the format lays it out: ten
+            // fixed bytes, then the optional fields the flag byte
+            // names. A fixed skip ate the first bytes of any file
+            // whose name was not seven characters long.
+            const std::string& packed = node->content;
+            std::size_t at = packed.size();
+            if (packed.size() > 10 && static_cast<unsigned char>(packed[0]) == 0x1f &&
+                static_cast<unsigned char>(packed[1]) == 0x8b) {
+                const auto flags = static_cast<unsigned char>(packed[3]);
+                at = 10;
+                if ((flags & 0x04) != 0 && at + 2 <= packed.size()) {
+                    const std::size_t extra =
+                        static_cast<std::size_t>(static_cast<unsigned char>(packed[at])) |
+                        (static_cast<std::size_t>(static_cast<unsigned char>(packed[at + 1])) << 8);
+                    at += 2 + extra;
+                }
+                for (const unsigned char field : std::array<unsigned char, 2>{0x08, 0x10}) {
+                    if ((flags & field) != 0) {
+                        const std::size_t end = packed.find('\0', at);
+                        at = end == std::string::npos ? packed.size() : end + 1;
+                    }
+                }
+                if ((flags & 0x02) != 0) {
+                    at += 2;
+                }
+                if (at > packed.size()) {
+                    at = packed.size();
+                }
+            }
+            const std::string plain = packed.substr(at);
             if (to_stdout) {
-                outcome.output += node->content.size() > 18 ? node->content.substr(18) : "";
-            } else if (context.create_file(
-                           context.resolve(name),
-                           node->content.size() > 18 ? node->content.substr(18) : std::string())) {
+                outcome.output += plain;
+            } else if (context.create_file(context.resolve(name), plain)) {
                 (void)context.vfs.remove(context.resolve(file));
             }
             continue;
         }
         // A gzip header, the name, and the content: file(1) and a
-        // later gunzip both read it back.
-        std::string packed = std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 10);
+        // later gunzip both read it back. The flag byte says the
+        // name is there, as a real gzip writes it.
+        std::string packed = std::string("\x1f\x8b\x08\x08\x00\x00\x00\x00\x00\x03", 10);
         packed += file.substr(file.rfind('/') + 1);
         packed += '\0';
         packed += node->content;

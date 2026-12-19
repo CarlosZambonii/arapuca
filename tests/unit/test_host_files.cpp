@@ -983,4 +983,77 @@ TEST(HostFiles, InodesAreNonZeroAndStable) {
               sh.execute("ls -i /etc/passwd").output.find(first.substr(0, first.size() - 1)));
 }
 
+TEST(HostFiles, FindPredicatesSelect) {
+    EXPECT_EQ("/etc/hostname\n/etc/hosts\n",
+              run("find /etc -maxdepth 1 -type f -name 'host*' -print"));
+    EXPECT_NE(std::string::npos, run("find /etc -maxdepth 1 -type d").find("/etc/alternatives\n"));
+    EXPECT_EQ("", run("find /etc -maxdepth 1 -false"));
+    EXPECT_NE(std::string::npos,
+              run("find /etc -maxdepth 1 -path '/etc/host*'").find("/etc/hostname\n"));
+    EXPECT_NE(std::string::npos, run("find /etc -maxdepth 1 -size +1k").find("/etc\n"));
+    EXPECT_NE(std::string::npos, run("find /etc -maxdepth 1 -group root").find("/etc/crontab\n"));
+    EXPECT_EQ("", run("find /etc -maxdepth 1 -nogroup"));
+    EXPECT_NE(std::string::npos, run("find /etc -maxdepth 1 -perm 644").find("/etc/group\n"));
+    EXPECT_NE(std::string::npos, run("find /etc -maxdepth 1 -user root").find("/etc\n"));
+    EXPECT_EQ("", run("find /etc -maxdepth 1 -nouser"));
+    EXPECT_EQ("/etc\n", run("find /etc -maxdepth 0 -prune -print"));
+}
+
+TEST(HostFiles, FindErrorsSpeakFind) {
+    // run() puts stdout before stderr, so the status comes first.
+    EXPECT_EQ("1\nfind: '/nosuch': No such file or directory\n", run("find /nosuch; echo $?"));
+    EXPECT_EQ("1\nfind: unknown predicate `-bogus'\n", run("find /etc -bogus; echo $?"));
+    EXPECT_EQ("1\nfind: missing argument to `-name'\n", run("find /etc -name; echo $?"));
+}
+
+TEST(HostFiles, FindExecStagedPrograms) {
+    EXPECT_EQ("hi /etc/hostname\n", run("find /etc/hostname -exec printf 'hi %s\\n' {} \\;"));
+    EXPECT_EQ("/etc/hostname\n",
+              run("find /etc/hostname -exec false \\; -print; "
+                  "find /etc/hostname -exec true \\; -print"));
+    EXPECT_EQ("/root\nroot\nsrv-web-03\nuid=0(root) gid=0(root) groups=0(root)\nLinux\n",
+              run("find /etc/hostname -exec sh -c "
+                  "'pwd; whoami; hostname; id; uname' \\;"));
+    EXPECT_EQ("srv-web-03\n/etc/hostname\n/etc/hostname\n",
+              run("find /etc/hostname -exec cat {} \\; -exec ls {} \\; "
+                  "-exec test -f {} \\; -print"));
+    auto sh = make();
+    (void)sh.execute("find /etc/hostname -exec chmod 600 {} \\;");
+    EXPECT_EQ("600\n", sh.execute("stat -c %a /etc/hostname").output);
+    (void)sh.execute("echo x > /tmp/zz1");
+    (void)sh.execute("find /tmp -maxdepth 1 -name 'zz1' -exec cp {} /tmp/zz2 \\;");
+    EXPECT_EQ("x\n", sh.execute("cat /tmp/zz2").output);
+    (void)sh.execute("find /tmp -maxdepth 1 -name 'zz2' -exec touch /tmp/zz3 \\;");
+    EXPECT_EQ("/tmp/zz3\n", sh.execute("ls /tmp/zz3").output);
+}
+
+TEST(HostFiles, StatFormats) {
+    EXPECT_EQ("-rw-r--r-- 644 root root 1 11 regular file\n",
+              run("stat -c '%A %a %U %G %h %s %F' /etc/hostname"));
+    EXPECT_NE(std::string::npos, run("stat -c '%n %y' /etc").find("/etc 2026-"));
+    EXPECT_EQ("character special file\n", run("stat -c %F /dev/null"));
+    EXPECT_EQ("11\n", run("stat --format=%s /etc/hostname"));
+    EXPECT_EQ("1\nstat: cannot statx '/nosuch': No such file or directory\n",
+              run("stat /nosuch; echo $?"));
+}
+
+TEST(HostFiles, FileTypes) {
+    EXPECT_EQ("/etc/hostname: ASCII text\n", run("file /etc/hostname"));
+    EXPECT_EQ("/etc: directory\n", run("file /etc"));
+    EXPECT_NE(std::string::npos, run("file /bin/ls").find("ELF 64-bit"));
+    EXPECT_EQ("ASCII text\n", run("file -b /etc/hostname"));
+    EXPECT_NE(std::string::npos, run("file --mime-type /etc/hostname").find("ASCII"));
+    EXPECT_EQ("/nosuch: cannot open `/nosuch' (No such file or directory)\n1\n",
+              run("file /nosuch; echo $?"));
+    auto sh = make();
+    (void)sh.execute("printf '#!/bin/sh\\n' > /tmp/s.sh");
+    EXPECT_NE(std::string::npos, sh.execute("file /tmp/s.sh").output.find("/bin/sh script"));
+}
+
+TEST(HostFiles, PingUsageAndUnknownHost) {
+    EXPECT_NE(std::string::npos, run("ping; echo $?").find("Usage: ping"));
+    EXPECT_NE(std::string::npos,
+              run("ping -c 1 nosuchhost.invalid; echo $?").find("Name or service not known"));
+}
+
 }  // namespace

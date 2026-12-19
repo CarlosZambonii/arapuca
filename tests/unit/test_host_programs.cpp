@@ -414,4 +414,158 @@ TEST(HostPrograms, DockerVersionShowsTheClientAndNoDaemon) {
     EXPECT_NE(std::string::npos, sh.execute("docker --help").output.find("Usage:  docker"));
 }
 
+TEST(HostPrograms, UnameLongOptionsAndErrors) {
+    EXPECT_EQ("Linux\n", run("uname --kernel-name"));
+    EXPECT_NE(std::string::npos, run("uname --all").find("Linux"));
+    EXPECT_EQ(
+        "uname: unrecognized option '--bogus'\n"
+        "Try 'uname --help' for more information.\n",
+        run("uname --bogus"));
+    EXPECT_EQ(
+        "uname: invalid option -- 'Z'\n"
+        "Try 'uname --help' for more information.\n",
+        run("uname -Z"));
+    EXPECT_EQ(
+        "uname: extra operand 'extra'\n"
+        "Try 'uname --help' for more information.\n",
+        run("uname extra"));
+}
+
+TEST(HostPrograms, HostnameFormsAndRename) {
+    auto sh = make();
+    EXPECT_EQ("srv-web-03\n", sh.execute("hostname -f").output);
+    EXPECT_EQ("srv-web-03\n", sh.execute("hostname -s").output);
+    EXPECT_EQ("\n", sh.execute("hostname -d").output);
+    EXPECT_EQ("srv-web-03 \n", sh.execute("hostname -A").output);
+    EXPECT_EQ("", sh.execute("hostname newname").output);
+    EXPECT_EQ("newname\n", sh.execute("hostname").output);
+}
+
+TEST(HostPrograms, DateForms) {
+    EXPECT_NE(std::string::npos, run("date -u").find("UTC"));
+    EXPECT_NE(std::string::npos, run("date -R").find("+0000"));
+    EXPECT_NE(std::string::npos, run("date -Iseconds").find("T"));
+    EXPECT_EQ("Thu Jan  1 00:00:00 UTC 1970\n", run("date --date=@0"));
+    EXPECT_EQ("+0000UTC\n", run("date +%z%Z"));
+    EXPECT_EQ(20U, run("date +%s%N").size());
+}
+
+TEST(HostPrograms, IdNameForms) {
+    EXPECT_EQ("root\n", run("id -gn"));
+    EXPECT_EQ("root\n", run("id -un"));
+    EXPECT_EQ("0\n", run("id -G"));
+    EXPECT_NE(std::string::npos, run("groups").find("root"));
+}
+
+TEST(HostPrograms, CrontabByUser) {
+    EXPECT_NE(std::string::npos, run("crontab -l").find("run-parts"));
+    EXPECT_EQ("no crontab for ubuntu\n1\n", run("crontab -l; echo $?", "ubuntu"));
+    EXPECT_EQ("crontab: installing new crontab\n", run("crontab -e", "ubuntu"));
+    EXPECT_EQ("", run("crontab -r", "ubuntu"));
+}
+
+TEST(HostPrograms, DmesgByUser) {
+    EXPECT_NE(std::string::npos, run("dmesg").find("Linux version"));
+    EXPECT_EQ("dmesg: read kernel buffer failed: Operation not permitted\n1\n",
+              run("dmesg; echo $?", "ubuntu"));
+}
+
+TEST(HostPrograms, JournalctlUnitFilter) {
+    EXPECT_NE(std::string::npos,
+              run("journalctl -u ssh").find("Started OpenBSD Secure Shell server."));
+    EXPECT_NE(std::string::npos,
+              run("journalctl --unit cron").find("Regular background program processing daemon."));
+}
+
+TEST(HostPrograms, SystemctlAndServiceForms) {
+    EXPECT_EQ("enabled\n", run("systemctl is-enabled ssh"));
+    EXPECT_NE(std::string::npos, run("systemctl is-enabled nosuch").find("No such file"));
+    EXPECT_EQ("Failed to start ssh: Interactive authentication required.\n1\n",
+              run("systemctl start ssh; echo $?", "ubuntu"));
+    EXPECT_EQ("", run("systemctl start ssh"));
+    EXPECT_NE(std::string::npos, run("service ssh status").find("sshd is running"));
+    EXPECT_NE(std::string::npos, run("service nosuch status").find("unrecognized service"));
+}
+
+TEST(HostPrograms, RouteAndSocketTables) {
+    EXPECT_NE(std::string::npos, run("ip route").find("default via 10.0.3.1"));
+    EXPECT_NE(std::string::npos, run("netstat -rn").find("Kernel IP routing table"));
+    EXPECT_NE(std::string::npos, run("route -n").find("10.0.3.0"));
+    EXPECT_NE(std::string::npos, run("ss -tulnp").find("sshd"));
+    EXPECT_NE(std::string::npos, run("ss -a").find("LISTEN"));
+    EXPECT_NE(std::string::npos, run("netstat -tulnp").find("LISTEN"));
+    EXPECT_NE(std::string::npos, run("ifconfig ens3").find("10.0.3.14"));
+    EXPECT_NE(std::string::npos, run("ifconfig nosuch; echo $?").find("1\n"));
+}
+
+TEST(HostPrograms, HistoryEdits) {
+    auto sh = make();
+    EXPECT_NE(std::string::npos,
+              sh.execute("history -d").error.find("option requires an argument"));
+    (void)sh.execute("history -s echo one");
+    EXPECT_NE(std::string::npos, sh.execute("history").output.find("echo one"));
+    (void)sh.execute("history -w /tmp/hist");
+    EXPECT_NE(std::string::npos, sh.execute("cat /tmp/hist").output.find("echo one"));
+    (void)sh.execute("history -c");
+    EXPECT_EQ(0, sh.execute("history -r /tmp/hist").status);
+    EXPECT_NE(std::string::npos,
+              sh.execute("history notanumber").error.find("numeric argument required"));
+    EXPECT_NE(std::string::npos, sh.execute("history 1 2").error.find("too many arguments"));
+}
+
+TEST(HostPrograms, GzipRoundTripKeepsEveryByte) {
+    auto sh = make();
+    (void)sh.execute("printf 'hello\\n' > /tmp/g.txt");
+    EXPECT_EQ("", sh.execute("gzip /tmp/g.txt").error);
+    EXPECT_EQ("/tmp/g.txt.gz\n", sh.execute("ls /tmp/g.txt.gz").output);
+    EXPECT_EQ("hello\n", sh.execute("gzip -dc /tmp/g.txt.gz").output);
+    EXPECT_EQ("", sh.execute("gzip -d /tmp/g.txt.gz").error);
+    EXPECT_EQ("hello\n", sh.execute("cat /tmp/g.txt").output);
+    EXPECT_NE(std::string::npos, sh.execute("gzip -d /tmp/g.txt").error.find("unknown suffix"));
+    EXPECT_NE(std::string::npos, sh.execute("gzip /nosuch").error.find("No such file"));
+}
+
+TEST(HostPrograms, OpensslAndReadlinkForms) {
+    EXPECT_NE(std::string::npos, run("openssl version -a").find("OPENSSLDIR"));
+    EXPECT_EQ(9U, run("openssl rand -hex 4").size());
+    EXPECT_EQ("openssl:Error: 'bogus' is an invalid command.\n1\n", run("openssl bogus; echo $?"));
+    EXPECT_EQ("/usr/bin/readlink\n", run("readlink /proc/self/exe"));
+    EXPECT_EQ("1\n", run("readlink /etc/hostname; echo $?"));
+    EXPECT_EQ("/etc/hostname\n", run("readlink -f /etc/../etc/hostname"));
+}
+
+TEST(HostPrograms, FreeLsattrLnChmodGrepAptErrors) {
+    EXPECT_NE(std::string::npos, run("free -h").find("Gi"));
+    EXPECT_NE(std::string::npos, run("free -m").find("Mem:"));
+    EXPECT_NE(std::string::npos,
+              run("lsattr /nosuch").find("No such file or directory while trying to stat"));
+    EXPECT_NE(std::string::npos, run("lsattr /etc/hostname").find("/etc/hostname"));
+    EXPECT_NE(std::string::npos,
+              run("ln /etc /tmp/l2").find("hard link not allowed for directory"));
+    EXPECT_NE(std::string::npos, run("chmod 755 /nosuch").find("cannot access '/nosuch'"));
+    EXPECT_EQ("grep: /nosuch: No such file or directory\n2\n", run("grep root /nosuch; echo $?"));
+    EXPECT_EQ("grep: /etc: Is a directory\n", run("grep root /etc"));
+    EXPECT_NE(std::string::npos,
+              run("apt-get install nosuchpkg").find("E: Unable to locate package"));
+}
+
+TEST(HostPrograms, WgetAndCurlForms) {
+    EXPECT_NE(std::string::npos,
+              run("wget -qO- http://example.com/x.sh | head -1").find("#!/bin/sh"));
+    EXPECT_NE(std::string::npos, run("wget --spider http://example.com/x.sh").find("200 OK"));
+    EXPECT_NE(std::string::npos,
+              run("wget -S -O /dev/null http://example.com/x.sh").find("HTTP/1.1 200 OK"));
+    EXPECT_NE(std::string::npos, run("curl -sI http://example.com/").find("200 OK"));
+    auto sh = make();
+    (void)sh.execute("curl -s -o /tmp/c.html http://example.com/");
+    EXPECT_NE(std::string::npos, sh.execute("head -c 20 /tmp/c.html").output.find("#!/bin/sh"));
+}
+
+TEST(HostPrograms, WhoWUptimeLast) {
+    EXPECT_NE(std::string::npos, run("who").find("pts/0"));
+    EXPECT_NE(std::string::npos, run("w").find("load average"));
+    EXPECT_NE(std::string::npos, run("uptime").find("up 5 days"));
+    EXPECT_NE(std::string::npos, run("last").find("still logged in"));
+}
+
 }  // namespace
