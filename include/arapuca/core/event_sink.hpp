@@ -131,6 +131,10 @@ private:
     std::size_t flush_every_;
     std::chrono::milliseconds flush_interval_;
     std::size_t since_flush_ = 0;
+    /// Lines not yet written to the descriptor: the flush cadence
+    /// is the sink's, not stdio's, so a short write's stopping
+    /// point is known and repairable.
+    std::string pending_;
     TimePoint last_flush_;
     std::uint64_t written_ = 0;
     std::uint64_t write_failures_ = 0;
@@ -143,6 +147,9 @@ private:
     /// replacement: the descriptor held points at the rotated file,
     /// and the next write retries the open before dropping anything.
     bool needs_reopen_ = false;
+    /// A logrotate reopen failed: retried on the next write, which
+    /// meanwhile still lands in the file already held.
+    bool reopen_pending_ = false;
 };
 
 /// Sends every event to every attached sink, in attach order, so a second
