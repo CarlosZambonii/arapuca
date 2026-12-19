@@ -8,6 +8,8 @@
 #include <arapuca/enrich/mitre_mapper.hpp>
 #include <arapuca/http/http_service.hpp>
 
+#include "../support/accepted_socket.hpp"
+
 #include <httplib.h>
 
 #include <arpa/inet.h>
@@ -21,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <regex>
 #include <string>
 #include <utility>
@@ -175,6 +178,12 @@ TEST(HttpServer, LoginAlwaysFails) {
         ASSERT_TRUE(response);
         EXPECT_NE(std::string::npos, response->body.find("Invalid username or password"));
     }
+}
+
+// The HTTP service accepts with TCP_NODELAY, like the SSH and Telnet ones.
+TEST(HttpServer, AcceptedSocketHasTcpNodelay) {
+    const Honeypot honeypot;
+    EXPECT_EQ(std::optional<int>(1), arapuca::testing::accepted_tcp_nodelay(honeypot.port()));
 }
 
 TEST(HttpServer, DecoyFilesAreServedAndFlagged) {
@@ -771,6 +780,25 @@ TEST(HttpWire, RootResponseHasApacheHeaderShape) {
         << response.header("Date");
     EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
     EXPECT_EQ(std::to_string(response.body.size()), response.header("Content-Length"));
+}
+
+// A decoy file answers with the same wire shape a scanner sees on the
+// index page: the same headers in Apache's order, a real Date and a
+// Content-Length that matches the body.
+TEST(HttpWire, DecoyEnvHasApacheHeaderShape) {
+    const Honeypot honeypot;
+    RawClient client(honeypot.port());
+    const RawResponse response = client.request(raw_get("/.env"));
+    EXPECT_EQ("HTTP/1.1 200 OK", response.status_line);
+    EXPECT_EQ((std::vector<std::string>{"Date", "Server", "Content-Length", "Content-Type"}),
+              response.names());
+    EXPECT_TRUE(std::regex_match(
+        response.header("Date"),
+        std::regex(R"([A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT)")))
+        << response.header("Date");
+    EXPECT_EQ("Apache/2.4.52 (Ubuntu)", response.header("Server"));
+    EXPECT_EQ(std::to_string(response.body.size()), response.header("Content-Length"));
+    EXPECT_NE(std::string::npos, response.body.find("DB_PASSWORD"));
 }
 
 TEST(HttpWire, HeadAnswersWithTheGetHeaders) {

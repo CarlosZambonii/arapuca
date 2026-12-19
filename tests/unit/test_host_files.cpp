@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <regex>
 #include <sstream>
 #include <string>
 
@@ -645,6 +646,28 @@ TEST(HostFiles, FindSymbolicPermAfterAPrefixFilters) {
     EXPECT_EQ("/usr/bin/crontab\n/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n",
               run("find /usr/bin -perm /u=s,g=s"));
     EXPECT_EQ("", run("find /usr/bin -perm -u=s,g=s"));
+}
+
+// The SUID probe as it is typed, from the root of the tree: the same three
+// binaries the /usr/bin probe finds, nothing else, for root and for an
+// ordinary user. The user also hears about the directories it cannot
+// read and gets find's status 1, the way the real tool answers.
+TEST(HostFiles, FindSuidFromTheRootOfTheTree) {
+    const std::string suid = "/usr/bin/passwd\n/usr/bin/su\n/usr/bin/sudo\n";
+    auto root = make("root").execute("find / -perm -4000");
+    EXPECT_EQ(suid, root.output);
+    EXPECT_EQ("", root.error);
+    EXPECT_EQ(0, root.status);
+
+    auto deploy = make("deploy").execute("find / -perm -4000");
+    EXPECT_EQ(suid, deploy.output);
+    EXPECT_EQ(1, deploy.status);
+    EXPECT_NE(std::string::npos, deploy.error.find("find: '/root': Permission denied"))
+        << deploy.error;
+    // Every line of the error is one of those refusals, nothing else.
+    const std::regex refusal("find: '[^'\\n]+': Permission denied\n");
+    EXPECT_EQ("", std::regex_replace(deploy.error, refusal, "")) << deploy.error;
+    EXPECT_EQ(suid, run("find / -perm -4000 2>/dev/null", "deploy"));
 }
 
 // -delete and -exec rm ask what unlink would: an ordinary user cannot

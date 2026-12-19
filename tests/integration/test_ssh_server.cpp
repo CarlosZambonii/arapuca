@@ -15,6 +15,8 @@
 #include <arapuca/ssh/ssh_service.hpp>
 #include <arapuca/ssh/vfs.hpp>
 
+#include "../support/accepted_socket.hpp"
+
 #include <libssh/libssh.h>
 
 #include <arpa/inet.h>
@@ -29,6 +31,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -972,6 +975,53 @@ credentials:
         placeholder = placeholder || recorded == "[sudo password]";
     }
     EXPECT_TRUE(placeholder);
+}
+
+// Echoes and prompts are a few bytes each; with Nagle on, each one waits
+// for the peer's delayed ACK, a constant ~40 ms no real sshd shows. The
+// socket the service accepted carries TCP_NODELAY.
+TEST(SshServer, AcceptedSocketHasTcpNodelay) {
+    const Honeypot honeypot;
+    EXPECT_EQ(std::optional<int>(1), arapuca::testing::accepted_tcp_nodelay(honeypot.port()));
+}
+
+// sudo in an EXIT trap runs after the session has said goodbye, when no
+// terminal is left to ask for a password. On the wire the trap is refused,
+// the session ends, and the daemon goes on serving: a second connection
+// logs in and runs a command.
+TEST(SshServer, SudoInExitTrapLeavesTheDaemonServing) {
+    const Honeypot honeypot("", R"(
+credentials:
+  - { username: "deploy", password: "deploy" }
+)");
+    {
+        Client client(honeypot.port());
+        ASSERT_TRUE(client.connect());
+        ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("deploy", "deploy"));
+        ASSERT_TRUE(client.open_session_channel());
+        ASSERT_TRUE(client.request_shell());
+        (void)client.read_until("$ ");
+        client.write("trap 'sudo id' EXIT\r");
+        (void)client.read_until("$ ");
+        client.write("exit\r");
+        const std::string goodbye = client.read_for(1000ms);
+        EXPECT_NE(std::string::npos, goodbye.find("logout")) << goodbye;
+        EXPECT_NE(std::string::npos, goodbye.find("a terminal is required")) << goodbye;
+        EXPECT_EQ(std::string::npos, goodbye.find("uid=0")) << goodbye;
+    }
+    std::this_thread::sleep_for(500ms);
+
+    Client client(honeypot.port());
+    ASSERT_TRUE(client.connect());
+    ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("deploy", "deploy"));
+    ASSERT_TRUE(client.open_session_channel());
+    ASSERT_TRUE(client.request_shell());
+    (void)client.read_until("$ ");
+    client.write("whoami\r");
+    const std::string who = client.read_until("$ ");
+    EXPECT_NE(std::string::npos, who.find("deploy")) << who;
+    client.write("exit\r");
+    (void)client.read_for(300ms);
 }
 
 // Disconnecting at a sudo prompt keeps what ran before it: the
