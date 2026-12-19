@@ -90,7 +90,7 @@ jobs:
           done
       - name: Validate the Ansible playbook
         run: |
-          python3 -m pip install ansible==14.7.0
+          python3 -m pip install --require-hashes -r tools/requirements-ansible.lock
           ansible-galaxy collection install -r deploy/ansible/requirements.yml
           ansible-playbook -i localhost, deploy/ansible/site.yml --syntax-check
 

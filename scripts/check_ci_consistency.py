@@ -11,7 +11,14 @@ Three drifts this exists to catch, all of which happened:
   pin for the same package;
 - a fuzz target added to tests/fuzz/CMakeLists.txt without joining the
   nightly campaign matrix, so the README promised a ten minute run the
-  seven newest targets never got.
+  seven newest targets never got;
+- the cosign version moving in one of its three homes (the workflow
+  that signs, the workflow that verifies the pinned image, and the
+  playbook that verifies on the host) and not the others, so what
+  signs and what verifies drift apart;
+- a path the Dockerfile COPYs missing from the docker workflow's pull
+  request filter, so a change confined to it is first built on the
+  push to main, already publishing.
 
 No dependencies beyond the standard library: static-checks runs it before
 anything is installed.
@@ -94,8 +101,58 @@ def check_fuzz_targets(root: pathlib.Path) -> list[str]:
     return problems
 
 
+def check_cosign_version(root: pathlib.Path) -> list[str]:
+    """One cosign version in three places, checked so they cannot drift."""
+    homes = {
+        ".github/workflows/docker.yml": r"cosign-release:\s*(\S+)",
+        ".github/workflows/ci.yml": r"cosign-release:\s*(\S+)",
+        "deploy/ansible/site.yml": r"arapuca_cosign_version:\s*\"(\S+)\"",
+    }
+    problems: list[str] = []
+    versions: dict[str, str] = {}
+    for home, pattern in homes.items():
+        match = re.search(pattern, (root / home).read_text(encoding="utf-8"))
+        if match is None:
+            problems.append(f"no cosign version found in {home}")
+        else:
+            versions[home] = match.group(1)
+    if len(set(versions.values())) > 1:
+        listed = ", ".join(f"{home} has {version}" for home, version in versions.items())
+        problems.append(f"cosign versions disagree: {listed}")
+    return problems
+
+
+def check_docker_paths(root: pathlib.Path) -> list[str]:
+    """Every Dockerfile COPY source is in the pull request path filter."""
+    dockerfile = (root / "deploy/docker/Dockerfile").read_text(encoding="utf-8")
+    sources: set[str] = set()
+    for line in dockerfile.splitlines():
+        match = re.match(r"COPY\s+(?!\-\-from=)(.+?)\s+\S+\s*$", line)
+        if match:
+            sources.update(match.group(1).split())
+    workflow = (root / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+    block = re.search(r"pull_request:\n(?:.*\n)*?\s+paths:\n((?:\s+- \".*\"\n)+)", workflow)
+    if block is None:
+        return ["no pull_request paths found in docker.yml"]
+    listed = set(re.findall(r'- "([^"]+)"', block.group(1)))
+    problems = []
+    for source in sorted(sources):
+        expected = source + "**" if source.endswith("/") else source
+        if expected not in listed:
+            problems.append(
+                f"Dockerfile COPYs {source} but docker.yml pull_request "
+                f"paths has no {expected}"
+            )
+    return problems
+
+
 def check(root: pathlib.Path) -> list[str]:
-    return check_python_pins(root) + check_fuzz_targets(root)
+    return (
+        check_python_pins(root)
+        + check_fuzz_targets(root)
+        + check_cosign_version(root)
+        + check_docker_paths(root)
+    )
 
 
 def main() -> int:
@@ -105,7 +162,7 @@ def main() -> int:
         print(f"inconsistent: {problem}", file=sys.stderr)
     if problems:
         return 1
-    print("python pins, locks, workflow pins and fuzz target lists agree")
+    print("python pins, locks, workflow pins, fuzz targets, cosign and docker paths agree")
     return 0
 
 
