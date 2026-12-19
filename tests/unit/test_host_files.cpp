@@ -925,7 +925,7 @@ TEST(HostFiles, SmallBatteryAnswers) {
               sh.execute("readlink /proc/self/exe").output.find("/usr/bin/readlink"));
     EXPECT_NE(std::string::npos,
               sh.execute("cat /proc/self/environ | tr '\\0' '\\n'").output.find("USER=root"));
-    EXPECT_NE(std::string::npos, sh.execute("ls /proc/self/fd").output.find("0"));
+    EXPECT_NE(std::string::npos, sh.execute("ls /proc/self/fd").output.find('0'));
     EXPECT_NE(std::string::npos, sh.execute("cat /proc/self/stat").output.find("(cat)"));
 
     // DNS tools resolve the same staged addresses wget does.

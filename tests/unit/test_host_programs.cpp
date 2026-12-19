@@ -444,7 +444,7 @@ TEST(HostPrograms, HostnameFormsAndRename) {
 TEST(HostPrograms, DateForms) {
     EXPECT_NE(std::string::npos, run("date -u").find("UTC"));
     EXPECT_NE(std::string::npos, run("date -R").find("+0000"));
-    EXPECT_NE(std::string::npos, run("date -Iseconds").find("T"));
+    EXPECT_NE(std::string::npos, run("date -Iseconds").find('T'));
     EXPECT_EQ("Thu Jan  1 00:00:00 UTC 1970\n", run("date --date=@0"));
     EXPECT_EQ("+0000UTC\n", run("date +%z%Z"));
     EXPECT_EQ(20U, run("date +%s%N").size());
