@@ -12,12 +12,22 @@ on:
       - "reports/**"
     tags: ["v*"]
   pull_request:
+    # Every path the Dockerfile COPYs, plus the Dockerfile and the
+    # .dockerignore that decides what reaches the build context. A
+    # config-only pull request once skipped this workflow entirely, so a
+    # broken config was first built on the push to main, already
+    # publishing. Keep this list in step with the COPY lines in
+    # deploy/docker/Dockerfile.
     paths:
       - "deploy/docker/**"
+      - ".dockerignore"
       - "src/**"
       - "include/**"
+      - "config/**"
       - "CMakeLists.txt"
+      - "CMakePresets.json"
       - "cmake/**"
+      - "scripts/build-deps.txt"
   workflow_dispatch:
 
 # Granted per job. Only the publish job signs, so only it can mint an OIDC
