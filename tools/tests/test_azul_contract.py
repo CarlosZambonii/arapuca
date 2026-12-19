@@ -20,6 +20,12 @@ The dispatcher must have the `arapuca` source configured, as in
 production. Nothing here guesses at a contract beyond what azul_sync
 already assumes; a failure means the assumption, not this test, is wrong.
 
+This never runs in CI: no Azul dispatcher exists there, and a job
+that always skips would be theatre. It also does not read the event
+back: azul_sync assumes no read-back endpoint, so acceptance is the
+dispatcher's counters, and whether the event is queryable afterwards
+is not proven here. Both limits are stated rather than papered over.
+
 The whole push path runs, not only send(): the archive is stored the way
 the sensor stores it, pushed through the journal and the state, and
 pushed again to prove the second run sends nothing. The content is

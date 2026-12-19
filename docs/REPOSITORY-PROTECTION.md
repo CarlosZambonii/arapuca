@@ -24,7 +24,14 @@ One ruleset on the default branch:
 * GitHub Actions bypasses the rule, because the IoC, live map and
   report workflows commit data (`iocs/`, `reports/`, `web/data/`)
   straight to `main` on a schedule. Without the bypass those jobs
-  start failing the day the rule is created.
+  start failing the day the rule is created. Know what that grants:
+  the bypass is for the Actions app, not for those three workflows,
+  so any workflow run in this repository can push past the rule.
+  That is the price of the scheduled data commits; the alternative
+  is a separate branch or a fine-grained token for them.
+* Each required check names the GitHub Actions integration
+  (`integration_id` 15368). Without it, any app that can report a
+  status with the same context name satisfies the check.
 
 ## Required checks
 
@@ -111,46 +118,60 @@ gh api --method POST repos/CarlosZambonii/arapuca/rulesets \
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
-            "context": "Static checks"
+            "context": "Static checks",
+            "integration_id": 15368
           },
           {
-            "context": "Validate Terraform and Ansible"
+            "context": "Validate Terraform and Ansible",
+            "integration_id": 15368
           },
           {
-            "context": "Python tooling"
+            "context": "Python tooling",
+            "integration_id": 15368
           },
           {
-            "context": "Build x86_64 gcc"
+            "context": "Build x86_64 gcc",
+            "integration_id": 15368
           },
           {
-            "context": "Build x86_64 clang"
+            "context": "Build x86_64 clang",
+            "integration_id": 15368
           },
           {
-            "context": "Build arm64 gcc"
+            "context": "Build arm64 gcc",
+            "integration_id": 15368
           },
           {
-            "context": "Build arm64 clang"
+            "context": "Build arm64 clang",
+            "integration_id": 15368
           },
           {
-            "context": "ASan and UBSan"
+            "context": "ASan and UBSan",
+            "integration_id": 15368
           },
           {
-            "context": "ThreadSanitizer"
+            "context": "ThreadSanitizer",
+            "integration_id": 15368
           },
           {
-            "context": "Coverage"
+            "context": "Coverage",
+            "integration_id": 15368
           },
           {
-            "context": "Fuzz smoke"
+            "context": "Fuzz smoke",
+            "integration_id": 15368
           },
           {
-            "context": "clang-tidy"
+            "context": "clang-tidy",
+            "integration_id": 15368
           },
           {
-            "context": "Analyse c-cpp"
+            "context": "Analyse c-cpp",
+            "integration_id": 15368
           },
           {
-            "context": "Analyse python"
+            "context": "Analyse python",
+            "integration_id": 15368
           }
         ]
       }

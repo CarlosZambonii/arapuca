@@ -253,19 +253,22 @@ the signal.
 
 ## Verifying the image before it runs
 
-The published image carries three attestations, all tied to the
-`docker.yml` workflow on `main`, and each is checked somewhere
-before the sensor starts:
+The published image carries three attestations, tied to the
+`docker.yml` workflow on `main` or on a release tag. Two are checked
+on the host before the sensor starts; the third is checked by CI
+and by hand, not on the host:
 
 * the cosign signature, checked by the Ansible playbook on the host
   and by CI against the digest pinned in the playbook;
-* the CycloneDX SBOM attestation, checked in the same two places;
+* the CycloneDX SBOM attestations, one per architecture, checked in
+  the same two places;
 * the GitHub build provenance attestation, checked by CI against
   the pinned digest (`gh attestation verify`, anchored to this
-  repository, the `docker.yml` signer workflow, the `main` ref and
-  the SLSA provenance predicate; `--owner` alone would accept any
-  attestation from any of the owner's repositories), and by hand
-  with:
+  repository, the `docker.yml` signer workflow and the SLSA
+  provenance predicate; `--owner` alone would accept any
+  attestation from any of the owner's repositories). The playbook
+  does not check it. By hand, with the ref the image was built from
+  (`refs/heads/main`, or `refs/tags/v<version>` for a release):
 
 ```bash
 gh attestation verify oci://ghcr.io/carloszambonii/arapuca@<digest> \
@@ -275,7 +278,8 @@ gh attestation verify oci://ghcr.io/carloszambonii/arapuca@<digest> \
   --predicate-type https://slsa.dev/provenance/v1
 ```
 
-The SBOM describes the image, meaning the Ubuntu packages in it.
+Each SBOM describes one architecture of the image, meaning the
+Ubuntu packages in that variant; the release attaches both.
 The libraries CMake fetches and compiles into the binary
 (nlohmann/json, spdlog, cpp-httplib, minizip-ng) are not packages
 in the image and are not in the SBOM; their record is the exact

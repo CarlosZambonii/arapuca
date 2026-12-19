@@ -23,10 +23,14 @@ committed. `config/arapuca.collection.example.yaml` is the template:
 copy it, generate fresh values for every identity field (the persona
 block, and the sensor name, hostnames, banners and device address
 around it), and keep the filled copy with the deployment, not in
-git. The daemon enforces this: it refuses to start while any of
-those fields still holds the template's example value, and names
-the field. The showcase
-defaults are a different set and are not refused.
+git. The daemon enforces the identity fields: it refuses to start
+while any of them still holds the template's example value, and
+names the field. The showcase defaults are a different set and are
+not refused. That enforcement covers the identity values, not the
+whole template: ports (`http.external_port` and the listeners), the
+shipped decoy files and the shipped filesystem are the operator's
+to review against the checklist below, and a collection sensor that
+keeps them keeps a published tell.
 
 | Surface | Keys |
 |---------|------|
