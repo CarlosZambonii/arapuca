@@ -31,7 +31,7 @@
     # can only be the bytes that were built. To deploy a newer image, take its
     # digest from the docker.yml run that published it, and check the signature
     # with the verify task below before changing this value.
-    arapuca_image_digest: "sha256:9ab77d51cf6bf4f22322c4e04416c932996ac668b937490ab70112dabf37ba4e"
+    arapuca_image_digest: "sha256:b0501c3abe2c4e98858bb7e9382635a3b3fe157a85dc13affea116060ea6683b"
     arapuca_image: "ghcr.io/carloszambonii/arapuca@{{ arapuca_image_digest }}"
     # cosign is pinned, and its binary is checked against the release
     # checksum for the host's architecture: the amd64 asset and sha on
