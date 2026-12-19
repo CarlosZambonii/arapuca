@@ -12,6 +12,7 @@
 #include <arapuca/telnet/telnet_service.hpp>
 #include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
+#include <arapuca/util/socket_options.hpp>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -821,6 +822,9 @@ void TelnetService::accept_loop() {
             }
             continue;
         }
+        // Character echo is a byte at a time; Nagle held each one for
+        // the peer's delayed ACK, a constant plateau no telnetd shows.
+        (void)util::set_tcp_nodelay(fd);
 
         const int cancellation_fd = ::dup(fd);
         if (cancellation_fd < 0) {

@@ -266,6 +266,7 @@ VtReport VirusTotalClient::lookup(const std::string& sha256, const std::atomic<b
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, config_.timeout_seconds);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "arapuca-honeypot");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_callback);

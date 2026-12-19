@@ -7,12 +7,14 @@
 #include <arapuca/ssh/ssh_service.hpp>
 #include <arapuca/util/peer_address.hpp>
 #include <arapuca/util/redaction.hpp>
+#include <arapuca/util/socket_options.hpp>
 
 #include <libssh/callbacks.h>
 #include <libssh/libssh.h>
 #include <libssh/server.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -1507,6 +1509,9 @@ void SshService::accept_loop() {
             }
             continue;
         }
+        // Echoes and prompts are a few bytes; Nagle held each one for
+        // the peer's delayed ACK, a constant ~40 ms no real sshd shows.
+        (void)util::set_tcp_nodelay(ssh_get_fd(session));
 
         const int cancellation_fd = ::dup(ssh_get_fd(session));
         if (cancellation_fd < 0) {

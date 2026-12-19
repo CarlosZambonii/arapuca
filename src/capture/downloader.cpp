@@ -174,6 +174,7 @@ DownloadResult Downloader::fetch(const std::string& url, const std::atomic<bool>
 
     // No signals, because this runs on a worker thread.
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
 
     // The request carries nothing of ours: no cookies, no credentials, no
     // proxy, no referer.
