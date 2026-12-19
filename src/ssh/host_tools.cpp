@@ -1987,8 +1987,28 @@ bool find_exec_simple(ShellContext& context,
             }
             total += value;
         }
-        // A staged sleep waits, capped the way the shell caps its own.
-        std::this_thread::sleep_for(std::chrono::duration<double>(std::min(total, 5.0)));
+        // A staged sleep waits, capped the way the shell caps its
+        // own: five seconds for one, thirty for the line in all, so
+        // find -exec over a hundred files cannot hold a session (and
+        // an interpreter slot) for five hundred. It parks without
+        // the slot, as the sleep builtin does.
+        const double wait = std::min({total, 5.0, std::max(0.0, 30.0 - context.slept_this_line)});
+        if (wait > 0.0 && !context.in_background) {
+            const auto sleep = [wait] {
+                std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+            };
+            std::chrono::steady_clock::duration parked;
+            if (context.park_hook) {
+                parked = context.park_hook(sleep);
+            } else {
+                const auto began = std::chrono::steady_clock::now();
+                sleep();
+                parked = std::chrono::steady_clock::now() - began;
+            }
+            context.slept_this_line += wait;
+            context.parked_this_line +=
+                std::chrono::duration_cast<std::chrono::nanoseconds>(parked);
+        }
         return true;
     }
     if (program == "sh" || program == "bash" || program == "dash") {

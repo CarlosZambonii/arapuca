@@ -294,6 +294,7 @@ std::string Interpreter::prefix(std::size_t line) const {
 
 int Interpreter::run(std::string_view source, std::string_view stdin_data) {
     ctx_->slept_this_line = 0.0;
+    ctx_->parked_this_line = std::chrono::nanoseconds{0};
     const auto tree = script::parse(source, dialect_);
 
     Io io;
@@ -1906,6 +1907,14 @@ int Interpreter::run_handler(const CommandHandler& handler,
                                                                                 remove_process);
     refresh_proc_self(argv);
     CommandOutcome outcome;
+    // A handler that waits (find -exec sh -c sleep) parks through the
+    // same hook the sleep builtin uses, and its parked time is
+    // returned to the line deadline like the builtin's.
+    const auto saved_park_hook = ctx_->park_hook;
+    const auto parked_before = ctx_->parked_this_line;
+    if (park_hook_) {
+        ctx_->park_hook = park_hook_;
+    }
     try {
         outcome = handler(*ctx_, argv);
     } catch (const std::bad_alloc&) {
@@ -1915,6 +1924,10 @@ int Interpreter::run_handler(const CommandHandler& handler,
         outcome = CommandOutcome{};
         outcome.error = argv.front() + ": memory exhausted\n";
         outcome.status = 1;
+    }
+    ctx_->park_hook = saved_park_hook;
+    if (deadline_ != std::chrono::steady_clock::time_point::max()) {
+        deadline_ += ctx_->parked_this_line - parked_before;
     }
     ctx_->input.clear();
     charge(1 + outcome.output.size() / 16 + outcome.error.size() / 16);
@@ -2405,6 +2418,22 @@ int Interpreter::run_exit_trap(Io& io, int status) {
     } catch (const ContinueSignal&) {  // NOLINT(bugprone-empty-catch)
     } catch (const AbortSignal& abort) {
         return abort.status;
+    } catch (const SudoSignal&) {
+        // The shell is ending; there is no prompt to resume from and
+        // no line to hold. Refuse as sudo does without a terminal,
+        // and clear what the attempt left pending, instead of letting
+        // the signal escape and abort the daemon. The rest of the
+        // trap after the sudo does not run, as after a failed sudo
+        // in a trap whose remaining commands a real shell would run:
+        // a declared deviation, chosen over a prompt nobody can
+        // answer in order.
+        ctx_->pending_sudo.clear();
+        ctx_->pending_sudo_frames.clear();
+        ctx_->sudo_hold_line = false;
+        err(io,
+            "sudo: a terminal is required to read the password; either use the -S option "
+            "to read from standard input or configure an askpass helper\n");
+        return status == 0 ? 1 : status;
     }
     return status;
 }

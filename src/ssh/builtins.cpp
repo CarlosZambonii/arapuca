@@ -4521,7 +4521,16 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         return 1;
     }
     Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
-    if (ctx_->sudo_refused_ordinals.contains(ordinal)) {
+    // This ordinal was answered for a different command: the replay
+    // diverged, so neither the approval nor the timestamp the
+    // password set may answer for this sudo. It prompts as itself.
+    const auto preapproved = ctx_->sudo_preapproved_commands.find(ordinal);
+    const auto refused = ctx_->sudo_refused_commands.find(ordinal);
+    const bool divergent_ordinal =
+        (preapproved != ctx_->sudo_preapproved_commands.end() && preapproved->second != rest) ||
+        (refused != ctx_->sudo_refused_commands.end() && refused->second != rest);
+    if (refused != ctx_->sudo_refused_commands.end() && refused->second == rest) {
+        ctx_->sudo_replay_reached = true;
         // Three wrong passwords for this sudo on the held line's first
         // run: it fails without asking again, its message already
         // printed, and the replay's output is shown from here on.
@@ -4530,7 +4539,8 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         }
         return 1;
     }
-    if (ctx_->sudo_preapproved.contains(ordinal)) {
+    if (preapproved != ctx_->sudo_preapproved_commands.end() && preapproved->second == rest) {
+        ctx_->sudo_replay_reached = true;
         // The password for this sudo was typed at the prompt the held
         // line stopped at. A `sudo -k` earlier in the replay cleared
         // the timestamp that password set, so the approval is carried
@@ -4547,7 +4557,8 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         ctx_->username = user;
         return status;
     }
-    if (ctx_->sudo_valid_until && std::chrono::steady_clock::now() < *ctx_->sudo_valid_until) {
+    if (!divergent_ordinal && ctx_->sudo_valid_until &&
+        std::chrono::steady_clock::now() < *ctx_->sudo_valid_until) {
         // The password typed a moment ago still holds: no prompt.
         const std::string user = ctx_->username;
         ctx_->username = target_user;
@@ -5113,10 +5124,10 @@ int Interpreter::b_sleep(Args& argv, Io& io) {
             deadline_ += parked;
         }
         ctx_->slept_this_line += wait;
-        ctx_->shell_time -= std::chrono::duration_cast<std::chrono::nanoseconds>(parked);
-        if (ctx_->shell_time.count() < 0) {
-            ctx_->shell_time = std::chrono::nanoseconds{0};
-        }
+        // Returned to the session budget by the shell when it
+        // accounts the line: subtracting here was undone by that
+        // accounting adding the whole elapsed time back.
+        ctx_->parked_this_line += std::chrono::duration_cast<std::chrono::nanoseconds>(parked);
     }
     return cut_off ? 124 : 0;
 }
