@@ -33,8 +33,25 @@ check() {
 }
 
 step "formatting"
+# The version CI pins by package name: a different clang-format lays
+# the same code out differently, so formatting with whatever is on
+# PATH either fails spuriously or, worse, reformats to a layout CI
+# then rejects. Prefer the versioned binary and say so when neither
+# is version 18.
+CLANG_FORMAT=""
+for candidate in clang-format-18 clang-format; do
+    if command -v "$candidate" >/dev/null && "$candidate" --version | grep -q 'version 18\.'; then
+        CLANG_FORMAT="$candidate"
+        break
+    fi
+done
 mapfile -t sources < <(find src include tests -type f \( -name '*.cpp' -o -name '*.hpp' \))
-check clang-format --dry-run --Werror "${sources[@]}"
+if [ -n "$CLANG_FORMAT" ]; then
+    check "$CLANG_FORMAT" --dry-run --Werror "${sources[@]}"
+else
+    printf 'FAILED: no clang-format 18 found; install clang-format-18\n'
+    failures=$((failures + 1))
+fi
 
 step "safety and text rules"
 check ./scripts/check_no_exec.sh

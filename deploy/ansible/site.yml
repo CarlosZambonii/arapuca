@@ -33,9 +33,15 @@
     # with the verify task below before changing this value.
     arapuca_image_digest: "sha256:9ab77d51cf6bf4f22322c4e04416c932996ac668b937490ab70112dabf37ba4e"
     arapuca_image: "ghcr.io/carloszambonii/arapuca@{{ arapuca_image_digest }}"
-    # cosign is pinned, and its binary is checked against the release checksum.
+    # cosign is pinned, and its binary is checked against the release
+    # checksum for the host's architecture: the amd64 asset and sha on
+    # an arm64 host installed a binary that could not run, and the
+    # checksum check passed it because both were amd64's.
     arapuca_cosign_version: "v3.1.4"
-    arapuca_cosign_sha256: "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa"
+    arapuca_cosign_sha256:
+      amd64: "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa"
+      arm64: "ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2"
+    arapuca_cosign_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
     # Secrets come from the operator's environment, never from a file in this
     # repository. Empty when the variable is not set.
     newrelic_license_key: "{{ lookup('ansible.builtin.env', 'NEW_RELIC_LICENSE_KEY') }}"
@@ -652,16 +658,17 @@
       no_log: true
 
     # The signature check. Keyless signing ties the image to a workflow run in
-    # this repository: the identity below is docker.yml on main, so an image
-    # signed by any other workflow, or by a fork, is refused. The honeypot is
-    # the thing attackers can reach, so the playbook does not start it on
-    # trust.
+    # this repository: the identity below is docker.yml on main or on a
+    # release tag, so an image signed by any other workflow, or by a fork,
+    # is refused, and a pinned release image verifies like a main build.
+    # The honeypot is the thing attackers can reach, so the playbook does
+    # not start it on trust.
     - name: Install cosign
       ansible.builtin.get_url:
-        url: "https://github.com/sigstore/cosign/releases/download/{{ arapuca_cosign_version }}/cosign-linux-amd64"
+        url: "https://github.com/sigstore/cosign/releases/download/{{ arapuca_cosign_version }}/cosign-linux-{{ arapuca_cosign_arch }}"
         dest: /usr/local/bin/cosign
         mode: "0755"
-        checksum: "sha256:{{ arapuca_cosign_sha256 }}"
+        checksum: "sha256:{{ arapuca_cosign_sha256[arapuca_cosign_arch] }}"
 
     - name: Verify the honeypot image signature
       ansible.builtin.command:
@@ -670,7 +677,7 @@
           - verify
           - "{{ arapuca_image }}"
           - --certificate-identity-regexp
-          - '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$'
+          - '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/(heads/main|tags/v[^/]+)$'
           - --certificate-oidc-issuer
           - https://token.actions.githubusercontent.com
       changed_when: false
@@ -686,7 +693,7 @@
           - cyclonedx
           - "{{ arapuca_image }}"
           - --certificate-identity-regexp
-          - '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/heads/main$'
+          - '^https://github\.com/CarlosZambonii/arapuca/\.github/workflows/docker\.yml@refs/(heads/main|tags/v[^/]+)$'
           - --certificate-oidc-issuer
           - https://token.actions.githubusercontent.com
       changed_when: false
