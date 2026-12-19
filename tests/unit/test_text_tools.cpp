@@ -144,6 +144,42 @@ TEST(TextTools, AwkBreakContinueNextOutsideTheirPlaceAreErrors) {
     EXPECT_EQ("x\ny\n", sh.execute("printf 'x\\ny\\n' | awk '{ print; next } { print }'").output);
 }
 
+// mawk refuses those programs before running anything: no partial
+// output from before the error, and END does not run. It refuses even
+// a break no path reaches. nextfile is a statement of its own: in a
+// main rule it skips to the next file, in BEGIN or END it is refused
+// the same way, instead of reading as a variable that does nothing.
+TEST(TextTools, AwkMisplacedControlRefusesWithoutOutputAndNextfileWorks) {
+    auto sh = make();
+    for (const char* program : {"awk 'BEGIN { print 1; break } END { print 2 }'",
+                                "awk 'BEGIN { print 1; continue } END { print 2 }'",
+                                "awk 'BEGIN { print 1; next } END { print 2 }'",
+                                "awk 'BEGIN { print 1; nextfile } END { print 2 }'",
+                                "awk 'END { print 1; break }'",
+                                "awk 'END { print 1; next }'",
+                                "awk 'END { print 1; nextfile }'",
+                                "awk 'BEGIN { if (0) break; print 1 }'",
+                                "printf 'x\\n' | awk '{ print; break } END { print 2 }'"}) {
+        const auto outcome = sh.execute(program);
+        EXPECT_EQ(2, outcome.status) << program;
+        EXPECT_EQ("", outcome.output) << program;
+        EXPECT_NE(std::string::npos, outcome.error.find("awk:")) << program;
+    }
+    EXPECT_NE(std::string::npos,
+              sh.execute("awk 'BEGIN { nextfile }'").error.find("improper use of nextfile"));
+
+    (void)sh.execute("printf 'a\\nb\\n' > /tmp/f1; printf 'c\\nd\\n' > /tmp/f2");
+    EXPECT_EQ("a\nc\n", sh.execute("awk '{ print; nextfile }' /tmp/f1 /tmp/f2").output);
+    EXPECT_EQ(
+        "end\n",
+        sh.execute("printf 'x\\ny\\n' | awk '{ while (1) { nextfile } } END { print \"end\" }'")
+            .output);
+    EXPECT_EQ("e\n",
+              sh.execute("printf 'x\\ny\\n' | awk '{ for (i = 0; i < 3; i++) next } "
+                         "END { print \"e\" }'")
+                  .output);
+}
+
 TEST(TextTools, HostilePatternsAreLinear) {
     auto sh = make();
     (void)sh.execute("x=$(printf '%20000s' a | tr ' ' a); echo $x > /tmp/a");

@@ -50,6 +50,9 @@ struct AwkError {
 /// The end of the input or of the program: next, exit, and the budget.
 struct NextSignal {};
 
+/// nextfile: the rest of this input file is skipped.
+struct NextFileSignal {};
+
 struct ExitSignal {
     int status = 0;
 };
@@ -96,6 +99,7 @@ bool is_keyword(std::string_view name) {
                                                                  "break",
                                                                  "continue",
                                                                  "next",
+                                                                 "nextfile",
                                                                  "exit",
                                                                  "print",
                                                                  "printf",
@@ -366,6 +370,7 @@ struct Stmt {
         For,
         ForIn,
         Next,
+        NextFile,
         Exit,
         Break,
         Continue,
@@ -469,7 +474,9 @@ private:
             rule.kind = peek().text == "BEGIN" ? Rule::Kind::Begin : Rule::Kind::End;
             ++pos_;
             skip_newlines();
+            in_main_rule_ = false;
             rule.action = block();
+            in_main_rule_ = true;
             return rule;
         }
         if (at_keyword("function")) {
@@ -553,13 +560,13 @@ private:
             stmt->exprs.push_back(expression());
             expect_op(")");
             skip_newlines();
-            stmt->body.push_back(statement());
+            stmt->body.push_back(loop_body());
             return stmt;
         }
         if (word == "do") {
             auto stmt = simple(Stmt::Kind::Do);
             skip_newlines();
-            stmt->body.push_back(statement());
+            stmt->body.push_back(loop_body());
             skip_terminators();
             if (!at_keyword("while")) {
                 fail();
@@ -573,9 +580,15 @@ private:
         if (word == "for") {
             return for_statement();
         }
-        if (word == "next" || word == "break" || word == "continue") {
-            if (word == "next") {
-                return simple(Stmt::Kind::Next);
+        if (word == "next" || word == "nextfile" || word == "break" || word == "continue") {
+            if (word == "next" || word == "nextfile") {
+                if (!in_main_rule_) {
+                    throw AwkError{"line 1: improper use of " + word};
+                }
+                return simple(word == "next" ? Stmt::Kind::Next : Stmt::Kind::NextFile);
+            }
+            if (loop_depth_ == 0) {
+                throw AwkError{"line 1: " + word + " statement outside of loop"};
             }
             return simple(word == "break" ? Stmt::Kind::Break : Stmt::Kind::Continue);
         }
@@ -678,7 +691,7 @@ private:
             stmt->array = peek(2).text;
             pos_ += 4;
             skip_newlines();
-            stmt->body.push_back(statement());
+            stmt->body.push_back(loop_body());
             return stmt;
         }
         auto stmt = simple(Stmt::Kind::For);
@@ -692,8 +705,17 @@ private:
             expect_op(closer);
         }
         skip_newlines();
-        stmt->body.push_back(statement());
+        stmt->body.push_back(loop_body());
         return stmt;
+    }
+
+    /// A loop body, parsed with the loop depth raised so break and
+    /// continue inside it are in their place.
+    StmtPtr loop_body() {
+        ++loop_depth_;
+        StmtPtr body = statement();
+        --loop_depth_;
+        return body;
     }
 
     // --- expressions, lowest precedence first --------------------------------
@@ -1032,6 +1054,13 @@ private:
     std::size_t nodes_ = 0;
     std::size_t lines_ = 1;
     bool no_greater_ = false;
+    /// Where the statement being parsed sits, for the refusals mawk
+    /// makes before running anything: break and continue need a
+    /// loop, next and nextfile need a main rule. A program refused
+    /// here prints nothing and never reaches END, even when the
+    /// misplaced statement is on a path no run would take.
+    bool in_main_rule_ = true;
+    std::size_t loop_depth_ = 0;
 };
 
 // --- values -------------------------------------------------------------------
@@ -1214,11 +1243,13 @@ public:
         } catch (const ExitSignal& exit) {
             status_ = exit.status;
         } catch (const BreakSignal&) {
-            throw AwkError{"break statement outside of loop"};
+            throw AwkError{"line 1: break statement outside of loop"};
         } catch (const ContinueSignal&) {
-            throw AwkError{"continue statement outside of loop"};
+            throw AwkError{"line 1: continue statement outside of loop"};
         } catch (const NextSignal&) {
-            throw AwkError{"improper use of next"};
+            throw AwkError{"line 1: improper use of next"};
+        } catch (const NextFileSignal&) {
+            throw AwkError{"line 1: improper use of nextfile"};
         }
         // exit in BEGIN or in a rule still runs END; exit in END stops it.
         try {
@@ -1230,11 +1261,13 @@ public:
             // threw out of the machine and aborted the daemon. mawk
             // refuses the program; so does this, as an error the
             // caller reports, never as an escaping signal.
-            throw AwkError{"break statement outside of loop"};
+            throw AwkError{"line 1: break statement outside of loop"};
         } catch (const ContinueSignal&) {
-            throw AwkError{"continue statement outside of loop"};
+            throw AwkError{"line 1: continue statement outside of loop"};
         } catch (const NextSignal&) {
-            throw AwkError{"improper use of next"};
+            throw AwkError{"line 1: improper use of next"};
+        } catch (const NextFileSignal&) {
+            throw AwkError{"line 1: improper use of nextfile"};
         }
         return status_;
     }
@@ -1275,6 +1308,9 @@ private:
                 }
             } catch (const NextSignal&) {  // NOLINT(bugprone-empty-catch)
                 // next: on to the following record
+            } catch (const NextFileSignal&) {
+                // nextfile: the rest of this file is skipped
+                return;
             }
         }
     }
@@ -1497,6 +1533,8 @@ private:
                 return;
             case Stmt::Kind::Next:
                 throw NextSignal{};
+            case Stmt::Kind::NextFile:
+                throw NextFileSignal{};
             case Stmt::Kind::Exit:
                 throw ExitSignal{stmt.exprs.empty()
                                      ? status_
