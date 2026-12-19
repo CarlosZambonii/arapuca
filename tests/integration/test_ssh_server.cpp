@@ -28,6 +28,7 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,7 +45,7 @@ class Honeypot {
 public:
     /// `ssh_hostname` names the host the shell answers as; empty keeps the
     /// shipped one.
-    explicit Honeypot(const std::string& ssh_hostname = "") {
+    explicit Honeypot(const std::string& ssh_hostname = "", const std::string& credentials = "") {
         // One host key set for the whole process: generating the RSA
         // key per honeypot would add seconds to every test. The keys
         // are not what these tests vary.
@@ -64,10 +65,11 @@ public:
         config_.ssh.max_sessions = 16;
         config_.ssh.max_sessions_per_ip = 8;
 
-        auth_ = arapuca::ssh::AuthPolicy::from_yaml(R"(
+        auth_ = arapuca::ssh::AuthPolicy::from_yaml(credentials.empty() ? R"(
 credentials:
   - { username: "root", password: "123456" }
-)");
+)"
+                                                                        : credentials);
         filesystem_ =
             arapuca::ssh::Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
         mitre_ = arapuca::enrich::MitreMapper::from_file(std::string(ARAPUCA_CONFIG_DIR) +
@@ -313,6 +315,24 @@ public:
         const auto deadline = std::chrono::steady_clock::now() + budget;
         std::array<char, 4096> buffer{};
         while (std::chrono::steady_clock::now() < deadline && channel_ != nullptr) {
+            const int read = ssh_channel_read_timeout(
+                channel_, buffer.data(), static_cast<std::uint32_t>(buffer.size()), 0, 100);
+            if (read > 0) {
+                out.append(buffer.data(), static_cast<std::size_t>(read));
+            } else if (read < 0) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /// Read until `needle` arrives or the budget runs out.
+    std::string read_until(const std::string& needle, std::chrono::milliseconds budget = 5000ms) {
+        std::string out;
+        const auto deadline = std::chrono::steady_clock::now() + budget;
+        std::array<char, 4096> buffer{};
+        while (out.find(needle) == std::string::npos &&
+               std::chrono::steady_clock::now() < deadline && channel_ != nullptr) {
             const int read = ssh_channel_read_timeout(
                 channel_, buffer.data(), static_cast<std::uint32_t>(buffer.size()), 0, 100);
             if (read > 0) {
@@ -821,6 +841,54 @@ TEST(SshServer, SessionEndCarriesAClassification) {
     EXPECT_EQ("shell", end.detail.at("channel_mode").get<std::string>());
     EXPECT_EQ("shell_exit", end.detail.at("session_end_reason").get<std::string>());
     EXPECT_FALSE(end.detail.at("agent_compatible").get<bool>());
+}
+
+// Sudo on the wire, in an interactive channel: the prompt, the
+// password with echo off, the rest of the line after it, and a held
+// pipeline sudo whose prefix output arrives before the prompt and
+// whose effects happen once.
+TEST(SshServer, SudoPromptPasswordAndPipeOnTheWire) {
+    Honeypot honeypot("", R"(
+credentials:
+  - { username: "deploy", password: "deploy" }
+)");
+    Client client(honeypot.port());
+    ASSERT_TRUE(client.connect());
+    ASSERT_EQ(SSH_AUTH_SUCCESS, client.authenticate("deploy", "deploy"));
+    ASSERT_TRUE(client.open_session_channel());
+    ASSERT_TRUE(client.request_shell());
+    (void)client.read_until("$ ");
+
+    client.write("echo A >> /tmp/x; echo before; sudo id | cat; echo after\r");
+    const std::string prompted = client.read_until("[sudo] password for deploy: ");
+    EXPECT_NE(std::string::npos, prompted.find("before")) << prompted;
+    EXPECT_LT(prompted.find("before"), prompted.find("[sudo]")) << prompted;
+    EXPECT_EQ(std::string::npos, prompted.find("uid=0")) << prompted;
+
+    client.write("deploy\r");
+    const std::string answered = client.read_until("$ ");
+    EXPECT_NE(std::string::npos, answered.find("uid=0(root)")) << answered;
+    EXPECT_NE(std::string::npos, answered.find("after")) << answered;
+    EXPECT_EQ(std::string::npos, answered.find("before")) << answered;
+    // The password itself was not echoed back.
+    EXPECT_EQ(std::string::npos, answered.find("deploy\r\ndeploy")) << answered;
+
+    client.write("cat /tmp/x\r");
+    const std::string shown = client.read_until("$ ");
+    EXPECT_NE(std::string::npos, shown.find("\r\nA\r\n")) << shown;
+    EXPECT_EQ(std::string::npos, shown.find("A\r\nA")) << shown;
+
+    // Ctrl-C at a prompt drops the rest and keeps the prefix.
+    client.write("sudo -k; sudo whoami | cat; echo never\r");
+    (void)client.read_until("[sudo] password for deploy: ");
+    client.write("\x03");
+    const std::string interrupted = client.read_until("$ ");
+    EXPECT_EQ(std::string::npos, interrupted.find("never")) << interrupted;
+    client.write("whoami\r");
+    const std::string who = client.read_until("$ ");
+    EXPECT_NE(std::string::npos, who.find("deploy")) << who;
+    client.write("exit\r");
+    (void)client.read_for(300ms);
 }
 
 TEST(SshServer, SeveralSessionsAtOnce) {

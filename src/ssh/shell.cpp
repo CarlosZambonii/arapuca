@@ -1313,6 +1313,17 @@ public:
         : acquired_(
               gate().try_acquire_for(std::chrono::milliseconds{limits::kShellSlotWaitMillis})) {}
 
+    /// Wait for a slot however long it takes. For work that must not be
+    /// dropped, the rest of a line behind a sudo prompt: the holders are
+    /// deadline bounded interpreter runs, so the wait is bounded by
+    /// their deadlines in practice, and dropping the rest would lose
+    /// commands the attacker typed after the password.
+    struct WaitForever {};
+
+    explicit RunSlot(WaitForever) : acquired_(true) {
+        gate().acquire();
+    }
+
     ~RunSlot() {
         if (acquired_) {
             gate().release();
@@ -1421,6 +1432,11 @@ Shell::Result run_held_line(Shell& shell, const std::string& held, std::string_v
 /// in the rest prompts again and its own rest goes before whatever
 /// of the first line is still waiting.
 Shell::Result run_sudo_frames(Shell& shell, const CommandRegistry& registry, int status) {
+    // The rest of the line is interpreted work like any line, and takes
+    // a slot in the process wide cap like one. It used to run outside
+    // the cap, so every session parked at a sudo prompt could interpret
+    // at once past it.
+    const RunSlot slot(RunSlot::WaitForever{});
     ShellContext& context = shell.context();
     Shell::Result result;
     result.status = status;
@@ -1468,6 +1484,28 @@ Shell::Result run_sudo_frames(Shell& shell, const CommandRegistry& registry, int
     return result;
 }
 
+/// The held line is done: its replay bookkeeping must not leak into
+/// the next line, whose sudo ordinals start again from one.
+void clear_sudo_replay(ShellContext& context) {
+    context.sudo_preapproved.clear();
+    context.sudo_refused_ordinals.clear();
+    context.sudo_mute_until = 0;
+    context.sudo_muted = false;
+}
+
+/// A sudo inside the rest of a line stopped at a prompt the frames
+/// could not resume from. Its prompt was never written (the barrier
+/// path throws before printing it), so write it now, after everything
+/// before it, and clear the hold flag the unwinding set: the frames
+/// carry the rest, there is no whole line to hold.
+void note_sudo_prompt(Shell& shell, Shell::Result& result) {
+    ShellContext& context = shell.context();
+    if (!context.pending_sudo.empty() && context.sudo_hold_line) {
+        context.sudo_hold_line = false;
+        result.output += "[sudo] password for " + context.username + ": ";
+    }
+}
+
 // NOLINTNEXTLINE(misc-no-recursion): see execute, below
 std::optional<Shell::Result> run_pending_sudo(Shell& shell,
                                               const CommandRegistry& registry,
@@ -1487,16 +1525,27 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
             result.status = 1;
             context.last_status = 1;
             if (!context.pending_sudo_line.empty()) {
-                // The held line runs now, its sudo failing without asking.
+                // The held line replays now, its sudo failing without
+                // asking, the output before it muted because it was
+                // shown before the prompt.
                 const std::string held = std::move(context.pending_sudo_line);
                 context.pending_sudo_line.clear();
-                context.sudo_refused = true;
-                const Shell::Result rest = run_held_line(shell, held, stdin_data);
-                context.sudo_refused = false;
+                context.sudo_refused_ordinals.insert(context.pending_sudo_ordinal);
+                context.sudo_mute_until = context.pending_sudo_ordinal;
+                context.sudo_muted = true;
+                Shell::Result rest = run_held_line(shell, held, stdin_data);
+                note_sudo_prompt(shell, rest);
+                if (shell.context().pending_sudo.empty()) {
+                    clear_sudo_replay(shell.context());
+                }
                 append_result(result, rest);
                 return result;
             }
-            const Shell::Result rest = run_sudo_frames(shell, registry, 1);
+            Shell::Result rest = run_sudo_frames(shell, registry, 1);
+            note_sudo_prompt(shell, rest);
+            if (shell.context().pending_sudo.empty()) {
+                clear_sudo_replay(shell.context());
+            }
             append_result(result, rest);
             return result;
         }
@@ -1510,11 +1559,20 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
     context.sudo_valid_until =
         std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
     if (!context.pending_sudo_line.empty()) {
-        // The password is in and remembered: the held line runs whole,
-        // and its sudo goes through without asking.
+        // The password is in: the held line replays whole from the
+        // state before it ran, muted until the sudo that prompted,
+        // which goes through on the approval recorded by ordinal.
         const std::string held = std::move(context.pending_sudo_line);
         context.pending_sudo_line.clear();
-        return run_held_line(shell, held, stdin_data);
+        context.sudo_preapproved.insert(context.pending_sudo_ordinal);
+        context.sudo_mute_until = context.pending_sudo_ordinal;
+        context.sudo_muted = true;
+        Shell::Result rest = run_held_line(shell, held, stdin_data);
+        note_sudo_prompt(shell, rest);
+        if (shell.context().pending_sudo.empty()) {
+            clear_sudo_replay(shell.context());
+        }
+        return rest;
     }
     const std::string user = context.username;
     const std::string target = context.pending_sudo_user;
@@ -1534,15 +1592,29 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
         }
         quoted += '\'';
     }
+    // The wrapped command is a run of its own, with ordinals of its
+    // own: the held line's approvals must not answer for a sudo inside
+    // it. The frames behind it keep counting from the line, so they
+    // are cleared only once nothing is pending, below.
+    const std::set<int> preapproved = context.sudo_preapproved;
+    const std::set<int> refused = context.sudo_refused_ordinals;
+    clear_sudo_replay(context);
     const std::size_t history_lines = context.history.size();
     result = shell.execute(quoted, stdin_data);
+    shell.context().sudo_preapproved = preapproved;
+    shell.context().sudo_refused_ordinals = refused;
     while (context.history.size() > history_lines) {
         context.history_bytes -= context.history.back().size();
         context.history.pop_back();
     }
-    context.username = user;
-    if (!context.pending_sudo_frames.empty() && context.pending_sudo.empty()) {
-        append_result(result, run_sudo_frames(shell, registry, result.status));
+    shell.context().username = user;
+    if (!shell.context().pending_sudo_frames.empty() && shell.context().pending_sudo.empty()) {
+        Shell::Result rest = run_sudo_frames(shell, registry, result.status);
+        append_result(result, rest);
+    }
+    note_sudo_prompt(shell, result);
+    if (shell.context().pending_sudo.empty()) {
+        clear_sudo_replay(shell.context());
     }
     return result;
 }
@@ -1626,6 +1698,15 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     std::string source = pending_.empty() ? std::string(line) : pending_ + "\n" + std::string(line);
     pending_.clear();
 
+    // A sudo that can prompt is the only thing that can hold this line
+    // for a password it cannot resume from. Only a non-root member of
+    // the sudo group on a terminal can be prompted, so only those
+    // lines pay for the snapshot below; a root botnet never copies.
+    const bool may_prompt = context_.interactive && context_.username != "root" &&
+                            identity_of(context_).in_group("sudo");
+    std::optional<ShellContext> before;
+    std::size_t held_before = 0;
+
     Interpreter::Streams streams;
     if (source.size() > limits::kMaxScriptBytes) {
         streams.err =
@@ -1639,6 +1720,18 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
             result.status = context_.last_status;
             return result;
         }
+
+        if (may_prompt) {
+            // The state before the line, so a line held at a sudo
+            // prompt can be replayed from here once the password is in:
+            // its effects and output then happen exactly once, in
+            // order, instead of once before the prompt and again after
+            // it. The copy's memory lease starts uncharged; the real
+            // one is juggled around the restore below.
+            before = context_;
+            held_before = context_.memory.held();
+        }
+        context_.sudo_call_count = 0;
 
         // Each line has a deadline, shortened once the session has spent
         // its total, so no session can hold the CPU.
@@ -1681,19 +1774,91 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     }
 
     if (context_.sudo_hold_line) {
-        // A sudo the rest of the line could not be resumed from: nothing
-        // of this run is shown, the line waits for the password and runs
-        // again whole once it is in, as if sudo had asked first.
+        // A sudo the rest of the line could not be resumed from. This
+        // run was the line reaching its prompt: what it printed goes
+        // out now, before the prompt, in the order a terminal shows
+        // it, and the session goes back to the state before the line.
+        // The password replays the line from there, muted until this
+        // sudo, so its effects and output happen once. The state this
+        // run reached is kept beside the prompt for Ctrl-C, which
+        // adopts it: on a real terminal the effects before the sudo
+        // stand when the prompt is interrupted.
         context_.sudo_hold_line = false;
-        context_.pending_sudo_frames.clear();
-        context_.pending_sudo_line = std::move(source);
-        result.output = "[sudo] password for " + context_.username + ": ";
+        result.output = streams.out + streams.err;
+        if (result.output.size() > kMaxOutputBytes) {
+            result.output.resize(kMaxOutputBytes);
+            result.output_truncated = true;
+        }
+        result.output_truncated =
+            result.output_truncated || streams.truncated || streams.err_truncated;
+        result.output += "[sudo] password for " + context_.username + ": ";
         result.status = context_.last_status;
+        if (before) {
+            std::vector<std::string> command = std::move(context_.pending_sudo);
+            const std::string target = context_.pending_sudo_user;
+            const int ordinal = context_.pending_sudo_ordinal;
+            const auto shell_time = context_.shell_time;
+            // Frames captured before this line ran are the rest of an
+            // earlier line behind a plain sudo; they survive the hold.
+            // Frames captured during this run belong to the held line
+            // and are discarded with it, to be captured again on the
+            // replay.
+            std::vector<ShellContext::SudoFrame> frames = before->pending_sudo_frames;
+            MemoryLease lease = std::move(context_.memory);
+            sudo_prefix_held_ = lease.held();
+            sudo_prefix_context_ = std::move(context_);
+            context_ = std::move(*before);
+            context_.memory = std::move(lease);
+            // Back to what the pre-line state held; shrinking a lease
+            // cannot fail, and the prefix state's charge is recorded
+            // for Ctrl-C to restore.
+            (void)context_.memory.resize(held_before);
+            context_.shell_time = shell_time;
+            context_.pending_sudo = std::move(command);
+            context_.pending_sudo_user = target;
+            context_.pending_sudo_tries = 0;
+            context_.pending_sudo_ordinal = ordinal;
+            context_.pending_sudo_frames = std::move(frames);
+            context_.pending_sudo_line = std::move(source);
+        } else {
+            // No snapshot: the prompt was reached by a path the
+            // snapshot gate did not foresee. The line still waits and
+            // replays, as it did before snapshots existed.
+            context_.pending_sudo_frames.clear();
+            context_.pending_sudo_line = std::move(source);
+        }
         return result;
     }
 
+    // A replay that never reached the sudo it was muted for, because
+    // the line took another path the second time, must not mute or
+    // preapprove anything on the next line.
+    if (context_.sudo_muted) {
+        context_.sudo_muted = false;
+        context_.sudo_mute_until = 0;
+    }
+    sudo_prefix_context_.reset();
     finish_result(context_, streams, result);
     return result;
+}
+
+void Shell::cancel_pending_sudo() {
+    if (sudo_prefix_context_) {
+        // What ran before the sudo stands, as on a real terminal.
+        context_ = std::move(*sudo_prefix_context_);
+        sudo_prefix_context_.reset();
+        (void)context_.memory.resize(sudo_prefix_held_);
+        harvest_persona_memory(context_);
+    }
+    context_.pending_sudo.clear();
+    context_.pending_sudo_tries = 0;
+    context_.pending_sudo_frames.clear();
+    context_.pending_sudo_line.clear();
+    context_.sudo_hold_line = false;
+    context_.sudo_preapproved.clear();
+    context_.sudo_refused_ordinals.clear();
+    context_.sudo_mute_until = 0;
+    context_.sudo_muted = false;
 }
 
 void assign_session_pids(ShellContext& context, int sshd_pid) {

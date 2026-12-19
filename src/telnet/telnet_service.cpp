@@ -534,7 +534,7 @@ void TelnetService::Session::interactive(core::TimePoint deadline) {
             end_reason_ = "command_limit";
             break;
         }
-        if (line.empty()) {
+        if (line.empty() && shell_->context().pending_sudo.empty()) {
             send(shell_->prompt());
             continue;
         }

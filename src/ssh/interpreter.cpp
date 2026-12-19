@@ -382,6 +382,13 @@ void Interpreter::write(std::string* target, std::string_view text) {
         return;
     }
     charge(1 + text.size() / 16);
+    if (ctx_->sudo_muted && target == terminal_) {
+        // A held line replaying: this output was already shown before
+        // the password prompt. Only the terminal is muted; pipes, files
+        // and substitutions still receive their bytes, so the rest of
+        // the line computes on the same values it did the first time.
+        return;
+    }
     const std::size_t room =
         limits::kMaxPipeBytes - std::min(limits::kMaxPipeBytes, target->size());
     if (text.size() > room && target == &streams_->out) {
@@ -666,7 +673,7 @@ int Interpreter::run_list(const Node& node, Io& io) {
                 status = execute(*node.children[i], io);
             }
         } catch (const SudoSignal&) {
-            if (i + 1 < node.children.size() && !ctx_->sudo_hold_line) {
+            if (i + 1 < node.children.size()) {
                 auto rest = std::make_shared<Node>();
                 rest->kind = Node::Kind::List;
                 rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i + 1),
@@ -708,7 +715,7 @@ int Interpreter::run_and_or(const Node& node, Io& io) {
         try {
             status = last ? execute(*node.children[i], io) : run_condition(*node.children[i], io);
         } catch (const SudoSignal&) {
-            if (!last && !ctx_->sudo_hold_line) {
+            if (!last) {
                 auto rest = std::make_shared<Node>();
                 rest->kind = Node::Kind::AndOr;
                 rest->children.assign(node.children.begin() + static_cast<std::ptrdiff_t>(i),
