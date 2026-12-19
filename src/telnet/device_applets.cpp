@@ -1924,7 +1924,32 @@ CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
         const bool numeric =
             !target.host.empty() &&
             target.host.find_first_not_of("0123456789.:abcdefABCDEF") == std::string::npos;
-        if (!numeric && !ssh::staged_resolve(context, target.host)) {
+        const bool dotted_numbers = !target.host.empty() && target.host.find_first_not_of(
+                                                                "0123456789.") == std::string::npos;
+        // Dotted numbers that are not an address (999.999.999.999) are
+        // a bad address, never a permission problem.
+        bool valid_ipv4 = dotted_numbers;
+        if (dotted_numbers) {
+            std::size_t start = 0;
+            int parts = 0;
+            while (valid_ipv4 && start <= target.host.size()) {
+                const std::size_t dot = target.host.find('.', start);
+                const std::string piece = target.host.substr(start, dot - start);
+                int value = 0;
+                const auto [end, failure] =
+                    std::from_chars(piece.data(), piece.data() + piece.size(), value);
+                valid_ipv4 = !piece.empty() && failure == std::errc{} &&
+                             end == piece.data() + piece.size() && value <= 255;
+                ++parts;
+                if (dot == std::string::npos) {
+                    break;
+                }
+                start = dot + 1;
+            }
+            valid_ipv4 = valid_ipv4 && parts == 4;
+        }
+        if ((dotted_numbers && !valid_ipv4) ||
+            (!numeric && !ssh::staged_resolve(context, target.host))) {
             outcome.error = "wget: bad address '" + target.host + "'\n";
         } else if (outcome.error.find("invalid port") != std::string::npos) {
             outcome.error = "wget: bad address '" + target.host + ":" + target.port + "'\n";
@@ -1958,8 +1983,11 @@ CommandOutcome device_wget(const ssh::CommandHandler& host_wget,
             numeric ? target.host : ssh::staged_resolve(context, target.host).value_or(target.host);
         const std::size_t length = ssh::staged_download_size(url);
         const std::string name = output_name.empty() ? target.name : output_name;
-        if (name != "-") {
-            (void)context.vfs.set_declared_size(context.resolve(name), length);
+        const std::string resolved_name = context.resolve(name);
+        const std::string canonical_name =
+            context.vfs.canonical(resolved_name, true).value_or(resolved_name);
+        if (name != "-" && canonical_name != "/dev/null" && canonical_name != "/dev/zero") {
+            (void)context.vfs.set_declared_size(resolved_name, length);
         }
         if (quiet) {
             continue;

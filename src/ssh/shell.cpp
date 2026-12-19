@@ -1274,6 +1274,133 @@ std::string staged_download_body(std::string_view url) {
         }
         return body;
     }
+
+    if (lower.ends_with(".json")) {
+        std::string body = "{\"status\":\"ok\",\"data\":\"";
+        body.append(size - body.size() - 3, '.');
+        body += "\"}\n";
+        return body;
+    }
+    if (lower.ends_with(".xml")) {
+        return pad_lines(
+                   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root><!-- ",
+                   "........................................................................\n")
+                   .substr(0, size - 14) +
+               " --></root>\n";
+    }
+    if (lower.ends_with(".svg")) {
+        return pad_lines(
+                   "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\">"
+                   "<!-- ",
+                   "........................................................................\n")
+                   .substr(0, size - 13) +
+               " --></svg>\n";
+    }
+    if (lower.ends_with(".js") || lower.ends_with(".mjs")) {
+        return pad_lines(
+            "function main() { return 0; }\nmain();\n// ",
+            "........................................................................\n");
+    }
+    if (lower.ends_with(".css")) {
+        return pad_lines(
+            "body { margin: 0; color: #222222; }\n/* ",
+            "........................................................................\n");
+    }
+    if (lower.ends_with(".csv") || lower.ends_with(".tsv")) {
+        return pad_lines("id,name,value\n", "1,alpha,42\n");
+    }
+    if (lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".toml") ||
+        lower.ends_with(".ini") || lower.ends_with(".cfg") || lower.ends_with(".conf") ||
+        lower.ends_with(".log")) {
+        return pad_lines(
+            "# configuration\nkey = value\n",
+            "........................................................................\n");
+    }
+    if (lower.ends_with(".pdf")) {
+        return pad_lines(
+            "%PDF-1.4\n% ",
+            "........................................................................\n");
+    }
+    // Binary formats read as themselves: the magic a probe checks with
+    // file or xxd, then deterministic bytes to the announced size.
+    const auto binary = [size, url](const std::string& header) {
+        std::string body(size, '\0');
+        std::uint64_t state = staged_hash64(url) | 1ULL;
+        for (std::size_t i = 0; i < size; ++i) {
+            state ^= state << 13U;
+            state ^= state >> 7U;
+            state ^= state << 17U;
+            body[i] = static_cast<char>(state >> 32U);
+        }
+        body.replace(0, header.size(), header);
+        return body;
+    };
+    if (lower.ends_with(".png")) {
+        return binary(std::string("\x89PNG\r\n\x1a\n", 8));
+    }
+    if (lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
+        return binary(std::string("\xff\xd8\xff\xe0\x00\x10JFIF\x00", 11));
+    }
+    if (lower.ends_with(".gif")) {
+        return binary("GIF89a");
+    }
+    if (lower.ends_with(".zip") || lower.ends_with(".jar") || lower.ends_with(".apk")) {
+        return binary(std::string("PK\x03\x04", 4));
+    }
+    if (lower.ends_with(".gz") || lower.ends_with(".tgz")) {
+        return binary(std::string("\x1f\x8b\x08\x00", 4));
+    }
+    if (lower.ends_with(".bz2")) {
+        return binary("BZh9");
+    }
+    if (lower.ends_with(".xz")) {
+        return binary(
+            std::string("\xfd"
+                        "7zXZ\x00",
+                        6));
+    }
+    if (lower.ends_with(".7z")) {
+        return binary(std::string("7z\xbc\xaf\x27\x1c", 6));
+    }
+    if (lower.ends_with(".rar")) {
+        return binary(std::string("Rar!\x1a\x07\x00", 7));
+    }
+    if (lower.ends_with(".tar")) {
+        std::string body = binary("file.txt");
+        body.replace(257, 6, std::string("ustar\x00", 6));
+        return body;
+    }
+    if (lower.ends_with(".mp3")) {
+        return binary("ID3");
+    }
+    if (lower.ends_with(".mp4") || lower.ends_with(".mov")) {
+        return binary(
+            std::string("\x00\x00\x00\x18"
+                        "ftypisom",
+                        12));
+    }
+    if (lower.ends_with(".wav")) {
+        std::string body = binary("RIFF");
+        body.replace(8, 4, "WAVE");
+        return body;
+    }
+    if (lower.ends_with(".webp")) {
+        std::string body = binary("RIFF");
+        body.replace(8, 4, "WEBP");
+        return body;
+    }
+    if (lower.ends_with(".ico")) {
+        return binary(std::string("\x00\x00\x01\x00", 4));
+    }
+    if (lower.ends_with(".bmp")) {
+        return binary("BM");
+    }
+    if (lower.ends_with(".deb")) {
+        return binary("!<arch>\n");
+    }
+    if (lower.ends_with(".rpm")) {
+        return binary(std::string("\xed\xab\xee\xdb", 4));
+    }
     // A staged binary: a full ELF64 header with program headers, then
     // deterministic non-zero bytes where the code and data would be,
     // so xxd and strings do not read a header over a field of zeros.

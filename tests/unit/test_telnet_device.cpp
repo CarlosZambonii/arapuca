@@ -241,8 +241,14 @@ TEST(TelnetDevice, WhichFollowsTheSessionPath) {
 
 TEST(TelnetDevice, ARemovedProgramStopsRunning) {
     auto shell = make();
-    EXPECT_EQ(run(shell, "rm /usr/bin/wget; which wget; wget; echo $?"),
-              "-sh: wget: not found\n127\n");
+    // /usr is a read-only cramfs mount: its wget cannot be removed,
+    // and it still runs. A program in a writable place, once removed,
+    // stops running.
+    EXPECT_EQ(run(shell, "rm /usr/bin/wget; echo $?"),
+              "rm: can't remove '/usr/bin/wget': Read-only file system\n1\n");
+    EXPECT_EQ(run(shell, "which wget"), "/usr/bin/wget\n");
+    EXPECT_EQ(run(shell, "ln -s /bin/busybox /tmp/wget; rm /tmp/wget; /tmp/wget; echo $?"),
+              "-sh: /tmp/wget: not found\n127\n");
 }
 
 TEST(TelnetDevice, ALinkToBusyboxRunsTheAppletItIsNamedAfter) {

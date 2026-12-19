@@ -2640,12 +2640,10 @@ std::optional<std::string> Interpreter::shell_variable(std::string_view name) co
         return std::to_string(ctx_->bash_pid != 0 ? ctx_->bash_pid : ctx_->pid);
     }
     if (name == "PPID") {
-        // The camera's login shell is telnetd's child, and a shell it starts
-        // is the login shell's. The login shell's parent is the session's
-        // parent_pid, as the SSH shell's is its sshd: no literal pid.
-        if (ctx_->persona == Persona::Busybox) {
-            return arg0_.empty() ? std::to_string(ctx_->parent_pid) : std::to_string(ctx_->pid);
-        }
+        // The login shell's parent is the session's parent_pid (telnetd
+        // on the camera, sshd on the host), and a child shell's parent
+        // is the shell that started it: run_text sets parent_pid to
+        // that shell when it allocates the child's own pid.
         return std::to_string(ctx_->parent_pid);
     }
     if (dash()) {

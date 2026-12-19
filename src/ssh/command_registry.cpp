@@ -2303,16 +2303,95 @@ std::string wget_human(std::size_t bytes) {
 }
 
 std::string content_type_of(const std::string& name) {
-    if (name.ends_with(".html") || name.ends_with(".htm")) {
+    std::string lower = name;
+    std::ranges::transform(
+        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto ends = [&lower](std::string_view ext) { return lower.ends_with(ext); };
+    if (ends(".html") || ends(".htm")) {
         return "text/html";
     }
-    if (name.ends_with(".txt") || name.ends_with(".sh")) {
-        return "text/plain";
-    }
-    if (name.ends_with(".json")) {
+    if (ends(".json")) {
         return "application/json";
     }
+    if (ends(".xml")) {
+        return "application/xml";
+    }
+    if (ends(".svg")) {
+        return "image/svg+xml";
+    }
+    if (ends(".js") || ends(".mjs")) {
+        return "application/javascript";
+    }
+    if (ends(".css")) {
+        return "text/css";
+    }
+    if (ends(".csv")) {
+        return "text/csv";
+    }
+    if (ends(".png")) {
+        return "image/png";
+    }
+    if (ends(".jpg") || ends(".jpeg")) {
+        return "image/jpeg";
+    }
+    if (ends(".gif")) {
+        return "image/gif";
+    }
+    if (ends(".webp")) {
+        return "image/webp";
+    }
+    if (ends(".ico")) {
+        return "image/x-icon";
+    }
+    if (ends(".bmp")) {
+        return "image/bmp";
+    }
+    if (ends(".pdf")) {
+        return "application/pdf";
+    }
+    if (ends(".zip") || ends(".jar")) {
+        return "application/zip";
+    }
+    if (ends(".gz") || ends(".tgz")) {
+        return "application/gzip";
+    }
+    if (ends(".bz2")) {
+        return "application/x-bzip2";
+    }
+    if (ends(".xz")) {
+        return "application/x-xz";
+    }
+    if (ends(".7z")) {
+        return "application/x-7z-compressed";
+    }
+    if (ends(".rar")) {
+        return "application/vnd.rar";
+    }
+    if (ends(".tar")) {
+        return "application/x-tar";
+    }
+    if (ends(".mp3")) {
+        return "audio/mpeg";
+    }
+    if (ends(".mp4")) {
+        return "video/mp4";
+    }
+    if (ends(".wav")) {
+        return "audio/wav";
+    }
+    if (ends(".txt") || ends(".md") || ends(".sh") || ends(".py") || ends(".pl") || ends(".log") ||
+        ends(".ini") || ends(".cfg") || ends(".conf") || ends(".yml") || ends(".yaml") ||
+        ends(".toml")) {
+        return "text/plain";
+    }
     return "application/octet-stream";
+}
+
+/// A host written as dotted numbers that are not an address:
+/// 999.999.999.999 resolves nowhere, it is not a name to look up.
+bool invalid_numeric_host(const StagedUrl& target) {
+    return !target.numeric && !target.host.empty() &&
+           target.host.find_first_not_of("0123456789.") == std::string::npos;
 }
 
 /// Save a staged download where the tool was told, refusing the places
@@ -2352,6 +2431,25 @@ std::string save_download(ShellContext& context, const std::string& name, const 
 /// size is the announced one.
 CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
+    if (has_option(argv, "--help") || has_option(argv, "-h")) {
+        return ok(
+            "GNU Wget 1.21.2, a non-interactive network retriever.\n"
+            "Usage: wget [OPTION]... [URL]...\n\n"
+            "Mandatory arguments to long options are mandatory for short options too.\n\n"
+            "Startup:\n"
+            "  -V,  --version                   display the version of Wget and exit\n"
+            "  -h,  --help                      print this help\n\n"
+            "Logging and input file:\n"
+            "  -o,  --output-file=FILE          log messages to FILE\n"
+            "  -a,  --append-output=FILE        append messages to FILE\n"
+            "  -q,  --quiet                     quiet (no output)\n"
+            "  -i,  --input-file=FILE           download URLs found in local or external FILE\n\n"
+            "Download:\n"
+            "  -O,  --output-document=FILE      write documents to FILE\n"
+            "  -P,  --directory-prefix=PREFIX   save files to PREFIX/..\n"
+            "      --spider                    don't download anything\n"
+            "  -S,  --server-response           print server response\n");
+    }
     if (has_option(argv, "--version")) {
         return ok(
             "GNU Wget 1.21.2 built on linux-gnu.\n\n"
@@ -2363,6 +2461,10 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
     }
     std::vector<std::string> urls;
     std::string output_name;
+    std::string prefix;
+    std::string log_file;
+    bool append_log = false;
+    std::string input_file;
     bool quiet = false;
     bool no_verbose = false;
     bool spider = false;
@@ -2381,10 +2483,28 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
             }
             return std::nullopt;
         };
-        if (const auto value = value_of("-O")) {
-            output_name = *value;
-        } else if (const auto long_value = value_of("--output-document")) {
-            output_name = *long_value;
+        if (const auto opt_1 = value_of("-O")) {
+            output_name = *opt_1;
+        } else if (const auto opt_2 = value_of("--output-document")) {
+            output_name = *opt_2;
+        } else if (const auto opt_3 = value_of("-P")) {
+            prefix = *opt_3;
+        } else if (const auto opt_4 = value_of("--directory-prefix")) {
+            prefix = *opt_4;
+        } else if (const auto opt_5 = value_of("-o")) {
+            log_file = *opt_5;
+        } else if (const auto opt_6 = value_of("--output-file")) {
+            log_file = *opt_6;
+        } else if (const auto opt_7 = value_of("-a")) {
+            log_file = *opt_7;
+            append_log = true;
+        } else if (const auto opt_8 = value_of("--append-output")) {
+            log_file = *opt_8;
+            append_log = true;
+        } else if (const auto opt_9 = value_of("-i")) {
+            input_file = *opt_9;
+        } else if (const auto opt_10 = value_of("--input-file")) {
+            input_file = *opt_10;
         } else if (word == "-q" || word == "--quiet") {
             quiet = true;
         } else if (word == "-nv" || word == "--no-verbose") {
@@ -2398,18 +2518,8 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         } else if (word.starts_with('-') && word.size() > 1) {
             // An option whose value is the next word: consume it so a
             // header or user agent is never read as a URL.
-            static constexpr std::array<std::string_view, 12> kValued = {"-U",
-                                                                         "--user-agent",
-                                                                         "--header",
-                                                                         "-T",
-                                                                         "--timeout",
-                                                                         "-t",
-                                                                         "--tries",
-                                                                         "-P",
-                                                                         "--directory-prefix",
-                                                                         "-o",
-                                                                         "--output-file",
-                                                                         "-a"};
+            static constexpr std::array<std::string_view, 7> kValued = {
+                "-U", "--user-agent", "--header", "-T", "--timeout", "-t", "--tries"};
             if (std::ranges::find(kValued, word) != kValued.end() && i + 1 < argv.size()) {
                 ++i;
             } else if (word.find('q') != std::string::npos && word[1] != '-') {
@@ -2425,6 +2535,29 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         }
     }
 
+    if (!input_file.empty()) {
+        std::string listing;
+        if (input_file == "-") {
+            listing = context.input;
+        } else if (const VfsNode* node = context.vfs.find(context.resolve(input_file));
+                   node != nullptr && !node->is_directory) {
+            listing = node->staged_content(1U << 20U);
+        } else {
+            outcome.error = "wget: " + input_file + ": No such file or directory\n";
+            outcome.status = 1;
+            return outcome;
+        }
+        std::istringstream lines(listing);
+        std::string line;
+        while (std::getline(lines, line)) {
+            const std::size_t first = line.find_first_not_of(" \t\r");
+            if (first == std::string::npos || line[first] == '#') {
+                continue;
+            }
+            const std::size_t last = line.find_first_of(" \t\r", first);
+            urls.push_back(line.substr(first, last - first));
+        }
+    }
     if (urls.empty()) {
         outcome.error =
             "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\n"
@@ -2453,6 +2586,8 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         std::optional<std::string> address;
         if (target.numeric) {
             address = target.host;
+        } else if (invalid_numeric_host(target)) {
+            address = std::nullopt;
         } else {
             address = staged_resolve(context, target.host);
             if (!quiet && !no_verbose) {
@@ -2509,7 +2644,31 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
             output_name.empty() ? -1 : standard_stream_of(context.resolve(output_name));
         const bool to_stdout = output_name == "-" || output_stream == 1 || output_stream == 0;
         const bool to_stderr = output_stream == 2;
-        std::string name = output_name.empty() ? basename_of(url) : output_name;
+        std::string name = output_name;
+        if (name.empty()) {
+            name = basename_of(url);
+            if (!prefix.empty()) {
+                std::string dir = prefix;
+                while (dir.size() > 1 && dir.ends_with('/')) {
+                    dir.pop_back();
+                }
+                name = dir + "/" + name;
+                // wget makes the prefix directory it was told to save in.
+                const std::string resolved_dir = context.resolve(dir);
+                std::string partial;
+                std::istringstream parts(resolved_dir);
+                std::string part;
+                while (std::getline(parts, part, '/')) {
+                    if (part.empty()) {
+                        continue;
+                    }
+                    partial += "/" + part;
+                    if (context.vfs.find(partial) == nullptr && may_write(context, partial)) {
+                        (void)context.vfs.create_directory(partial);
+                    }
+                }
+            }
+        }
         if (!to_stdout && output_name.empty()) {
             // A name already here is kept: the new copy is name.1.
             std::string candidate = name;
@@ -2581,12 +2740,47 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         }
         outcome.error += err;
     }
+    if (!log_file.empty() && log_file != "-") {
+        std::string log = outcome.error;
+        if (append_log) {
+            if (const VfsNode* node = context.vfs.find(context.resolve(log_file));
+                node != nullptr && !node->is_directory) {
+                log = node->staged_content(1U << 20U) + log;
+            }
+        }
+        if (save_download(context, log_file, log).empty()) {
+            outcome.error.clear();
+        }
+    }
     return outcome;
 }
 
 CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& argv) {
     CommandOutcome outcome;
+    if (has_option(argv, "--help") || has_option(argv, "-h")) {
+        return ok(
+            "Usage: curl [options...] <url>\n"
+            " -I, --head          Show document info only\n"
+            " -o, --output <file> Write to file instead of stdout\n"
+            " -O, --remote-name   Write output to a file named as the remote file\n"
+            " -r, --range <range> Retrieve only the bytes within RANGE\n"
+            " -s, --silent        Silent mode\n"
+            " -S, --show-error    Show error even when -s is used\n"
+            " -v, --verbose       Make the operation more talkative\n"
+            " -V, --version       Show version number and quit\n"
+            " -w, --write-out <format> Use output FORMAT after completion\n"
+            " -h, --help          This help text\n");
+    }
     if (has_option(argv, "--version") || has_option(argv, "-V")) {
+        if (context.persona == Persona::Busybox) {
+            return ok(
+                "curl 7.54.1 (arm-hisiv300-linux-uclibcgnueabi) libcurl/7.54.1 "
+                "OpenSSL/1.0.2k zlib/1.2.8\n"
+                "Release-Date: 2017-06-14\n"
+                "Protocols: dict file ftp ftps gopher http https imap imaps pop3 pop3s rtsp "
+                "smtp smtps telnet tftp\n"
+                "Features: IPv6 Largefile NTLM SSL libz TLS-SRP UnixSockets HTTPS-proxy\n");
+        }
         return ok(
             "curl 7.81.0 (x86_64-pc-linux-gnu) libcurl/7.81.0 OpenSSL/3.0.2 zlib/1.2.11 "
             "brotli/1.0.9 zstd/1.4.8 libidn2/2.3.2 libpsl/0.21.0 (+libidn2/2.3.2) "
@@ -2605,6 +2799,7 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
     bool verbose = false;
     bool head_only = false;
     std::string write_out;
+    std::string range;
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if ((word == "-o" || word == "--output") && i + 1 < argv.size()) {
@@ -2615,9 +2810,16 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             output_name = word.substr(9);
         } else if ((word == "-w" || word == "--write-out") && i + 1 < argv.size()) {
             write_out = argv[++i];
+        } else if (word.starts_with("--write-out=")) {
+            write_out = word.substr(12);
+        } else if ((word == "-r" || word == "--range") && i + 1 < argv.size()) {
+            range = argv[++i];
+        } else if (word.starts_with("--range=")) {
+            range = word.substr(8);
+        } else if (word.starts_with("-r") && word.size() > 2 && word[1] != '-') {
+            range = word.substr(2);
         } else if (looks_like_url(word)) {
             urls.push_back(word);
-            outcome.urls.push_back(word);
         } else if (word.starts_with('-') && word.size() > 1 && word[1] != '-') {
             // A cluster such as -sSL or -fsSL: read the letters, and
             // stop at one that takes the rest as its value.
@@ -2636,7 +2838,15 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
                 } else if (flag == 'o' && at + 1 < word.size()) {
                     output_name = word.substr(at + 1);
                     break;
-                } else if (std::string_view("HAdXeubm").find(flag) != std::string_view::npos) {
+                } else if (flag == 'r' || flag == 'w') {
+                    std::string& slot = flag == 'r' ? range : write_out;
+                    if (at + 1 < word.size()) {
+                        slot = word.substr(at + 1);
+                    } else if (i + 1 < argv.size()) {
+                        slot = argv[++i];
+                    }
+                    break;
+                } else if (std::string_view("HAdXeubm").find(flag) != std::string::npos) {
                     if (at + 1 >= word.size() && i + 1 < argv.size()) {
                         ++i;  // its value is the next word
                     }
@@ -2669,6 +2879,10 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
         outcome.status = 2;
         return outcome;
     }
+    if (!head_only) {
+        // A HEAD asks for headers; no body is retrieved or captured.
+        outcome.urls = urls;
+    }
 
     for (const std::string& url : urls) {
         const StagedUrl target = parse_url(url);
@@ -2681,8 +2895,10 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             outcome.status = 3;
             continue;
         }
-        const std::optional<std::string> address =
-            target.numeric ? std::optional(target.host) : staged_resolve(context, target.host);
+        const std::optional<std::string> address = target.numeric ? std::optional(target.host)
+                                                   : invalid_numeric_host(target)
+                                                       ? std::nullopt
+                                                       : staged_resolve(context, target.host);
         if (!address) {
             if (verbose) {
                 outcome.error +=
@@ -2694,7 +2910,50 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             outcome.status = 6;
             continue;
         }
-        const std::string body = staged_download_body(url);
+        std::string body = staged_download_body(url);
+        const std::size_t full_size = body.size();
+        int http_code = 200;
+        if (!range.empty() && !head_only) {
+            // -r START-END, START- or -SUFFIX: the slice asked for.
+            const std::size_t dash = range.find('-');
+            const auto number = [](std::string_view text) -> std::optional<std::size_t> {
+                if (text.empty()) {
+                    return std::nullopt;
+                }
+                std::size_t value = 0;
+                const auto [end, failure] =
+                    std::from_chars(text.data(), text.data() + text.size(), value);
+                if (failure != std::errc{} || end != text.data() + text.size()) {
+                    return std::nullopt;
+                }
+                return value;
+            };
+            std::size_t begin = 0;
+            std::size_t end = body.size();
+            bool valid = dash != std::string::npos;
+            if (valid && dash == 0) {
+                const auto suffix = number(std::string_view(range).substr(1));
+                valid = suffix.has_value();
+                if (valid) {
+                    begin = body.size() - std::min(body.size(), *suffix);
+                }
+            } else if (valid) {
+                const auto first = number(std::string_view(range).substr(0, dash));
+                const auto last = number(std::string_view(range).substr(dash + 1));
+                valid = first.has_value();
+                if (valid) {
+                    begin = std::min(body.size(), *first);
+                    end = last ? std::min(body.size(), *last + 1) : body.size();
+                }
+            }
+            if (valid && begin < end) {
+                body = body.substr(begin, end - begin);
+                http_code = 206;
+            } else if (valid) {
+                body.clear();
+                http_code = 416;
+            }
+        }
         // -o - is stdout, as wget -O - is; it never makes a file '-'.
         const std::string name = output_name == "-"     ? std::string()
                                  : !output_name.empty() ? output_name
@@ -2779,10 +3038,23 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             }
         }
         if (head_only) {
-            outcome.output +=
-                std::format("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n",
-                            content_type_of(basename_of(url)),
-                            body.size());
+            outcome.output += std::format(
+                "HTTP/1.1 200 OK\r\n"
+                "Server: nginx/1.18.0 (Ubuntu)\r\n"
+                "Date: {}\r\n"
+                "Content-Type: {}\r\n"
+                "Content-Length: {}\r\n"
+                "Connection: keep-alive\r\n"
+                "Last-Modified: {}\r\n"
+                "ETag: \"{:x}-{:x}\"\r\n"
+                "Accept-Ranges: bytes\r\n"
+                "\r\n",
+                http_date(),
+                content_type_of(basename_of(url)),
+                full_size,
+                http_date(),
+                full_size,
+                full_size * 2654435761ULL % 0xFFFFFFULL);
         } else if (!name.empty()) {
             if (const std::string problem = save_download(context, name, body); !problem.empty()) {
                 if (!silent || show_error) {
@@ -2814,13 +3086,56 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
         }
         if (!write_out.empty()) {
             std::string shown = write_out;
-            for (std::size_t at = shown.find("%{http_code}"); at != std::string::npos;
-                 at = shown.find("%{http_code}")) {
-                shown.replace(at, 12, "200");
+            const std::size_t downloaded = head_only ? 0 : body.size();
+            const std::array<std::pair<std::string_view, std::string>, 14> vars = {{
+                {"%{http_code}", std::to_string(http_code)},
+                {"%{response_code}", std::to_string(http_code)},
+                {"%{size_download}", std::to_string(downloaded)},
+                {"%{size_upload}", "0"},
+                {"%{content_type}", content_type_of(basename_of(url))},
+                {"%{url_effective}", url},
+                {"%{url}", url},
+                {"%{remote_ip}", *address},
+                {"%{remote_port}", std::to_string(target.port)},
+                {"%{local_ip}", context.device_ip.empty() ? "10.0.3.14" : context.device_ip},
+                {"%{http_version}", target.scheme == "https" ? "2" : "1.1"},
+                {"%{scheme}", target.scheme},
+                {"%{filename_effective}", name.empty() ? std::string() : name},
+                {"%{num_redirects}", "0"},
+            }};
+            for (const auto& [token, value] : vars) {
+                for (std::size_t at = shown.find(token); at != std::string::npos;
+                     at = shown.find(token, at + value.size())) {
+                    shown.replace(at, token.size(), value);
+                }
+            }
+            // A time variable reads as the small wait it was.
+            for (const std::string_view token : {"%{time_total}",
+                                                 "%{time_connect}",
+                                                 "%{time_starttransfer}",
+                                                 "%{time_namelookup}",
+                                                 "%{time_appconnect}",
+                                                 "%{time_pretransfer}",
+                                                 "%{time_redirect}",
+                                                 "%{speed_download}",
+                                                 "%{speed_upload}"}) {
+                for (std::size_t at = shown.find(token); at != std::string::npos;
+                     at = shown.find(token)) {
+                    shown.replace(
+                        at, token.size(), token.starts_with("%{speed") ? "1048576" : "0.012345");
+                }
             }
             for (std::size_t at = shown.find("\\n"); at != std::string::npos;
                  at = shown.find("\\n", at + 1)) {
                 shown.replace(at, 2, "\n");
+            }
+            for (std::size_t at = shown.find("\\t"); at != std::string::npos;
+                 at = shown.find("\\t", at + 1)) {
+                shown.replace(at, 2, "\t");
+            }
+            for (std::size_t at = shown.find("\\r"); at != std::string::npos;
+                 at = shown.find("\\r", at + 1)) {
+                shown.replace(at, 2, "\r");
             }
             outcome.output += shown;
         }
