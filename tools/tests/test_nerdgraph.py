@@ -174,7 +174,8 @@ def test_backoff_is_jittered_and_skipped_after_the_last_attempt(monkeypatch):
         nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k", attempts=3)
     assert len(sleeps) == 2
     assert 1.0 <= sleeps[0] <= 3.0 and 2.0 <= sleeps[1] <= 6.0
-# --- appended to test_nerdgraph.py ---
+
+
 def test_excluded_sources_are_filtered_out_of_every_query(monkeypatch):
     monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "203.0.113.7, 198.51.100.0/24")
     clause = nerdgraph.exclusion_clause()

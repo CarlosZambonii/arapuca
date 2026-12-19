@@ -763,9 +763,7 @@ def test_build_does_not_publish_the_classification_breakdown():
 def test_collecting_since_says_when_it_is_only_a_lower_bound():
     payload = live_export.build(_results_for_build(), None)
     assert payload["collecting_since_exact"] is False
-    payload = live_export.build(
-        _results_for_build(), None, collecting_since="2026-11-03T00:00:00Z"
-    )
+    payload = live_export.build(_results_for_build(), None, collecting_since="2026-11-03T00:00:00Z")
     assert payload["collecting_since"] == "2026-11-03T00:00:00Z"
     assert payload["collecting_since_exact"] is True
 
@@ -783,8 +781,6 @@ def test_series_buckets_are_calendar_aligned_and_the_last_is_partial():
         {"beginTimeSeconds": 1_766_102_400, "count": 5},  # 2025-12-19T00:00Z
         {"beginTimeSeconds": 1_766_188_800, "count": 7},  # 2025-12-20T00:00Z
     ]
-    payload = live_export.build(
-        results, None, now=datetime(2025, 12, 20, 6, 0, tzinfo=UTC)
-    )
+    payload = live_export.build(results, None, now=datetime(2025, 12, 20, 6, 0, tzinfo=UTC))
     assert payload["daily"][0]["partial"] is False
     assert payload["daily"][-1]["partial"] is True
