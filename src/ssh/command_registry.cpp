@@ -5269,87 +5269,267 @@ CommandOutcome cmd_grep(ShellContext& context, const std::vector<std::string>& a
 // rest of the shell answers with: the resolver, the socket table, the
 // process table, the boot epoch.
 
-std::string dns_target(const std::vector<std::string>& argv, std::string& server) {
+struct DnsQuery {
     std::string target;
+    std::string server;
+    std::string type = "A";
+    bool reverse = false;
+};
+
+DnsQuery parse_dns_query(const std::vector<std::string>& argv) {
+    DnsQuery query;
+    static const std::set<std::string, std::less<>> kTypes = {
+        "A", "AAAA", "MX", "TXT", "NS", "CNAME", "PTR", "SOA", "SRV", "ANY"};
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
+        std::string upper = word;
+        std::ranges::transform(upper, upper.begin(), [](unsigned char c) {
+            return static_cast<char>(std::toupper(c));
+        });
         if (word.starts_with('@')) {
-            server = word.substr(1);
-        } else if (word == "-t" || word == "-q" || word == "-type" || word == "-class") {
-            ++i;
+            query.server = word.substr(1);
+        } else if ((word == "-t" || word == "-q" || word == "-type" || word == "-class") &&
+                   i + 1 < argv.size()) {
+            std::string type = argv[++i];
+            std::ranges::transform(type, type.begin(), [](unsigned char c) {
+                return static_cast<char>(std::toupper(c));
+            });
+            if (kTypes.contains(type)) {
+                query.type = type;
+            }
+        } else if (word.starts_with("-type=") || word.starts_with("-q=")) {
+            std::string type = word.substr(word.find('=') + 1);
+            std::ranges::transform(type, type.begin(), [](unsigned char c) {
+                return static_cast<char>(std::toupper(c));
+            });
+            if (kTypes.contains(type)) {
+                query.type = type;
+            }
+        } else if (word == "-x") {
+            query.reverse = true;
+            query.type = "PTR";
+        } else if (kTypes.contains(upper) && !query.target.empty()) {
+            query.type = upper;
         } else if (!word.starts_with('-') && !word.starts_with('+')) {
-            if (target.empty()) {
-                target = word;
-            } else if (server.empty()) {
-                server = word;
+            if (query.target.empty() && kTypes.contains(upper) && i + 1 < argv.size()) {
+                query.type = upper;  // dig MX example.com
+            } else if (query.target.empty()) {
+                query.target = word;
+            } else if (query.server.empty()) {
+                query.server = word;
             }
         }
     }
-    return target;
+    if (query.server.empty()) {
+        query.server = "127.0.0.53";
+    }
+    // A trailing dot is the root: one dot, written once.
+    while (query.target.size() > 1 && query.target.ends_with('.')) {
+        query.target.pop_back();
+    }
+    return query;
+}
+
+bool is_ipv4(const std::string& text) {
+    int parts = 0;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t dot = text.find('.', start);
+        const std::string_view part =
+            std::string_view(text).substr(start, dot == std::string::npos ? dot : dot - start);
+        unsigned value = 0;
+        const auto [end, failure] = std::from_chars(part.data(), part.data() + part.size(), value);
+        if (part.empty() || failure != std::errc{} || end != part.data() + part.size() ||
+            value > 255) {
+            return false;
+        }
+        ++parts;
+        if (dot == std::string::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    return parts == 4;
+}
+
+std::string reverse_name(const std::string& address) {
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+    while (start <= address.size()) {
+        const std::size_t dot = address.find('.', start);
+        parts.push_back(address.substr(start, dot - start));
+        if (dot == std::string::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    std::string out;
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+        out += *it + ".";
+    }
+    return out + "in-addr.arpa";
+}
+
+/// The name a reverse lookup answers with: the persona's own hosts by
+/// address, a plausible provider name for the rest.
+std::string ptr_target(const ShellContext& context, const std::string& address) {
+    if (address == "10.0.3.14") {
+        return context.hostname + ".";
+    }
+    if (address == "127.0.0.1" || address == "127.0.0.53") {
+        return "localhost.";
+    }
+    if (address == "93.184.215.14") {
+        return "example.com.";
+    }
+    if (address == "142.250.72.14") {
+        return "google.com.";
+    }
+    std::string dashed = address;
+    std::ranges::replace(dashed, '.', '-');
+    return "host-" + dashed + ".example.net.";
+}
+
+/// One answer record's data for the type asked, staged from the name
+/// the way the A record is. Empty when the name does not resolve.
+std::string dns_answer_data(const ShellContext& context, const DnsQuery& query) {
+    if (query.type == "PTR" || query.reverse || is_ipv4(query.target)) {
+        return is_ipv4(query.target) ? ptr_target(context, query.target) : std::string();
+    }
+    const auto address = staged_resolve(context, query.target);
+    if (!address) {
+        return {};
+    }
+    const std::string base =
+        query.target.starts_with("www.") ? query.target.substr(4) : query.target;
+    if (query.type == "AAAA") {
+        const std::uint64_t hash = std::hash<std::string>{}(query.target);
+        return std::format("2606:2800:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+                           (hash >> 8U) & 0xFFFFU,
+                           (hash >> 24U) & 0xFFFFU,
+                           (hash >> 40U) & 0xFFFFU,
+                           hash & 0xFFFFU,
+                           (hash >> 16U) & 0xFFFFU,
+                           (hash >> 32U) & 0xFFFFU);
+    }
+    if (query.type == "MX") {
+        return "10 mail." + base + ".";
+    }
+    if (query.type == "TXT") {
+        return "\"v=spf1 -all\"";
+    }
+    if (query.type == "NS") {
+        return "ns1." + base + ".";
+    }
+    if (query.type == "CNAME") {
+        return base + ".";
+    }
+    if (query.type == "SOA") {
+        return "ns1." + base + ". hostmaster." + base + ". 2026110201 7200 3600 1209600 3600";
+    }
+    if (query.type == "SRV") {
+        return "0 5 443 " + base + ".";
+    }
+    return *address;
 }
 
 CommandOutcome cmd_nslookup(ShellContext& context, const std::vector<std::string>& argv) {
-    std::string server;
-    const std::string target = dns_target(argv, server);
-    if (target.empty()) {
-        return ok("Server:\t\t127.0.0.53\nAddress:\t127.0.0.53#53\n\n");
+    const DnsQuery query = parse_dns_query(argv);
+    std::string out = "Server:\t\t" + query.server + "\nAddress:\t" + query.server + "#53\n\n";
+    if (query.target.empty()) {
+        return ok(out);
     }
-    std::string out = "Server:\t\t127.0.0.53\nAddress:\t127.0.0.53#53\n\n";
-    const auto address = staged_resolve(context, target);
-    if (!address) {
-        out += "** server can't find " + target + ": NXDOMAIN\n";
+    const std::string data = dns_answer_data(context, query);
+    if (data.empty()) {
+        out += "** server can't find " + query.target + ": NXDOMAIN\n";
         return fail(out, 1);
     }
-    out += "Non-authoritative answer:\nName:\t" + target + "\nAddress: " + *address + "\n";
+    out += "Non-authoritative answer:\n";
+    if (query.type == "PTR" || is_ipv4(query.target)) {
+        out += reverse_name(query.target) + "\tname = " + data + "\n";
+    } else if (query.type == "MX") {
+        out += query.target + "\tmail exchanger = " + data + "\n";
+    } else if (query.type == "TXT") {
+        out += query.target + "\ttext = " + data + "\n";
+    } else if (query.type == "NS") {
+        out += query.target + "\tnameserver = " + data + "\n";
+    } else if (query.type == "AAAA") {
+        out += "Name:\t" + query.target + "\nAddress: " + data + "\n";
+    } else {
+        out += "Name:\t" + query.target + "\nAddress: " + data + "\n";
+    }
     return ok(out);
 }
 
 CommandOutcome cmd_dig(ShellContext& context, const std::vector<std::string>& argv) {
-    std::string server;
-    const std::string target = dns_target(argv, server);
+    const DnsQuery query = parse_dns_query(argv);
     const bool short_form = has_option(argv, "+short");
-    if (target.empty()) {
+    if (query.target.empty()) {
         return ok("; <<>> DiG 9.18.18-0ubuntu0.22.04.2-Ubuntu <<>>\n;; global options: +cmd\n");
     }
-    const auto address = staged_resolve(context, target);
+    const std::string data = dns_answer_data(context, query);
     if (short_form) {
-        return address ? ok(*address + "\n") : ok();
+        return data.empty() ? ok() : ok(data + "\n");
     }
-    const std::string stamp = wget_stamp();
-    std::string out =
-        "; <<>> DiG 9.18.18-0ubuntu0.22.04.2-Ubuntu <<>> " + target +
-        "\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: " +
-        (address ? "NOERROR" : "NXDOMAIN") +
-        ", id: 42137\n;; flags: qr rd ra; QUERY: 1, ANSWER: " + (address ? "1" : "0") +
-        ", AUTHORITY: 0, ADDITIONAL: 1\n\n;; OPT PSEUDOSECTION:\n; EDNS: version: 0, flags:; "
-        "udp: 65494\n;; QUESTION SECTION:\n;" +
-        target + ".\t\t\tIN\tA\n";
-    if (address) {
-        out += "\n;; ANSWER SECTION:\n" + target + ".\t\t300\tIN\tA\t" + *address + "\n";
+    const std::string question =
+        (query.type == "PTR" || is_ipv4(query.target)) ? reverse_name(query.target) : query.target;
+    const std::uint64_t hash = std::hash<std::string>{}(query.target + query.type +
+                                                        std::to_string(std::time(nullptr) / 60));
+    const unsigned id = static_cast<unsigned>(hash % 65536U);
+    const unsigned query_time = 4 + static_cast<unsigned>((hash >> 16U) % 40U);
+    const unsigned msg_size =
+        55 + static_cast<unsigned>(data.size()) + static_cast<unsigned>(question.size() % 17U);
+    std::string out = "; <<>> DiG 9.18.18-0ubuntu0.22.04.2-Ubuntu <<>> ";
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        out += argv[i] + " ";
     }
-    out +=
-        "\n;; Query time: 12 msec\n;; SERVER: 127.0.0.53#53(127.0.0.53) (UDP)\n;; WHEN: " + stamp +
-        " UTC\n;; MSG SIZE  rcvd: 55\n";
+    out += "\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: " +
+           std::string(data.empty() ? "NXDOMAIN" : "NOERROR") + ", id: " + std::to_string(id) +
+           "\n;; flags: qr rd ra; QUERY: 1, ANSWER: " + (data.empty() ? "0" : "1") +
+           ", AUTHORITY: 0, ADDITIONAL: 1\n\n;; OPT PSEUDOSECTION:\n; EDNS: version: 0, flags:; "
+           "udp: 65494\n;; QUESTION SECTION:\n;" +
+           question + ".\t\t\tIN\t" + query.type + "\n";
+    if (!data.empty()) {
+        out += "\n;; ANSWER SECTION:\n" + question + ".\t\t300\tIN\t" + query.type + "\t" + data +
+               "\n";
+    }
+    out += "\n;; Query time: " + std::to_string(query_time) + " msec\n;; SERVER: " + query.server +
+           "#53(" + query.server + ") (UDP)\n;; WHEN: " + wget_stamp() +
+           " UTC\n;; MSG SIZE  rcvd: " + std::to_string(msg_size) + "\n";
     return ok(out);
 }
 
 CommandOutcome cmd_host(ShellContext& context, const std::vector<std::string>& argv) {
-    std::string server;
-    const std::string target = dns_target(argv, server);
-    if (target.empty()) {
+    const DnsQuery query = parse_dns_query(argv);
+    if (query.target.empty()) {
         return fail(
             "Usage: host [-aCdlnrsTwv] [-c class] [-N ndots] [-R number] [-t type] "
             "[-W time] [-m flag] [-4] [-6] {name} [server]\n",
             1);
     }
-    const auto address = staged_resolve(context, target);
-    if (!address) {
+    const std::string data = dns_answer_data(context, query);
+    if (data.empty()) {
         CommandOutcome outcome;
-        outcome.output = "Host " + target + " not found: 3(NXDOMAIN)\n";
+        outcome.output = "Host " + query.target + " not found: 3(NXDOMAIN)\n";
         outcome.status = 1;
         return outcome;
     }
-    return ok(target + " has address " + *address + "\n");
+    if (query.type == "PTR" || is_ipv4(query.target)) {
+        return ok(reverse_name(query.target) + " domain name pointer " + data + "\n");
+    }
+    if (query.type == "MX") {
+        return ok(query.target + " mail is handled by " + data + "\n");
+    }
+    if (query.type == "TXT") {
+        return ok(query.target + " descriptive text " + data + "\n");
+    }
+    if (query.type == "NS") {
+        return ok(query.target + " name server " + data + "\n");
+    }
+    if (query.type == "AAAA") {
+        return ok(query.target + " has IPv6 address " + data + "\n");
+    }
+    return ok(query.target + " has address " + data + "\n");
 }
 
 CommandOutcome cmd_dmesg(ShellContext& context, const std::vector<std::string>& argv) {

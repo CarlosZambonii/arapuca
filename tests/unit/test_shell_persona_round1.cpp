@@ -328,4 +328,34 @@ TEST(PersonaRound1, ProcNetTcp6HeaderIsWide) {
     EXPECT_TRUE(contains(tcp.output, "local_address rem_address"));
 }
 
+TEST(PersonaRound1, DnsToolsAnswerTheQuestionAsked) {
+    auto sh = make();
+    // The server named is the server shown.
+    EXPECT_TRUE(contains(sh.execute("dig @8.8.8.8 example.com").output, "SERVER: 8.8.8.8#53"));
+    EXPECT_TRUE(contains(sh.execute("nslookup example.com 1.1.1.1").output, "1.1.1.1"));
+    EXPECT_TRUE(contains(sh.execute("host example.com 9.9.9.9").output, "example.com has address"));
+    // The type asked is the type answered.
+    const std::string mx = sh.execute("dig MX example.com").output;
+    EXPECT_TRUE(contains(mx, "IN\tMX")) << mx;
+    EXPECT_TRUE(contains(mx, "mail.example.com")) << mx;
+    EXPECT_TRUE(contains(sh.execute("dig TXT example.com").output, "IN\tTXT"));
+    EXPECT_TRUE(contains(sh.execute("dig AAAA example.com").output, "IN\tAAAA"));
+    EXPECT_TRUE(contains(sh.execute("dig +short MX example.com").output, "mail.example.com"));
+    EXPECT_TRUE(contains(sh.execute("host -t MX example.com").output, "mail is handled by"));
+    EXPECT_TRUE(contains(sh.execute("nslookup -type=MX example.com").output, "mail exchanger"));
+    // A trailing dot is the root, not a second dot.
+    const std::string dotted = sh.execute("dig example.com.").output;
+    EXPECT_FALSE(contains(dotted, "example.com..")) << dotted;
+    EXPECT_TRUE(contains(dotted, "example.com.\t"));
+    // id, query time and message size are not constants of the staging.
+    const std::string one = sh.execute("dig example.com").output;
+    const std::string two = sh.execute("dig google.com").output;
+    EXPECT_NE(one.substr(one.find("id: "), 12), two.substr(two.find("id: "), 12));
+    // An address asked about is a reverse lookup.
+    EXPECT_TRUE(
+        contains(sh.execute("host 93.184.215.14").output, "in-addr.arpa domain name pointer"));
+    EXPECT_TRUE(contains(sh.execute("dig -x 93.184.215.14").output, "PTR"));
+    EXPECT_TRUE(contains(sh.execute("nslookup 93.184.215.14").output, "name ="));
+}
+
 }  // namespace
