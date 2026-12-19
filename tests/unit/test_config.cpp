@@ -265,6 +265,8 @@ TEST(ConfigClamp, QuarantineVtAndFlushCeilingsAreEnforced) {
 // A zero session cap on a running listener would refuse every
 // connection in silence. It is refused at startup instead; a disabled
 // listener never reads its cap, so zero there is left alone.
+// One scenario per listener kind, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(ConfigValidate, ZeroSessionCapsAreRefusedOnEnabledListeners) {
     for (const char* yaml : {"ssh:\n  max_sessions: 0\n",
                              "ssh:\n  max_sessions_per_ip: 0\n",
@@ -462,6 +464,8 @@ TEST(ConfigKeys, ASectionThatIsNotAMappingIsAnError) {
 
 // The files that ship are read by the real parser, so a key renamed in the
 // code and not in the file shows up here instead of on the sensor.
+// Every shipped file through the real parser, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST(ConfigKeys, TheShippedFilesHaveNoUnknownKey) {
     for (const char* name : {"/arapuca.yaml", "/arapuca.dev.yaml"}) {
         const Config config = Config::load(std::string(ARAPUCA_CONFIG_DIR) + name);
@@ -473,7 +477,7 @@ TEST(ConfigKeys, TheShippedFilesHaveNoUnknownKey) {
     // then load refuses it: its persona values are the published
     // examples, and a sensor must generate its own. See
     // test_persona_example_guard.cpp.
-    std::ifstream input(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml");
+    const std::ifstream input(std::string(ARAPUCA_CONFIG_DIR) + "/arapuca.collection.example.yaml");
     std::ostringstream buffer;
     buffer << input.rdbuf();
     const Config template_config = Config::parse(buffer.str());

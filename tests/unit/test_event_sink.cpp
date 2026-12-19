@@ -158,13 +158,13 @@ TEST_F(SinkTest, RefusesSymlinkAndFifoAndCreatesPrivate) {
     const auto target = dir_ / "target";
     { std::ofstream(target) << "keep\n"; }
     std::filesystem::create_symlink(target, path_);
-    EXPECT_THROW(JsonlFileSink sink(path_), std::runtime_error);
+    EXPECT_THROW(const JsonlFileSink sink(path_), std::runtime_error);
     std::filesystem::remove(path_);
     ASSERT_EQ(0, ::mkfifo(path_.c_str(), 0600));
-    EXPECT_THROW(JsonlFileSink sink(path_), std::runtime_error);
+    EXPECT_THROW(const JsonlFileSink sink(path_), std::runtime_error);
     std::filesystem::remove(path_);
     const mode_t old_umask = ::umask(0022);
-    { JsonlFileSink sink(path_); }
+    { const JsonlFileSink sink(path_); }
     ::umask(old_umask);
 
     struct stat info {};
@@ -189,6 +189,8 @@ TEST_F(SinkTest, FailedReopenIsRetriedOnTheNextWrite) {
     EXPECT_EQ("after", nlohmann::json::parse(lines[0]).at("command"));
 }
 
+// One rotation scenario end to end, kept in one test.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST_F(SinkTest, RotatesBySizeAndKeepsOneRotatedFile) {
     constexpr std::uint64_t kCap = 4096;
     std::uint64_t rotations = 0;
@@ -275,7 +277,7 @@ TEST_F(SinkTest, FailedRotationDoesNotKillTheSink) {
     // rotation rename and the reopen both fail.
     const auto moved = dir_.string() + "-moved";
     std::filesystem::rename(dir_, moved);
-    { std::ofstream blocker(dir_); }
+    { const std::ofstream blocker(dir_); }
     for (int i = 0; i < 30; ++i) {
         sink.write(make_event("during-outage-" + std::to_string(i)));
     }
@@ -389,7 +391,7 @@ TEST_F(SinkTest, ADeviceIsNotAnEventLog) {
     if (!std::filesystem::exists("/dev/full")) {
         GTEST_SKIP() << "no /dev/full on this system";
     }
-    EXPECT_THROW({ JsonlFileSink sink("/dev/full"); }, std::runtime_error);
+    EXPECT_THROW({ const JsonlFileSink sink("/dev/full"); }, std::runtime_error);
 }
 
 // A short write ends mid-line; the sink truncates the torn tail so
@@ -403,7 +405,7 @@ TEST_F(SinkTest, AShortWriteIsTruncatedBeforeTheNextEvent) {
     ASSERT_EQ(0, ::getrlimit(RLIMIT_FSIZE, &limit));
     const struct rlimit saved = limit;
     limit.rlim_cur = 10;
-    std::signal(SIGXFSZ, SIG_IGN);
+    (void)std::signal(SIGXFSZ, SIG_IGN);
     ASSERT_EQ(0, ::setrlimit(RLIMIT_FSIZE, &limit));
     sink.flush();
     ASSERT_EQ(0, ::setrlimit(RLIMIT_FSIZE, &saved));
