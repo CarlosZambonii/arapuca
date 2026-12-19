@@ -1878,7 +1878,9 @@ void Interpreter::refresh_proc_self(const Args& argv) {
     ctx_->vfs.add_generated(base + "/cmdline", cmdline);
     std::string environ;
     for (const auto& [name, value] : ctx_->env) {
-        environ += name + "=" + value;
+        environ += name;
+        environ += '=';
+        environ += value;
         environ += '\0';
     }
     ctx_->vfs.add_generated(base + "/environ", environ);
@@ -2007,6 +2009,7 @@ int Interpreter::run_handler(const CommandHandler& handler,
     return apply_writes(outcome, argv.front(), io);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one write-routing pass, kept whole
 int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& command, Io& io) {
     int status = outcome.status;
     for (const auto& write : outcome.writes) {

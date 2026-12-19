@@ -25,6 +25,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1426,7 +1427,7 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
         const std::string value = word.substr(equals + 1);
         const auto parse_number = [](const std::string& text) {
             char* end = nullptr;
-            unsigned long long parsed = std::strtoull(text.c_str(), &end, 10);
+            const unsigned long long parsed = std::strtoull(text.c_str(), &end, 10);
             std::size_t multiplier = 1;
             if (end != nullptr && *end != '\0') {
                 switch (*end) {
@@ -1444,7 +1445,7 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
                         multiplier = 1024;
                         break;
                     case 'M':
-                        multiplier = 1024 * 1024;
+                        multiplier = 1024ULL * 1024;
                         break;
                     case 'G':
                         multiplier = 1024ULL * 1024 * 1024;
@@ -1452,11 +1453,15 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
                     default:
                         break;
                 }
-                if (end[1] == 'B') {
-                    multiplier = *end == 'k' || *end == 'K' ? 1000
-                                 : *end == 'M'              ? 1000 * 1000
-                                 : *end == 'G'              ? 1000ULL * 1000 * 1000
-                                                            : multiplier;
+                const std::string_view suffix(end);
+                if (suffix.size() > 1 && suffix[1] == 'B') {
+                    if (*end == 'k' || *end == 'K') {
+                        multiplier = 1000;
+                    } else if (*end == 'M') {
+                        multiplier = 1000ULL * 1000;
+                    } else if (*end == 'G') {
+                        multiplier = 1000ULL * 1000 * 1000;
+                    }
                 }
             }
             const unsigned long long scaled = parsed > limits::kMaxPipeBytes / multiplier

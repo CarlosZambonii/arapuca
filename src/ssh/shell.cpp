@@ -12,6 +12,7 @@
 #include <ctime>
 #include <deque>
 #include <format>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -816,8 +817,18 @@ std::int64_t epoch_of_ls_stamp(const std::string& stamp, Persona persona) {
 }  // namespace
 
 std::string remembered_snapshot(const VfsNode& node) {
-    return node.owner + "\0" + node.group + "\0" + node.mode + "\0" + std::to_string(node.size()) +
-           "\0" + node.link_target + "\0" + node.content;
+    std::string snapshot = node.owner;
+    snapshot += '\0';
+    snapshot += node.group;
+    snapshot += '\0';
+    snapshot += node.mode;
+    snapshot += '\0';
+    snapshot += std::to_string(node.size());
+    snapshot += '\0';
+    snapshot += node.link_target;
+    snapshot += '\0';
+    snapshot += node.content;
+    return snapshot;
 }
 
 /// The remembered name for a path: a top-level /tmp mark keeps its
@@ -877,6 +888,8 @@ std::map<std::string, std::string> remembered_walk(const ShellContext& context) 
     return found;
 }
 
+// One staged-memory seeding pass, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void seed_persona_memory(ShellContext& context) {
     if (context.clock == nullptr || context.clock->state() == nullptr) {
         return;
@@ -1195,7 +1208,7 @@ bool plausible_domain(std::string_view name) {
         "invalid", "example", "test", "local", "localhost", "internal"};
     const bool single_label = name.find('.') == std::string_view::npos;
     if (!single_label) {
-        std::string_view tld = name.substr(name.rfind('.') + 1);
+        const std::string_view tld = name.substr(name.rfind('.') + 1);
         if (tld.size() < 2 || std::ranges::any_of(tld, [](char c) { return c < 'a' || c > 'z'; })) {
             return false;
         }
@@ -1213,7 +1226,7 @@ bool plausible_domain(std::string_view name) {
         // resolvers answer them; only the TLD is letters alone.
         if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
             std::ranges::any_of(label, [](char c) {
-                return !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' && c != '_';
+                return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_';
             })) {
             return false;
         }
@@ -1300,6 +1313,8 @@ std::size_t staged_download_size(std::string_view url) {
     return 700 + staged_hash64(url) % 3000U;
 }
 
+// One staged body per file kind, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::string staged_download_body(std::string_view url) {
     const std::size_t size = staged_download_size(url);
     std::string path(url);
@@ -1338,10 +1353,14 @@ std::string staged_download_body(std::string_view url) {
     }
     if (lower.ends_with(".sh") || lower.ends_with(".py") || lower.ends_with(".pl") ||
         lower.ends_with(".php")) {
-        std::string body = lower.ends_with(".py")    ? "#!/usr/bin/env python3\n"
-                           : lower.ends_with(".pl")  ? "#!/usr/bin/perl\n"
-                           : lower.ends_with(".php") ? "<?php\n"
-                                                     : "#!/bin/sh\n";
+        std::string body = "#!/bin/sh\n";
+        if (lower.ends_with(".py")) {
+            body = "#!/usr/bin/env python3\n";
+        } else if (lower.ends_with(".pl")) {
+            body = "#!/usr/bin/perl\n";
+        } else if (lower.ends_with(".php")) {
+            body = "<?php\n";
+        }
         // Comment padding to the announced size: a script a probe
         // cats reads as one, and there is nothing in it to run.
         while (body.size() < size) {
@@ -1359,7 +1378,7 @@ std::string staged_download_body(std::string_view url) {
     }
 
     if (lower.ends_with(".json")) {
-        std::string body = "{\"status\":\"ok\",\"data\":\"";
+        std::string body = R"({"status":"ok","data":")";
         body.append(size - body.size() - 3, '.');
         body += "\"}\n";
         return body;
@@ -1555,7 +1574,14 @@ std::string staged_download_body(std::string_view url) {
     if (size > 0x238 + interp.size()) {
         body.replace(0x238, interp.size() + 1, interp + '\0');
     }
-    const std::string symbols = "main\0printf\0__libc_start_main\0GLIBC_2.34\0";
+    std::string symbols = "main";
+    symbols += '\0';
+    symbols += "printf";
+    symbols += '\0';
+    symbols += "__libc_start_main";
+    symbols += '\0';
+    symbols += "GLIBC_2.34";
+    symbols += '\0';
     if (size > symbols.size() + 16) {
         body.replace(size - symbols.size() - 8, symbols.size(), symbols);
     }
@@ -1568,22 +1594,30 @@ std::pair<int, int> device_numbers(std::string_view path) {
     }
     const std::size_t slash = path.rfind('/');
     const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
-    if (name == "null")
+    if (name == "null") {
         return {1, 3};
-    if (name == "zero")
+    }
+    if (name == "zero") {
         return {1, 5};
-    if (name == "full")
+    }
+    if (name == "full") {
         return {1, 7};
-    if (name == "random")
+    }
+    if (name == "random") {
         return {1, 8};
-    if (name == "urandom")
+    }
+    if (name == "urandom") {
         return {1, 9};
-    if (name == "tty")
+    }
+    if (name == "tty") {
         return {5, 0};
-    if (name == "ptmx")
+    }
+    if (name == "ptmx") {
         return {5, 2};
-    if (name == "console")
+    }
+    if (name == "console") {
         return {5, 1};
+    }
     return {0, 0};
 }
 
@@ -1591,7 +1625,8 @@ std::string device_content(ShellContext& context, std::string_view path, std::si
     const std::size_t slash = path.rfind('/');
     const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
     if (name == "zero" || name == "full") {
-        return std::string(limit, '\0');
+        const std::string zeros(limit, '\0');
+        return zeros;
     }
     if (name != "random" && name != "urandom") {
         return {};
@@ -1617,12 +1652,15 @@ std::string device_content(ShellContext& context, std::string_view path, std::si
 }
 
 int standard_stream_of(std::string_view path) {
-    if (path == "/dev/stdin")
+    if (path == "/dev/stdin") {
         return 0;
-    if (path == "/dev/stdout")
+    }
+    if (path == "/dev/stdout") {
         return 1;
-    if (path == "/dev/stderr")
+    }
+    if (path == "/dev/stderr") {
         return 2;
+    }
     const auto fd_of = [](std::string_view tail) {
         if (tail.size() == 1 && tail[0] >= '0' && tail[0] <= '2') {
             return tail[0] - '0';
@@ -1794,6 +1832,8 @@ namespace {
 /// address is kept as it is: who, last and SSH_CLIENT name the real peer.
 /// Only an IPv4 peer has a line in /proc/net/tcp; an IPv6 one would be in
 /// tcp6, which these hosts do not list, and an unknown one in neither.
+// One staged socket table per persona, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void show_connection(ShellContext& context) {
     if (context.client_address.starts_with("::ffff:")) {
         context.client_address.erase(0, 7);
@@ -1840,6 +1880,8 @@ void show_connection(ShellContext& context) {
     }
     // /proc/net/{tcp,tcp6,udp,unix} from the one socket table netstat
     // and ss read, so the four tell the same story.
+    // One /proc/net line, address forms included.
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity)
     const auto proc_line = [&context](int slot, const StagedSocket& socket) {
         const auto split = [](const std::string& endpoint) {
             const std::size_t colon = endpoint.rfind(':');
@@ -1847,6 +1889,8 @@ void show_connection(ShellContext& context) {
         };
         const auto [local_host, local_port] = split(socket.local);
         const auto [remote_host, remote_port] = split(socket.remote);
+        // One address in /proc form, v4-in-v6 included.
+        // NOLINTNEXTLINE(readability-function-cognitive-complexity)
         const auto address = [](const std::string& host, bool v6) {
             if (!v6) {
                 return proc_net_address(host).value_or("00000000");
@@ -1865,8 +1909,9 @@ void show_connection(ShellContext& context) {
                 while (start < part.size()) {
                     const std::size_t colon = part.find(':', start);
                     groups.emplace_back(part.substr(start, colon - start));
-                    if (colon == std::string_view::npos)
+                    if (colon == std::string_view::npos) {
                         break;
+                    }
                     start = colon + 1;
                 }
             };
@@ -1880,8 +1925,9 @@ void show_connection(ShellContext& context) {
                     while (start < part.size()) {
                         const std::size_t colon = part.find(':', start);
                         into.emplace_back(part.substr(start, colon - start));
-                        if (colon == std::string_view::npos)
+                        if (colon == std::string_view::npos) {
                             break;
+                        }
                         start = colon + 1;
                     }
                 };
@@ -1902,31 +1948,43 @@ void show_connection(ShellContext& context) {
                     if (v4) {
                         // proc_net_address already byte-reverses; undo it
                         // into plain network order for the last word.
-                        for (int b = 0; b < 4; ++b) {
+                        const std::string_view hex_v4 = *v4;
+                        for (std::size_t b = 0; b < 4; ++b) {
                             unsigned byte = 0;
+                            const std::string_view pair = hex_v4.substr((3 - b) * 2, 2);
                             (void)std::from_chars(
-                                v4->data() + (3 - b) * 2, v4->data() + (3 - b) * 2 + 2, byte, 16);
-                            bytes.at(static_cast<std::size_t>(12 + b)) = byte;
+                                pair.data(),
+                                std::next(pair.data(), static_cast<std::ptrdiff_t>(pair.size())),
+                                byte,
+                                16);
+                            bytes.at(12 + b) = byte;
                         }
                     }
                     break;
                 }
-                (void)std::from_chars(group.data(), group.data() + group.size(), value, 16);
-                bytes[i * 2] = (value >> 8U) & 0xFFU;
-                bytes[i * 2 + 1] = value & 0xFFU;
+                (void)std::from_chars(
+                    group.data(),
+                    std::next(group.data(), static_cast<std::ptrdiff_t>(group.size())),
+                    value,
+                    16);
+                bytes.at(i * 2) = (value >> 8U) & 0xFFU;
+                bytes.at(i * 2 + 1) = value & 0xFFU;
             }
             std::string out;
-            for (int word = 0; word < 4; ++word) {
-                for (int b = 3; b >= 0; --b) {
-                    out += hex(bytes.at(static_cast<std::size_t>(word * 4 + b)), 2);
+            for (std::size_t word = 0; word < 4; ++word) {
+                for (std::size_t b = 4; b-- > 0;) {
+                    out += hex(bytes.at(word * 4 + b), 2);
                 }
             }
             return out;
         };
         const bool v6 = socket.proto == "tcp6";
-        const std::string state = socket.state == "LISTEN"        ? "0A"
-                                  : socket.state == "ESTABLISHED" ? "01"
-                                                                  : "07";
+        std::string state = "07";
+        if (socket.state == "LISTEN") {
+            state = "0A";
+        } else if (socket.state == "ESTABLISHED") {
+            state = "01";
+        }
         const int uid = identity_for(socket.user, context.vfs).uid;
         std::string line = std::format(
             "{:4}: {}:{} {}:{} {} {:08X}:00000000 {} 00000000 {:5}        0 {} {} "
@@ -1987,6 +2045,8 @@ void show_connection(ShellContext& context) {
 /// /proc/uptime and loadavg before each command, the system processes in
 /// /proc, and a home directory for a login the shipped tree does not have
 /// one for. The BusyBox persona builds its own device tree instead.
+// One staged host seeding pass, kept whole.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void seed_bash_host(ShellContext& context) {
     if (context.persona != Persona::Bash) {
         return;
@@ -2052,10 +2112,12 @@ void seed_bash_host(ShellContext& context) {
         if (!exe.empty()) {
             context.vfs.add_generated(base + "/exe", "", exe);
         }
-        const std::string cwd = std::string_view(process.user) == "postgres"
-                                    ? "/var/lib/postgresql/14/main"
-                                : std::string_view(process.comm) == "node" ? "/opt/app"
-                                                                           : "/";
+        std::string cwd = "/";
+        if (std::string_view(process.user) == "postgres") {
+            cwd = "/var/lib/postgresql/14/main";
+        } else if (std::string_view(process.comm) == "node") {
+            cwd = "/opt/app";
+        }
         context.vfs.add_generated(base + "/cwd", "", cwd);
         context.vfs.add_generated(base + "/root", "", "/");
         for (int fd = 0; fd < 3; ++fd) {
@@ -2134,7 +2196,10 @@ void seed_bash_host(ShellContext& context) {
     std::string environ;
     if (!context.env.empty()) {
         for (const auto& [name, value] : context.env) {
-            environ += name + "=" + value + '\0';
+            environ += name;
+            environ += '=';
+            environ += value;
+            environ += '\0';
         }
     } else {
         const std::string home_dir = context.home();
@@ -2296,7 +2361,7 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
     if (context_.persona == Persona::Bash) {
         // What ~/.bashrc sets on Ubuntu, so the session answers like
         // the file it can cat: prompt, aliases, history sizes.
-        context_.vars.try_emplace("PS1", "\\u@\\h:\\w\\$ ");
+        context_.vars.try_emplace("PS1", R"(\u@\h:\w\$ )");
         context_.vars.try_emplace("PS2", "> ");
         context_.vars.try_emplace("HISTSIZE", "1000");
         context_.vars.try_emplace("HISTFILESIZE", "2000");
@@ -2512,7 +2577,7 @@ public:
     /// commands the attacker typed after the password.
     struct WaitForever {};
 
-    explicit RunSlot(WaitForever) : acquired_(true) {
+    explicit RunSlot(WaitForever /*unused*/) : acquired_(true) {
         gate().acquire();
     }
 
@@ -2726,7 +2791,8 @@ void note_sudo_prompt(Shell& shell, Shell::Result& result) {
     }
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): see execute, below
+// See execute, below; one sudo answer, kept whole.
+// NOLINTNEXTLINE(misc-no-recursion,readability-function-cognitive-complexity)
 std::optional<Shell::Result> run_pending_sudo(Shell& shell,
                                               const CommandRegistry& registry,
                                               std::string_view line,
@@ -2846,7 +2912,7 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
     shell.context().username = user;
     shell.context().env = saved_env;
     if (!shell.context().pending_sudo_frames.empty() && shell.context().pending_sudo.empty()) {
-        Shell::Result rest = run_sudo_frames(shell, registry, result.status);
+        const Shell::Result rest = run_sudo_frames(shell, registry, result.status);
         append_result(result, rest);
     }
     note_sudo_prompt(shell, result);
@@ -2929,6 +2995,7 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     return execute_with_policy(line, stdin_data, SlotPolicy::Timed);
 }
 
+// NOLINTNEXTLINE(misc-no-recursion): the sudo replay re-enters once, see execute above
 Shell::Result Shell::execute_must_run(std::string_view line, std::string_view stdin_data) {
     return execute_with_policy(line, stdin_data, SlotPolicy::WaitForever);
 }
@@ -2982,7 +3049,8 @@ Shell::Result Shell::execute_held_line(const std::string& held, std::string_view
     return result;
 }
 
-// NOLINTNEXTLINE(misc-no-recursion)
+// One line end to end, kept whole.
+// NOLINTNEXTLINE(misc-no-recursion,readability-function-cognitive-complexity)
 Shell::Result Shell::execute_with_policy(std::string_view line,
                                          std::string_view stdin_data,
                                          SlotPolicy policy) {
@@ -3154,7 +3222,7 @@ Shell::Result Shell::execute_with_policy(std::string_view line,
             result.output_truncated || streams.truncated || streams.err_truncated;
         result.output += "[sudo] password for " + context_.username + ": ";
         result.status = context_.last_status;
-        if (before) {
+        if (before.has_value()) {
             std::vector<std::string> command = std::move(context_.pending_sudo);
             const std::string target = context_.pending_sudo_user;
             const int ordinal = context_.pending_sudo_ordinal;
@@ -3164,11 +3232,14 @@ Shell::Result Shell::execute_with_policy(std::string_view line,
             // Frames captured during this run belong to the held line
             // and are discarded with it, to be captured again on the
             // replay.
-            std::vector<ShellContext::SudoFrame> frames = before->pending_sudo_frames;
+            // Guarded by the has_value check above; nothing resets it between.
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            std::vector<ShellContext::SudoFrame> frames = before.value().pending_sudo_frames;
             MemoryLease lease = std::move(context_.memory);
             sudo_prefix_held_ = lease.held();
             sudo_prefix_context_ = std::move(context_);
-            context_ = std::move(*before);
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            context_ = std::move(before.value());
             context_.memory = std::move(lease);
             // Back to what the pre-line state held; shrinking a lease
             // cannot fail, and the prefix state's charge is recorded

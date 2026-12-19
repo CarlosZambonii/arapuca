@@ -1219,6 +1219,7 @@ private:
 void fsync_directory(const std::filesystem::path& path) {
     const std::filesystem::path parent =
         path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg): open(2) is variadic
     const int descriptor = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
     if (descriptor >= 0) {
         (void)::fsync(descriptor);
