@@ -3005,6 +3005,7 @@ CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& 
 CommandOutcome cmd_rm(ShellContext& context, const std::vector<std::string>& argv) {
     const auto targets = operands(argv);
     const bool force = has_flag(argv, 'f');
+    const bool recursive = has_flag(argv, 'r') || has_flag(argv, 'R');
     std::string out;
     int status = 0;
     for (const auto& target : targets) {
@@ -3012,6 +3013,22 @@ CommandOutcome cmd_rm(ShellContext& context, const std::vector<std::string>& arg
             out += "rm: cannot remove '': No such file or directory\n";
             status = 1;
             continue;
+        }
+        const std::string resolved = context.resolve(target);
+        if (const VfsNode* node = context.vfs.find_link(resolved); node != nullptr) {
+            if (node->is_directory && !node->is_link() && !recursive) {
+                out += "rm: cannot remove '" + target + "': Is a directory\n";
+                status = 1;
+                continue;
+            }
+            // Unlink is the directory's business: its w and x bits,
+            // and the sticky bit keeping other users' files in /tmp.
+            const std::string real = context.vfs.canonical(resolved, false).value_or(resolved);
+            if (const std::string_view denial = unlink_denial(context, real); !denial.empty()) {
+                out += "rm: cannot remove '" + target + "': " + std::string(denial) + "\n";
+                status = 1;
+                continue;
+            }
         }
         switch (context.vfs.remove(context.resolve(target))) {
             case Vfs::RemoveResult::Ok:
@@ -3145,7 +3162,12 @@ CommandOutcome cmd_ln(ShellContext& context, const std::vector<std::string>& arg
             context.vfs.canonical(path, true).value_or(path)) {
         return fail("ln: '" + target + "' and '" + name + "' are the same file\n");
     }
-    if (const auto denial = write_denial(context, real_name); !denial.empty()) {
+    // A new link needs its directory writable; replacing one with -f
+    // takes the old entry out, which is unlink's gate, sticky and all.
+    const std::string_view denial = existing_link == nullptr ? write_denial(context, real_name)
+                                    : force                  ? unlink_denial(context, real_name)
+                                                             : std::string_view{};
+    if (!denial.empty()) {
         return fail("ln: failed to create " + kind + " '" + name + "': " + std::string(denial) +
                     "\n");
     }

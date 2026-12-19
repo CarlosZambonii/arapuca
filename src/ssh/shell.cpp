@@ -246,6 +246,36 @@ bool on_read_only_mount(const ShellContext& context, std::string_view path) {
     return read_only;
 }
 
+/// Defined with the identity helpers below; the write gate needs them.
+bool mode_allows(const ShellContext& context,
+                 const Identity& identity,
+                 const VfsNode& node,
+                 char wanted);
+bool may_traverse(const ShellContext& context, const Identity& identity, std::string_view path);
+
+/// The directory a path sits in, "/" for a top level name.
+std::string_view parent_of_path(std::string_view path) {
+    const auto slash = path.find_last_of('/');
+    return slash == 0 || slash == std::string_view::npos ? "/" : path.substr(0, slash);
+}
+
+/// Why the kernel would refuse before mode bits are even read: /proc
+/// and /sys take no writes, and a read-only mount refuses root too.
+/// Empty when neither applies. A missing parent is ENOENT, which the
+/// caller words itself, so only a write that would really reach the
+/// filesystem is EROFS.
+std::string_view mount_denial(const ShellContext& context, std::string_view path) {
+    if (path == "/proc" || path.starts_with("/proc/") || path == "/sys" ||
+        path.starts_with("/sys/")) {
+        return "Permission denied";
+    }
+    if ((context.vfs.find(path) != nullptr || context.vfs.find(parent_of_path(path)) != nullptr) &&
+        on_read_only_mount(context, path)) {
+        return "Read-only file system";
+    }
+    return {};
+}
+
 }  // namespace
 
 bool may_write(const ShellContext& context, std::string_view path) {
@@ -253,32 +283,92 @@ bool may_write(const ShellContext& context, std::string_view path) {
 }
 
 std::string_view write_denial(const ShellContext& context, std::string_view path) {
-    if (path == "/dev/null") {
+    if (path == "/dev/null" || path == "/dev/zero" || path == "/dev/stdout" ||
+        path == "/dev/stderr" || path == "/dev/tty" || path == "/dev/pts/0" ||
+        path.starts_with("/dev/fd/")) {
+        return {};  // the sinks and the terminal take what is written
+    }
+    if (const std::string_view denial = mount_denial(context, path); !denial.empty()) {
+        return denial;
+    }
+    const Identity identity = identity_of(context);
+    if (identity.uid == 0) {
         return {};
     }
-    if (path.starts_with("/proc") || path.starts_with("/sys")) {
+    // Mode, owner and group decide, as the kernel reads them: an
+    // existing file needs its own w bit for this user, a new entry
+    // needs w and x on its directory, and every directory above needs
+    // x before either is reached. There is no allowlist of places: a
+    // directory the user owns, /opt/app for deploy, is writable
+    // because its mode says so, and a 444 file in /tmp refuses
+    // because its mode says that.
+    if (!may_traverse(context, identity, path)) {
         return "Permission denied";
     }
-    // The kernel finds the parent first: a missing directory is ENOENT,
-    // and only a write that would really reach the filesystem is EROFS.
-    const auto slash = path.find_last_of('/');
-    const std::string_view parent = slash == 0 ? "/" : path.substr(0, slash);
-    if ((context.vfs.find(path) != nullptr || context.vfs.find(parent) != nullptr) &&
-        on_read_only_mount(context, path)) {
-        return "Read-only file system";
+    if (const VfsNode* node = context.vfs.find(path); node != nullptr) {
+        if (node->is_directory) {
+            return mode_allows(context, identity, *node, 'w') &&
+                           mode_allows(context, identity, *node, 'x')
+                       ? std::string_view{}
+                       : std::string_view{"Permission denied"};
+        }
+        return mode_allows(context, identity, *node, 'w') ? std::string_view{}
+                                                          : std::string_view{"Permission denied"};
     }
-    if (context.username == "root") {
+    const VfsNode* parent = context.vfs.find(parent_of_path(path));
+    if (parent == nullptr || !parent->is_directory) {
+        // The parent is missing or a file: ENOENT or ENOTDIR, which
+        // the caller words. Only a parent that is there and closed
+        // to this user is a permission denial.
         return {};
     }
-    const std::string home = context.home();
-    const auto under = [&](std::string_view dir) {
-        return path == dir ||
-               (path.starts_with(dir) && path.size() > dir.size() && path[dir.size()] == '/');
-    };
-    if (under(home) || under("/tmp") || under("/var/tmp") || under("/dev/shm")) {
+    return mode_allows(context, identity, *parent, 'w') &&
+                   mode_allows(context, identity, *parent, 'x')
+               ? std::string_view{}
+               : std::string_view{"Permission denied"};
+}
+
+std::string_view unlink_denial(const ShellContext& context, std::string_view path) {
+    if (const std::string_view denial = mount_denial(context, path); !denial.empty()) {
+        return denial;
+    }
+    const Identity identity = identity_of(context);
+    if (identity.uid == 0) {
         return {};
     }
-    return "Permission denied";
+    if (!may_traverse(context, identity, path)) {
+        return "Permission denied";
+    }
+    const VfsNode* parent = context.vfs.find(parent_of_path(path));
+    if (parent == nullptr || !parent->is_directory) {
+        return {};  // missing: the caller words ENOENT
+    }
+    if (!mode_allows(context, identity, *parent, 'w') ||
+        !mode_allows(context, identity, *parent, 'x')) {
+        return "Permission denied";
+    }
+    // A sticky directory keeps other users' files: only the file's
+    // owner, the directory's owner or root may take one out, however
+    // writable the directory itself is.
+    const bool sticky =
+        parent->mode.size() >= 10 && (parent->mode[9] == 't' || parent->mode[9] == 'T');
+    if (sticky && parent->owner != context.username) {
+        if (const VfsNode* node = context.vfs.find_link(path);
+            node != nullptr && node->owner != context.username) {
+            return "Operation not permitted";
+        }
+    }
+    return {};
+}
+
+bool may_execute(const ShellContext& context, std::string_view path) {
+    const Identity identity = identity_of(context);
+    if (identity.uid == 0) {
+        return context.vfs.find(path) != nullptr;
+    }
+    const VfsNode* node = context.vfs.find(path);
+    return node != nullptr && may_traverse(context, identity, path) &&
+           mode_allows(context, identity, *node, 'x');
 }
 
 bool is_private(const ShellContext& context, std::string_view path) {

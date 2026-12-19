@@ -1002,20 +1002,8 @@ std::string find_removal_denial(ShellContext& context,
         return "Is a directory";
     }
     const std::string resolved = context.resolve(shown);
-    const auto slash = resolved.find_last_of('/');
-    const std::string parent_path = slash == 0 ? "/" : resolved.substr(0, slash);
-    const std::string parent = context.vfs.canonical(parent_path, true).value_or(parent_path);
-    if (const std::string_view denial = write_denial(context, parent); !denial.empty()) {
-        return std::string(denial);
-    }
-    const VfsNode* dir = context.vfs.find(parent);
-    const bool sticky =
-        dir != nullptr && dir->mode.size() >= 10 && (dir->mode[9] == 't' || dir->mode[9] == 'T');
-    if (sticky && context.username != "root" && node.owner != context.username &&
-        dir->owner != context.username) {
-        return "Operation not permitted";
-    }
-    return {};
+    const std::string real = context.vfs.canonical(resolved, false).value_or(resolved);
+    return std::string(unlink_denial(context, real));
 }
 
 /// Remove `shown` the way unlink or rmdir would, reporting a refusal
@@ -1351,15 +1339,20 @@ bool find_exec_copy_move(ShellContext& context,
                       source.substr(source.find_last_of('/') + 1);
         }
         if (program == "mv") {
-            // The same gate the direct mv applies: both ends in a
-            // place the session may write.
+            // The same gate the direct mv applies: both directories
+            // writable, a sticky one keeping other users' files.
             const std::string from = context.vfs.canonical(context.resolve(source), false)
                                          .value_or(context.resolve(source));
             const std::string to = context.vfs.canonical(context.resolve(target), false)
                                        .value_or(context.resolve(target));
-            if (!may_write(context, from) || !may_write(context, to)) {
-                outcome.error +=
-                    "mv: cannot move '" + source + "' to '" + target + "': Permission denied\n";
+            const std::string_view from_denial = unlink_denial(context, from);
+            const std::string_view to_denial = context.vfs.find_link(to) != nullptr
+                                                   ? unlink_denial(context, to)
+                                                   : write_denial(context, to);
+            if (!from_denial.empty() || !to_denial.empty()) {
+                const std::string_view denial = !from_denial.empty() ? from_denial : to_denial;
+                outcome.error += "mv: cannot move '" + source + "' to '" + target +
+                                 "': " + std::string(denial) + "\n";
                 all = false;
                 continue;
             }

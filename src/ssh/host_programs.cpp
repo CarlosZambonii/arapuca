@@ -523,12 +523,18 @@ CommandOutcome cmd_mv(ShellContext& context, const std::vector<std::string>& arg
         if (no_clobber && context.vfs.find_link(target) != nullptr) {
             continue;
         }
-        if (!may_write(context, from) || !may_write(context, to)) {
-            outcome.error += concat({"mv: cannot move '",
-                                     source_name,
-                                     "' to '",
-                                     target_name,
-                                     "': Permission denied\n"});
+        // Rename takes the source out of its directory and puts the
+        // destination into its own: both directories' w and x bits,
+        // and a sticky directory keeps other users' files at either
+        // end. The files' own modes do not enter into it.
+        const std::string_view from_denial = unlink_denial(context, from);
+        const std::string_view to_denial = context.vfs.find_link(to) != nullptr
+                                               ? unlink_denial(context, to)
+                                               : write_denial(context, to);
+        if (!from_denial.empty() || !to_denial.empty()) {
+            const std::string_view denial = !from_denial.empty() ? from_denial : to_denial;
+            outcome.error += concat(
+                {"mv: cannot move '", source_name, "' to '", target_name, "': ", denial, "\n"});
             outcome.status = 1;
             continue;
         }

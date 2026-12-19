@@ -487,13 +487,10 @@ bool Interpreter::test_file(std::string_view op,
         return !denied;
     }
     if (op == "-w") {
-        return !denied && can_write(real);
+        return can_write(real);
     }
     if (op == "-x") {
-        const std::string& mode = node.mode;
-        const bool execute_bit =
-            mode.size() >= 10 && (mode[3] == 'x' || mode[6] == 'x' || mode[9] == 'x');
-        return !denied && (node.is_directory || execute_bit);
+        return may_execute(*ctx_, real);
     }
     if (op == "-O" || op == "-G") {
         return node.owner == (ctx_->username == "root" ? std::string("root") : ctx_->username);

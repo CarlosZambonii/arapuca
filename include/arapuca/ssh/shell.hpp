@@ -414,13 +414,25 @@ struct KnownProgram {
 [[nodiscard]] const std::vector<KnownProgram>& known_programs();
 
 /// Whether the session's user may write `path`, which must be canonical
-/// (no links in it): root anywhere but /proc and /sys, anyone else only in
-/// their home and the world writable directories.
+/// (no links in it). Mode, owner and group decide as the kernel reads
+/// them: an existing file needs its w bit for this user, a new entry
+/// needs w and x on its directory, every directory above needs x, and
+/// root writes anywhere but /proc, /sys and a read-only mount.
 [[nodiscard]] bool may_write(const ShellContext& context, std::string_view path);
 /// Why a write to `path` fails, as the kernel words it: "Read-only file
 /// system" when the mount holding it is read only in /proc/mounts (for root
 /// too), "Permission denied" for the rules above, empty when it may write.
 [[nodiscard]] std::string_view write_denial(const ShellContext& context, std::string_view path);
+/// Why taking the entry at `path` out of its directory fails: the
+/// directory needs w and x for this user, and a sticky directory keeps
+/// other users' files ("Operation not permitted"), however writable
+/// it is. Removing a file is its directory's business, not the file's
+/// mode: a 444 file of one's own still goes.
+[[nodiscard]] std::string_view unlink_denial(const ShellContext& context, std::string_view path);
+/// Whether the session's user may execute (or enter) the node at
+/// canonical `path`: its x bit for this user's class, and x on every
+/// directory above it.
+[[nodiscard]] bool may_execute(const ShellContext& context, std::string_view path);
 
 /// Whether the session's user is kept out of `path`, which must be
 /// canonical: /root is closed to everyone but root.
