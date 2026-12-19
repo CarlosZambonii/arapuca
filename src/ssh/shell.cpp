@@ -867,8 +867,8 @@ std::map<std::string, std::string> remembered_walk(const ShellContext& context) 
     // Pushed in reverse, so the stack visits the roots in their listed
     // order: /tmp first, the home last.
     const std::vector<std::string> roots = remembered_roots(context);
-    for (auto root = roots.rbegin(); root != roots.rend(); ++root) {
-        stack.emplace_back(*root, 0);
+    for (const std::string& root : std::views::reverse(roots)) {
+        stack.emplace_back(root, 0);
     }
     while (!stack.empty() && found.size() < 256) {
         const auto [dir, depth] = stack.back();
