@@ -594,6 +594,20 @@ std::vector<std::string> Config::validate_and_clamp() {
         require_positive(capture.vt_requests_per_minute, "capture.virustotal.requests_per_minute");
         require_positive(capture.vt_requests_per_day, "capture.virustotal.requests_per_day");
     }
+    // A zero session cap on a running listener refuses every connection
+    // in silence, which reads as a dead sensor, not a strict one. A
+    // disabled listener never reads its cap, so zero is left alone there.
+    if (ssh.enabled) {
+        require_positive(ssh.max_sessions, "ssh.max_sessions");
+        require_positive(ssh.max_sessions_per_ip, "ssh.max_sessions_per_ip");
+    }
+    if (telnet.enabled) {
+        require_positive(telnet.max_sessions, "telnet.max_sessions");
+        require_positive(telnet.max_sessions_per_ip, "telnet.max_sessions_per_ip");
+    }
+    if (http.enabled) {
+        require_positive(http.max_sessions, "http.max_sessions");
+    }
 
     if (events.flush_every == 0) {
         events.flush_every = 1;
@@ -621,6 +635,22 @@ std::vector<std::string> Config::validate_and_clamp() {
     clamp_to(capture.max_captures_per_hour,
              limits::kMaxCapturesPerHour,
              "capture.max_captures_per_hour",
+             clamped);
+    clamp_to(capture.quarantine_max_total_bytes,
+             limits::kMaxQuarantineTotalBytes,
+             "capture.quarantine_max_total_bytes",
+             clamped);
+    clamp_to(capture.quarantine_max_files,
+             limits::kMaxQuarantineFiles,
+             "capture.quarantine_max_files",
+             clamped);
+    clamp_to(capture.vt_requests_per_minute,
+             limits::kMaxVtRequestsPerMinute,
+             "capture.virustotal.requests_per_minute",
+             clamped);
+    clamp_to(capture.vt_requests_per_day,
+             limits::kMaxVtRequestsPerDay,
+             "capture.virustotal.requests_per_day",
              clamped);
     const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {
         auto count = value.count();
