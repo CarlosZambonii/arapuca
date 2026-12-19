@@ -76,11 +76,44 @@ if [ -n "${ARAPUCA_BINARY:-}" ] && [ ! -f "$ARAPUCA_BINARY" ]; then
     echo "FAIL: daemon binary missing at $ARAPUCA_BINARY" >&2
     exit 1
 fi
+
+# A binary older than the sources says nothing about the sources. It used
+# to pass anyway, and so did a file nm could not even load, because an
+# empty symbol list looks exactly like a clean one. A binary named
+# explicitly (CI, after its build) must be fresh and loadable or the
+# check fails. A binary merely found in a build directory may be stale
+# because verify.sh runs this script before it builds: a stale or
+# unloadable one is skipped and named, never vouched for, and the fresh
+# one beside it is still checked.
+newest_source=$(find src include cmake CMakeLists.txt -type f -printf '%T@ %p\n' 2>/dev/null \
+    | sort -nr | head -n 1)
+newest_mtime=${newest_source%% *}
+newest_path=${newest_source#* }
+
 binary_checked=0
-for binary in "${ARAPUCA_BINARY:-}" build/release/src/arapucad build/dev/src/arapucad; do
-    [ -n "$binary" ] && [ -f "$binary" ] || continue
-    binary_checked=1
-    symbols=$(nm -D --undefined-only "$binary")
+check_binary() {
+    binary=$1
+    explicit=$2
+    binary_mtime=$(stat -c %Y "$binary")
+    # Whole seconds: a binary linked in the same second as the last edit
+    # is fresh enough, and nanosecond mtimes would fail checkouts whose
+    # timestamps land after the build for no content reason.
+    if [ "$binary_mtime" -lt "${newest_mtime%.*}" ]; then
+        if [ "$explicit" -eq 1 ]; then
+            echo "FAIL: $binary is older than $newest_path; rebuild before trusting it" >&2
+            exit 1
+        fi
+        echo "SKIP: $binary is older than $newest_path, not checked"
+        return
+    fi
+    if ! symbols=$(nm -D --undefined-only "$binary" 2>/dev/null); then
+        if [ "$explicit" -eq 1 ]; then
+            echo "FAIL: nm cannot load $binary" >&2
+            exit 1
+        fi
+        echo "SKIP: nm cannot load $binary, not checked"
+        return
+    fi
     imported=$(printf '%s\n' "$symbols" | awk '{print $NF}' | sed 's/@.*//' | grep -E "$FORBIDDEN_SYMBOLS" || true)
     if [ -n "$imported" ]; then
         echo "FAIL: $binary imports a process execution primitive:"
@@ -88,13 +121,22 @@ for binary in "${ARAPUCA_BINARY:-}" build/release/src/arapucad build/dev/src/ara
         exit 1
     fi
     echo "OK: $binary imports no process execution primitive"
-    break
-done
+    binary_checked=1
+}
+
+if [ -n "${ARAPUCA_BINARY:-}" ]; then
+    check_binary "$ARAPUCA_BINARY" 1
+else
+    for binary in build/release/src/arapucad build/dev/src/arapucad; do
+        [ -f "$binary" ] || continue
+        check_binary "$binary" 0
+    done
+fi
 
 # With no binary at all the loop above runs zero times and used to say
 # nothing, which read as a passed check. It is a skip, and it says so:
 # the static-checks job runs this script before anything is built, while
 # the build job sets ARAPUCA_BINARY and the check must run there.
-if [ "${binary_checked:-0}" -eq 0 ]; then
-    echo "SKIP: no daemon binary found, binary import check not run"
+if [ "$binary_checked" -eq 0 ]; then
+    echo "SKIP: no fresh daemon binary found, binary import check not run"
 fi
