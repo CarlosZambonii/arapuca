@@ -4790,8 +4790,8 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
             const std::string& word = argv[at];
             // -c, --command, or a bundled -qec: the c takes the next word.
             if (word == "-c" || word == "--command" ||
-                (word.starts_with('-') && word.size() > 1 &&
-                 word.find('c') != std::string::npos && word[1] != '-')) {
+                (word.starts_with('-') && word.size() > 1 && word.find('c') != std::string::npos &&
+                 word[1] != '-')) {
                 if (at + 1 < argv.size()) {
                     command = argv[++at];
                 }

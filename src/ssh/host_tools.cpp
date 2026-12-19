@@ -26,8 +26,8 @@
 #include <iterator>
 #include <map>
 #include <memory>
-#include <ranges>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -124,8 +124,7 @@ PingArgs parse_ping_args(const std::vector<std::string>& argv, bool busybox) {
     PingArgs args;
     const auto number = [&](const std::string& given, long& into, const char* what) {
         long parsed = 0;
-        const auto* const last =
-            std::next(given.data(), static_cast<std::ptrdiff_t>(given.size()));
+        const auto* const last = std::next(given.data(), static_cast<std::ptrdiff_t>(given.size()));
         const auto [end, failure] = std::from_chars(given.data(), last, parsed);
         if (failure != std::errc{} || end != last || parsed < 0) {
             args.error = busybox ? "ping: invalid number '" + given + "'\n"
@@ -1133,8 +1132,8 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
     }
 
     struct Parser {
-        ShellContext* context;
-        const std::vector<std::string>* args;
+        ShellContext* context = nullptr;
+        const std::vector<std::string>* args = nullptr;
         std::size_t at = 0;
 
         [[nodiscard]] bool done() const {
@@ -1153,7 +1152,7 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
             return context->vfs.find(context->resolve(path));
         }
 
-        bool unary(const std::string& op, const std::string& operand) const {
+        [[nodiscard]] bool unary(const std::string& op, const std::string& operand) const {
             if (op == "-z") {
                 return operand.empty();
             }
@@ -1203,7 +1202,9 @@ bool find_exec_test(ShellContext& context, const std::vector<std::string>& given
             return false;
         }
 
-        bool binary(const std::string& left, const std::string& op, const std::string& right) const {
+        [[nodiscard]] bool binary(const std::string& left,
+                                  const std::string& op,
+                                  const std::string& right) const {
             if (op == "=" || op == "==") {
                 return left == right;
             }
@@ -1985,9 +1986,8 @@ bool exec_program_known(const std::string& program) {
     if (kShell.contains(program)) {
         return true;
     }
-    return std::ranges::any_of(known_programs(), [&program](const KnownProgram& known) {
-        return known.name == program;
-    });
+    return std::ranges::any_of(
+        known_programs(), [&program](const KnownProgram& known) { return known.name == program; });
 }
 
 /// `{}` replaced by `path` wherever it appears, as -exec ... ; does.
@@ -2102,6 +2102,7 @@ int find_time_kind(const std::string& word) {
 /// A -newermt date: @epoch, YYYY-MM-DD with an optional time, or the
 /// words now, today, yesterday and tomorrow. Nothing when the text is
 /// none of those, as GNU find refuses it.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::optional<std::int64_t> find_parse_date(const std::string& given) {
     if (given == "now" || given == "today") {
         return std::time(nullptr);
@@ -3178,6 +3179,15 @@ std::string stat_default_block(const ShellContext& context,
                                std::size_t links) {
     const bool busybox = context.persona == Persona::Busybox;
     const std::size_t blocks = (shown.size() + 511) / 512 * 8;
+    std::string link_suffix;
+    if (shown.is_link()) {
+        link_suffix = " -> " + shown.link_target;
+        if (busybox) {
+            link_suffix = "' -> '" + shown.link_target + "'";
+        }
+    } else if (busybox) {
+        link_suffix = "'";
+    }
     std::string out = std::format(
         "  File: {}{}{}\n"
         "  Size: {:<10} Blocks: {:<10} IO Block: 4096   {}\n"
@@ -3186,8 +3196,7 @@ std::string stat_default_block(const ShellContext& context,
         "Access: {}\nModify: {}\nChange: {}\n",
         busybox ? "'" : "",
         file,
-        busybox ? "'" + (shown.is_link() ? " -> '" + shown.link_target + "'" : "")
-                : (shown.is_link() ? " -> " + shown.link_target : ""),  // NOLINT(readability-avoid-nested-conditional-operator)
+        link_suffix,
         shown.size(),
         blocks,
         kind,
