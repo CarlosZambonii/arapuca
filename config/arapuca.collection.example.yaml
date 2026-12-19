@@ -1,10 +1,12 @@
 # Example configuration for a collection sensor.
 #
-# This file is a template, not an identity: every persona value below is an
-# example, and a sensor that ships with them unchanged shares its face with
-# every other copy of this file. The daemon refuses to start while any
-# persona value below is unchanged, and names the field. Generate your own
-# values, keep the filled file out of the repository, and read
+# This file is a template, not an identity: every identity value below is
+# an example, the persona block and the sensor name, hostnames, banners
+# and device address around it, and a sensor that ships with them
+# unchanged shares its face with every other copy of this file. The
+# daemon refuses to start while any of those values is unchanged, and
+# names the field. Generate your own values, keep the filled file out of
+# the repository, and read
 # docs/SHOWCASE-AND-COLLECTION.md for what else has to differ from the
 # public showcase sensor.
 #
@@ -71,9 +73,9 @@ persona:
   # and how much traffic it claims to have served by then. The
   # server-status counters derive from these and the clock, so they never
   # go backwards across a restart of the honeypot.
-  server_status_started_at: 1689681600
-  server_status_base_accesses: 0
-  server_status_base_kbytes: 0
+  server_status_started_at: 1714521600
+  server_status_base_accesses: 123456
+  server_status_base_kbytes: 654321
 
 capture:
   enabled: true

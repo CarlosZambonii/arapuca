@@ -12,31 +12,43 @@ namespace {
 
 struct ExampleValue {
     const char* field;
-    std::string PersonaConfig::*member;
-    const char* value;
+    const std::string& value;
+    const char* example;
 };
 
-// Every persona value in config/arapuca.collection.example.yaml. Keep
-// this list in step with that file: a value added to the template and
-// not here is a value a collection sensor can ship unchanged, and a
-// value here that left the template refuses a legitimate sensor. The
-// test suite loads the template and checks each field is refused, so
-// the two cannot drift apart in silence.
-constexpr std::array<ExampleValue, 7> kExampleValues = {{
-    {"persona.machine_id", &PersonaConfig::machine_id, "0123456789abcdef0123456789abcdef"},
-    {"persona.ssh_mac_address", &PersonaConfig::ssh_mac_address, "02:00:4c:11:22:33"},
-    {"persona.telnet_mac_address", &PersonaConfig::telnet_mac_address, "00:12:12:34:56:78"},
-    {"persona.decoy_db_password", &PersonaConfig::decoy_db_password, "Example-Db-Pass-123"},
-    {"persona.decoy_app_key",
-     &PersonaConfig::decoy_app_key,
-     "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
-    {"persona.decoy_aws_access_key_id",
-     &PersonaConfig::decoy_aws_access_key_id,
-     "AKIAEXAMPLE123456789"},
-    {"persona.decoy_aws_secret_access_key",
-     &PersonaConfig::decoy_aws_secret_access_key,
-     "exampleSecretKey0123456789abcdefghijklmn"},
-}};
+// Every identity value in config/arapuca.collection.example.yaml: the
+// persona block, and the name, hostnames, banners and device address
+// around it, which are just as much the sensor's face. Keep this list
+// in step with that file: a value added to the template and not here
+// is a value a collection sensor can ship unchanged, and a value here
+// that left the template refuses a legitimate sensor. The test suite
+// loads the template and checks each field is refused, so the two
+// cannot drift apart in silence. The Telnet banner is empty in the
+// template and in the defaults, and an empty banner is the absence of
+// an identity, not one, so it is not listed.
+std::array<ExampleValue, 13> example_values(const Config& config) {
+    return {{
+        {"sensor_name", config.sensor_name, "arapuca-example-collection-1"},
+        {"ssh.banner", config.ssh.banner, "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"},
+        {"ssh.hostname", config.ssh.hostname, "srv-web-07"},
+        {"telnet.hostname", config.telnet.hostname, "IPCAM"},
+        {"telnet.device_ip", config.telnet.device_ip, "192.168.0.64"},
+        {"http.server_header", config.http.server_header, "Apache/2.4.58 (Ubuntu)"},
+        {"persona.machine_id", config.persona.machine_id, "0123456789abcdef0123456789abcdef"},
+        {"persona.ssh_mac_address", config.persona.ssh_mac_address, "02:00:4c:11:22:33"},
+        {"persona.telnet_mac_address", config.persona.telnet_mac_address, "00:12:12:34:56:78"},
+        {"persona.decoy_db_password", config.persona.decoy_db_password, "Example-Db-Pass-123"},
+        {"persona.decoy_app_key",
+         config.persona.decoy_app_key,
+         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+        {"persona.decoy_aws_access_key_id",
+         config.persona.decoy_aws_access_key_id,
+         "AKIAEXAMPLE123456789"},
+        {"persona.decoy_aws_secret_access_key",
+         config.persona.decoy_aws_secret_access_key,
+         "exampleSecretKey0123456789abcdefghijklmn"},
+    }};
+}
 
 std::string lowered(std::string_view text) {
     std::string out(text);
@@ -48,14 +60,27 @@ std::string lowered(std::string_view text) {
 
 }  // namespace
 
-std::string_view example_persona_field(const PersonaConfig& persona) {
-    for (const auto& example : kExampleValues) {
+std::string_view example_persona_field(const Config& config) {
+    for (const auto& example : example_values(config)) {
         // Without case: a MAC address in the other case is the same
         // address, and a case variant of a published decoy secret is
         // still the published decoy.
-        if (lowered(persona.*(example.member)) == lowered(example.value)) {
+        if (lowered(example.value) == lowered(example.example)) {
             return example.field;
         }
+    }
+    // The numeric persona values. The template carries examples that
+    // differ from the showcase defaults, so refusing them does not
+    // refuse the defaults; a sensor that copied the template's
+    // counters claims the same Apache history as every other copy.
+    if (config.persona.server_status_started_at == 1714521600) {
+        return "persona.server_status_started_at";
+    }
+    if (config.persona.server_status_base_accesses == 123456) {
+        return "persona.server_status_base_accesses";
+    }
+    if (config.persona.server_status_base_kbytes == 654321) {
+        return "persona.server_status_base_kbytes";
     }
     return {};
 }

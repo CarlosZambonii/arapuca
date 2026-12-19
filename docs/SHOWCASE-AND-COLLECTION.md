@@ -20,10 +20,12 @@ The defaults in the code are the showcase identity, so the shipped
 configuration and a bare checkout behave exactly as before. A collection
 sensor overrides them in its own configuration file, which is not
 committed. `config/arapuca.collection.example.yaml` is the template:
-copy it, generate fresh values for every persona field, and keep the
-filled copy with the deployment, not in git. The daemon enforces
-this: it refuses to start while any persona field still holds the
-template's example value, and names the field. The showcase
+copy it, generate fresh values for every identity field (the persona
+block, and the sensor name, hostnames, banners and device address
+around it), and keep the filled copy with the deployment, not in
+git. The daemon enforces this: it refuses to start while any of
+those fields still holds the template's example value, and names
+the field. The showcase
 defaults are a different set and are not refused.
 
 | Surface | Keys |
