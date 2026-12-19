@@ -790,3 +790,202 @@ TEST(PersonaRound2, SystemctlJournalPsPing) {
     EXPECT_TRUE(contains(out, "ttl=64")) << out;
     EXPECT_TRUE(contains(out, "time=0.")) << out;
 }
+
+// Tree holes and the base commands that were missing.
+TEST(PersonaRound2, TreeAndBaseCommands) {
+    auto deploy = make("deploy");
+    for (const char* path : {"/usr/lib/x86_64-linux-gnu",
+                             "/usr/local/bin",
+                             "/usr/local/lib",
+                             "/var/tmp",
+                             "/etc/ssl/certs",
+                             "/var/lib/postgresql",
+                             "/etc/ssh/ssh_host_rsa_key.pub",
+                             "/etc/ssh/ssh_host_ecdsa_key.pub",
+                             "/etc/ssh/ssh_host_ed25519_key.pub"}) {
+        EXPECT_EQ("yes\n", deploy.execute(std::string("[ -e ") + path + " ] && echo yes").output)
+            << path;
+    }
+    EXPECT_EQ("yes\n", deploy.execute("[ -L /etc/localtime ] && echo yes").output);
+    EXPECT_TRUE(contains(deploy.execute("cat /etc/nsswitch.conf").output, "passwd:"));
+    EXPECT_TRUE(contains(deploy.execute("ls /etc/ssl/certs").output, "ca-certificates.crt"));
+
+    deploy.execute("printf 'a\\nb\\n' > /tmp/f1; printf 'a\\nc\\n' > /tmp/f2");
+    EXPECT_TRUE(contains(deploy.execute("du -sh /tmp").output, "/tmp"));
+    EXPECT_TRUE(contains(deploy.execute("getent passwd deploy").output, "deploy:x:1000"));
+    EXPECT_TRUE(contains(deploy.execute("getent hosts localhost").output, "127.0.0.1"));
+    std::string out = deploy.execute("diff /tmp/f1 /tmp/f2; echo $?").output;
+    EXPECT_TRUE(contains(out, "< b") && contains(out, "> c")) << out;
+    out = deploy.execute("cmp /tmp/f1 /tmp/f2; echo $?").output;
+    EXPECT_TRUE(contains(out, "differ")) << out;
+    EXPECT_EQ("yes\n", deploy.execute("cmp -s /tmp/f1 /tmp/f1 && echo yes").output);
+    for (const char* editor : {"vi", "vim", "nano"}) {
+        out = deploy.execute(std::string(editor) + " --version").output;
+        EXPECT_FALSE(out.empty()) << editor;
+    }
+    EXPECT_EQ("a\n", deploy.execute("less /tmp/f1 | head -1").output);
+    EXPECT_EQ("a\n", deploy.execute("more /tmp/f1 | head -1").output);
+    EXPECT_TRUE(contains(deploy.execute("man ls").output, "LS(1)"));
+    out = deploy.execute("mktemp").output;
+    EXPECT_TRUE(contains(out, "/tmp/tmp.")) << out;
+    EXPECT_EQ("/tmp/f1\n", deploy.execute("realpath /tmp/../tmp/f1").output);
+    EXPECT_EQ("ok\n", deploy.execute("flock /tmp/lock echo ok").output);
+    EXPECT_TRUE(contains(deploy.execute("script -qec 'echo hi' /dev/null").output, "hi"));
+    out = deploy.execute("pstree").output;
+    EXPECT_TRUE(contains(out, "systemd") || contains(out, "init")) << out;
+    EXPECT_TRUE(contains(deploy.execute("lastlog").output, "Username"));
+    EXPECT_EQ("yes\n", deploy.execute("chgrp deploy /tmp/f1 && echo yes").output);
+}
+
+// openssl rand differs per call and session, -base64 and list work.
+TEST(PersonaRound2, OpensslRand) {
+    auto deploy = make("deploy");
+    const std::string first = deploy.execute("openssl rand -hex 16").output;
+    const std::string second = deploy.execute("openssl rand -hex 16").output;
+    EXPECT_NE(first, second);
+    auto other = make("deploy");
+    EXPECT_NE(first, other.execute("openssl rand -hex 16").output);
+    const std::string b64 = deploy.execute("openssl rand -base64 24").output;
+    EXPECT_EQ(33U, b64.size()) << b64;
+    EXPECT_TRUE(contains(deploy.execute("openssl list -commands").output, "rand"));
+    EXPECT_TRUE(contains(deploy.execute("openssl list").output, "commands") ||
+                contains(deploy.execute("openssl list").output, "rand"));
+}
+
+// sudo -i/-s usage, sudo -u identity; staged password acceptance is
+// the design (declared): any non-empty password opens the prompt.
+TEST(PersonaRound2, SudoForms) {
+    auto deploy = make("deploy");
+    // Non-interactive sudo reads the password from stdin (-S); the
+    // staged password check accepts any non-empty password, by
+    // design: the honeypot wants the command, not the credential.
+    std::string out = deploy.execute("echo pw | sudo -S -i whoami").output;
+    EXPECT_TRUE(contains(out, "root")) << out;
+    out = deploy.execute("sudo -s whoami").output;
+    EXPECT_TRUE(contains(out, "root")) << out;
+    out = deploy.execute("sudo -u mdias whoami").output;
+    EXPECT_TRUE(contains(out, "mdias")) << out;
+    out = deploy.execute("sudo -u mdias sh -c 'echo $HOME $USER'").output;
+    EXPECT_TRUE(contains(out, "/home/mdias")) << out;
+    EXPECT_TRUE(contains(out, "mdias")) << out;
+}
+
+// PS1/PS2/alias defaults and history variables.
+TEST(PersonaRound2, ShellDefaults) {
+    auto deploy = make("deploy");
+    std::string out = deploy.execute("echo \"[$PS1] [$PS2]\"").output;
+    EXPECT_TRUE(contains(out, "\\u@\\h")) << out;
+    EXPECT_TRUE(contains(out, ">")) << out;
+    out = deploy.execute("alias ll").output;
+    EXPECT_TRUE(contains(out, "ls -alF")) << out;
+    out = deploy.execute("echo $HISTSIZE $HISTFILESIZE $HISTFILE").output;
+    EXPECT_TRUE(contains(out, "1000")) << out;
+    EXPECT_TRUE(contains(out, ".bash_history")) << out;
+    EXPECT_TRUE(contains(deploy.execute("cat ~/.bashrc").output, "alias ll"));
+}
+
+// dig WHEN format, NS/SOA answers, getent; hostname -I, who -b,
+// hostnamectl and lsb_release.
+TEST(PersonaRound2, DigAndHostIdentity) {
+    auto deploy = make("deploy");
+    std::string out = deploy.execute("dig example.com").output;
+    EXPECT_TRUE(contains(out, ";; WHEN: ")) << out;
+    // WHEN is ctime-like: "Mon Dec 19 03:11:47 UTC 2026"
+    const std::size_t when = out.find(";; WHEN: ");
+    ASSERT_NE(std::string::npos, when);
+    const std::string stamp = out.substr(when + 9, 30);
+    EXPECT_TRUE(contains(stamp, "UTC 20")) << stamp;
+    out = deploy.execute("dig NS example.com").output;
+    EXPECT_TRUE(contains(out, "IN\tNS") || contains(out, "NS\t")) << out;
+    out = deploy.execute("dig SOA example.com").output;
+    EXPECT_TRUE(contains(out, "SOA")) << out;
+    EXPECT_TRUE(contains(out, "2026")) << out;
+
+    out = deploy.execute("hostname -I").output;
+    EXPECT_TRUE(contains(out, "10.0.3.14")) << out;
+    EXPECT_TRUE(contains(out, "fe80::")) << out;
+    out = deploy.execute("who -b").output;
+    EXPECT_TRUE(contains(out, "system boot")) << out;
+    out = deploy.execute("hostnamectl").output;
+    EXPECT_TRUE(contains(out, "srv-web-03")) << out;
+    EXPECT_TRUE(contains(out, "Ubuntu")) << out;
+    out = deploy.execute("lsb_release -a").output;
+    EXPECT_TRUE(contains(out, "Ubuntu")) << out;
+    EXPECT_TRUE(contains(out, "22.04")) << out;
+    EXPECT_EQ("Ubuntu\n", deploy.execute("lsb_release -is").output);
+}
+
+// Cheap lows: df numbers add up, caps speak, while true rc, loadavg.
+TEST(PersonaRound2, CheapLows) {
+    auto deploy = make("deploy");
+    const std::string out = deploy.execute("df -k / | tail -1").output;
+    std::istringstream fields(out);
+    std::string fs;
+    long long total = 0;
+    long long used = 0;
+    long long avail = 0;
+    fields >> fs >> total >> used >> avail;
+    EXPECT_GT(total, 0);
+    EXPECT_LE(used + avail, total + total / 20) << out;
+    EXPECT_GE(used + avail, total - total / 5) << out;
+    EXPECT_TRUE(contains(deploy.execute("cat /proc/loadavg").output, "/"));
+    // while true ends by the work cap with a status, never a hang:
+    // the line stops there, as a fatal expansion error stops it.
+    const auto loop = deploy.execute("while true; do :; done");
+    EXPECT_NE(0, loop.status);
+    // loadavg's last field is a plausible pid, not zero.
+    std::istringstream load(deploy.execute("cat /proc/loadavg").output);
+    std::string a, b, c, tasks;
+    long long last_pid = 0;
+    load >> a >> b >> c >> tasks >> last_pid;
+    EXPECT_GT(last_pid, 0);
+}
+
+// M7: harvest remembers more than top-level /tmp regular files:
+// subdirectories, symlinks, the home directory and /dev/shm persist
+// across sessions, and a deletion is remembered too. M8: who shows
+// the current peer, auth.log never carries a real visitor address.
+TEST(PersonaRound2, HarvestPersistsSubdirLinkHomeAndShm) {
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-round2-harvest";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "persona-state.txt";
+    const auto session = [&path] {
+        ShellContext ctx;
+        ctx.username = "deploy";
+        ctx.cwd = "/home/deploy";
+        ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+        ctx.client_address = "203.0.113.7";
+        ctx.client_port = 40000;
+        ctx.interactive = false;
+        ctx.clock = std::make_shared<arapuca::core::PersonaClock>(
+            std::make_shared<arapuca::core::PersonaState>(path), "ssh", 443642.71);
+        arapuca::ssh::assign_session_pids(ctx, 41122);
+        return Shell(registry(), std::move(ctx));
+    };
+    {
+        auto sh = session();
+        sh.execute("mkdir -p /tmp/sub && echo deep > /tmp/sub/deep.txt");
+        sh.execute("ln -s /tmp/sub/deep.txt /tmp/link1");
+        sh.execute("echo home > ~/mark.txt");
+        sh.execute("echo shm > /dev/shm/mark");
+        EXPECT_TRUE(contains(sh.execute("who").output, "203.0.113.7"));
+        EXPECT_FALSE(contains(sh.execute("cat /var/log/auth.log").output, "203.0.113.7"));
+    }
+    {
+        auto sh = session();
+        EXPECT_EQ("deep\n", sh.execute("cat /tmp/sub/deep.txt").output);
+        EXPECT_EQ("/tmp/sub/deep.txt\n", sh.execute("readlink /tmp/link1").output);
+        EXPECT_EQ("deep\n", sh.execute("cat /tmp/link1").output);
+        EXPECT_EQ("home\n", sh.execute("cat ~/mark.txt").output);
+        EXPECT_EQ("shm\n", sh.execute("cat /dev/shm/mark").output);
+        sh.execute("rm /tmp/sub/deep.txt ~/mark.txt");
+    }
+    {
+        auto sh = session();
+        EXPECT_TRUE(contains(sh.execute("cat /tmp/sub/deep.txt 2>&1").output, "No such file"));
+        EXPECT_TRUE(contains(sh.execute("cat ~/mark.txt 2>&1").output, "No such file"));
+        EXPECT_EQ("shm\n", sh.execute("cat /dev/shm/mark").output);
+    }
+    std::filesystem::remove_all(dir);
+}

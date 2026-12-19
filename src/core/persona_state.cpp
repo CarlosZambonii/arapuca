@@ -32,17 +32,44 @@ bool plain_name(std::string_view name, std::size_t limit) {
     });
 }
 
-/// A remembered file's name: a plain base name, which may carry a
-/// space, as `touch "my mark"` leaves one. No separator, no control,
-/// never "." or "..".
+/// A remembered file's name: a plain base name (a top-level /tmp
+/// mark, which may carry a space, as `touch "my mark"` leaves one),
+/// or a relative path under a remembered root: tmp/sub/file,
+/// home/<user>/file, root/file, dev/shm/file, var/tmp/file. No
+/// absolute path, no empty, "." or ".." component, no control.
 bool plain_file_name(std::string_view name) {
-    if (name.empty() || name.size() > 64 || name == "." || name == "..") {
+    if (name.empty() || name.size() > 160) {
         return false;
     }
-    return std::ranges::all_of(name, [](char c) {
-        const auto byte = static_cast<unsigned char>(c);
-        return byte >= 0x20 && byte < 0x7f && c != '/';
-    });
+    if (!std::ranges::all_of(name, [](char c) {
+            const auto byte = static_cast<unsigned char>(c);
+            return byte >= 0x20 && byte < 0x7f;
+        })) {
+        return false;
+    }
+    if (name.find('/') == std::string_view::npos) {
+        return name.size() <= 64 && name != "." && name != "..";
+    }
+    const bool rooted = name.starts_with("tmp/") || name.starts_with("home/") ||
+                        name.starts_with("root/") || name.starts_with("dev/shm/") ||
+                        name.starts_with("var/tmp/");
+    if (!rooted) {
+        return false;
+    }
+    std::size_t at = 0;
+    while (at <= name.size()) {
+        const std::size_t slash = name.find('/', at);
+        const std::string_view part =
+            name.substr(at, slash == std::string_view::npos ? slash : slash - at);
+        if (part.empty() || part.size() > 64 || part == "." || part == "..") {
+            return false;
+        }
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        at = slash + 1;
+    }
+    return true;
 }
 
 /// A mode string `ls -l` could have printed, or empty.
@@ -310,7 +337,7 @@ void PersonaState::load_line(const std::string& line) {
                 order >> encoded &&
             (persona == "ssh" || persona == "telnet") && plain_name(owner, 32) &&
             plain_name(group, 32)) {
-            const auto name = base64_decode(name64, 64);
+            const auto name = base64_decode(name64, 160);
             const auto mode =
                 mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
             auto content = encoded == "-" ? std::optional<std::string>("")
@@ -340,7 +367,7 @@ void PersonaState::load_line(const std::string& line) {
         if (fields >> persona >> name64 >> mtime >> owner >> mode64 >> inode >> declared >> order >>
                 encoded &&
             (persona == "ssh" || persona == "telnet") && plain_name(owner, 32)) {
-            const auto name = base64_decode(name64, 64);
+            const auto name = base64_decode(name64, 160);
             const auto mode =
                 mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
             auto content = encoded == "-" ? std::optional<std::string>("")

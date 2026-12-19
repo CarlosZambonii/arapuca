@@ -209,8 +209,10 @@
     "hosts",
     "issue",
     "issue.net",
+    "localtime",
     "lsb-release",
     "machine-id",
+    "nsswitch.conf",
     "os-release",
     "passwd",
     "profile",
@@ -219,6 +221,7 @@
     "shells",
     "skel",
     "ssh",
+    "ssl",
     "timezone"
    ],
    "dir": true,
@@ -343,6 +346,16 @@
    "owner": "root",
    "size": 19
   },
+  "/etc/localtime": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/usr/share/zoneinfo/Etc/UTC",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 27
+  },
   "/etc/lsb-release": {
    "content": "DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE=22.04\nDISTRIB_CODENAME=jammy\nDISTRIB_DESCRIPTION=\"Ubuntu 22.04.3 LTS\"\n",
    "dir": false,
@@ -360,6 +373,15 @@
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 33
+  },
+  "/etc/nsswitch.conf": {
+   "content": "passwd:         files systemd\ngroup:          files systemd\nshadow:         files\ngshadow:        files\nhosts:          files mdns4_minimal [NOTFOUND=return] dns\nnetworks:       files\nprotocols:      db files\nservices:       db files\nethers:         db files\nrpc:            db files\nnetgroup:       nis\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 304
   },
   "/etc/os-release": {
    "content": "PRETTY_NAME=\"Ubuntu 22.04.3 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.3 LTS (Jammy Jellyfish)\"\nID=ubuntu\nID_LIKE=debian\n",
@@ -456,6 +478,14 @@
   },
   "/etc/ssh": {
    "children": [
+    "moduli",
+    "ssh_config",
+    "ssh_host_ecdsa_key",
+    "ssh_host_ecdsa_key.pub",
+    "ssh_host_ed25519_key",
+    "ssh_host_ed25519_key.pub",
+    "ssh_host_rsa_key",
+    "ssh_host_rsa_key.pub",
     "sshd_config"
    ],
    "dir": true,
@@ -463,6 +493,78 @@
    "mode": "drwxr-xr-x",
    "mtime": "Nov  2 14:30",
    "owner": "root"
+  },
+  "/etc/ssh/moduli": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 269702
+  },
+  "/etc/ssh/ssh_config": {
+   "content": "Host *\n    SendEnv LANG LC_*\n    HashKnownHosts yes\n    GSSAPIAuthentication yes\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 81
+  },
+  "/etc/ssh/ssh_host_ecdsa_key": {
+   "content": "-----BEGIN OPENSSH PRIVATE KEY-----\nstaged-host-key-material-not-a-real-key\n-----END OPENSSH PRIVATE KEY-----\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-------",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 110
+  },
+  "/etc/ssh/ssh_host_ecdsa_key.pub": {
+   "content": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYstaged root@srv-web-03\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 74
+  },
+  "/etc/ssh/ssh_host_ed25519_key": {
+   "content": "-----BEGIN OPENSSH PRIVATE KEY-----\nstaged-host-key-material-not-a-real-key\n-----END OPENSSH PRIVATE KEY-----\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-------",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 110
+  },
+  "/etc/ssh/ssh_host_ed25519_key.pub": {
+   "content": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIstagedhostkey root@srv-web-03\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 67
+  },
+  "/etc/ssh/ssh_host_rsa_key": {
+   "content": "-----BEGIN OPENSSH PRIVATE KEY-----\nstaged-host-key-material-not-a-real-key\n-----END OPENSSH PRIVATE KEY-----\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-------",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 110
+  },
+  "/etc/ssh/ssh_host_rsa_key.pub": {
+   "content": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7stagedhostkeymaterial root@srv-web-03\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 78
   },
   "/etc/ssh/sshd_config": {
    "content": "Port 22\nPermitRootLogin yes\nPasswordAuthentication yes\nX11Forwarding yes\nUsePAM yes\n",
@@ -472,6 +574,65 @@
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 84
+  },
+  "/etc/ssl": {
+   "children": [
+    "certs",
+    "openssl.cnf",
+    "private"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/etc/ssl/certs": {
+   "children": [
+    "002c0b4f.0",
+    "ca-certificates.crt"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/etc/ssl/certs/002c0b4f.0": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "ca-certificates.crt",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 19
+  },
+  "/etc/ssl/certs/ca-certificates.crt": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 214509
+  },
+  "/etc/ssl/openssl.cnf": {
+   "content": "openssl_conf = openssl_init\n[openssl_init]\nproviders = provider_sect\n[provider_sect]\ndefault = default_sect\n[default_sect]\nactivate = 1\n",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 136
+  },
+  "/etc/ssl/private": {
+   "children": [],
+   "dir": true,
+   "group": "ssl-cert",
+   "mode": "drwx--x---",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
   },
   "/etc/timezone": {
    "content": "Etc/UTC\n",
@@ -1288,9 +1449,11 @@
     "bash",
     "cat",
     "chattr",
+    "chgrp",
     "chmod",
     "chown",
     "clear",
+    "cmp",
     "cp",
     "crontab",
     "curl",
@@ -1299,11 +1462,13 @@
     "date",
     "dd",
     "df",
+    "diff",
     "dig",
     "dir",
     "dirname",
     "dmesg",
     "docker",
+    "du",
     "echo",
     "egrep",
     "env",
@@ -1311,9 +1476,11 @@
     "fgrep",
     "file",
     "find",
+    "flock",
     "free",
     "gcc",
     "gcc-11",
+    "getent",
     "git",
     "grep",
     "groups",
@@ -1322,22 +1489,30 @@
     "head",
     "host",
     "hostname",
+    "hostnamectl",
     "htop",
     "id",
     "journalctl",
     "kill",
     "last",
+    "lastlog",
+    "less",
     "ln",
     "ls",
     "lsattr",
+    "lsb_release",
     "lsblk",
     "lscpu",
     "lsof",
+    "man",
     "mawk",
     "md5sum",
     "mkdir",
+    "mktemp",
+    "more",
     "mount",
     "mv",
+    "nano",
     "nc",
     "nc.openbsd",
     "netstat",
@@ -1353,13 +1528,16 @@
     "ping",
     "printenv",
     "ps",
+    "pstree",
     "pwd",
     "python3",
     "python3.10",
     "readlink",
+    "realpath",
     "rev",
     "rm",
     "scp",
+    "script",
     "sed",
     "seq",
     "setsid",
@@ -1385,6 +1563,8 @@
     "uname",
     "uniq",
     "uptime",
+    "vi",
+    "vim",
     "w",
     "wc",
     "wget",
@@ -1475,6 +1655,15 @@
    "owner": "root",
    "size": 14736
   },
+  "/usr/bin/chgrp": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 20000
+  },
   "/usr/bin/chmod": {
    "content": "",
    "dir": false,
@@ -1501,6 +1690,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 14648
+  },
+  "/usr/bin/cmp": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 33711
   },
   "/usr/bin/cp": {
    "content": "",
@@ -1574,6 +1772,15 @@
    "owner": "root",
    "size": 88672
   },
+  "/usr/bin/diff": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 47422
+  },
   "/usr/bin/dig": {
    "content": "",
    "dir": false,
@@ -1618,6 +1825,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 52883224
+  },
+  "/usr/bin/du": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 61133
   },
   "/usr/bin/echo": {
    "content": "",
@@ -1682,6 +1898,15 @@
    "owner": "root",
    "size": 224608
   },
+  "/usr/bin/flock": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 74844
+  },
   "/usr/bin/free": {
    "content": "",
    "dir": false,
@@ -1709,6 +1934,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 928584
+  },
+  "/usr/bin/getent": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 88555
   },
   "/usr/bin/git": {
    "content": "",
@@ -1783,6 +2017,15 @@
    "owner": "root",
    "size": 22760
   },
+  "/usr/bin/hostnamectl": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 102266
+  },
   "/usr/bin/htop": {
    "content": "",
    "dir": false,
@@ -1828,6 +2071,24 @@
    "owner": "root",
    "size": 55672
   },
+  "/usr/bin/lastlog": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 115977
+  },
+  "/usr/bin/less": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 129688
+  },
   "/usr/bin/ln": {
    "content": "",
    "dir": false,
@@ -1854,6 +2115,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 14736
+  },
+  "/usr/bin/lsb_release": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 143399
   },
   "/usr/bin/lsblk": {
    "content": "",
@@ -1882,6 +2152,15 @@
    "owner": "root",
    "size": 186696
   },
+  "/usr/bin/man": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 157110
+  },
   "/usr/bin/mawk": {
    "content": "",
    "dir": false,
@@ -1909,6 +2188,24 @@
    "owner": "root",
    "size": 72704
   },
+  "/usr/bin/mktemp": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 170821
+  },
+  "/usr/bin/more": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 184532
+  },
   "/usr/bin/mount": {
    "content": "",
    "dir": false,
@@ -1926,6 +2223,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 137544
+  },
+  "/usr/bin/nano": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 198243
   },
   "/usr/bin/nc": {
    "content": "",
@@ -2063,6 +2369,15 @@
    "owner": "root",
    "size": 137688
   },
+  "/usr/bin/pstree": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 211954
+  },
   "/usr/bin/pwd": {
    "content": "",
    "dir": false,
@@ -2100,6 +2415,15 @@
    "owner": "root",
    "size": 39304
   },
+  "/usr/bin/realpath": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 225665
+  },
   "/usr/bin/rev": {
    "content": "",
    "dir": false,
@@ -2126,6 +2450,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 109912
+  },
+  "/usr/bin/script": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 239376
   },
   "/usr/bin/sed": {
    "content": "",
@@ -2353,6 +2686,24 @@
    "owner": "root",
    "size": 14568
   },
+  "/usr/bin/vi": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 253087
+  },
+  "/usr/bin/vim": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 266798
+  },
   "/usr/bin/w": {
    "content": "",
    "dir": false,
@@ -2445,12 +2796,145 @@
    "size": 31144
   },
   "/usr/lib": {
-   "children": [],
+   "children": [
+    "locale",
+    "python3.10",
+    "ssl",
+    "x86_64-linux-gnu"
+   ],
    "dir": true,
    "group": "root",
    "mode": "drwxr-xr-x",
    "mtime": "Nov  2 14:30",
    "owner": "root"
+  },
+  "/usr/lib/locale": {
+   "children": [
+    "locale-archive"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/lib/locale/locale-archive": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 11264000
+  },
+  "/usr/lib/python3.10": {
+   "children": [
+    "os.py"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/lib/python3.10/os.py": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 39711
+  },
+  "/usr/lib/ssl": {
+   "children": [
+    "certs",
+    "openssl.cnf"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/lib/ssl/certs": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/etc/ssl/certs",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 14
+  },
+  "/usr/lib/ssl/openssl.cnf": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/etc/ssl/openssl.cnf",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 20
+  },
+  "/usr/lib/x86_64-linux-gnu": {
+   "children": [
+    "libc.so.6",
+    "libcrypto.so.3",
+    "libssl.so.3",
+    "libstdc++.so.6",
+    "libz.so.1"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/lib/x86_64-linux-gnu/libc.so.6": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2220400
+  },
+  "/usr/lib/x86_64-linux-gnu/libcrypto.so.3": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4456440
+  },
+  "/usr/lib/x86_64-linux-gnu/libssl.so.3": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 671240
+  },
+  "/usr/lib/x86_64-linux-gnu/libstdc++.so.6": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2260296
+  },
+  "/usr/lib/x86_64-linux-gnu/libz.so.1": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 108936
   },
   "/usr/lib32": {
    "children": [],
@@ -2461,12 +2945,23 @@
    "owner": "root"
   },
   "/usr/lib64": {
-   "children": [],
+   "children": [
+    "ld-linux-x86-64.so.2"
+   ],
    "dir": true,
    "group": "root",
    "mode": "drwxr-xr-x",
    "mtime": "Nov  2 14:30",
    "owner": "root"
+  },
+  "/usr/lib64/ld-linux-x86-64.so.2": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rwxr-xr-x",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 240936
   },
   "/usr/libx32": {
    "children": [],
@@ -2477,6 +2972,110 @@
    "owner": "root"
   },
   "/usr/local": {
+   "children": [
+    "bin",
+    "etc",
+    "games",
+    "include",
+    "lib",
+    "man",
+    "sbin",
+    "share",
+    "src"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/bin": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/etc": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/games": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/include": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/lib": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/man": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "share/man",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 9
+  },
+  "/usr/local/sbin": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/share": {
+   "children": [
+    "man"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/share/man": {
+   "children": [
+    "man1"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/share/man/man1": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/local/src": {
    "children": [],
    "dir": true,
    "group": "root",
@@ -2587,7 +3186,8 @@
   },
   "/usr/share": {
    "children": [
-    "man"
+    "man",
+    "zoneinfo"
    ],
    "dir": true,
    "group": "root",
@@ -2614,9 +3214,11 @@
     "bash.1.gz",
     "cat.1.gz",
     "chattr.1.gz",
+    "chgrp.1.gz",
     "chmod.1.gz",
     "chown.1.gz",
     "clear.1.gz",
+    "cmp.1.gz",
     "cp.1.gz",
     "crontab.1.gz",
     "curl.1.gz",
@@ -2625,10 +3227,12 @@
     "date.1.gz",
     "dd.1.gz",
     "df.1.gz",
+    "diff.1.gz",
     "dig.1.gz",
     "dir.1.gz",
     "dirname.1.gz",
     "dmesg.1.gz",
+    "du.1.gz",
     "echo.1.gz",
     "egrep.1.gz",
     "env.1.gz",
@@ -2636,9 +3240,11 @@
     "fgrep.1.gz",
     "file.1.gz",
     "find.1.gz",
+    "flock.1.gz",
     "free.1.gz",
     "gcc-11.1.gz",
     "gcc.1.gz",
+    "getent.1.gz",
     "git.1.gz",
     "grep.1.gz",
     "groups.1.gz",
@@ -2647,19 +3253,26 @@
     "head.1.gz",
     "host.1.gz",
     "hostname.1.gz",
+    "hostnamectl.1.gz",
     "htop.1.gz",
     "id.1.gz",
     "journalctl.1.gz",
     "kill.1.gz",
     "last.1.gz",
+    "less.1.gz",
     "ln.1.gz",
     "ls.1.gz",
     "lsattr.1.gz",
+    "lsb_release.1.gz",
     "lscpu.1.gz",
+    "man.1.gz",
     "mawk.1.gz",
     "md5sum.1.gz",
     "mkdir.1.gz",
+    "mktemp.1.gz",
+    "more.1.gz",
     "mv.1.gz",
+    "nano.1.gz",
     "nc.1.gz",
     "nc.openbsd.1.gz",
     "nice.1.gz",
@@ -2672,13 +3285,16 @@
     "pgrep.1.gz",
     "printenv.1.gz",
     "ps.1.gz",
+    "pstree.1.gz",
     "pwd.1.gz",
     "python3.1.gz",
     "python3.10.1.gz",
     "readlink.1.gz",
+    "realpath.1.gz",
     "rev.1.gz",
     "rm.1.gz",
     "scp.1.gz",
+    "script.1.gz",
     "sed.1.gz",
     "seq.1.gz",
     "setsid.1.gz",
@@ -2702,6 +3318,8 @@
     "uname.1.gz",
     "uniq.1.gz",
     "uptime.1.gz",
+    "vi.1.gz",
+    "vim.1.gz",
     "w.1.gz",
     "wc.1.gz",
     "wget.1.gz",
@@ -2772,6 +3390,15 @@
    "owner": "root",
    "size": 2644
   },
+  "/usr/share/man/man1/chgrp.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2000
+  },
   "/usr/share/man/man1/chmod.1.gz": {
    "content": "",
    "dir": false,
@@ -2798,6 +3425,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 1532
+  },
+  "/usr/share/man/man1/cmp.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2317
   },
   "/usr/share/man/man1/cp.1.gz": {
    "content": "",
@@ -2871,6 +3507,15 @@
    "owner": "root",
    "size": 4216
   },
+  "/usr/share/man/man1/diff.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2634
+  },
   "/usr/share/man/man1/dig.1.gz": {
    "content": "",
    "dir": false,
@@ -2906,6 +3551,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 4100
+  },
+  "/usr/share/man/man1/du.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 2951
   },
   "/usr/share/man/man1/echo.1.gz": {
    "content": "",
@@ -2970,6 +3624,15 @@
    "owner": "root",
    "size": 11872
   },
+  "/usr/share/man/man1/flock.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 3268
+  },
   "/usr/share/man/man1/free.1.gz": {
    "content": "",
    "dir": false,
@@ -2996,6 +3659,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 1879
+  },
+  "/usr/share/man/man1/getent.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 3585
   },
   "/usr/share/man/man1/git.1.gz": {
    "content": "",
@@ -3069,6 +3741,15 @@
    "owner": "root",
    "size": 4673
   },
+  "/usr/share/man/man1/hostnamectl.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 3902
+  },
   "/usr/share/man/man1/htop.1.gz": {
    "content": "",
    "dir": false,
@@ -3114,6 +3795,15 @@
    "owner": "root",
    "size": 3900
   },
+  "/usr/share/man/man1/less.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4219
+  },
   "/usr/share/man/man1/ln.1.gz": {
    "content": "",
    "dir": false,
@@ -3141,6 +3831,15 @@
    "owner": "root",
    "size": 3384
   },
+  "/usr/share/man/man1/lsb_release.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4536
+  },
   "/usr/share/man/man1/lscpu.1.gz": {
    "content": "",
    "dir": false,
@@ -3149,6 +3848,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 5129
+  },
+  "/usr/share/man/man1/man.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 4853
   },
   "/usr/share/man/man1/mawk.1.gz": {
    "content": "",
@@ -3177,6 +3885,24 @@
    "owner": "root",
    "size": 4537
   },
+  "/usr/share/man/man1/mktemp.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 5170
+  },
+  "/usr/share/man/man1/more.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 5487
+  },
   "/usr/share/man/man1/mv.1.gz": {
    "content": "",
    "dir": false,
@@ -3185,6 +3911,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 5141
+  },
+  "/usr/share/man/man1/nano.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 5804
   },
   "/usr/share/man/man1/nc.1.gz": {
    "content": "",
@@ -3294,6 +4029,15 @@
    "owner": "root",
    "size": 5141
   },
+  "/usr/share/man/man1/pstree.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 6121
+  },
   "/usr/share/man/man1/pwd.1.gz": {
    "content": "",
    "dir": false,
@@ -3330,6 +4074,15 @@
    "owner": "root",
    "size": 2600
   },
+  "/usr/share/man/man1/realpath.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 6438
+  },
   "/usr/share/man/man1/rev.1.gz": {
    "content": "",
    "dir": false,
@@ -3356,6 +4109,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 2804
+  },
+  "/usr/share/man/man1/script.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 6755
   },
   "/usr/share/man/man1/sed.1.gz": {
    "content": "",
@@ -3564,6 +4326,24 @@
    "owner": "root",
    "size": 3162
   },
+  "/usr/share/man/man1/vi.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 7072
+  },
+  "/usr/share/man/man1/vim.1.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 7389
+  },
   "/usr/share/man/man1/w.1.gz": {
    "content": "",
    "dir": false,
@@ -3652,6 +4432,7 @@
     "ifconfig.8.gz",
     "ip.8.gz",
     "iptables.8.gz",
+    "lastlog.8.gz",
     "lsblk.8.gz",
     "lsof.8.gz",
     "mount.8.gz",
@@ -3714,6 +4495,15 @@
    "mtime": "Mar 23  2022",
    "owner": "root",
    "size": 4525
+  },
+  "/usr/share/man/man8/lastlog.8.gz": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 3100
   },
   "/usr/share/man/man8/lsblk.8.gz": {
    "content": "",
@@ -3814,12 +4604,178 @@
    "owner": "root",
    "size": 6529
   },
+  "/usr/share/zoneinfo": {
+   "children": [
+    "Etc",
+    "UTC"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/share/zoneinfo/Etc": {
+   "children": [
+    "UTC"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/usr/share/zoneinfo/Etc/UTC": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 114
+  },
+  "/usr/share/zoneinfo/UTC": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 114
+  },
   "/var": {
    "children": [
+    "cache",
+    "lib",
     "log",
     "run",
+    "spool",
+    "tmp",
     "www"
    ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/cache": {
+   "children": [
+    "apt"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/cache/apt": {
+   "children": [
+    "archives"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/cache/apt/archives": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/lib": {
+   "children": [
+    "apt",
+    "dpkg",
+    "misc",
+    "postgresql",
+    "systemd"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/lib/apt": {
+   "children": [
+    "lists"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/lib/apt/lists": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/lib/dpkg": {
+   "children": [
+    "status"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/lib/dpkg/status": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "-rw-r--r--",
+   "mtime": "Mar 23  2022",
+   "owner": "root",
+   "size": 284512
+  },
+  "/var/lib/misc": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/lib/postgresql": {
+   "children": [
+    "14"
+   ],
+   "dir": true,
+   "group": "postgres",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "postgres"
+  },
+  "/var/lib/postgresql/14": {
+   "children": [
+    "main"
+   ],
+   "dir": true,
+   "group": "postgres",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "postgres"
+  },
+  "/var/lib/postgresql/14/main": {
+   "children": [],
+   "dir": true,
+   "group": "postgres",
+   "mode": "drwx------",
+   "mtime": "Nov  2 14:30",
+   "owner": "postgres"
+  },
+  "/var/lib/systemd": {
+   "children": [],
    "dir": true,
    "group": "root",
    "mode": "drwxr-xr-x",
@@ -3864,6 +4820,42 @@
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 6
+  },
+  "/var/spool": {
+   "children": [
+    "cron"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/spool/cron": {
+   "children": [
+    "crontabs"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/spool/cron/crontabs": {
+   "children": [],
+   "dir": true,
+   "group": "crontab",
+   "mode": "drwx-wx--T",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/var/tmp": {
+   "children": [],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxrwxrwt",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
   },
   "/var/www": {
    "children": [],

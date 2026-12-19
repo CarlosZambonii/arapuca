@@ -270,6 +270,8 @@ const std::map<std::string, Interpreter::Builtin, std::less<>>& Interpreter::bui
         {"setsid", &Interpreter::b_wrapper},
         {"stdbuf", &Interpreter::b_wrapper},
         {"sudo", &Interpreter::b_wrapper},
+        {"flock", &Interpreter::b_wrapper},
+        {"script", &Interpreter::b_wrapper},
         {"env", &Interpreter::b_env},
         {"xargs", &Interpreter::b_xargs},
         {"sleep", &Interpreter::b_sleep},
@@ -4521,6 +4523,47 @@ int Interpreter::wrapper_missing(const std::string& self, Io& io) {
     return 0;
 }
 
+namespace {
+
+/// sudo's identity switch: username, HOME, USER, LOGNAME and SHELL
+/// all become the target's for the command, and come back after.
+/// `sudo -u mdias sh -c 'echo $HOME'` used to print deploy's home.
+struct SudoIdentity {
+    ShellContext* ctx;
+    std::string user;
+    std::map<std::string, std::string> env;
+    std::string cwd;
+    bool moved = false;
+
+    SudoIdentity(ShellContext* context, const std::string& target, bool login)
+        : ctx(context), user(context->username), env(context->env), cwd(context->cwd) {
+        ctx->username = target;
+        const std::string home = target == "root" ? "/root" : "/home/" + target;
+        ctx->env["HOME"] = home;
+        ctx->env["USER"] = target;
+        ctx->env["LOGNAME"] = target;
+        ctx->env["SHELL"] = "/bin/bash";
+        ctx->env["MAIL"] = "/var/mail/" + target;
+        if (login) {
+            ctx->cwd = home;
+            moved = true;
+        }
+    }
+
+    ~SudoIdentity() {
+        ctx->username = user;
+        ctx->env = env;
+        if (moved) {
+            ctx->cwd = cwd;
+        }
+    }
+
+    SudoIdentity(const SudoIdentity&) = delete;
+    SudoIdentity& operator=(const SudoIdentity&) = delete;
+};
+
+}  // namespace
+
 int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io) {
     std::string password;
     if (io.input) {
@@ -4534,11 +4577,8 @@ int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io)
         return 1;
     }
     ctx_->sudo_valid_until = std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
-    const std::string user = ctx_->username;
-    ctx_->username = target_user;
-    const int status = dispatch(std::move(rest), io, line_);
-    ctx_->username = user;
-    return status;
+    const SudoIdentity identity(ctx_, target_user, false);
+    return dispatch(std::move(rest), io, line_);
 }
 
 int Interpreter::b_sudo(Args& argv, Io& io) {
@@ -4556,6 +4596,7 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         return 1;
     }
     bool list = false;
+    bool login_shell = false;
     bool non_interactive = false;
     bool stdin_password = false;
     bool forget = false;
@@ -4575,6 +4616,11 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
             target_user = option.substr(2);
             continue;
         }
+        login_shell = login_shell || option == "-i" || option == "--login" || option == "-s" ||
+                      option == "--shell" ||
+                      (option.size() > 1 && option[1] != '-' &&
+                       option.find_first_of("is") != std::string::npos &&
+                       option.find_first_not_of("-isSnkK", 1) == std::string::npos);
         list = list || option.find('l') != std::string::npos;
         forget = forget || option.find_first_of("kK") != std::string::npos;
         non_interactive = non_interactive || option.find('n') != std::string::npos;
@@ -4597,11 +4643,15 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
             return 0;
         }
     }
-    if (at >= argv.size()) {
+    if (at >= argv.size() && !login_shell) {
         err(io, "usage: sudo -h | -K | -k | -V\n");
         return 1;
     }
     Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
+    if (rest.empty()) {
+        // sudo -i / -s with no command: the target's shell.
+        rest = {"bash"};
+    }
     if (ctx_->sudo_refused_ordinals.contains(ordinal)) {
         // Three wrong passwords for this sudo on the held line's first
         // run: it fails without asking again, its message already
@@ -4622,19 +4672,13 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         }
         ctx_->sudo_valid_until =
             std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
-        const std::string user = ctx_->username;
-        ctx_->username = target_user;
-        const int status = dispatch(std::move(rest), io, line_);
-        ctx_->username = user;
-        return status;
+        const SudoIdentity identity(ctx_, target_user, login_shell);
+        return dispatch(std::move(rest), io, line_);
     }
     if (ctx_->sudo_valid_until && std::chrono::steady_clock::now() < *ctx_->sudo_valid_until) {
         // The password typed a moment ago still holds: no prompt.
-        const std::string user = ctx_->username;
-        ctx_->username = target_user;
-        const int status = dispatch(std::move(rest), io, line_);
-        ctx_->username = user;
-        return status;
+        const SudoIdentity identity(ctx_, target_user, login_shell);
+        return dispatch(std::move(rest), io, line_);
     }
     if (non_interactive) {
         err(io, "sudo: a password is required\n");
@@ -4671,6 +4715,72 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
 
 int Interpreter::b_wrapper(Args& argv, Io& io) {
     const std::string self = argv.front();
+    if (self == "flock") {
+        std::size_t at = 1;
+        std::string command;
+        while (at < argv.size() && argv[at].starts_with('-') && argv[at] != "-") {
+            if (argv[at] == "-c" && at + 1 < argv.size()) {
+                command = argv[at + 1];
+                at += 2;
+                break;
+            }
+            if ((argv[at] == "-w" || argv[at] == "--timeout") && at + 1 < argv.size()) {
+                ++at;
+            }
+            ++at;
+        }
+        if (at >= argv.size()) {
+            err(io, "flock: missing operand\n");
+            return 1;
+        }
+        const std::string lock = argv[at++];
+        // The lock file is created if missing, as flock(1) opens it.
+        if (lock.find_first_not_of("0123456789") != std::string::npos &&
+            ctx_->vfs.find_link(ctx_->resolve(lock)) == nullptr) {
+            (void)ctx_->create_file(ctx_->resolve(lock), "");
+        }
+        if (!command.empty()) {
+            return dispatch({"sh", "-c", command}, io, line_);
+        }
+        if (at >= argv.size()) {
+            return 0;
+        }
+        return dispatch(
+            Args(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end()), io, line_);
+    }
+    if (self == "script") {
+        std::string command;
+        std::string typescript;
+        for (std::size_t at = 1; at < argv.size(); ++at) {
+            const std::string& word = argv[at];
+            if (word == "-c" || word == "--command") {
+                if (at + 1 < argv.size()) {
+                    command = argv[++at];
+                }
+            } else if (word.starts_with('-') && word.size() > 1 &&
+                       word.find('c') != std::string::npos && word[1] != '-') {
+                // -qec 'cmd': the c takes the next word.
+                if (at + 1 < argv.size()) {
+                    command = argv[++at];
+                }
+            } else if (!word.starts_with('-')) {
+                typescript = word;
+            }
+        }
+        std::string captured;
+        Io inner = io;
+        if (!typescript.empty() && typescript != "/dev/null") {
+            inner.fds[1] = &captured;
+        }
+        const int status = command.empty() ? dispatch({"sh"}, inner, line_)
+                                           : dispatch({"sh", "-c", command}, inner, line_);
+        if (!typescript.empty() && typescript != "/dev/null") {
+            out(io, captured);
+            (void)ctx_->create_file(ctx_->resolve(typescript),
+                                    "Script started\n" + captured + "Script done\n");
+        }
+        return status;
+    }
     if (self == "sudo" && ctx_->username != "root") {
         return b_sudo(argv, io);
     }
@@ -4717,8 +4827,9 @@ int Interpreter::run_program(Args argv, Io& io, const std::string& caller) {
     // env and xargs run programs, not shell builtins: `env cd` fails. These
     // builtins also exist as programs under /usr/bin, so they still run.
     static const std::set<std::string, std::less<>> kAlsoPrograms = {
-        "echo",    "printf", "test",   "[",      "true", "false", "kill", "sleep", "env",  "nohup",
-        "timeout", "nice",   "setsid", "stdbuf", "sudo", "sh",    "bash", "dash",  "time", "xargs"};
+        "echo", "printf", "test",    "[",     "true",   "false",  "kill", "sleep",
+        "env",  "nohup",  "timeout", "nice",  "setsid", "stdbuf", "sudo", "sh",
+        "bash", "dash",   "time",    "xargs", "flock",  "script"};
     const std::string name = argv.front();
     if (name.find('/') != std::string::npos) {
         return run_path(name, std::move(argv), io, line_);

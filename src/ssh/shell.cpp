@@ -817,7 +817,64 @@ std::int64_t epoch_of_ls_stamp(const std::string& stamp, Persona persona) {
 
 std::string remembered_snapshot(const VfsNode& node) {
     return node.owner + "\0" + node.group + "\0" + node.mode + "\0" + std::to_string(node.size()) +
-           "\0" + node.content;
+           "\0" + node.link_target + "\0" + node.content;
+}
+
+/// The remembered name for a path: a top-level /tmp mark keeps its
+/// plain base name (the old state's spelling), anything deeper or
+/// elsewhere is the path without its leading slash.
+std::string remembered_name(const std::string& path) {
+    if (path.starts_with("/tmp/") && path.find('/', 5) == std::string::npos) {
+        return path.substr(5);
+    }
+    return path.substr(1);
+}
+
+std::string remembered_path(const std::string& name) {
+    return name.find('/') == std::string::npos ? "/tmp/" + name : "/" + name;
+}
+
+/// The roots a session's marks are harvested from.
+std::vector<std::string> remembered_roots(const ShellContext& context) {
+    if (context.persona == Persona::Busybox) {
+        return {"/tmp"};
+    }
+    std::vector<std::string> roots{"/tmp", "/dev/shm", "/var/tmp"};
+    const std::string home = context.home();
+    if (!home.empty() && home != "/") {
+        roots.push_back(home);
+    }
+    return roots;
+}
+
+/// Every file and link under the remembered roots, by remembered
+/// name. Directories are walked, not remembered themselves; the
+/// walk is bounded in depth and count.
+std::map<std::string, std::string> remembered_walk(const ShellContext& context) {
+    std::map<std::string, std::string> found;
+    std::vector<std::pair<std::string, int>> stack;
+    for (const std::string& root : remembered_roots(context)) {
+        stack.emplace_back(root, 0);
+    }
+    while (!stack.empty() && found.size() < 256) {
+        const auto [dir, depth] = stack.back();
+        stack.pop_back();
+        for (const std::string& name : context.vfs.list(dir)) {
+            const std::string path = (dir == "/" ? "" : dir) + "/" + name;
+            const VfsNode* node = context.vfs.find_link(path);
+            if (node == nullptr) {
+                continue;
+            }
+            if (node->is_directory && !node->is_link()) {
+                if (depth < 4) {
+                    stack.emplace_back(path, depth + 1);
+                }
+            } else {
+                found[remembered_name(path)] = path;
+            }
+        }
+    }
+    return found;
 }
 
 void seed_persona_memory(ShellContext& context) {
@@ -826,24 +883,49 @@ void seed_persona_memory(ShellContext& context) {
     }
     const auto& state = context.clock->state();
     const char* persona_name = context.persona == Persona::Busybox ? "telnet" : "ssh";
+    // The tree as shipped is the baseline: only what a session adds
+    // or changes under the remembered roots is harvested, so the
+    // staged .bashrc does not spend the remembered cap.
+    for (const auto& [name, path] : remembered_walk(context)) {
+        if (const VfsNode* node = context.vfs.find_link(path)) {
+            context.remembered_tmp_seen[name] = remembered_snapshot(*node);
+        }
+    }
     for (const core::RememberedFile& file : state->remembered_files(persona_name)) {
-        const std::string path = "/tmp/" + file.name;
+        const std::string path = remembered_path(file.name);
         if (context.vfs.find_link(path) != nullptr) {
             continue;
         }
+        // Parent directories the mark lived in come back with it.
+        for (std::size_t slash = path.find('/', 1); slash != std::string::npos;
+             slash = path.find('/', slash + 1)) {
+            const std::string parent = path.substr(0, slash);
+            if (context.vfs.find_link(parent) == nullptr && context.vfs.create_directory(parent)) {
+                (void)context.vfs.set_owner(
+                    parent, file.owner, file.group.empty() ? file.owner : file.group);
+            }
+        }
         context.vfs.set_clock(ls_stamp(file.mtime_epoch, context.persona), file.mtime_epoch);
-        if (context.vfs.create_file(path, file.content)) {
-            (void)context.vfs.set_owner(
-                path, file.owner, file.group.empty() ? file.owner : file.group);
-            if (!file.mode.empty()) {
-                (void)context.vfs.set_mode(path, file.mode);
+        const bool link = !file.mode.empty() && file.mode.front() == 'l';
+        const bool made = link ? context.vfs.create_link(path, file.content)
+                               : context.vfs.create_file(path, file.content);
+        if (made) {
+            if (link) {
+                (void)context.vfs.set_link_owner(
+                    path, file.owner, file.group.empty() ? file.owner : file.group);
+            } else {
+                (void)context.vfs.set_owner(
+                    path, file.owner, file.group.empty() ? file.owner : file.group);
+                if (!file.mode.empty()) {
+                    (void)context.vfs.set_mode(path, file.mode);
+                }
+                if (file.declared_size > file.content.size()) {
+                    (void)context.vfs.set_declared_size(
+                        path, static_cast<std::size_t>(file.declared_size));
+                }
             }
             if (file.inode != 0) {
                 (void)context.vfs.set_inode(path, static_cast<std::size_t>(file.inode));
-            }
-            if (file.declared_size > file.content.size()) {
-                (void)context.vfs.set_declared_size(path,
-                                                    static_cast<std::size_t>(file.declared_size));
             }
             context.remembered_tmp.insert(file.name);
             if (const VfsNode* seeded = context.vfs.find_link(path)) {
@@ -902,11 +984,12 @@ void harvest_persona_memory(ShellContext& context) {
     if (context.clock == nullptr || context.clock->state() == nullptr) {
         return;
     }
+    const std::map<std::string, std::string> walk = remembered_walk(context);
     std::vector<core::RememberedFile> upserts;
     std::set<std::string> present;
-    for (const std::string& name : context.vfs.list("/tmp")) {
-        const VfsNode* node = context.vfs.find_link("/tmp/" + name);
-        if (node == nullptr || node->is_directory || node->is_link()) {
+    for (const auto& [name, path] : walk) {
+        const VfsNode* node = context.vfs.find_link(path);
+        if (node == nullptr || node->is_directory) {
             continue;
         }
         present.insert(name);
@@ -916,7 +999,7 @@ void harvest_persona_memory(ShellContext& context) {
             continue;  // unchanged here: another session's delete stands
         }
         core::RememberedFile file{name,
-                                  node->content,
+                                  node->is_link() ? node->link_target : node->content,
                                   node->owner,
                                   node->mtime_epoch != 0
                                       ? node->mtime_epoch
@@ -950,8 +1033,8 @@ void harvest_persona_memory(ShellContext& context) {
     }
     // What is here now is what this session has seen, kept or not.
     context.remembered_tmp_seen.clear();
-    for (const std::string& name : present) {
-        if (const VfsNode* node = context.vfs.find_link("/tmp/" + name)) {
+    for (const auto& [name, path] : walk) {
+        if (const VfsNode* node = context.vfs.find_link(path)) {
             context.remembered_tmp_seen[name] = remembered_snapshot(*node);
         }
     }
@@ -2210,6 +2293,23 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
         context_.cwd = context_.home();
     }
     seed_default_environment(context_);
+    if (context_.persona == Persona::Bash) {
+        // What ~/.bashrc sets on Ubuntu, so the session answers like
+        // the file it can cat: prompt, aliases, history sizes.
+        context_.vars.try_emplace("PS1", "${debian_chroot:+($debian_chroot)}\\u@\\h:\\w\\$ ");
+        context_.vars.try_emplace("PS2", "> ");
+        context_.vars.try_emplace("HISTSIZE", "1000");
+        context_.vars.try_emplace("HISTFILESIZE", "2000");
+        context_.vars.try_emplace("HISTCONTROL", "ignoredups:ignorespace");
+        context_.env.try_emplace("HISTFILE", context_.home() + "/.bash_history");
+        context_.aliases.try_emplace("ll", "ls -alF");
+        context_.aliases.try_emplace("la", "ls -A");
+        context_.aliases.try_emplace("l", "ls -CF");
+        context_.aliases.try_emplace("grep", "grep --color=auto");
+        context_.aliases.try_emplace("fgrep", "fgrep --color=auto");
+        context_.aliases.try_emplace("egrep", "egrep --color=auto");
+        context_.aliases.try_emplace("ls", "ls --color=auto");
+    }
     seed_bash_arrays(context_);
     recount_variable_bytes(context_);
 }
@@ -2799,7 +2899,12 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
     }
     const std::string user = context.username;
     const std::string target = context.pending_sudo_user;
+    const std::map<std::string, std::string> saved_env = context.env;
     context.username = target;
+    context.env["HOME"] = target == "root" ? "/root" : "/home/" + target;
+    context.env["USER"] = target;
+    context.env["LOGNAME"] = target;
+    context.env["SHELL"] = "/bin/bash";
     std::string quoted;
     for (const std::string& word : command) {
         if (!quoted.empty()) {
@@ -2831,6 +2936,7 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
         context.history.pop_back();
     }
     shell.context().username = user;
+    shell.context().env = saved_env;
     if (!shell.context().pending_sudo_frames.empty() && shell.context().pending_sudo.empty()) {
         Shell::Result rest = run_sudo_frames(shell, registry, result.status);
         append_result(result, rest);

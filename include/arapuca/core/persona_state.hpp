@@ -31,7 +31,10 @@ namespace arapuca::core {
 /// A file an attacker left in /tmp that the persona remembers between
 /// sessions. Content is capped hard; see PersonaState.
 struct RememberedFile {
-    std::string name;  ///< base name only, never a path
+    /// Base name for a top-level /tmp mark, else a relative path
+    /// under a remembered root (tmp/sub/file, home/<user>/file,
+    /// dev/shm/file). Never absolute, never with "..".
+    std::string name;
     std::string content;
     std::string owner;
     std::int64_t mtime_epoch = 0;

@@ -56,6 +56,43 @@ root:
       hostname:
         type: file
         content: "srv-web-03\n"
+      localtime: {type: link, target: "/usr/share/zoneinfo/Etc/UTC"}
+      nsswitch.conf:
+        type: file
+        content: |
+          passwd:         files systemd
+          group:          files systemd
+          shadow:         files
+          gshadow:        files
+          hosts:          files mdns4_minimal [NOTFOUND=return] dns
+          networks:       files
+          protocols:      db files
+          services:       db files
+          ethers:         db files
+          rpc:            db files
+          netgroup:       nis
+      ssl:
+        type: dir
+        children:
+          certs:
+            type: dir
+            children:
+              "ca-certificates.crt": {type: file, size: 214509, mtime: "Mar 23  2022"}
+              "002c0b4f.0": {type: link, target: "ca-certificates.crt"}
+          "openssl.cnf":
+            type: file
+            content: |
+              openssl_conf = openssl_init
+              [openssl_init]
+              providers = provider_sect
+              [provider_sect]
+              default = default_sect
+              [default_sect]
+              activate = 1
+          private:
+            type: dir
+            mode: "drwx--x---"
+            group: ssl-cert
       issue:
         type: file
         content: |+
@@ -272,6 +309,44 @@ root:
               PasswordAuthentication yes
               X11Forwarding yes
               UsePAM yes
+          ssh_config:
+            type: file
+            content: |
+              Host *
+                  SendEnv LANG LC_*
+                  HashKnownHosts yes
+                  GSSAPIAuthentication yes
+          moduli: {type: file, size: 269702, mtime: "Mar 23  2022"}
+          "ssh_host_rsa_key":
+            type: file
+            mode: "-rw-------"
+            content: |
+              -----BEGIN OPENSSH PRIVATE KEY-----
+              staged-host-key-material-not-a-real-key
+              -----END OPENSSH PRIVATE KEY-----
+          "ssh_host_rsa_key.pub":
+            type: file
+            content: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7stagedhostkeymaterial root@srv-web-03\n"
+          "ssh_host_ecdsa_key":
+            type: file
+            mode: "-rw-------"
+            content: |
+              -----BEGIN OPENSSH PRIVATE KEY-----
+              staged-host-key-material-not-a-real-key
+              -----END OPENSSH PRIVATE KEY-----
+          "ssh_host_ecdsa_key.pub":
+            type: file
+            content: "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYstaged root@srv-web-03\n"
+          "ssh_host_ed25519_key":
+            type: file
+            mode: "-rw-------"
+            content: |
+              -----BEGIN OPENSSH PRIVATE KEY-----
+              staged-host-key-material-not-a-real-key
+              -----END OPENSSH PRIVATE KEY-----
+          "ssh_host_ed25519_key.pub":
+            type: file
+            content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIstagedhostkey root@srv-web-03\n"
   home:
     type: dir
     children:
@@ -795,6 +870,25 @@ root:
           openssl: {type: file, mode: "-rwxr-xr-x", size: 727640, elf: true, mtime: "Mar 23  2022"}
           passwd: {type: file, mode: "-rwsr-xr-x", size: 59976, elf: true, mtime: "Mar 23  2022"}
           perl: {type: file, mode: "-rwxr-xr-x", size: 3807808, elf: true, mtime: "Mar 23  2022"}
+          chgrp: {type: file, mode: "-rwxr-xr-x", size: 20000, elf: true, mtime: "Mar 23  2022"}
+          cmp: {type: file, mode: "-rwxr-xr-x", size: 33711, elf: true, mtime: "Mar 23  2022"}
+          diff: {type: file, mode: "-rwxr-xr-x", size: 47422, elf: true, mtime: "Mar 23  2022"}
+          du: {type: file, mode: "-rwxr-xr-x", size: 61133, elf: true, mtime: "Mar 23  2022"}
+          flock: {type: file, mode: "-rwxr-xr-x", size: 74844, elf: true, mtime: "Mar 23  2022"}
+          getent: {type: file, mode: "-rwxr-xr-x", size: 88555, elf: true, mtime: "Mar 23  2022"}
+          hostnamectl: {type: file, mode: "-rwxr-xr-x", size: 102266, elf: true, mtime: "Mar 23  2022"}
+          lastlog: {type: file, mode: "-rwxr-xr-x", size: 115977, elf: true, mtime: "Mar 23  2022"}
+          less: {type: file, mode: "-rwxr-xr-x", size: 129688, elf: true, mtime: "Mar 23  2022"}
+          lsb_release: {type: file, mode: "-rwxr-xr-x", size: 143399, elf: true, mtime: "Mar 23  2022"}
+          man: {type: file, mode: "-rwxr-xr-x", size: 157110, elf: true, mtime: "Mar 23  2022"}
+          mktemp: {type: file, mode: "-rwxr-xr-x", size: 170821, elf: true, mtime: "Mar 23  2022"}
+          more: {type: file, mode: "-rwxr-xr-x", size: 184532, elf: true, mtime: "Mar 23  2022"}
+          nano: {type: file, mode: "-rwxr-xr-x", size: 198243, elf: true, mtime: "Mar 23  2022"}
+          pstree: {type: file, mode: "-rwxr-xr-x", size: 211954, elf: true, mtime: "Mar 23  2022"}
+          realpath: {type: file, mode: "-rwxr-xr-x", size: 225665, elf: true, mtime: "Mar 23  2022"}
+          script: {type: file, mode: "-rwxr-xr-x", size: 239376, elf: true, mtime: "Mar 23  2022"}
+          vi: {type: file, mode: "-rwxr-xr-x", size: 253087, elf: true, mtime: "Mar 23  2022"}
+          vim: {type: file, mode: "-rwxr-xr-x", size: 266798, elf: true, mtime: "Mar 23  2022"}
           pgrep: {type: file, mode: "-rwxr-xr-x", size: 30952, elf: true, mtime: "Mar 23  2022"}
           pidof: {type: file, mode: "-rwxr-xr-x", size: 18272, elf: true, mtime: "Mar 23  2022"}
           ping: {type: file, mode: "-rwxr-xr-x", size: 77432, elf: true, mtime: "Mar 23  2022"}
@@ -844,14 +938,54 @@ root:
           "yes": {type: file, mode: "-rwxr-xr-x", size: 31144, elf: true, mtime: "Mar 23  2022"}
       lib:
         type: dir
+        children:
+          x86_64-linux-gnu:
+            type: dir
+            children:
+              "libc.so.6": {type: file, mode: "-rwxr-xr-x", size: 2220400, elf: true, mtime: "Mar 23  2022"}
+              "libstdc++.so.6": {type: file, mode: "-rw-r--r--", size: 2260296, elf: true, mtime: "Mar 23  2022"}
+              "libssl.so.3": {type: file, mode: "-rw-r--r--", size: 671240, elf: true, mtime: "Mar 23  2022"}
+              "libcrypto.so.3": {type: file, mode: "-rw-r--r--", size: 4456440, elf: true, mtime: "Mar 23  2022"}
+              "libz.so.1": {type: file, mode: "-rw-r--r--", size: 108936, elf: true, mtime: "Mar 23  2022"}
+          ssl:
+            type: dir
+            children:
+              certs: {type: link, target: "/etc/ssl/certs"}
+              "openssl.cnf": {type: link, target: "/etc/ssl/openssl.cnf"}
+          locale:
+            type: dir
+            children:
+              "locale-archive": {type: file, size: 11264000, mtime: "Mar 23  2022"}
+          python3.10:
+            type: dir
+            children:
+              "os.py": {type: file, size: 39711, mtime: "Mar 23  2022"}
       lib32:
         type: dir
       lib64:
         type: dir
+        children:
+          "ld-linux-x86-64.so.2": {type: file, mode: "-rwxr-xr-x", size: 240936, elf: true, mtime: "Mar 23  2022"}
       libx32:
         type: dir
       local:
         type: dir
+        children:
+          bin: {type: dir}
+          etc: {type: dir}
+          games: {type: dir}
+          include: {type: dir}
+          lib: {type: dir}
+          man: {type: link, target: "share/man"}
+          sbin: {type: dir}
+          share:
+            type: dir
+            children:
+              man:
+                type: dir
+                children:
+                  man1: {type: dir}
+          src: {type: dir}
       sbin:
         type: dir
         children:
@@ -867,6 +1001,14 @@ root:
       share:
         type: dir
         children:
+          zoneinfo:
+            type: dir
+            children:
+              Etc:
+                type: dir
+                children:
+                  UTC: {type: file, size: 114, mtime: "Mar 23  2022"}
+              UTC: {type: file, size: 114, mtime: "Mar 23  2022"}
           # The manual pages whereis names. Each holds only a gzip header,
           # what `file` and `zcat | head -c` look at first.
           man:
@@ -937,6 +1079,24 @@ root:
                   "passwd.1.gz": {type: file, size: 3088, gzip: true, mtime: "Mar 23  2022"}
                   "perl.1.gz": {type: file, size: 6837, gzip: true, mtime: "Mar 23  2022"}
                   "printenv.1.gz": {type: file, size: 5524, gzip: true, mtime: "Mar 23  2022"}
+                  "chgrp.1.gz": {type: file, size: 2000, gzip: true, mtime: "Mar 23  2022"}
+                  "cmp.1.gz": {type: file, size: 2317, gzip: true, mtime: "Mar 23  2022"}
+                  "diff.1.gz": {type: file, size: 2634, gzip: true, mtime: "Mar 23  2022"}
+                  "du.1.gz": {type: file, size: 2951, gzip: true, mtime: "Mar 23  2022"}
+                  "flock.1.gz": {type: file, size: 3268, gzip: true, mtime: "Mar 23  2022"}
+                  "getent.1.gz": {type: file, size: 3585, gzip: true, mtime: "Mar 23  2022"}
+                  "hostnamectl.1.gz": {type: file, size: 3902, gzip: true, mtime: "Mar 23  2022"}
+                  "less.1.gz": {type: file, size: 4219, gzip: true, mtime: "Mar 23  2022"}
+                  "lsb_release.1.gz": {type: file, size: 4536, gzip: true, mtime: "Mar 23  2022"}
+                  "man.1.gz": {type: file, size: 4853, gzip: true, mtime: "Mar 23  2022"}
+                  "mktemp.1.gz": {type: file, size: 5170, gzip: true, mtime: "Mar 23  2022"}
+                  "more.1.gz": {type: file, size: 5487, gzip: true, mtime: "Mar 23  2022"}
+                  "nano.1.gz": {type: file, size: 5804, gzip: true, mtime: "Mar 23  2022"}
+                  "pstree.1.gz": {type: file, size: 6121, gzip: true, mtime: "Mar 23  2022"}
+                  "realpath.1.gz": {type: file, size: 6438, gzip: true, mtime: "Mar 23  2022"}
+                  "script.1.gz": {type: file, size: 6755, gzip: true, mtime: "Mar 23  2022"}
+                  "vi.1.gz": {type: file, size: 7072, gzip: true, mtime: "Mar 23  2022"}
+                  "vim.1.gz": {type: file, size: 7389, gzip: true, mtime: "Mar 23  2022"}
                   "pgrep.1.gz": {type: file, size: 4210, gzip: true, mtime: "Mar 23  2022"}
                   "ps.1.gz": {type: file, size: 5141, gzip: true, mtime: "Mar 23  2022"}
                   "pwd.1.gz": {type: file, size: 2989, gzip: true, mtime: "Mar 23  2022"}
@@ -990,6 +1150,7 @@ root:
                   "lsof.8.gz": {type: file, size: 9100, gzip: true, mtime: "Mar 23  2022"}
                   "netstat.8.gz": {type: file, size: 1528, gzip: true, mtime: "Mar 23  2022"}
                   "mount.8.gz": {type: file, size: 7600, gzip: true, mtime: "Mar 23  2022"}
+                  "lastlog.8.gz": {type: file, size: 3100, gzip: true, mtime: "Mar 23  2022"}
                   "pidof.8.gz": {type: file, size: 2980, gzip: true, mtime: "Mar 23  2022"}
                   "ping.8.gz": {type: file, size: 6844, gzip: true, mtime: "Mar 23  2022"}
                   "route.8.gz": {type: file, size: 3900, gzip: true, mtime: "Mar 23  2022"}
@@ -1016,6 +1177,51 @@ root:
             content: |
               Nov  2 06:25:01 srv-web-03 CRON[41881]: (deploy) CMD (/opt/app/scripts/sync.sh)
       run: {type: link, target: "../run"}
+      tmp:
+        type: dir
+        mode: "drwxrwxrwt"
+      lib:
+        type: dir
+        children:
+          postgresql:
+            type: dir
+            owner: postgres
+            group: postgres
+            children:
+              "14":
+                type: dir
+                owner: postgres
+                group: postgres
+                children:
+                  main:
+                    type: dir
+                    owner: postgres
+                    group: postgres
+                    mode: "drwx------"
+          dpkg:
+            type: dir
+            children:
+              status: {type: file, size: 284512, mtime: "Mar 23  2022"}
+          apt:
+            type: dir
+            children:
+              lists: {type: dir}
+          systemd: {type: dir}
+          "misc": {type: dir}
+      cache:
+        type: dir
+        children:
+          apt:
+            type: dir
+            children:
+              archives: {type: dir}
+      spool:
+        type: dir
+        children:
+          cron:
+            type: dir
+            children:
+              crontabs: {type: dir, mode: "drwx-wx--T", group: crontab}
       www:
         type: dir
         owner: www-data

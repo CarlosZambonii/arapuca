@@ -2001,6 +2001,25 @@ const std::vector<KnownProgram>& known_programs() {
         {"openssl", "/usr/bin/openssl", "man1/openssl.1.gz"},
         {"passwd", "/usr/bin/passwd", "man1/passwd.1.gz"},
         {"perl", "/usr/bin/perl", "man1/perl.1.gz"},
+        {"chgrp", "/usr/bin/chgrp", "man1/chgrp.1.gz"},
+        {"cmp", "/usr/bin/cmp", "man1/cmp.1.gz"},
+        {"diff", "/usr/bin/diff", "man1/diff.1.gz"},
+        {"du", "/usr/bin/du", "man1/du.1.gz"},
+        {"flock", "/usr/bin/flock", "man1/flock.1.gz"},
+        {"getent", "/usr/bin/getent", "man1/getent.1.gz"},
+        {"hostnamectl", "/usr/bin/hostnamectl", "man1/hostnamectl.1.gz"},
+        {"lastlog", "/usr/bin/lastlog", "man8/lastlog.8.gz"},
+        {"less", "/usr/bin/less", "man1/less.1.gz"},
+        {"lsb_release", "/usr/bin/lsb_release", "man1/lsb_release.1.gz"},
+        {"man", "/usr/bin/man", "man1/man.1.gz"},
+        {"mktemp", "/usr/bin/mktemp", "man1/mktemp.1.gz"},
+        {"more", "/usr/bin/more", "man1/more.1.gz"},
+        {"nano", "/usr/bin/nano", "man1/nano.1.gz"},
+        {"pstree", "/usr/bin/pstree", "man1/pstree.1.gz"},
+        {"realpath", "/usr/bin/realpath", "man1/realpath.1.gz"},
+        {"script", "/usr/bin/script", "man1/script.1.gz"},
+        {"vi", "/usr/bin/vi", "man1/vi.1.gz"},
+        {"vim", "/usr/bin/vim", "man1/vim.1.gz"},
         {"pgrep", "/usr/bin/pgrep", "man1/pgrep.1.gz"},
         {"pidof", "/usr/bin/pidof", "man8/pidof.8.gz"},
         {"ping", "/usr/bin/ping", "man8/ping.8.gz"},
@@ -5687,8 +5706,32 @@ CommandOutcome cmd_w(ShellContext& context, const std::vector<std::string>& argv
         login_at << std::put_time(&utc, "%Y-%m-%d %H:%M");
     }
     if (argv.front() == "who") {
+        const auto clock = host_clock(context);
+        const std::time_t boot = clock->boot_epoch();
+        std::tm boot_utc{};
+        std::ostringstream boot_at;
+        if (::gmtime_r(&boot, &boot_utc) != nullptr) {
+            boot_at << std::put_time(&boot_utc, "%Y-%m-%d %H:%M");
+        }
+        std::string out;
+        bool boot_only = false;
+        for (std::size_t i = 1; i < argv.size(); ++i) {
+            const std::string& word = argv[i];
+            if (word == "-b" || word == "--boot") {
+                boot_only = true;
+            } else if (word == "-H" || word == "--heading") {
+                out += "NAME     LINE         TIME             COMMENT\n";
+            } else if (word == "-r" || word == "--runlevel") {
+                out += "         run-level 5 " + boot_at.str() + "\n";
+            } else if (word == "-u" || word == "--users" || word == "-a" || word == "--all") {
+                // the session line below is the users line
+            }
+        }
+        if (boot_only) {
+            return ok(out + "         system boot  " + boot_at.str() + "\n");
+        }
         // who leaves the host out, brackets and all, when utmp has none.
-        return ok(padded(context.username, 8) + " pts/0        " + login_at.str() +
+        return ok(out + padded(context.username, 8) + " pts/0        " + login_at.str() +
                   (context.client_address.empty() ? std::string("\n")
                                                   : " (" + context.client_address + ")\n"));
     }
@@ -6908,9 +6951,15 @@ CommandOutcome cmd_dig(ShellContext& context, const std::vector<std::string>& ar
         out += "\n;; ANSWER SECTION:\n" + question + ".\t\t300\tIN\t" + query.type + "\t" + data +
                "\n";
     }
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+    std::array<char, 40> when{};
+    if (::gmtime_r(&now, &utc) != nullptr) {
+        (void)std::strftime(when.data(), when.size(), "%a %b %e %H:%M:%S UTC %Y", &utc);
+    }
     out += "\n;; Query time: " + std::to_string(query_time) + " msec\n;; SERVER: " + query.server +
-           "#53(" + query.server + ") (UDP)\n;; WHEN: " + wget_stamp() +
-           " UTC\n;; MSG SIZE  rcvd: " + std::to_string(msg_size) + "\n";
+           "#53(" + query.server + ") (UDP)\n;; WHEN: " + when.data() +
+           "\n;; MSG SIZE  rcvd: " + std::to_string(msg_size) + "\n";
     return ok(out);
 }
 
@@ -7727,7 +7776,7 @@ CommandOutcome cmd_gzip(ShellContext& context, const std::vector<std::string>& a
     return outcome;
 }
 
-CommandOutcome cmd_openssl(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+CommandOutcome cmd_openssl(ShellContext& context, const std::vector<std::string>& argv) {
     const std::string action = argv.size() > 1 ? argv[1] : std::string();
     if (action == "version") {
         return ok(has_flag(argv, 'a')
@@ -7737,12 +7786,36 @@ CommandOutcome cmd_openssl(ShellContext& /*context*/, const std::vector<std::str
                         "OPENSSLDIR: \"/usr/lib/ssl\"\n"
                       : "OpenSSL 3.0.2 15 Mar 2022 (Library: OpenSSL 3.0.2 15 Mar 2022)\n");
     }
+    if (action == "list") {
+        const bool commands = argv.size() < 3 || argv[2] == "-commands" || argv[2] == "--commands";
+        if (commands) {
+            return ok(
+                "asn1parse         ca                ciphers           cms\n"
+                "crl               dgst              dhparam           dsa\n"
+                "ec                enc               engine            errstr\n"
+                "fipsinstall       genpkey           genrsa            info\n"
+                "kdf               list              mac               ocsp\n"
+                "passwd            pkcs12            pkcs7             pkcs8\n"
+                "pkey              pkeyparam         pkeyutl           prime\n"
+                "rand              rehash            req               rsa\n"
+                "s_client          s_server          s_time            sess_id\n"
+                "smime             speed             spkac             srp\n"
+                "storeutl          ts                verify            version\n"
+                "x509\n");
+        }
+        return ok(
+            "Providers:\n  default\n    name: OpenSSL Default Provider\n"
+            "    version: 3.0.2\n    status: active\n");
+    }
     if (action == "rand") {
         long count = 16;
         bool hex = has_flag(argv, 'x') || has_option(argv, "-hex");
+        bool base64 = has_option(argv, "-base64");
         for (std::size_t i = 2; i < argv.size(); ++i) {
             if (argv[i] == "-hex") {
                 hex = true;
+            } else if (argv[i] == "-base64") {
+                base64 = true;
             } else if (argv[i].starts_with('-')) {
                 return fail("rand: Unknown option: " + argv[i] +
                             "\nrand: Use -help for summary.\n");
@@ -7760,21 +7833,48 @@ CommandOutcome cmd_openssl(ShellContext& /*context*/, const std::vector<std::str
             }
         }
         count = std::clamp(count, 0L, 4096L);
-        std::string out;
+        // The session's own stream: two sessions, and two calls in
+        // one session, draw different bytes.
         std::uint64_t state =
-            0x9E3779B97F4A7C15ULL ^ static_cast<std::uint64_t>(std::time(nullptr));
+            (static_cast<std::uint64_t>(context.random_state) << 32U) | 0x9E3779B9ULL;
+        std::string raw;
         for (long i = 0; i < count; ++i) {
             state ^= state << 13U;
             state ^= state >> 7U;
             state ^= state << 17U;
-            const auto byte = static_cast<char>(state & 0xFFU);
-            if (hex) {
-                out += std::format("{:02x}", static_cast<unsigned char>(byte));
-            } else {
-                out += byte;
-            }
+            raw += static_cast<char>(state >> 32U);
         }
-        return ok(out + (hex ? "\n" : ""));
+        context.random_state = static_cast<std::uint32_t>(state >> 32U) + 1;
+        if (hex) {
+            std::string out;
+            for (const char ch : raw) {
+                out += std::format("{:02x}", static_cast<unsigned char>(ch));
+            }
+            return ok(out + "\n");
+        }
+        if (base64) {
+            static constexpr std::string_view kAlphabet =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::string out;
+            for (std::size_t i = 0; i < raw.size(); i += 3) {
+                const std::size_t left = raw.size() - i;
+                std::uint32_t value = static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i]))
+                                      << 16U;
+                if (left > 1) {
+                    value |= static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i + 1]))
+                             << 8U;
+                }
+                if (left > 2) {
+                    value |= static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i + 2]));
+                }
+                out += kAlphabet[(value >> 18U) & 63U];
+                out += kAlphabet[(value >> 12U) & 63U];
+                out += left > 1 ? kAlphabet[(value >> 6U) & 63U] : '=';
+                out += left > 2 ? kAlphabet[value & 63U] : '=';
+            }
+            return ok(out + "\n");
+        }
+        return ok(raw);
     }
     if (action == "s_client") {
         return fail(
@@ -8063,6 +8163,671 @@ CommandOutcome cmd_interpreter(ShellContext& context, const std::vector<std::str
 
 }  // namespace
 
+// --- base commands that were missing -------------------------------------
+// du, chgrp, getent, diff, cmp, editors, pagers, man, mktemp,
+// realpath, pstree, lastlog, hostnamectl, lsb_release: staged, minimal
+// and coherent with the tree they read.
+
+std::uint64_t subtree_bytes(const ShellContext& context, const std::string& path, int depth) {
+    const VfsNode* node = context.vfs.find_link(path);
+    if (node == nullptr || depth > 32) {
+        return 0;
+    }
+    if (!node->is_directory) {
+        return node->size();
+    }
+    std::uint64_t total = 4096;
+    for (const std::string& name : context.vfs.list(path)) {
+        total += subtree_bytes(context, (path == "/" ? "" : path) + "/" + name, depth + 1);
+    }
+    return total;
+}
+
+CommandOutcome cmd_du(ShellContext& context, const std::vector<std::string>& argv) {
+    bool summary = false;
+    bool human = false;
+    bool all = false;
+    std::vector<std::string> targets;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word.starts_with('-') && word.size() > 1 && word[1] != '-') {
+            summary = summary || word.find('s') != std::string::npos;
+            human = human || word.find('h') != std::string::npos;
+            all = all || word.find('a') != std::string::npos;
+            if (word.find_first_not_of("-shakmc", 1) != std::string::npos) {
+                return fail("du: invalid option -- '" + std::string(1, word[1]) + "'\n", 1);
+            }
+        } else if (word == "--summarize") {
+            summary = true;
+        } else if (word == "--human-readable") {
+            human = true;
+        } else if (!word.starts_with('-')) {
+            targets.push_back(word);
+        }
+    }
+    if (targets.empty()) {
+        targets.push_back(".");
+    }
+    std::string out;
+    int status = 0;
+    for (const std::string& target : targets) {
+        const std::string path = context.resolve(target);
+        const VfsNode* node = context.vfs.find_link(path);
+        if (node == nullptr) {
+            out += "";
+            status = 1;
+            continue;
+        }
+        const auto shown = [&](std::uint64_t bytes, const std::string& name) {
+            const std::uint64_t kib = (bytes + 1023) / 1024;
+            if (human) {
+                const char* units = "KMGT";
+                double value = static_cast<double>(kib);
+                int unit = 0;
+                while (value >= 1024.0 && unit < 3) {
+                    value /= 1024.0;
+                    ++unit;
+                }
+                out += std::format("{:.1f}{}\t{}\n", value, units[unit], name);
+            } else {
+                out += std::format("{}\t{}\n", kib, name);
+            }
+        };
+        if (summary || !node->is_directory) {
+            shown(subtree_bytes(context, path, 0), target);
+        } else {
+            // Each subdirectory, then the total, as du walks.
+            std::vector<std::string> dirs;
+            std::vector<std::string> stack{path};
+            while (!stack.empty()) {
+                const std::string dir = stack.back();
+                stack.pop_back();
+                dirs.push_back(dir);
+                for (const std::string& name : context.vfs.list(dir)) {
+                    const std::string child = (dir == "/" ? "" : dir) + "/" + name;
+                    const VfsNode* child_node = context.vfs.find_link(child);
+                    if (child_node != nullptr && child_node->is_directory &&
+                        !child_node->is_link()) {
+                        stack.push_back(child);
+                    } else if (all && child_node != nullptr) {
+                        shown(child_node->size(), child);
+                    }
+                }
+            }
+            std::ranges::reverse(dirs);
+            for (const std::string& dir : dirs) {
+                shown(subtree_bytes(context, dir, 0), dir == path ? target : dir);
+            }
+        }
+    }
+    CommandOutcome outcome = ok(out);
+    outcome.status = status;
+    if (status != 0) {
+        outcome.error = "du: cannot access '" + targets.front() + "': No such file or directory\n";
+    }
+    return outcome;
+}
+
+bool group_exists(const ShellContext& context, const std::string& group) {
+    const VfsNode* node = context.vfs.find("/etc/group");
+    if (node == nullptr) {
+        return false;
+    }
+    std::istringstream in(node->content);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.starts_with(group + ":")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+CommandOutcome cmd_chgrp(ShellContext& context, const std::vector<std::string>& argv) {
+    std::vector<std::string> operands;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (!argv[i].starts_with('-') || operands.empty()) {
+            operands.push_back(argv[i]);
+        }
+    }
+    if (operands.size() < 2) {
+        return fail("chgrp: missing operand\nTry 'chgrp --help' for more information.\n", 1);
+    }
+    const std::string& group = operands.front();
+    if (!group_exists(context, group)) {
+        return fail("chgrp: invalid group: '" + group + "'\n", 1);
+    }
+    CommandOutcome outcome;
+    for (std::size_t i = 1; i < operands.size(); ++i) {
+        const std::string path = context.resolve(operands[i]);
+        const VfsNode* node = context.vfs.find_link(path);
+        if (node == nullptr) {
+            outcome.error +=
+                "chgrp: cannot access '" + operands[i] + "': No such file or directory\n";
+            outcome.status = 1;
+            continue;
+        }
+        if (context.username != "root" && node->owner != context.username) {
+            outcome.error +=
+                "chgrp: changing group of '" + operands[i] + "': Operation not permitted\n";
+            outcome.status = 1;
+            continue;
+        }
+        (void)context.vfs.set_owner(path, node->owner, group);
+    }
+    return outcome;
+}
+
+CommandOutcome cmd_getent(ShellContext& context, const std::vector<std::string>& argv) {
+    if (argv.size() < 2) {
+        return fail("Usage: getent [OPTION...] database [key ...]\n", 1);
+    }
+    const std::string& database = argv[1];
+    std::string file;
+    if (database == "passwd" || database == "shadow" || database == "group" ||
+        database == "hosts") {
+        file = "/etc/" + database;
+    } else if (database == "services" || database == "protocols") {
+        // The staged services the socket table names.
+        static const std::map<std::string, std::string, std::less<>> kServices = {
+            {"ssh", "ssh               22/tcp"},
+            {"domain", "domain            53/tcp"},
+            {"http", "http              80/tcp"},
+            {"https", "https            443/tcp"},
+            {"postgresql", "postgresql      5432/tcp"},
+        };
+        if (database == "protocols") {
+            return ok(
+                "ip                  0 IP\nicmp                1 ICMP\ntcp                 6 TCP\n"
+                "udp                17 UDP\n");
+        }
+        std::string out;
+        bool any = false;
+        for (const auto& [name, line] : kServices) {
+            if (argv.size() < 3 || std::ranges::find(argv, name) != argv.end()) {
+                out += line + "\n";
+                any = true;
+            }
+        }
+        CommandOutcome outcome = ok(out);
+        outcome.status = any ? 0 : 2;
+        return outcome;
+    } else {
+        return fail("Unknown database: " + database + "\n", 1);
+    }
+    const VfsNode* node = context.vfs.find(file);
+    if (node == nullptr) {
+        return fail("", 2);
+    }
+    std::string out;
+    bool any = false;
+    std::istringstream in(node->content);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line.starts_with('#')) {
+            continue;
+        }
+        bool wanted = argv.size() < 3;
+        for (std::size_t i = 2; i < argv.size(); ++i) {
+            const std::string& key = argv[i];
+            if (database == "hosts") {
+                std::istringstream fields(line);
+                std::string field;
+                while (fields >> field) {
+                    wanted = wanted || field == key;
+                }
+            } else {
+                wanted = wanted || line.starts_with(key + ":");
+            }
+        }
+        if (wanted) {
+            out += line + "\n";
+            any = true;
+        }
+    }
+    CommandOutcome outcome = ok(out);
+    outcome.status = any ? 0 : 2;
+    return outcome;
+}
+
+std::vector<std::string> read_lines_of(const ShellContext& context,
+                                       const std::string& file,
+                                       bool& missing) {
+    missing = false;
+    if (file == "-") {
+        std::vector<std::string> lines;
+        std::istringstream in(context.input);
+        std::string line;
+        while (std::getline(in, line)) {
+            lines.push_back(line);
+        }
+        return lines;
+    }
+    const VfsNode* node = context.vfs.find(context.resolve(file));
+    if (node == nullptr || node->is_directory) {
+        missing = true;
+        return {};
+    }
+    std::vector<std::string> lines;
+    std::istringstream in(node->staged_content(1U << 20U));
+    std::string line;
+    while (std::getline(in, line)) {
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+CommandOutcome cmd_diff(ShellContext& context, const std::vector<std::string>& argv) {
+    bool unified = false;
+    bool brief = false;
+    std::vector<std::string> files;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-u" || word == "--unified") {
+            unified = true;
+        } else if (word == "-q" || word == "--brief") {
+            brief = true;
+        } else if (word.starts_with('-') && word.size() > 1 && word != "-") {
+            unified = unified || word.find('u') != std::string::npos;
+            brief = brief || word.find('q') != std::string::npos;
+        } else {
+            files.push_back(word);
+        }
+    }
+    if (files.size() < 2) {
+        return fail("diff: missing operand after '" +
+                        (files.empty() ? std::string() : files.front()) + "'\n",
+                    2);
+    }
+    bool missing_a = false;
+    bool missing_b = false;
+    const std::vector<std::string> a = read_lines_of(context, files[0], missing_a);
+    const std::vector<std::string> b = read_lines_of(context, files[1], missing_b);
+    if (missing_a || missing_b) {
+        return fail("diff: " + (missing_a ? files[0] : files[1]) + ": No such file or directory\n",
+                    2);
+    }
+    if (a == b) {
+        return ok();
+    }
+    if (brief) {
+        CommandOutcome outcome = ok("Files " + files[0] + " and " + files[1] + " differ\n");
+        outcome.status = 1;
+        return outcome;
+    }
+    // Longest common subsequence, bounded: these are staged files.
+    const std::size_t n = std::min<std::size_t>(a.size(), 2000);
+    const std::size_t m = std::min<std::size_t>(b.size(), 2000);
+    std::vector<std::vector<short>> table(n + 1, std::vector<short>(m + 1, 0));
+    for (std::size_t i = n; i-- > 0;) {
+        for (std::size_t j = m; j-- > 0;) {
+            table[i][j] = a[i] == b[j] ? static_cast<short>(table[i + 1][j + 1] + 1)
+                                       : std::max(table[i + 1][j], table[i][j + 1]);
+        }
+    }
+    std::string out;
+    if (unified) {
+        out += "--- " + files[0] + "\n+++ " + files[1] + "\n";
+        out += std::format("@@ -1,{} +1,{} @@\n", n, m);
+    }
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i < n || j < m) {
+        if (i < n && j < m && a[i] == b[j]) {
+            if (unified) {
+                out += " " + a[i] + "\n";
+            }
+            ++i;
+            ++j;
+        } else if (j < m && (i == n || table[i][j + 1] >= table[i + 1][j])) {
+            out += (unified ? "+" : "> ") + b[j] + "\n";
+            ++j;
+        } else {
+            out += (unified ? "-" : "< ") + a[i] + "\n";
+            ++i;
+        }
+    }
+    CommandOutcome outcome = ok(out);
+    outcome.status = 1;
+    return outcome;
+}
+
+CommandOutcome cmd_cmp(ShellContext& context, const std::vector<std::string>& argv) {
+    bool silent = false;
+    std::vector<std::string> files;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "-s" || argv[i] == "--quiet" || argv[i] == "--silent") {
+            silent = true;
+        } else if (!argv[i].starts_with('-') || argv[i] == "-") {
+            files.push_back(argv[i]);
+        }
+    }
+    if (files.size() < 2) {
+        return fail("cmp: missing operand\n", 2);
+    }
+    const auto content_of = [&](const std::string& file) -> std::optional<std::string> {
+        if (file == "-") {
+            return context.input;
+        }
+        const VfsNode* node = context.vfs.find(context.resolve(file));
+        if (node == nullptr || node->is_directory) {
+            return std::nullopt;
+        }
+        return node->staged_content(1U << 20U);
+    };
+    const auto a = content_of(files[0]);
+    const auto b = content_of(files[1]);
+    if (!a || !b) {
+        return fail("cmp: " + (!a ? files[0] : files[1]) + ": No such file or directory\n", 2);
+    }
+    const std::size_t common = std::min(a->size(), b->size());
+    for (std::size_t at = 0; at < common; ++at) {
+        if ((*a)[at] != (*b)[at]) {
+            if (silent) {
+                return fail("", 1);
+            }
+            const long line = 1 + std::count(a->begin(), a->begin() + static_cast<long>(at), '\n');
+            CommandOutcome outcome = ok(
+                std::format("{} {} differ: byte {}, line {}\n", files[0], files[1], at + 1, line));
+            outcome.status = 1;
+            return outcome;
+        }
+    }
+    if (a->size() != b->size()) {
+        if (silent) {
+            return fail("", 1);
+        }
+        CommandOutcome outcome =
+            ok("cmp: EOF on " + (a->size() < b->size() ? files[0] : files[1]) + "\n");
+        outcome.status = 1;
+        return outcome;
+    }
+    return ok();
+}
+
+CommandOutcome cmd_editor(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    const std::string& self = argv.front();
+    const std::string base = self.substr(self.rfind('/') + 1);
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "--version" || argv[i] == "-v" || argv[i] == "--help") {
+            if (base == "nano") {
+                return ok("GNU nano, version 6.2\n (C) 1999-2022 Free Software Foundation, Inc.\n");
+            }
+            return ok(
+                "VIM - Vi IMproved 8.2 (2019 Dec 12, compiled Mar 23 2022)\n"
+                "Included patches: 1-3995\n");
+        }
+    }
+    // No terminal to edit on: the warning a real editor gives.
+    if (base == "nano") {
+        return fail("nano: Error opening terminal: unknown.\n", 1);
+    }
+    return fail(
+        "Vim: Warning: Output is not to a terminal\n"
+        "Vim: Warning: Input is not from a terminal\n",
+        1);
+}
+
+CommandOutcome cmd_pager(ShellContext& context, const std::vector<std::string>& argv) {
+    const std::string& self = argv.front();
+    std::vector<std::string> files;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "--version" || argv[i] == "-V") {
+            return ok(self.ends_with("more") ? "more from util-linux 2.37.2\n"
+                                             : "less 590 (PCRE2 regular expressions)\n");
+        }
+        if (!argv[i].starts_with('-') || argv[i] == "-") {
+            files.push_back(argv[i]);
+        }
+    }
+    if (files.empty()) {
+        return ok(context.input);
+    }
+    std::string out;
+    for (const std::string& file : files) {
+        if (file == "-") {
+            out += context.input;
+            continue;
+        }
+        const VfsNode* node = context.vfs.find(context.resolve(file));
+        if (node == nullptr || node->is_directory) {
+            return fail(
+                self.substr(self.rfind('/') + 1) + ": " + file + ": No such file or directory\n",
+                1);
+        }
+        out += node->staged_content(1U << 20U);
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_man(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    bool where = false;
+    std::string page;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "-w" || argv[i] == "--where" || argv[i] == "--path") {
+            where = true;
+        } else if (!argv[i].starts_with('-')) {
+            page = argv[i];
+        }
+    }
+    if (page.empty()) {
+        return fail("What manual page do you want?\n", 1);
+    }
+    const KnownProgram* known = known_program(page);
+    if (known == nullptr) {
+        return fail("No manual entry for " + page + "\n", 1);
+    }
+    if (where) {
+        return ok("/usr/share/man/" + std::string(known->manual) + "\n");
+    }
+    std::string upper = page;
+    std::ranges::transform(
+        upper, upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    const std::string section(known->manual.size() > 4 ? known->manual.substr(3, 1) : "1");
+    return ok(upper + "(" + section + ")                      User Commands                     " +
+              upper + "(" + section + ")\n\nNAME\n       " + page + " - " + page +
+              " command\n\nSYNOPSIS\n       " + page + " [OPTION]...\n");
+}
+
+CommandOutcome cmd_mktemp(ShellContext& context, const std::vector<std::string>& argv) {
+    bool directory = false;
+    std::string templ = "/tmp/tmp.XXXXXXXXXX";
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "-d" || argv[i] == "--directory") {
+            directory = true;
+        } else if (!argv[i].starts_with('-')) {
+            templ = argv[i];
+        }
+    }
+    if (templ.find("XXX") == std::string::npos) {
+        templ += ".XXXXXXXXXX";
+    }
+    std::uint64_t state = context.random_state * 2654435761ULL + 0x9E3779B9ULL;
+    std::string path = templ;
+    for (char& c : path) {
+        if (c == 'X') {
+            state ^= state << 13U;
+            state ^= state >> 7U;
+            state ^= state << 17U;
+            c = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[state % 62U];
+        }
+    }
+    context.random_state = static_cast<std::uint32_t>(state >> 32U) + 1;
+    const std::string resolved = context.resolve(path);
+    if (directory) {
+        if (!context.vfs.create_directory(resolved)) {
+            return fail("mktemp: failed to create directory via template '" + templ + "'\n", 1);
+        }
+        (void)context.vfs.set_owner(resolved, context.username, context.username);
+    } else if (!context.create_file(resolved, "")) {
+        return fail("mktemp: failed to create file via template '" + templ + "'\n", 1);
+    }
+    return ok(path + "\n");
+}
+
+CommandOutcome cmd_realpath(ShellContext& context, const std::vector<std::string>& argv) {
+    bool missing_ok = false;
+    std::vector<std::string> files;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "-m" || argv[i] == "--no-symlinks") {
+            missing_ok = true;
+        } else if (!argv[i].starts_with('-')) {
+            files.push_back(argv[i]);
+        }
+    }
+    if (files.empty()) {
+        return fail("realpath: missing operand\n", 1);
+    }
+    std::string out;
+    for (const std::string& file : files) {
+        const std::string resolved = context.resolve(file);
+        const auto canonical = context.vfs.canonical(resolved, true);
+        if (!canonical && !missing_ok && context.vfs.find_link(resolved) == nullptr) {
+            return fail("realpath: " + file + ": No such file or directory\n", 1);
+        }
+        out += (canonical ? *canonical : resolved) + "\n";
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_pstree(ShellContext& context, const std::vector<std::string>& argv) {
+    const bool pids = has_flag(argv, 'p');
+    const std::vector<LiveProcess> processes = live_processes(context, join_words(argv), "R+");
+    std::map<int, std::vector<const LiveProcess*>> kids;
+    const LiveProcess* root = nullptr;
+    for (const LiveProcess& process : processes) {
+        if (process.ppid != process.pid) {
+            kids[process.ppid].push_back(&process);
+        }
+        if (process.pid == 1) {
+            root = &process;
+        }
+    }
+    std::string out;
+    const std::function<void(const LiveProcess*, const std::string&, bool)> walk =
+        [&](const LiveProcess* process, const std::string& prefix, bool last) {
+            out += prefix +
+                   (prefix.empty() ? ""
+                    : last         ? "`-"
+                                   : "|-") +
+                   comm_of(*process) + (pids ? "(" + std::to_string(process->pid) + ")" : "") +
+                   "\n";
+            const auto found = kids.find(process->pid);
+            if (found == kids.end()) {
+                return;
+            }
+            const std::string child_prefix = prefix + (prefix.empty() ? "" : last ? "  " : "| ");
+            for (std::size_t i = 0; i < found->second.size(); ++i) {
+                walk(found->second[i], child_prefix, i + 1 == found->second.size());
+            }
+        };
+    if (root != nullptr) {
+        walk(root, "", true);
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_lastlog(ShellContext& context, const std::vector<std::string>& argv) {
+    std::string user_filter;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if ((argv[i] == "-u" || argv[i] == "--user") && i + 1 < argv.size()) {
+            user_filter = argv[++i];
+        }
+    }
+    const std::time_t login = std::chrono::system_clock::to_time_t(context.login_time);
+    std::tm utc{};
+    std::array<char, 40> stamp{};
+    if (::gmtime_r(&login, &utc) != nullptr) {
+        (void)std::strftime(stamp.data(), stamp.size(), "%a %b %e %H:%M:%S %z %Y", &utc);
+    }
+    std::string out = "Username         Port     From             Latest\n";
+    const std::vector<std::string> users = {"root", "deploy", "mdias", "ubuntu"};
+    for (const std::string& user : users) {
+        if (!user_filter.empty() && user != user_filter) {
+            continue;
+        }
+        if (user == context.username) {
+            out += std::format(
+                "{:<17}pts/0    {:<17}{}\n", user, context.client_address, stamp.data());
+        } else {
+            out += std::format("{:<17}                                       **Never logged in**\n",
+                               user);
+        }
+    }
+    return ok(out);
+}
+
+CommandOutcome cmd_hostnamectl(ShellContext& context, const std::vector<std::string>& argv) {
+    const std::string action = argv.size() > 1 ? argv[1] : std::string();
+    if (action == "hostname" && argv.size() > 2) {
+        if (context.username != "root") {
+            return fail("Could not set property: Interactive authentication required.\n", 1);
+        }
+        context.hostname = argv[2];
+        return ok();
+    }
+    if (action == "--static") {
+        return ok(context.hostname + "\n");
+    }
+    return ok(
+        std::format(" Static hostname: {}\n"
+                    "       Icon name: computer-vm\n"
+                    "         Chassis: vm\n"
+                    "      Machine ID: 5f1c9a0d3e7b4c2a8d6e0f9b1a2c3d4e\n"
+                    "         Boot ID: 8a1b2c3d4e5f60718293a4b5c6d7e8f9\n"
+                    "  Virtualization: kvm\n"
+                    "Operating System: Ubuntu 22.04.3 LTS\n"
+                    "          Kernel: Linux 5.15.0-91-generic\n"
+                    "    Architecture: x86-64\n"
+                    " Hardware Vendor: QEMU\n"
+                    "  Hardware Model: Standard PC (i440FX + PIIX, 1996)\n",
+                    context.hostname));
+}
+
+CommandOutcome cmd_lsb_release(ShellContext& /*context*/, const std::vector<std::string>& argv) {
+    bool id = false;
+    bool release = false;
+    bool codename = false;
+    bool description = false;
+    bool short_form = false;
+    bool all = argv.size() < 2;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const std::string& word = argv[i];
+        if (word == "-a" || word == "--all") {
+            all = true;
+        } else if (word.starts_with('-')) {
+            id = id || word.find('i') != std::string::npos;
+            release = release || word.find('r') != std::string::npos;
+            codename = codename || word.find('c') != std::string::npos;
+            description = description || word.find('d') != std::string::npos;
+            short_form = short_form || word.find('s') != std::string::npos;
+        }
+    }
+    if (all) {
+        id = release = codename = description = true;
+    }
+    std::string out;
+    const auto line = [&](const char* label, const char* value) {
+        out += short_form ? std::string(value) + "\n" : std::string(label) + ":\t" + value + "\n";
+    };
+    if (all && !short_form) {
+        out += "No LSB modules are available.\n";
+    }
+    if (id) {
+        line("Distributor ID", "Ubuntu");
+    }
+    if (description) {
+        line("Description", "Ubuntu 22.04.3 LTS");
+    }
+    if (release) {
+        line("Release", "22.04");
+    }
+    if (codename) {
+        line("Codename", "jammy");
+    }
+    return ok(out);
+}
+
 CommandRegistry CommandRegistry::standard() {
     CommandRegistry registry;
 
@@ -8131,6 +8896,23 @@ CommandRegistry CommandRegistry::standard() {
     registry.add("gzip", cmd_gzip);
     registry.add("gunzip", cmd_gzip);
     registry.add("openssl", cmd_openssl);
+    registry.add("du", cmd_du);
+    registry.add("chgrp", cmd_chgrp);
+    registry.add("getent", cmd_getent);
+    registry.add("diff", cmd_diff);
+    registry.add("cmp", cmd_cmp);
+    registry.add("vi", cmd_editor);
+    registry.add("vim", cmd_editor);
+    registry.add("nano", cmd_editor);
+    registry.add("less", cmd_pager);
+    registry.add("more", cmd_pager);
+    registry.add("man", cmd_man);
+    registry.add("mktemp", cmd_mktemp);
+    registry.add("realpath", cmd_realpath);
+    registry.add("pstree", cmd_pstree);
+    registry.add("lastlog", cmd_lastlog);
+    registry.add("hostnamectl", cmd_hostnamectl);
+    registry.add("lsb_release", cmd_lsb_release);
     registry.add("route", cmd_route);
     registry.add("readlink", cmd_readlink);
     registry.add("grep", cmd_grep);
