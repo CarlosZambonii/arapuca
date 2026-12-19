@@ -78,6 +78,7 @@ struct Token {
     Type type = Type::End;
     std::string text;
     double number = 0;
+    std::size_t line = 1;
 };
 
 bool is_builtin_name(std::string_view name) {
@@ -131,8 +132,9 @@ public:
     }
 
 private:
-    [[noreturn]] static void fail(std::string_view near) {
-        throw AwkError{"line 1: syntax error at or near " + std::string(near)};
+    [[noreturn]] void fail(std::string_view near) const {
+        throw AwkError{"line " + std::to_string(line_) + ": syntax error at or near " +
+                       std::string(near)};
     }
 
     /// A / starts a regular expression unless it follows an operand, where
@@ -162,6 +164,7 @@ private:
                 ++pos_;
             } else if (c == '\\' && pos_ + 1 < source_.size() && source_[pos_ + 1] == '\n') {
                 pos_ += 2;
+                ++line_;
             } else if (c == '#') {
                 while (pos_ < source_.size() && source_[pos_] != '\n') {
                     ++pos_;
@@ -174,6 +177,7 @@ private:
 
     Token string_literal() {
         Token token;
+        token.line = line_;
         token.type = Token::Type::String;
         ++pos_;
         while (pos_ < source_.size() && source_[pos_] != '"') {
@@ -215,6 +219,7 @@ private:
 
     Token regex_literal() {
         Token token;
+        token.line = line_;
         token.type = Token::Type::Regex;
         ++pos_;
         while (pos_ < source_.size() && source_[pos_] != '/') {
@@ -237,6 +242,7 @@ private:
 
     Token number_literal() {
         Token token;
+        token.line = line_;
         token.type = Token::Type::Number;
         std::size_t consumed = 0;
         while (pos_ + consumed < source_.size() &&
@@ -256,6 +262,7 @@ private:
 
     Token word() {
         Token token;
+        token.line = line_;
         const std::size_t start = pos_;
         while (pos_ < source_.size() &&
                (std::isalnum(static_cast<unsigned char>(source_[pos_])) != 0 ||
@@ -276,12 +283,14 @@ private:
     Token next(const Token* previous) {
         skip_blanks();
         Token token;
+        token.line = line_;
         if (pos_ >= source_.size()) {
             return token;
         }
         const char c = source_[pos_];
         if (c == '\n') {
             ++pos_;
+            ++line_;
             token.type = Token::Type::Newline;
             return token;
         }
@@ -321,6 +330,7 @@ private:
 
     std::string_view source_;
     std::size_t pos_ = 0;
+    std::size_t line_ = 1;
 };
 
 // --- syntax tree --------------------------------------------------------------
@@ -431,7 +441,7 @@ private:
         } else if (token.type == Token::Type::Newline) {
             near = "end of line";
         }
-        throw AwkError{"line 1: syntax error at or near " + near};
+        throw AwkError{"line " + std::to_string(token.line) + ": syntax error at or near " + near};
     }
 
     [[nodiscard]] bool at_op(std::string_view op) const {
@@ -480,7 +490,8 @@ private:
             return rule;
         }
         if (at_keyword("function")) {
-            throw AwkError{"line 1: function definitions are not supported"};
+            throw AwkError{"line " + std::to_string(peek().line) +
+                           ": function definitions are not supported"};
         }
         if (!at_op("{")) {
             rule.kind = Rule::Kind::Pattern;
@@ -501,7 +512,8 @@ private:
     struct Nest {
         explicit Nest(Parser& parser) : guard_(parser.depth_) {
             if (parser.depth_ > kMaxDepth) {
-                throw AwkError{"line 1: program nested too deeply"};
+                throw AwkError{"line " + std::to_string(parser.peek().line) +
+                               ": program nested too deeply"};
             }
         }
 
@@ -547,6 +559,7 @@ private:
 
     StmtPtr keyword_statement() {
         const std::string word = peek().text;
+        const std::size_t word_line = peek().line;
         ++pos_;
         if (word == "print" || word == "printf") {
             return print_statement(word == "print" ? Stmt::Kind::Print : Stmt::Kind::Printf);
@@ -583,12 +596,14 @@ private:
         if (word == "next" || word == "nextfile" || word == "break" || word == "continue") {
             if (word == "next" || word == "nextfile") {
                 if (!in_main_rule_) {
-                    throw AwkError{"line 1: improper use of " + word};
+                    throw AwkError{"line " + std::to_string(word_line) + ": improper use of " +
+                                   word};
                 }
                 return simple(word == "next" ? Stmt::Kind::Next : Stmt::Kind::NextFile);
             }
             if (loop_depth_ == 0) {
-                throw AwkError{"line 1: " + word + " statement outside of loop"};
+                throw AwkError{"line " + std::to_string(word_line) + ": " + word +
+                               " statement outside of loop"};
             }
             return simple(word == "break" ? Stmt::Kind::Break : Stmt::Kind::Continue);
         }
@@ -1231,13 +1246,33 @@ public:
         return writes;
     }
 
-    /// Run BEGIN, every input, then END. Returns the exit status.
+    /// One operand: an input, or a VAR=value assignment that takes
+    /// effect before the operand after it, as awk orders them.
+    struct Operand {
+        std::optional<TextSource> source;
+        std::string name;
+        std::string value;
+    };
+
     int run(const std::vector<TextSource>& sources) {
+        std::vector<Operand> operands;
+        for (const auto& source : sources) {
+            operands.push_back({source, {}, {}});
+        }
+        return run(operands);
+    }
+
+    /// Run BEGIN, every operand, then END. Returns the exit status.
+    int run(const std::vector<Operand>& operands) {
         try {
             run_rules(Rule::Kind::Begin);
             if (has_main_rules()) {
-                for (const auto& source : sources) {
-                    process(source);
+                for (const auto& operand : operands) {
+                    if (operand.source) {
+                        process(*operand.source);
+                    } else {
+                        set(operand.name, operand.value);
+                    }
                 }
             }
         } catch (const ExitSignal& exit) {
@@ -1296,7 +1331,7 @@ private:
 
     void process(const TextSource& source) {
         variables_["FNR"] = number_value(0);
-        variables_["FILENAME"] = string_value(source.name == "-" ? "" : source.name);
+        variables_["FILENAME"] = string_value(source.name);
         for (const auto line : split_lines(source.text)) {
             charge();
             set_record(std::string(line));
@@ -2263,7 +2298,33 @@ CommandOutcome cmd_awk(ShellContext& context, const std::vector<std::string>& ar
         return outcome;
     }
 
-    const auto sources = gather_sources(context, options.files, "awk", outcome);
+    // VAR=value operands assign between files, in order; only the
+    // rest are inputs. With no input operand at all, stdin is read
+    // (after any assignments), as awk does.
+    std::vector<Machine::Operand> operands;
+    bool any_input = false;
+    for (const std::string& file : options.files) {
+        const std::size_t equals = file.find('=');
+        const bool assignment =
+            equals != std::string::npos && equals > 0 &&
+            (std::isalpha(static_cast<unsigned char>(file.front())) != 0 || file.front() == '_') &&
+            file.substr(0, equals).find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") ==
+                std::string::npos;
+        if (assignment) {
+            operands.push_back({std::nullopt,
+                                file.substr(0, equals),
+                                decode_escapes(file.substr(equals + 1), EscapeStyle::Printf).text});
+        } else {
+            any_input = true;
+            for (auto& source : gather_sources(context, {file}, "awk", outcome)) {
+                operands.push_back({std::move(source), {}, {}});
+            }
+        }
+    }
+    if (!any_input) {
+        operands.push_back({TextSource{"-", context.input}, {}, {}});
+    }
     Machine machine(std::move(rules), outcome.output, context);
     if (!options.separator.empty()) {
         machine.set("FS",
@@ -2275,7 +2336,7 @@ CommandOutcome cmd_awk(ShellContext& context, const std::vector<std::string>& ar
         machine.set(name, decode_escapes(value, EscapeStyle::Printf).text);
     }
     try {
-        const int status = machine.run(sources);
+        const int status = machine.run(operands);
         if (status != 0) {
             outcome.status = status;
         }

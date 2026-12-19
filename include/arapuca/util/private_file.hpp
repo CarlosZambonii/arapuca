@@ -30,8 +30,11 @@
 namespace arapuca::util {
 
 /// Write `content` to `path` atomically, private from the first byte.
-/// False when anything failed; the target is then untouched and no
-/// temporary is left behind.
+/// False when anything failed. Before the rename the target is
+/// untouched and no temporary is left behind; after a successful
+/// rename a directory-fsync failure still reports false, but the
+/// new file is already in place and may not survive a crash --
+/// callers must not assume the old content stands on false.
 inline bool write_private_file_atomically(const std::filesystem::path& path,
                                           std::string_view content,
                                           mode_t mode = S_IRUSR | S_IWUSR) {

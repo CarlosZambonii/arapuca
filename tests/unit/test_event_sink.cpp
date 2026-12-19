@@ -3,9 +3,12 @@
 #include <nlohmann/json.hpp>
 
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <chrono>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -149,6 +152,43 @@ TEST_F(SinkTest, FailedReopenKeepsWritingToTheRotatedFile) {
 // The log has a size cap of its own, because logrotate runs on a timer
 // and a flood between runs must not fill the volume. Past the cap the
 // sink rotates aside, keeping one rotated file, and loses nothing.
+
+TEST_F(SinkTest, RefusesSymlinkAndFifoAndCreatesPrivate) {
+    std::filesystem::create_directories(dir_);
+    const auto target = dir_ / "target";
+    { std::ofstream(target) << "keep\n"; }
+    std::filesystem::create_symlink(target, path_);
+    EXPECT_THROW(JsonlFileSink sink(path_), std::runtime_error);
+    std::filesystem::remove(path_);
+    ASSERT_EQ(0, ::mkfifo(path_.c_str(), 0600));
+    EXPECT_THROW(JsonlFileSink sink(path_), std::runtime_error);
+    std::filesystem::remove(path_);
+    const mode_t old_umask = ::umask(0022);
+    { JsonlFileSink sink(path_); }
+    ::umask(old_umask);
+
+    struct stat info {};
+
+    ASSERT_EQ(0, ::stat(path_.c_str(), &info));
+    EXPECT_EQ(0600, info.st_mode & 0777);
+}
+
+TEST_F(SinkTest, FailedReopenIsRetriedOnTheNextWrite) {
+    JsonlFileSink sink(path_);
+    sink.write(make_event("before"));
+    sink.flush();
+    const auto rotated = dir_ / "events.jsonl.1";
+    std::filesystem::rename(path_, rotated);
+    ASSERT_TRUE(std::filesystem::create_directory(path_));
+    EXPECT_FALSE(sink.reopen());
+    std::filesystem::remove(path_);
+    sink.write(make_event("after"));
+    sink.flush();
+    const auto lines = read_lines();
+    ASSERT_EQ(1U, lines.size());
+    EXPECT_EQ("after", nlohmann::json::parse(lines[0]).at("command"));
+}
+
 TEST_F(SinkTest, RotatesBySizeAndKeepsOneRotatedFile) {
     constexpr std::uint64_t kCap = 4096;
     std::uint64_t rotations = 0;
@@ -343,20 +383,37 @@ TEST_F(SinkTest, ThrowsWhenThePathCannotBeOpened) {
     EXPECT_THROW({ const JsonlFileSink sink(bad); }, std::runtime_error);
 }
 
-// /dev/full accepts the buffered write and fails the flush with ENOSPC. The
-// failed flush must leave the events pending, so the next due flush tries
-// again instead of treating the buffer as written.
-TEST_F(SinkTest, FailedFlushStaysPendingAndIsRetried) {
+// The log must be a regular file: /dev/full, a FIFO and a symlink
+// are all refused at open instead of blocking or swallowing events.
+TEST_F(SinkTest, ADeviceIsNotAnEventLog) {
     if (!std::filesystem::exists("/dev/full")) {
         GTEST_SKIP() << "no /dev/full on this system";
     }
-    JsonlFileSink sink("/dev/full", 1000, std::chrono::milliseconds{0});
-    sink.write(make_event("id"));
-    const auto after_write = sink.write_failures();
-    EXPECT_GE(after_write, 1U);
+    EXPECT_THROW({ JsonlFileSink sink("/dev/full"); }, std::runtime_error);
+}
 
-    sink.flush_if_due();
-    EXPECT_GT(sink.write_failures(), after_write);
+// A short write ends mid-line; the sink truncates the torn tail so
+// the next event is its own parseable line, not glued to corrupt text.
+TEST_F(SinkTest, AShortWriteIsTruncatedBeforeTheNextEvent) {
+    JsonlFileSink sink(path_, 1000, std::chrono::hours{1});
+    sink.write(make_event("torn"));
+
+    struct rlimit limit {};
+
+    ASSERT_EQ(0, ::getrlimit(RLIMIT_FSIZE, &limit));
+    const struct rlimit saved = limit;
+    limit.rlim_cur = 10;
+    std::signal(SIGXFSZ, SIG_IGN);
+    ASSERT_EQ(0, ::setrlimit(RLIMIT_FSIZE, &limit));
+    sink.flush();
+    ASSERT_EQ(0, ::setrlimit(RLIMIT_FSIZE, &saved));
+    EXPECT_GE(sink.write_failures(), 1U);
+
+    sink.write(make_event("whole"));
+    sink.flush();
+    const auto lines = read_lines();
+    ASSERT_EQ(1U, lines.size());
+    EXPECT_EQ("whole", nlohmann::json::parse(lines[0]).at("command"));
 }
 
 /// A sink that keeps what it was given, in order, so the fan-out can be

@@ -127,7 +127,7 @@ bool sensitive_key(std::string_view key) {
     // Substrings catch the long spellings (user_password, X-Amz-Credential).
     // The short names are matched whole, because as substrings they would
     // swallow ordinary fields such as "side" or "design".
-    constexpr std::array<std::string_view, 12> kSensitiveParts{"token",
+    constexpr std::array<std::string_view, 14> kSensitiveParts{"token",
                                                                "key",
                                                                "auth",
                                                                "pass",
@@ -138,8 +138,11 @@ bool sensitive_key(std::string_view key) {
                                                                "sessid",
                                                                "signature",
                                                                "credential",
+                                                               "private",
+                                                               "bearer",
                                                                "jwt"};
-    constexpr std::array<std::string_view, 5> kSensitiveNames{"pw", "psw", "sid", "sig", "code"};
+    constexpr std::array<std::string_view, 6> kSensitiveNames{
+        "pw", "psw", "sid", "sig", "code", "otp"};
     return std::ranges::any_of(
                kSensitiveParts,
                [&decoded](auto name) { return decoded.find(name) != std::string::npos; }) ||
@@ -156,10 +159,12 @@ constexpr int kMaxNestedUrls = 4;
 /// redirect_uri or a callback does: "%3A%2F%2F" in any case.
 bool holds_encoded_url(std::string_view value) {
     constexpr std::string_view kEncoded = "%3a%2f%2f";
+    constexpr std::string_view kDoubleEncoded = "%253a%252f%252f";
     std::string lower(value);
     std::ranges::transform(
         lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return lower.find(kEncoded) != std::string::npos;
+    return lower.find(kEncoded) != std::string::npos ||
+           lower.find(kDoubleEncoded) != std::string::npos;
 }
 
 /// Each %XX of `value` as its byte; a % without two hex digits stays.
@@ -204,6 +209,12 @@ std::string redact_url_at_depth(std::string_view url, int depth);
 /// value with nothing to hide is recorded as it came.
 std::string redact_encoded_url(std::string_view value, int depth) {
     const std::string decoded = percent_decoded(value);
+    if (depth < kMaxNestedUrls && decoded.find("://") == std::string::npos &&
+        holds_encoded_url(decoded)) {
+        // Encoded twice: redact the inner encoding, then re-encode.
+        const std::string inner = redact_encoded_url(decoded, depth + 1);
+        return inner == decoded ? std::string(value) : percent_encoded(inner);
+    }
     const std::string redacted = redact_url_at_depth(decoded, depth);
     return redacted == decoded ? std::string(value) : percent_encoded(redacted);
 }
@@ -277,6 +288,144 @@ bool is_scheme_char(char character) {
            character == '-' || character == '.';
 }
 
+bool is_token_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '.' || c == '_' || c == '~' ||
+           c == '+' || c == '/' || c == '=' || c == '-';
+}
+
+std::string lower_of(std::string_view text) {
+    std::string lower(text);
+    std::ranges::transform(
+        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower;
+}
+
+/// Secrets that arrive without a URL around them: an Authorization
+/// header, a bare token= assignment, userinfo with no scheme, and
+/// the password piped or here-stringed into sudo -S. Each pattern
+/// is narrow enough that ordinary command text survives.
+std::string redact_bare_secrets(std::string_view text) {
+    std::string result(text);
+    const std::string lower = lower_of(result);
+    // Bearer / Basic credentials.
+    for (const std::string_view scheme : {"bearer ", "basic "}) {
+        for (std::size_t at = lower.find(scheme); at != std::string::npos;
+             at = lower.find(scheme, at + 1)) {
+            const std::size_t begin = at + scheme.size();
+            std::size_t end = begin;
+            while (end < result.size() && is_token_char(result[end])) {
+                ++end;
+            }
+            if (end > begin) {
+                result.replace(begin, end - begin, "[redacted]");
+                return redact_bare_secrets(result);
+            }
+        }
+    }
+    // sudo -S <<<password
+    if (lower.find("sudo") != std::string::npos) {
+        const std::size_t here = result.find("<<<");
+        if (here != std::string::npos) {
+            std::size_t begin = here + 3;
+            while (begin < result.size() && (result[begin] == ' ' || result[begin] == '\t')) {
+                ++begin;
+            }
+            std::size_t end = begin;
+            while (end < result.size() &&
+                   std::string_view(" \t\r\n;|&'\"").find(result[end]) == std::string_view::npos) {
+                ++end;
+            }
+            if (end > begin && result.substr(begin, end - begin) != "[redacted]") {
+                result.replace(begin, end - begin, "[redacted]");
+                return redact_bare_secrets(result);
+            }
+        }
+        // echo password | sudo -S ...
+        const std::size_t pipe = result.find('|');
+        if (pipe != std::string::npos &&
+            lower_of(std::string_view(result).substr(pipe)).find("sudo") != std::string::npos &&
+            lower_of(std::string_view(result).substr(pipe)).find("-s") != std::string::npos) {
+            for (const std::string_view producer : {"echo ", "printf "}) {
+                const std::size_t at = lower.find(producer);
+                if (at == std::string::npos || at > pipe) {
+                    continue;
+                }
+                std::size_t begin = at + producer.size();
+                while (begin < pipe && (result[begin] == ' ' || result[begin] == '-')) {
+                    // Skip echo's own flags (-n, -e) as whole words.
+                    std::size_t word_end = begin;
+                    while (word_end < pipe && result[word_end] != ' ') {
+                        ++word_end;
+                    }
+                    if (result[begin] == '-' && word_end - begin <= 3) {
+                        begin = word_end + 1;
+                    } else {
+                        break;
+                    }
+                }
+                std::size_t end = begin;
+                while (end < pipe && result[end] != ' ' && result[end] != '\t') {
+                    ++end;
+                }
+                if (end > begin && result.substr(begin, end - begin) != "[redacted]") {
+                    result.replace(begin, end - begin, "[redacted]");
+                    return redact_bare_secrets(result);
+                }
+            }
+        }
+    }
+    // user:password@host with no scheme.
+    for (std::size_t at = result.find('@'); at != std::string::npos;
+         at = result.find('@', at + 1)) {
+        std::size_t begin = at;
+        while (begin > 0 && result[begin - 1] != '/' &&
+               (is_token_char(result[begin - 1]) || result[begin - 1] == ':')) {
+            --begin;
+        }
+        const std::size_t colon = result.find(':', begin);
+        if (colon == std::string::npos || colon >= at || colon == begin) {
+            continue;
+        }
+        if (result.substr(colon + 1, at - colon - 1) == "[redacted]") {
+            continue;
+        }
+        // The host side must look like a host, not a sentence.
+        std::size_t host_end = at + 1;
+        while (host_end < result.size() &&
+               (std::isalnum(static_cast<unsigned char>(result[host_end])) != 0 ||
+                result[host_end] == '.' || result[host_end] == '-')) {
+            ++host_end;
+        }
+        if (host_end == at + 1) {
+            continue;
+        }
+        result.replace(colon + 1, at - colon - 1, "[redacted]");
+        return redact_bare_secrets(result);
+    }
+    // Bare sensitive assignments: token=..., otp=..., private_key=...
+    for (std::size_t at = result.find('='); at != std::string::npos;
+         at = result.find('=', at + 1)) {
+        std::size_t begin = at;
+        while (begin > 0 && (std::isalnum(static_cast<unsigned char>(result[begin - 1])) != 0 ||
+                             result[begin - 1] == '_' || result[begin - 1] == '-')) {
+            --begin;
+        }
+        if (begin == at || !sensitive_key(std::string_view(result).substr(begin, at - begin))) {
+            continue;
+        }
+        std::size_t end = at + 1;
+        while (end < result.size() &&
+               std::string_view(" \t\r\n;|&'\"").find(result[end]) == std::string_view::npos) {
+            ++end;
+        }
+        if (end > at + 1 && result.substr(at + 1, end - at - 1) != "[redacted]") {
+            result.replace(at + 1, end - at - 1, "[redacted]");
+            return redact_bare_secrets(result);
+        }
+    }
+    return result;
+}
+
 }  // namespace
 
 std::string redact_fields(std::string_view fields) {
@@ -287,7 +436,9 @@ std::string redact_url(std::string_view url) {
     return redact_url_at_depth(url, 0);
 }
 
-std::string redact_urls_in_text(std::string_view text) {
+std::string redact_urls_in_text(std::string_view input) {
+    const std::string owned = redact_bare_secrets(input);
+    std::string_view text = owned;
     // Each "://" starts its own URL, so a second URL glued to the first with
     // ";" or "${IFS}" is redacted too. Shell metacharacters end a URL because
     // a bot command line is the usual input here.

@@ -81,6 +81,24 @@ TEST(Redaction, QueryAfterAShellMetacharacterIsStillRedacted) {
     EXPECT_EQ("cd /tmp;wget http://h/a;sh a", redact_urls_in_text("cd /tmp;wget http://h/a;sh a"));
 }
 
+TEST(Redaction, SecretsWithoutASchemeAreRedacted) {
+    EXPECT_TRUE(sensitive_key("private_key"));
+    EXPECT_TRUE(sensitive_key("otp"));
+    EXPECT_TRUE(sensitive_key("bearer"));
+    EXPECT_EQ("curl -H 'Authorization: Bearer [redacted]' https://h/",
+              redact_urls_in_text("curl -H 'Authorization: Bearer abc123' https://h/"));
+    EXPECT_EQ("curl user:[redacted]@h/path", redact_urls_in_text("curl user:pw@h/path"));
+    EXPECT_EQ("token=[redacted] page=2", redact_urls_in_text("token=abc page=2"));
+    EXPECT_EQ("echo [redacted] | sudo -S id", redact_urls_in_text("echo hunter2 | sudo -S id"));
+    EXPECT_EQ("sudo -S id <<<[redacted]", redact_urls_in_text("sudo -S id <<<hunter2"));
+    // Double-encoded nested URL in a field.
+    EXPECT_EQ("a=http%253A%252F%252Fh%252F%253Ftoken%253D%255Bredacted%255D",
+              redact_fields("a=http%253A%252F%252Fh%252F%253Ftoken%253Dabc"));
+    // Ordinary assignments and words survive.
+    EXPECT_EQ("page=2 side=left echo hello | sudo id",
+              redact_urls_in_text("page=2 side=left echo hello | sudo id"));
+}
+
 TEST(Redaction, PlainAsciiPassesThrough) {
     const auto result = sanitize("cat /etc/passwd", 100);
     EXPECT_EQ("cat /etc/passwd", result.text);

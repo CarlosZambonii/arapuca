@@ -297,6 +297,14 @@ struct ShellContext {
     int pending_sudo_ordinal = 0;
     std::set<int> sudo_preapproved;
     std::set<int> sudo_refused_ordinals;
+    /// The wrapped command the answered/refused ordinal named. An
+    /// ordinal alone can land on a different sudo when a replay takes
+    /// another path; the approval answers only for the same command.
+    std::map<int, std::vector<std::string>> sudo_preapproved_commands;
+    std::map<int, std::vector<std::string>> sudo_refused_commands;
+    /// Set when a held line's replay reaches the sudo that prompted:
+    /// only then is its prefix capture a duplicate of the prompt's.
+    bool sudo_replay_reached = false;
     int sudo_mute_until = 0;
     bool sudo_muted = false;
     /// When sudo stops trusting the password typed last, as its
@@ -353,6 +361,14 @@ struct ShellContext {
     /// Seconds of real waiting this line has already spent in sleep,
     /// against the per-line cap.
     double slept_this_line = 0.0;
+    /// Wall time this line spent parked in sleep (the wait plus
+    /// queueing to resume). The shell subtracts it from the session
+    /// budget: waiting is not interpreter work.
+    std::chrono::nanoseconds parked_this_line{0};
+    /// Run a wait without holding an interpreter slot, installed by
+    /// the interpreter around a handler call so a staged sleep (find
+    /// -exec sh -c sleep) parks like the builtin. Empty outside one.
+    std::function<std::chrono::steady_clock::duration(const std::function<void()>&)> park_hook;
     std::string current_command;
     /// The pid /proc/self/status last named: the same command run again
     /// takes a new pid, so the status is rewritten even when the name is
@@ -716,6 +732,12 @@ public:
         /// The same for standard error, which is apart from the output only
         /// in a one shot command; at a terminal it joins the output first.
         bool error_truncated = false;
+        /// This line was a sudo password, not a command: services
+        /// record a placeholder event and do not count it.
+        bool sudo_password_input = false;
+        /// Unknown commands with their occurrence counts, before the
+        /// distinct-name list above collapses repeats.
+        std::map<std::string, std::size_t> unknown_occurrences;
     };
 
     /// Run one line, or one script for a one shot command. Nothing is
@@ -810,10 +832,13 @@ private:
     /// from the pre-line context instead and discards this.
     std::optional<ShellContext> sudo_prefix_context_;
     std::size_t sudo_prefix_held_ = 0;
+    /// The parked prefix context is a second copy of the session;
+    /// its bytes are charged to the same lease while it waits.
+    bool sudo_prefix_charged_ = false;
     /// What the prefix of the held line already reported at the
     /// prompt, so the replay does not report it a second time.
     std::vector<std::string> sudo_prefix_urls_;
-    std::vector<std::string> sudo_prefix_unknown_;
+    std::map<std::string, std::size_t> sudo_prefix_unknown_;
 };
 
 /// The error a real bash gives, which is what makes an unknown command look

@@ -1,9 +1,11 @@
 #include <arapuca/core/event_sink.hpp>
 #include <arapuca/core/logging.hpp>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -74,17 +76,52 @@ bool JsonlFileSink::open_locked(bool preserve_mode) {
     }
 
     // Append mode, so a concurrent reader such as the New Relic agent and a
-    // logrotate `create` never truncate what has already been written. The "e"
-    // mode flag closes the descriptor on exec, which matters because this
-    // process will later hold attacker data in it.
-    decltype(file_) next(std::fopen(path_.c_str(), "ae"));
-    if (!next) {
+    // logrotate `create` never truncate what has already been written.
+    // O_NOFOLLOW refuses a symlink planted at the path, O_NONBLOCK
+    // keeps a FIFO there from blocking the writer thread for ever,
+    // and the file is created 0600 with the mode set on the
+    // descriptor before any byte is written: no window at 0644.
+    // Created here, it is 0600 from the first moment. Already
+    // there (logrotate's `create`, an operator's file), its mode
+    // stands unless a rotation is preserving the replaced file's.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    int descriptor =
+        ::open(path_.c_str(),
+               O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+               0600);
+    const bool created = descriptor >= 0;
+    if (!created && errno == EEXIST) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+        descriptor =
+            ::open(path_.c_str(), O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    }
+    if (descriptor < 0) {
         return false;
     }
-    if (mode && ::fchmod(::fileno(next.get()), *mode) != 0) {
+
+    struct stat opened {};
+
+    if (::fstat(descriptor, &opened) != 0 || !S_ISREG(opened.st_mode)) {
+        (void)::close(descriptor);
+        return false;
+    }
+    // A regular file never blocks; clear the flag so writes keep
+    // their ordinary semantics.
+    const int flags = ::fcntl(descriptor, F_GETFL);
+    if (flags < 0 || ::fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) != 0) {
+        (void)::close(descriptor);
+        return false;
+    }
+    if ((created || mode) && ::fchmod(descriptor, mode.value_or(0600)) != 0) {
         // Keeping the old descriptor beats serving the log at a wider
         // mode than the one it had.
         log().error("setting the event log mode after rotation failed");
+        (void)::close(descriptor);
+        return false;
+    }
+    decltype(file_) next(::fdopen(descriptor, "ae"));
+    if (!next) {
+        (void)::close(descriptor);
         return false;
     }
     if (file_) {
@@ -92,6 +129,7 @@ bool JsonlFileSink::open_locked(bool preserve_mode) {
     }
     file_.swap(next);
     needs_reopen_ = false;
+    reopen_pending_ = false;
 
     // What is already in the file counts against the cap: a log left
     // oversized by a previous run rotates on the first write, not
@@ -143,6 +181,10 @@ bool JsonlFileSink::rotate_locked() {
         return false;
     }
     rotation_discarded_bytes_ += discarded;
+    // The rotation happened at the rename, whether or not the
+    // replacement opens yet: counting it only on open undercounted
+    // a rotation whose reopen never succeeded.
+    ++rotations_;
     if (!open_locked(true)) {
         if (quota_dropped_ % 1000 == 0) {
             log().error("reopening the event log after rotation failed");
@@ -152,7 +194,6 @@ bool JsonlFileSink::rotate_locked() {
         needs_reopen_ = true;
         return false;
     }
-    ++rotations_;
     return true;
 }
 
@@ -160,6 +201,13 @@ void JsonlFileSink::write(const Event& event) {
     const std::string line = event.to_jsonl();
 
     const std::lock_guard<std::mutex> lock(mutex_);
+    if (reopen_pending_ && file_) {
+        // A failed logrotate reopen is retried here; until it
+        // succeeds the event still lands in the file already held,
+        // rather than the sink staying on the rotated inode for
+        // ever because SIGHUP came once.
+        (void)open_locked();
+    }
     if (!file_ || needs_reopen_) {
         // One failed rotation or reopen must not silence the sink
         // until restart: opening the path again is retried here, on
@@ -177,9 +225,6 @@ void JsonlFileSink::write(const Event& event) {
                 ++write_failures_;
             }
             return;
-        }
-        if (completing_rotation) {
-            ++rotations_;
         }
     }
 
@@ -200,25 +245,11 @@ void JsonlFileSink::write(const Event& event) {
         return;
     }
 
-    // One fwrite per event. The line is built before the lock is taken, so
-    // serialization never happens inside the critical section.
-    const std::size_t produced = std::fwrite(line.data(), 1, line.size(), file_.get());
-    bytes_in_file_ += produced;
-    if (produced != line.size()) {
-        // A short write is a truncated JSON line, which breaks the one event
-        // per line contract the log shipper relies on. Count it, and say so
-        // the first time and then rarely, so a full disk does not turn into a
-        // second flood in the operator log.
-        ++write_failures_;
-        if (write_failures_ == 1 || write_failures_ % 1000 == 0) {
-            log().error("short write to the event log ({} of {} bytes), {} failures so far",
-                        produced,
-                        line.size(),
-                        write_failures_);
-        }
-        std::clearerr(file_.get());
-        return;
-    }
+    // Buffered here, written by flush_locked: the cadence decides
+    // when bytes reach the descriptor, and a short write there
+    // knows exactly how much of the pending text landed.
+    pending_ += line;
+    bytes_in_file_ += line.size();
 
     ++written_;
     ++since_flush_;
@@ -235,11 +266,55 @@ void JsonlFileSink::flush_locked() {
     }
     // last_flush_ moves on either way, so a failing disk is retried once per
     // interval rather than on every event. since_flush_ is cleared only on
-    // success: it is what tells flush_if_due there is still something in the
-    // stdio buffer, and clearing it after a failure left those events
+    // success: it is what tells flush_if_due there is still something
+    // pending, and clearing it after a failure left those events
     // unwritten until another event happened to arrive.
     last_flush_ = Clock::now();
-    if (std::fflush(file_.get()) != 0 || ::fdatasync(::fileno(file_.get())) != 0) {
+    const int descriptor = ::fileno(file_.get());
+    std::size_t produced = 0;
+    while (produced < pending_.size()) {
+        const ssize_t count =
+            ::write(descriptor, pending_.data() + produced, pending_.size() - produced);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            break;
+        }
+        produced += static_cast<std::size_t>(count);
+    }
+    if (produced < pending_.size()) {
+        ++write_failures_;
+        if (write_failures_ == 1 || write_failures_ % 1000 == 0) {
+            log().error("short write to the event log ({} of {} bytes), {} failures so far",
+                        produced,
+                        pending_.size(),
+                        write_failures_);
+        }
+        if (produced == 0) {
+            // Nothing landed: the whole pending text stays for the
+            // next flush to retry.
+            std::clearerr(file_.get());
+            return;
+        }
+        // Part landed, ending mid-line: truncate the torn tail
+        // back to the last complete line, so the next event is its
+        // own parseable line instead of gluing onto corrupt text.
+        // Appending a newline cannot do this on a full disk.
+        const std::size_t base = bytes_in_file_ - pending_.size();
+        const std::size_t newline = pending_.rfind('\n', produced - 1);
+        const std::size_t keep = newline == std::string::npos ? 0 : newline + 1;
+        if (::ftruncate(descriptor, static_cast<off_t>(base + keep)) == 0) {
+            bytes_in_file_ = base + keep;
+        } else {
+            bytes_in_file_ = base + produced;
+        }
+        pending_.clear();
+        std::clearerr(file_.get());
+        return;
+    }
+    pending_.clear();
+    if (::fdatasync(descriptor) != 0) {
         ++write_failures_;
         std::clearerr(file_.get());
         log().error("flushing the event log failed, {} event(s) still pending", since_flush_);
@@ -264,7 +339,9 @@ void JsonlFileSink::flush_if_due() {
 
 bool JsonlFileSink::reopen() {
     const std::lock_guard<std::mutex> lock(mutex_);
-    return open_locked();
+    const bool opened = open_locked();
+    reopen_pending_ = !opened;
+    return opened;
 }
 
 std::uint64_t JsonlFileSink::written() const {

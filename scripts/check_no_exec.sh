@@ -19,10 +19,14 @@ import pathlib
 import re
 import sys
 
-FORBIDDEN = re.compile(
-    r"\b(system|popen|execl|execlp|execle|execv|execvp|execvpe|execve"
-    r"|posix_spawn|posix_spawnp|fork|vfork|wordexp)\s*\("
+NAMES = (
+    "system|popen|execl|execlp|execle|execv|execvp|execvpe|execve|execveat|fexecve"
+    "|posix_spawn|posix_spawnp|fork|vfork|clone|clone3|syscall|dlsym|dlopen|wordexp"
 )
+FORBIDDEN = re.compile(r"\b(?:" + NAMES + r")\s*\(")
+FORBIDDEN_SET = set(NAMES.split("|"))
+# A token-pasting macro call: CAT(exec, ve)(...) or ex##ecve(...).
+PASTE_CALL = re.compile(r"\b\w+\s*\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)\s*\(")
 
 # One pass, earliest token first. Removing comments and then strings, as two
 # passes, lets a "//" inside a string swallow the code after it, and a raw
@@ -50,17 +54,32 @@ checked = 0
 
 # tests/ too: a test helper that spawned a process would run in CI with
 # the same toolchain and the same fixtures as the daemon.
-for root in ("src", "include", "tests"):
+import os
+ROOTS = os.environ.get("ARAPUCA_CHECK_ROOT", "").split(":") if os.environ.get("ARAPUCA_CHECK_ROOT") else ("src", "include", "tests")
+for root in ROOTS:
     for path in sorted(pathlib.Path(root).rglob("*")):
-        if path.suffix not in (".cpp", ".hpp", ".cc", ".h", ".in"):
+        if path.suffix not in (".cpp", ".hpp", ".cc", ".h", ".in", ".cxx", ".hxx", ".tpp", ".C", ".hh"):
             continue
         checked += 1
         text = path.read_text(encoding="utf-8", errors="replace")
-        code = TOKEN.sub(blank_out, text)
+        # A line splice joins what the compiler joins: ex\
+        # ecve( is one token there, two halves here without this.
+        spliced = text.replace("\\\n", "")
+        code = TOKEN.sub(blank_out, spliced)
+        # Token pasting: ex##ecve( and CAT(exec, ve)( both build a
+        # forbidden name the plain search cannot see.
+        pasted = re.sub(r"\s*##\s*", "", code)
+        has_paste_macro = "##" in code
         for number, line in enumerate(code.splitlines(), start=1):
-            if FORBIDDEN.search(line):
+            hit = FORBIDDEN.search(line) or FORBIDDEN.search(pasted.splitlines()[number - 1] if number - 1 < len(pasted.splitlines()) else "")
+            if not hit and has_paste_macro:
+                for call in PASTE_CALL.finditer(line):
+                    if call.group(1) + call.group(2) in FORBIDDEN_SET:
+                        hit = call
+                        break
+            if hit:
                 print(f"FAIL: process execution primitive in {path}:{number}")
-                print(f"    {text.splitlines()[number - 1].strip()}")
+                print(f"    {text.splitlines()[min(number - 1, len(text.splitlines()) - 1)].strip()}")
                 failed = True
 
 if failed:
@@ -71,7 +90,10 @@ PYEOF
 
 # Also inspect direct imports in the compiled daemon. Dependencies have their
 # own imports and are outside this check.
-FORBIDDEN_SYMBOLS='^(system|popen|execl|execlp|execle|execv|execvp|execvpe|execve|posix_spawn|posix_spawnp|fork|vfork|wordexp)$'
+# Binary level: only the exec/spawn family. clone, syscall, dlsym
+# and dlopen are ordinary imports of libssh and libcurl, so there
+# they prove nothing; the source scan above covers them.
+FORBIDDEN_SYMBOLS='^(system|popen|execl|execlp|execle|execv|execvp|execvpe|execve|execveat|fexecve|posix_spawn|posix_spawnp|fork|vfork|wordexp)$'
 if [ -n "${ARAPUCA_BINARY:-}" ] && [ ! -f "$ARAPUCA_BINARY" ]; then
     echo "FAIL: daemon binary missing at $ARAPUCA_BINARY" >&2
     exit 1
