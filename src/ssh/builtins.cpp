@@ -456,7 +456,14 @@ std::optional<bool> Interpreter::test_special_file(std::string_view op,
         if (node == nullptr || node->mode.empty()) {
             return false;
         }
-        const char wanted = op == "-c" ? 'c' : op == "-b" ? 'b' : op == "-p" ? 'p' : 's';
+        char wanted = 's';
+        if (op == "-c") {
+            wanted = 'c';
+        } else if (op == "-b") {
+            wanted = 'b';
+        } else if (op == "-p") {
+            wanted = 'p';
+        }
         return node->mode.front() == wanted;
     }
     static const std::set<std::string, std::less<>> kNever = {"-g", "-u", "-k", "-N"};
@@ -3604,10 +3611,16 @@ std::string Interpreter::job_line(int id,
                                   const ShellContext::BackgroundJob& job,
                                   char mark,
                                   bool long_form) const {
-    const std::string state = job_running(job)  ? "Running"
-                              : job.terminated  ? std::format("Terminated")
-                              : job.status == 0 ? "Done"
-                                                : std::format("Exit {}", job.status);
+    std::string state;
+    if (job_running(job)) {
+        state = "Running";
+    } else if (job.terminated) {
+        state = "Terminated";
+    } else if (job.status == 0) {
+        state = "Done";
+    } else {
+        state = std::format("Exit {}", job.status);
+    }
     if (!dash()) {
         // "[%d]%c " then, with -l, "%5d", then the state in 24 columns.
         const std::string lead =
@@ -4567,6 +4580,8 @@ struct SudoIdentity {
 
     SudoIdentity(const SudoIdentity&) = delete;
     SudoIdentity& operator=(const SudoIdentity&) = delete;
+    SudoIdentity(SudoIdentity&&) = delete;
+    SudoIdentity& operator=(SudoIdentity&&) = delete;
 };
 
 }  // namespace
@@ -4773,13 +4788,10 @@ int Interpreter::b_wrapper(Args& argv, Io& io) {
         std::string typescript;
         for (std::size_t at = 1; at < argv.size(); ++at) {
             const std::string& word = argv[at];
-            if (word == "-c" || word == "--command") {
-                if (at + 1 < argv.size()) {
-                    command = argv[++at];
-                }
-            } else if (word.starts_with('-') && word.size() > 1 &&
-                       word.find('c') != std::string::npos && word[1] != '-') {
-                // -qec 'cmd': the c takes the next word.
+            // -c, --command, or a bundled -qec: the c takes the next word.
+            if (word == "-c" || word == "--command" ||
+                (word.starts_with('-') && word.size() > 1 &&
+                 word.find('c') != std::string::npos && word[1] != '-')) {
                 if (at + 1 < argv.size()) {
                     command = argv[++at];
                 }

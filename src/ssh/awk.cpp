@@ -1257,6 +1257,7 @@ public:
 
     int run(const std::vector<TextSource>& sources) {
         std::vector<Operand> operands;
+        operands.reserve(sources.size());
         for (const auto& source : sources) {
             operands.push_back({source, {}, {}});
         }
