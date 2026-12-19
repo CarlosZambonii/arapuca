@@ -587,6 +587,29 @@ TEST_F(QuarantineTest, SidecarMetadataIsWritten) {
     EXPECT_FALSE(metadata.contains("zip_password"));
 }
 
+// The sidecar names where a sample came from, so it is private like the
+// archive, and a link planted at the old fixed staging name is not
+// followed.
+TEST_F(QuarantineTest, SidecarIsPrivateAndAPlantedTemporaryIsNotFollowed) {
+    Quarantine quarantine(config());
+    // Plant the staging name this sample's sidecar would have used
+    // under the old fixed scheme, pointing at a file that must not be
+    // written through.
+    const auto victim = dir_ / "victim.txt";
+    std::filesystem::create_directories(dir_);
+    { std::ofstream(victim) << "untouched"; }
+    const std::string sample = "planted sidecar sample";
+    const auto staged = dir_ / (digests_of(sample).sha256 + ".zip.json.tmp");
+    std::filesystem::create_symlink(victim, staged);
+
+    const auto result = quarantine.store(sample, "a.bin");
+    ASSERT_TRUE(result.stored);
+    std::ifstream victim_in(victim);
+    EXPECT_EQ("untouched", std::string(std::istreambuf_iterator<char>(victim_in), {}));
+    EXPECT_EQ(std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+              std::filesystem::status(result.path.string() + ".json").permissions());
+}
+
 TEST_F(QuarantineTest, ReopeningMigratesLegacyMetadataWithoutChangingEncryptedEntries) {
     Quarantine quarantine(config());
     const auto result = quarantine.store("sample payload", "legacy.bin");
@@ -776,6 +799,29 @@ TEST(RateLimiter, CorruptStateStartsFreshRatherThanFailing) {
 }
 
 // --- VirusTotal report parsing --------------------------------------------
+
+// The budget state is staged under a unique private name: a link
+// planted at the old fixed temporary is not followed, and the state
+// file itself is private.
+TEST(RateLimiter, APlantedTemporaryLinkIsNotFollowed) {
+    const auto dir = std::filesystem::temp_directory_path() / "arapuca-rate-planted";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto state = dir / "budget.json";
+    const auto victim = dir / "victim.txt";
+    { std::ofstream(victim) << "untouched"; }
+    std::filesystem::create_symlink(victim, state.string() + ".tmp");
+    {
+        RateLimiter limiter(4, 500, state);
+        ASSERT_TRUE(limiter.try_acquire(arapuca::core::Clock::now()));
+    }
+    std::ifstream victim_in(victim);
+    EXPECT_EQ("untouched", std::string(std::istreambuf_iterator<char>(victim_in), {}));
+    EXPECT_EQ(std::filesystem::perms::none,
+              std::filesystem::status(state).permissions() &
+                  (std::filesystem::perms::group_all | std::filesystem::perms::others_all));
+    std::filesystem::remove_all(dir);
+}
 
 TEST(VirusTotalParse, RealShapedResponse) {
     const auto body = nlohmann::json::parse(R"({

@@ -1,6 +1,7 @@
 #include <arapuca/core/event_sink.hpp>
 #include <arapuca/core/logging.hpp>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <stdexcept>
@@ -32,11 +33,13 @@ void FileCloser::operator()(std::FILE* file) const noexcept {
 
 JsonlFileSink::JsonlFileSink(std::filesystem::path path,
                              std::size_t flush_every,
-                             std::chrono::milliseconds flush_interval)
+                             std::chrono::milliseconds flush_interval,
+                             std::uint64_t max_bytes)
     : path_(std::move(path)),
       flush_every_(flush_every == 0 ? 1 : flush_every),
       flush_interval_(flush_interval),
-      last_flush_(Clock::now()) {
+      last_flush_(Clock::now()),
+      max_bytes_(max_bytes) {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (!open_locked()) {
         throw std::runtime_error("cannot open event log: " + path_.string());
@@ -70,6 +73,41 @@ bool JsonlFileSink::open_locked() {
         flush_locked();
     }
     file_.swap(next);
+
+    // What is already in the file counts against the cap: a log left
+    // oversized by a previous run rotates on the first write, not
+    // after another cap's worth of events.
+    struct stat info {};
+
+    bytes_in_file_ = ::fstat(::fileno(file_.get()), &info) == 0 && info.st_size > 0
+                         ? static_cast<std::uint64_t>(info.st_size)
+                         : 0;
+    return true;
+}
+
+bool JsonlFileSink::rotate_locked() {
+    flush_locked();
+    file_.reset();
+    std::error_code error;
+    const std::filesystem::path rotated = path_.string() + ".1";
+    std::filesystem::rename(path_, rotated, error);
+    if (error) {
+        // Keep writing to the log that is there rather than lose the
+        // sink entirely; the caller drops this event and counts it,
+        // and the next event tries the rotation again.
+        if (quota_dropped_ % 1000 == 0) {
+            log().error("rotating the event log failed: {}", error.message());
+        }
+        (void)open_locked();
+        return false;
+    }
+    if (!open_locked()) {
+        if (quota_dropped_ % 1000 == 0) {
+            log().error("reopening the event log after rotation failed");
+        }
+        return false;
+    }
+    ++rotations_;
     return true;
 }
 
@@ -82,9 +120,27 @@ void JsonlFileSink::write(const Event& event) {
         return;
     }
 
+    // The size cap. A single line larger than the cap is still written
+    // to an empty file, or it could never be written at all; the cap
+    // bounds the file to itself plus one line.
+    if (max_bytes_ > 0 && bytes_in_file_ > 0 && bytes_in_file_ + line.size() > max_bytes_ &&
+        !rotate_locked()) {
+        ++quota_dropped_;
+        if (quota_dropped_ == 1 || quota_dropped_ % 1000 == 0) {
+            log().error("event log at its size cap and rotation failed, {} event(s) dropped",
+                        quota_dropped_);
+        }
+        return;
+    }
+    if (!file_) {
+        ++write_failures_;
+        return;
+    }
+
     // One fwrite per event. The line is built before the lock is taken, so
     // serialization never happens inside the critical section.
     const std::size_t produced = std::fwrite(line.data(), 1, line.size(), file_.get());
+    bytes_in_file_ += produced;
     if (produced != line.size()) {
         // A short write is a truncated JSON line, which breaks the one event
         // per line contract the log shipper relies on. Count it, and say so
@@ -153,6 +209,16 @@ std::uint64_t JsonlFileSink::written() const {
 std::uint64_t JsonlFileSink::write_failures() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return write_failures_;
+}
+
+std::uint64_t JsonlFileSink::rotations() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return rotations_;
+}
+
+std::uint64_t JsonlFileSink::quota_dropped() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return quota_dropped_;
 }
 
 void FanOutSink::add(std::unique_ptr<EventSink> sink) {

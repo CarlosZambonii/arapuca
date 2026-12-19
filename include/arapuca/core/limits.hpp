@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace arapuca::limits {
 
@@ -341,6 +342,17 @@ inline constexpr long kCaptureDrainSeconds = 20;
 /// Capture jobs waiting for the worker. Past this a URL is refused and counted.
 inline constexpr std::size_t kCaptureQueueCapacity = 256;
 
+/// Total quarantine budget and file count a configuration may ask for.
+/// The shipped values are the ceiling: a file may keep fewer samples,
+/// never more than the audited disk budget.
+inline constexpr std::uint64_t kMaxQuarantineTotalBytes = std::uint64_t{2} * 1024 * 1024 * 1024;
+inline constexpr std::size_t kMaxQuarantineFiles = 5000;
+
+/// VirusTotal free tier allowances. A configuration may spend less of
+/// the key's budget, never more than the tier grants.
+inline constexpr std::size_t kMaxVtRequestsPerMinute = 4;
+inline constexpr std::size_t kMaxVtRequestsPerDay = 500;
+
 /// Hashes waiting for a VirusTotal lookup. The free tier answers four a
 /// minute, so this is about a quarter of an hour of backlog; past it a hash
 /// gets a rate_limited lookup event instead of a place in the queue.
@@ -366,5 +378,17 @@ inline constexpr std::size_t kMaxEventBusBytes = std::size_t{32} * 1024 * 1024;
 /// How long an authentication or capture event waits for room in a full bus
 /// before it is dropped and counted. A stalled disk must not hang sessions.
 inline constexpr long kEventPublishWaitMillis = 2000;
+
+/// Bytes the event log file may reach before the sink rotates it
+/// aside itself. logrotate's maxsize is the same 100M, but it runs on
+/// a timer: a botnet flooding events between runs could fill the
+/// volume first. The sink keeps one rotated file, so the log's disk
+/// use is bounded by twice this, whatever the flood.
+inline constexpr std::uint64_t kMaxEventLogBytes = std::uint64_t{100} * 1024 * 1024;
+
+/// Events between flushes of the event log. Flushing less often than the
+/// bus holds is meaningless, and a huge value would leave the last
+/// events in a stdio buffer through a crash.
+inline constexpr std::size_t kMaxFlushEvery = kEventBusCapacity;
 
 }  // namespace arapuca::limits

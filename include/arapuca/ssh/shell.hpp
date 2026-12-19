@@ -274,9 +274,22 @@ struct ShellContext {
     /// Set by such a sudo while the line unwinds; the shell then moves
     /// the line into pending_sudo_line.
     bool sudo_hold_line = false;
-    /// Set while a line whose sudo got three wrong passwords runs again:
-    /// that sudo fails without asking, its message already printed.
-    bool sudo_refused = false;
+    /// A sudo inside a pipeline, if, loop, subshell or $(...) cannot be
+    /// resumed where it stopped, so its line is replayed whole once the
+    /// password is in. The replay must not repeat the line's effects or
+    /// its output, and must not ask again at the sudo that already
+    /// prompted (a `sudo -k` earlier in the line would clear the
+    /// timestamp the password just set, for ever). Each sudo invocation
+    /// in a run takes an ordinal; the ones already answered for this
+    /// held line are remembered here, by ordinal, and the replay's
+    /// terminal output stays muted until the answered sudo is reached,
+    /// because the output before it was shown before the prompt.
+    int sudo_call_count = 0;
+    int pending_sudo_ordinal = 0;
+    std::set<int> sudo_preapproved;
+    std::set<int> sudo_refused_ordinals;
+    int sudo_mute_until = 0;
+    bool sudo_muted = false;
     /// When sudo stops trusting the password typed last, as its
     /// timestamp_timeout (15 minutes on Ubuntu) has it. Until then a sudo
     /// in this session runs without asking again. Empty: never typed.
@@ -677,6 +690,11 @@ public:
 
     [[nodiscard]] std::string prompt() const;
 
+    /// Ctrl-C at a sudo prompt: the wrapped command never runs, the
+    /// rest of the line is dropped, and what ran before the sudo
+    /// stands, as it does on a real terminal.
+    void cancel_pending_sudo();
+
     [[nodiscard]] const ShellContext& context() const {
         return context_;
     }
@@ -722,6 +740,12 @@ private:
     ShellContext context_;
     /// Lines of a command still waiting for its closing keyword or quote.
     std::string pending_;
+    /// The session as it stood when a held line stopped at its sudo
+    /// prompt, effects before the sudo included. Kept while the prompt
+    /// waits so Ctrl-C can adopt it; the password path replays the line
+    /// from the pre-line context instead and discards this.
+    std::optional<ShellContext> sudo_prefix_context_;
+    std::size_t sudo_prefix_held_ = 0;
 };
 
 /// The error a real bash gives, which is what makes an unknown command look

@@ -1110,6 +1110,9 @@ void apply_transport_limits(httplib::Server& server) {
             limits::kHttpWorkers, limits::kHttpWorkers, limits::kHttpQueuedConnections);
     };
     server.set_payload_max_length(limits::kMaxHttpBodyRead);
+    // Responses are small and interactive; Nagle against the client's
+    // delayed ACK added a constant ~40 ms Apache does not show.
+    server.set_tcp_nodelay(true);
     server.set_read_timeout(10, 0);
     server.set_write_timeout(10, 0);
     // Apache's defaults, MaxKeepAliveRequests and KeepAliveTimeout. The

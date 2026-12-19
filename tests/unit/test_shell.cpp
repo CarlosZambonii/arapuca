@@ -622,9 +622,11 @@ TEST(Shell, SudoInsideACompoundCommandRunsTheWholeLine) {
     EXPECT_EQ("SRV-WEB-03\n", run(piped, "deploy-password"));
 
     auto branch = shell("deploy");
-    EXPECT_EQ("[sudo] password for deploy: ",
+    // What ran before the sudo is shown before the prompt, as a
+    // terminal shows it, and is not repeated after the password.
+    EXPECT_EQ("before\n[sudo] password for deploy: ",
               run(branch, "echo before; if sudo true; then echo ok; fi"));
-    EXPECT_EQ("before\nok\n", run(branch, "deploy-password"));
+    EXPECT_EQ("ok\n", run(branch, "deploy-password"));
 
     auto loop = shell("deploy");
     EXPECT_EQ("[sudo] password for deploy: ",
@@ -659,6 +661,92 @@ TEST(Shell, SudoRefusedThreeTimesKeepsTheRestsUrls) {
     const auto result = sh.execute("");
     ASSERT_EQ(1U, result.urls.size());
     EXPECT_EQ("http://198.51.100.7/a.sh", result.urls.front());
+}
+
+// A sudo the line cannot resume from holds the whole line, but its
+// effects and output happen once, in order: what ran before the sudo
+// is shown before the prompt and is not repeated after the password.
+TEST(Shell, HeldSudoLineEffectsAndOutputHappenOnce) {
+    auto sh = shell("deploy");
+    const std::string prompt = run(sh, "echo A >> /tmp/x; echo before; sudo id | cat; echo after");
+    EXPECT_EQ("before\n[sudo] password for deploy: ", prompt);
+    const std::string out = run(sh, "deploy-password");
+    EXPECT_NE(std::string::npos, out.find("uid=0(root)")) << out;
+    EXPECT_NE(std::string::npos, out.find("after")) << out;
+    EXPECT_EQ(std::string::npos, out.find("before")) << out;
+    EXPECT_EQ("A\n", run(sh, "cat /tmp/x"));
+}
+
+// `sudo -k` before a held sudo used to loop for ever: the replay
+// cleared the timestamp the password had just set and prompted again.
+// Now the answered sudo goes through, and a later -k prompts again
+// exactly once, as a real sudo does.
+TEST(Shell, HeldSudoAfterForgetDoesNotLoop) {
+    auto sh = shell("deploy");
+    EXPECT_EQ("[sudo] password for deploy: ", run(sh, "sudo -k; sudo id | cat"));
+    const std::string out = run(sh, "deploy-password");
+    EXPECT_NE(std::string::npos, out.find("uid=0(root)")) << out;
+    EXPECT_EQ(std::string::npos, out.find("[sudo]")) << out;
+
+    auto twice = shell("deploy");
+    EXPECT_EQ("[sudo] password for deploy: ",
+              run(twice, "sudo id | cat; sudo -k; sudo whoami | cat"));
+    const std::string first = run(twice, "deploy-password");
+    EXPECT_NE(std::string::npos, first.find("uid=0(root)")) << first;
+    EXPECT_NE(std::string::npos, first.find("[sudo] password for deploy: ")) << first;
+    EXPECT_EQ("root\n", run(twice, "deploy-password"));
+}
+
+// Three wrong passwords on a held line: the sudo fails, the rest of
+// the line runs once, and the output before the sudo is not repeated.
+TEST(Shell, HeldSudoRefusedRunsTheRestOnce) {
+    auto sh = shell("deploy");
+    EXPECT_EQ("before\n[sudo] password for deploy: ",
+              run(sh, "echo before; echo A >> /tmp/x; sudo id | cat; echo after"));
+    run(sh, "");
+    run(sh, "");
+    const std::string out = run(sh, "");
+    EXPECT_EQ("sudo: 3 incorrect password attempts\nafter\n", out);
+    EXPECT_EQ("A\n", run(sh, "cat /tmp/x"));
+}
+
+// Ctrl-C at the prompt: the wrapped command and the rest never run,
+// and what ran before the sudo stands.
+TEST(Shell, CancelPendingSudoKeepsPrefixEffectsOnly) {
+    auto sh = shell("deploy");
+    EXPECT_EQ("before\n[sudo] password for deploy: ",
+              run(sh, "echo before; echo A >> /tmp/x; sudo id | cat; echo after"));
+    sh.cancel_pending_sudo();
+    EXPECT_EQ("A\n", run(sh, "cat /tmp/x"));
+    EXPECT_EQ("deploy\n", run(sh, "whoami"));
+    // The next sudo asks again; nothing is left pending or muted.
+    EXPECT_EQ("[sudo] password for deploy: ", run(sh, "sudo whoami"));
+    EXPECT_EQ("root\n", run(sh, "deploy-password"));
+}
+
+// A barrier sudo in the rest of a plain sudo's line prompts with its
+// output in order, and the rest after it still runs.
+TEST(Shell, BarrierSudoInTheRestPromptsAndKeepsTheRest) {
+    auto sh = shell("deploy");
+    EXPECT_EQ("[sudo] password for deploy: ",
+              run(sh, "sudo id; sudo -k; echo mid; sudo whoami | cat; echo after"));
+    const std::string first = run(sh, "deploy-password");
+    EXPECT_NE(std::string::npos, first.find("uid=0(root)")) << first;
+    EXPECT_NE(std::string::npos, first.find("mid\n[sudo] password for deploy: ")) << first;
+    const std::string second = run(sh, "deploy-password");
+    EXPECT_EQ("root\nafter\n", second);
+}
+
+// A loop that forgets the timestamp each iteration prompts each
+// iteration, bounded by the loop, not for ever.
+TEST(Shell, HeldSudoInALoopPromptsPerIteration) {
+    auto sh = shell("deploy");
+    EXPECT_EQ("[sudo] password for deploy: ",
+              run(sh, "for i in 1 2; do sudo -k; sudo whoami | cat; done"));
+    const std::string first = run(sh, "deploy-password");
+    EXPECT_NE(std::string::npos, first.find("root\n")) << first;
+    EXPECT_NE(std::string::npos, first.find("[sudo] password for deploy: ")) << first;
+    EXPECT_EQ("root\n", run(sh, "deploy-password"));
 }
 
 TEST(Shell, AptNeedsRoot) {

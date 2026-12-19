@@ -243,6 +243,53 @@ TEST(ConfigClamp, BodyAndSampleCeilingsAreEnforced) {
     EXPECT_EQ(arapuca::limits::kMaxSampleBytes, config.capture.max_sample_bytes);
 }
 
+// The quarantine budget, the VirusTotal allowance and the flush cadence
+// are limits like the session caps: a file may tighten them, never
+// loosen them past the compiled ceiling.
+TEST(ConfigClamp, QuarantineVtAndFlushCeilingsAreEnforced) {
+    Config config = Config::parse(
+        "events:\n  flush_every: 999999999\n"
+        "capture:\n  quarantine_max_total_bytes: 99999999999999\n"
+        "  quarantine_max_files: 999999\n"
+        "  virustotal:\n    requests_per_minute: 9999\n    requests_per_day: 999999\n");
+    const auto clamped = config.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMaxFlushEvery, config.events.flush_every);
+    EXPECT_EQ(arapuca::limits::kMaxQuarantineTotalBytes, config.capture.quarantine_max_total_bytes);
+    EXPECT_EQ(arapuca::limits::kMaxQuarantineFiles, config.capture.quarantine_max_files);
+    EXPECT_EQ(arapuca::limits::kMaxVtRequestsPerMinute, config.capture.vt_requests_per_minute);
+    EXPECT_EQ(arapuca::limits::kMaxVtRequestsPerDay, config.capture.vt_requests_per_day);
+    EXPECT_EQ(5U, clamped.size());
+}
+
+// A zero session cap on a running listener would refuse every
+// connection in silence. It is refused at startup instead; a disabled
+// listener never reads its cap, so zero there is left alone.
+TEST(ConfigValidate, ZeroSessionCapsAreRefusedOnEnabledListeners) {
+    for (const char* yaml : {"ssh:\n  max_sessions: 0\n",
+                             "ssh:\n  max_sessions_per_ip: 0\n",
+                             "http:\n  max_sessions: 0\n",
+                             "telnet:\n  enabled: true\n  max_sessions: 0\n",
+                             "telnet:\n  enabled: true\n  max_sessions_per_ip: 0\n"}) {
+        Config config = Config::parse(yaml);
+        EXPECT_THROW({ (void)config.validate_and_clamp(); }, ConfigError) << yaml;
+    }
+    Config disabled = Config::parse(
+        "ssh:\n  enabled: false\n  max_sessions: 0\n"
+        "telnet:\n  max_sessions: 0\n");
+    EXPECT_NO_THROW({ (void)disabled.validate_and_clamp(); });
+}
+
+TEST(ConfigClamp, EventLogSizeCeilingIsEnforcedAndZeroRefused) {
+    Config config = Config::parse("events:\n  max_bytes: 999999999999\n");
+    const auto clamped = config.validate_and_clamp();
+    EXPECT_EQ(arapuca::limits::kMaxEventLogBytes, config.events.max_bytes);
+    ASSERT_FALSE(clamped.empty());
+    EXPECT_NE(std::string::npos, clamped.front().find("events.max_bytes"));
+
+    Config zero = Config::parse("events:\n  max_bytes: 0\n");
+    EXPECT_THROW({ (void)zero.validate_and_clamp(); }, ConfigError);
+}
+
 TEST(ConfigClamp, PerIpLimitCannotExceedTheGlobalLimit) {
     Config config = Config::parse("ssh:\n  max_sessions: 4\n  max_sessions_per_ip: 8\n");
     (void)config.validate_and_clamp();

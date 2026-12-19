@@ -27,6 +27,9 @@ struct EventLogConfig {
     std::size_t flush_every = 16;
     std::chrono::milliseconds flush_interval{1000};
     std::size_t bus_capacity = 8192;
+    /// Bytes before the sink rotates the log aside itself, keeping one
+    /// rotated file. The compiled ceiling is the default.
+    std::uint64_t max_bytes = limits::kMaxEventLogBytes;
 };
 
 struct SshConfig {

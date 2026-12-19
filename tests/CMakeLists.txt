@@ -42,6 +42,7 @@ add_executable(arapuca_unit_tests
     unit/test_rate_buckets.cpp
     unit/test_redaction.cpp
     unit/test_regex.cpp
+    unit/test_util.cpp
     unit/test_version.cpp)
 
 target_link_libraries(arapuca_unit_tests

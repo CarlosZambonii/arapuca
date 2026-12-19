@@ -4461,6 +4461,9 @@ int Interpreter::b_sudo_stdin(Args rest, const std::string& target_user, Io& io)
 }
 
 int Interpreter::b_sudo(Args& argv, Io& io) {
+    // This invocation's ordinal in the run, so a held line's replay can
+    // tell the sudo that already prompted from the others on the line.
+    const int ordinal = ++ctx_->sudo_call_count;
     // The sudo group in /etc/group is the sudoers story: a member is
     // asked for their password and the command runs as the target
     // user, anyone else is told they are not in the sudoers file.
@@ -4518,6 +4521,32 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         return 1;
     }
     Args rest(argv.begin() + static_cast<std::ptrdiff_t>(at), argv.end());
+    if (ctx_->sudo_refused_ordinals.contains(ordinal)) {
+        // Three wrong passwords for this sudo on the held line's first
+        // run: it fails without asking again, its message already
+        // printed, and the replay's output is shown from here on.
+        if (ctx_->sudo_mute_until == ordinal) {
+            ctx_->sudo_muted = false;
+        }
+        return 1;
+    }
+    if (ctx_->sudo_preapproved.contains(ordinal)) {
+        // The password for this sudo was typed at the prompt the held
+        // line stopped at. A `sudo -k` earlier in the replay cleared
+        // the timestamp that password set, so the approval is carried
+        // by ordinal, and the timestamp is set again here, where the
+        // real sudo would have set it.
+        if (ctx_->sudo_mute_until == ordinal) {
+            ctx_->sudo_muted = false;
+        }
+        ctx_->sudo_valid_until =
+            std::chrono::steady_clock::now() + ShellContext::kSudoTimestampTimeout;
+        const std::string user = ctx_->username;
+        ctx_->username = target_user;
+        const int status = dispatch(std::move(rest), io, line_);
+        ctx_->username = user;
+        return status;
+    }
     if (ctx_->sudo_valid_until && std::chrono::steady_clock::now() < *ctx_->sudo_valid_until) {
         // The password typed a moment ago still holds: no prompt.
         const std::string user = ctx_->username;
@@ -4525,9 +4554,6 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
         const int status = dispatch(std::move(rest), io, line_);
         ctx_->username = user;
         return status;
-    }
-    if (ctx_->sudo_refused) {
-        return 1;
     }
     if (non_interactive) {
         err(io, "sudo: a password is required\n");
@@ -4545,10 +4571,13 @@ int Interpreter::b_sudo(Args& argv, Io& io) {
     ctx_->pending_sudo = std::move(rest);
     ctx_->pending_sudo_user = target_user;
     ctx_->pending_sudo_tries = 0;
+    ctx_->pending_sudo_ordinal = ordinal;
     if (sudo_barrier_ > 0 || simple_depth_ > 1) {
         // Inside a pipeline, if, loop, subshell, function or $(...): the
         // rest cannot be resumed from here, so the shell holds the whole
-        // line until the password is in and then runs it again whole.
+        // line until the password is in and then replays it whole, with
+        // the effects and output before this sudo shown and applied
+        // exactly once. See Shell::execute.
         ctx_->sudo_hold_line = true;
         throw SudoSignal{};
     }

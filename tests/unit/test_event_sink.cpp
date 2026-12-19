@@ -145,6 +145,79 @@ TEST_F(SinkTest, FailedReopenKeepsWritingToTheRotatedFile) {
     EXPECT_EQ("after failed rotation", nlohmann::json::parse(line).at("command"));
 }
 
+// The log has a size cap of its own, because logrotate runs on a timer
+// and a flood between runs must not fill the volume. Past the cap the
+// sink rotates aside, keeping one rotated file, and loses nothing.
+TEST_F(SinkTest, RotatesBySizeAndKeepsOneRotatedFile) {
+    constexpr std::uint64_t kCap = 4096;
+    std::uint64_t rotations = 0;
+    {
+        JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, kCap);
+        for (int i = 0; i < 200; ++i) {
+            sink.write(make_event("command-" + std::to_string(i)));
+        }
+        sink.flush();
+        rotations = sink.rotations();
+        EXPECT_EQ(200U, sink.written());
+        EXPECT_EQ(0U, sink.quota_dropped());
+    }
+    EXPECT_GT(rotations, 0U);
+    const auto rotated = path_.string() + ".1";
+    ASSERT_TRUE(std::filesystem::exists(rotated));
+    // Bounded: the live file and the one rotated file, each at most the
+    // cap plus one line.
+    EXPECT_LE(std::filesystem::file_size(path_), kCap + 1024);
+    EXPECT_LE(std::filesystem::file_size(rotated), kCap + 1024);
+    // The newest event is in the live file.
+    const auto lines = read_lines();
+    ASSERT_FALSE(lines.empty());
+    EXPECT_EQ("command-199", nlohmann::json::parse(lines.back()).at("command"));
+}
+
+// A log left oversized by a previous run rotates on the first write:
+// what is already in the file counts against the cap.
+TEST_F(SinkTest, AnOversizedExistingLogRotatesOnTheFirstWrite) {
+    std::filesystem::create_directories(dir_);
+    {
+        std::ofstream existing(path_);
+        existing << std::string(8192, 'x') << "\n";
+    }
+    JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, 4096);
+    sink.write(make_event("fresh"));
+    sink.flush();
+    EXPECT_EQ(1U, sink.rotations());
+    const auto lines = read_lines();
+    ASSERT_EQ(1U, lines.size());
+    EXPECT_EQ("fresh", nlohmann::json::parse(lines.front()).at("command"));
+}
+
+// When rotation cannot happen the event is dropped and counted, never
+// silently, and the sink keeps trying on the next event.
+TEST_F(SinkTest, FailedRotationDropsAreCounted) {
+    std::filesystem::create_directories(dir_);
+    // A directory where the rotated file would land: rename refuses.
+    std::filesystem::create_directories(path_.string() + ".1");
+    JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, 1024);
+    for (int i = 0; i < 50; ++i) {
+        sink.write(make_event("command-" + std::to_string(i)));
+    }
+    sink.flush();
+    EXPECT_GT(sink.quota_dropped(), 0U);
+    EXPECT_EQ(50U, sink.written() + sink.quota_dropped());
+    EXPECT_EQ(0U, sink.rotations());
+}
+
+// One line larger than the cap is written to an empty file rather than
+// dropped for ever.
+TEST_F(SinkTest, ASingleLineLargerThanTheCapIsStillWritten) {
+    JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, 128);
+    sink.write(make_event(std::string(2000, 'a')));
+    sink.flush();
+    EXPECT_EQ(1U, sink.written());
+    EXPECT_EQ(0U, sink.quota_dropped());
+    EXPECT_EQ(1U, read_lines().size());
+}
+
 TEST_F(SinkTest, FlushesAutomaticallyAfterTheConfiguredCount) {
     JsonlFileSink sink(path_, 2, std::chrono::hours{1});
     sink.write(make_event("one"));

@@ -164,11 +164,12 @@ Config Config::parse_checked(const std::string& yaml_text) {
     if (const YAML::Node events = root["events"]) {
         check_keys(events,
                    "events",
-                   {"path", "flush_every", "bus_capacity", "flush_interval_ms"},
+                   {"path", "flush_every", "bus_capacity", "flush_interval_ms", "max_bytes"},
                    warnings);
         read_path(events, "path", config.events.path);
         read(events, "flush_every", config.events.flush_every);
         read(events, "bus_capacity", config.events.bus_capacity);
+        read(events, "max_bytes", config.events.max_bytes);
         auto interval_ms = static_cast<std::size_t>(config.events.flush_interval.count());
         read(events, "flush_interval_ms", interval_ms);
         config.events.flush_interval =
@@ -582,6 +583,7 @@ std::vector<std::string> Config::validate_and_clamp() {
             throw ConfigError(std::string(name) + " must be greater than zero");
         }
     };
+    require_positive(events.max_bytes, "events.max_bytes");
     require_positive(ssh.session_timeout.count(), "ssh.session_timeout_seconds");
     require_positive(telnet.session_timeout.count(), "telnet.session_timeout_seconds");
     if (capture.enabled) {
@@ -594,6 +596,20 @@ std::vector<std::string> Config::validate_and_clamp() {
         require_positive(capture.vt_requests_per_minute, "capture.virustotal.requests_per_minute");
         require_positive(capture.vt_requests_per_day, "capture.virustotal.requests_per_day");
     }
+    // A zero session cap on a running listener refuses every connection
+    // in silence, which reads as a dead sensor, not a strict one. A
+    // disabled listener never reads its cap, so zero is left alone there.
+    if (ssh.enabled) {
+        require_positive(ssh.max_sessions, "ssh.max_sessions");
+        require_positive(ssh.max_sessions_per_ip, "ssh.max_sessions_per_ip");
+    }
+    if (telnet.enabled) {
+        require_positive(telnet.max_sessions, "telnet.max_sessions");
+        require_positive(telnet.max_sessions_per_ip, "telnet.max_sessions_per_ip");
+    }
+    if (http.enabled) {
+        require_positive(http.max_sessions, "http.max_sessions");
+    }
 
     if (events.flush_every == 0) {
         events.flush_every = 1;
@@ -605,6 +621,8 @@ std::vector<std::string> Config::validate_and_clamp() {
     // Everything below is a ceiling, never a floor. A configuration file can
     // ask for stricter limits than the compiled ones and gets them.
     clamp_to(events.bus_capacity, limits::kEventBusCapacity, "events.bus_capacity", clamped);
+    clamp_to(events.flush_every, limits::kMaxFlushEvery, "events.flush_every", clamped);
+    clamp_to(events.max_bytes, limits::kMaxEventLogBytes, "events.max_bytes", clamped);
     clamp_to(ssh.max_sessions, limits::kMaxSshSessions, "ssh.max_sessions", clamped);
     clamp_to(
         ssh.max_sessions_per_ip, limits::kMaxSshSessionsPerIp, "ssh.max_sessions_per_ip", clamped);
@@ -621,6 +639,22 @@ std::vector<std::string> Config::validate_and_clamp() {
     clamp_to(capture.max_captures_per_hour,
              limits::kMaxCapturesPerHour,
              "capture.max_captures_per_hour",
+             clamped);
+    clamp_to(capture.quarantine_max_total_bytes,
+             limits::kMaxQuarantineTotalBytes,
+             "capture.quarantine_max_total_bytes",
+             clamped);
+    clamp_to(capture.quarantine_max_files,
+             limits::kMaxQuarantineFiles,
+             "capture.quarantine_max_files",
+             clamped);
+    clamp_to(capture.vt_requests_per_minute,
+             limits::kMaxVtRequestsPerMinute,
+             "capture.virustotal.requests_per_minute",
+             clamped);
+    clamp_to(capture.vt_requests_per_day,
+             limits::kMaxVtRequestsPerDay,
+             "capture.virustotal.requests_per_day",
              clamped);
     const auto clamp_duration = [&clamped](auto& value, long ceiling, const char* label) {
         auto count = value.count();

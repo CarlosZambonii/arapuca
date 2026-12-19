@@ -88,6 +88,27 @@ TEST(PersonaState, BootEpochSurvivesRestartAndUptimeNeverGoesBack) {
     std::filesystem::remove_all(path.parent_path());
 }
 
+// The state file is staged under a unique private name: a link planted
+// at the old fixed temporary must not be followed, and the result is
+// private even though the planted name pointed at a readable file.
+TEST(PersonaState, APlantedTemporaryLinkIsNotFollowed) {
+    const auto path = temp_state("planted");
+    const auto victim = path.parent_path() / "victim.txt";
+    { std::ofstream(victim) << "untouched"; }
+    std::filesystem::create_symlink(victim, path.string() + ".tmp");
+    {
+        PersonaState state(path);
+        (void)state.boot_epoch("ssh", 100.0, 1'800'000'000);
+    }
+    std::ifstream victim_in(victim);
+    EXPECT_EQ("untouched", std::string(std::istreambuf_iterator<char>(victim_in), {}));
+    EXPECT_TRUE(std::filesystem::exists(path));
+    EXPECT_EQ(std::filesystem::perms::none,
+              std::filesystem::status(path).permissions() &
+                  (std::filesystem::perms::group_all | std::filesystem::perms::others_all));
+    std::filesystem::remove_all(path.parent_path());
+}
+
 TEST(PersonaState, PersonasHaveSeparateBoots) {
     PersonaState state;
     constexpr std::int64_t kNow = 1'800'000'000;
