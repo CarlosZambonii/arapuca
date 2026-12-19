@@ -1847,6 +1847,12 @@ bool run_child_shell(ShellContext& context,
     Interpreter::Streams streams;
     Interpreter interpreter(registry, context, streams);
     interpreter.set_shell(name, dialect);
+    // The wait budget belongs to the line, not to each child: a find
+    // that sleeps per file shares the one cap, parked like the parent.
+    interpreter.preserve_wait_budget();
+    if (context.park_hook) {
+        interpreter.set_park_hook(context.park_hook);
+    }
     int status = 1;
     try {
         status = interpreter.run(script, context.input);

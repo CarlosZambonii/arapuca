@@ -293,8 +293,10 @@ std::string Interpreter::prefix(std::size_t line) const {
 }
 
 int Interpreter::run(std::string_view source, std::string_view stdin_data) {
-    ctx_->slept_this_line = 0.0;
-    ctx_->parked_this_line = std::chrono::nanoseconds{0};
+    if (!preserve_wait_budget_) {
+        ctx_->slept_this_line = 0.0;
+        ctx_->parked_this_line = std::chrono::nanoseconds{0};
+    }
     const auto tree = script::parse(source, dialect_);
 
     Io io;

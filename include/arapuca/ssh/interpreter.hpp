@@ -87,6 +87,12 @@ public:
         park_hook_ = std::move(hook);
     }
 
+    /// A child shell on the same line shares the line's wait budget:
+    /// run() must not reset what the parent already slept.
+    void preserve_wait_budget() {
+        preserve_wait_budget_ = true;
+    }
+
     /// Parse and run a script. Throws script::SyntaxError, which the caller
     /// formats, because the message depends on the persona and on whether the
     /// shell is interactive. Returns the exit status of the last command.
@@ -923,6 +929,7 @@ private:
     std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
     std::size_t charges_ = 0;
     ParkHook park_hook_;
+    bool preserve_wait_budget_ = false;
     /// $0 inside `sh -c` or a script file; empty for the shell itself.
     std::string arg0_;
     /// True while ash runs a script file rather than -c text: the file's
