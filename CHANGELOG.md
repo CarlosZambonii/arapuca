@@ -10,6 +10,20 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ## [Unreleased]
 
+### Fixed
+
+- An awk program with `break`, `continue` or `next` outside the
+  place mawk allows them (for example `END {break}`) aborted the
+  process instead of reporting an error. Found by the fuzz nightly
+  on 18 December 2026; the crashing input is kept in
+  `tests/fuzz/crashes/shell/`, and the nightly now opens a tracking
+  issue when a campaign fails instead of leaving the crash in an
+  artifact nobody is told about.
+- A collection sensor could start with the example persona values
+  from `config/arapuca.collection.example.yaml` unchanged. The
+  daemon now refuses and names the field; the showcase defaults
+  still pass.
+
 ### Added
 
 - The personas live in time. Each persona's boot epoch, the HTTP access
