@@ -304,6 +304,9 @@ std::string lower_of(std::string_view text) {
 /// header, a bare token= assignment, userinfo with no scheme, and
 /// the password piped or here-stringed into sudo -S. Each pattern
 /// is narrow enough that ordinary command text survives.
+// Re-enters after each replacement until nothing is left to redact; one
+// pass over every bare-secret shape, kept whole.
+// NOLINTNEXTLINE(misc-no-recursion,readability-function-cognitive-complexity)
 std::string redact_bare_secrets(std::string_view text) {
     std::string result(text);
     const std::string lower = lower_of(result);

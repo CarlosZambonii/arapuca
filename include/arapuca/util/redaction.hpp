@@ -39,7 +39,7 @@ struct Sanitized {
 
 [[nodiscard]] bool sensitive_key(std::string_view key);
 [[nodiscard]] std::string redact_url(std::string_view url);
-[[nodiscard]] std::string redact_urls_in_text(std::string_view text);
+[[nodiscard]] std::string redact_urls_in_text(std::string_view input);
 [[nodiscard]] std::string redact_fields(std::string_view fields);
 
 /// Convenience overload for fields with no specific limit.
