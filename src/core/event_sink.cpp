@@ -144,6 +144,9 @@ bool JsonlFileSink::open_locked(bool preserve_mode) {
     bytes_in_file_ = ::fstat(::fileno(file_.get()), &info) == 0 && info.st_size > 0
                          ? static_cast<std::uint64_t>(info.st_size)
                          : 0;
+    // Text a failed flush left pending lands in this file now: it counts
+    // here, so the cap and a later short write's repair see it.
+    bytes_in_file_ += pending_.size();
     return true;
 }
 
@@ -236,7 +239,13 @@ void JsonlFileSink::write(const Event& event) {
     // The size cap. A single line larger than the cap is still written
     // to an empty file, or it could never be written at all; the cap
     // bounds the file to itself plus one line.
-    if (max_bytes_ > 0 && bytes_in_file_ > 0 && bytes_in_file_ + line.size() > max_bytes_ &&
+    // Only what is on disk decides whether there is a file to rotate:
+    // text still pending after a failed flush follows into the new file,
+    // and counting it here would rotate again on every event, each time
+    // discarding the rotated file.
+    const std::uint64_t on_disk =
+        bytes_in_file_ > pending_.size() ? bytes_in_file_ - pending_.size() : 0;
+    if (max_bytes_ > 0 && on_disk > 0 && bytes_in_file_ + line.size() > max_bytes_ &&
         !rotate_locked()) {
         ++quota_dropped_;
         if (quota_dropped_ == 1 || quota_dropped_ % 1000 == 0) {
@@ -247,6 +256,18 @@ void JsonlFileSink::write(const Event& event) {
     }
     if (!file_) {
         ++write_failures_;
+        return;
+    }
+
+    // The disk refusing every flush must not turn into unbounded memory:
+    // past the bound the event is dropped and counted, as stdio did.
+    if (pending_.size() + line.size() > limits::kMaxEventSinkPendingBytes) {
+        ++write_failures_;
+        if (write_failures_ == 1 || write_failures_ % 1000 == 0) {
+            log().error("event log not taking writes, {} bytes pending, {} failures so far",
+                        pending_.size(),
+                        write_failures_);
+        }
         return;
     }
 
@@ -306,7 +327,8 @@ void JsonlFileSink::flush_locked() {
         // back to the last complete line, so the next event is its
         // own parseable line instead of gluing onto corrupt text.
         // Appending a newline cannot do this on a full disk.
-        const std::size_t base = bytes_in_file_ - pending_.size();
+        const std::uint64_t base =
+            bytes_in_file_ > pending_.size() ? bytes_in_file_ - pending_.size() : 0;
         const std::size_t newline = pending_.rfind('\n', produced - 1);
         const std::size_t keep = newline == std::string::npos ? 0 : newline + 1;
         if (::ftruncate(descriptor, static_cast<off_t>(base + keep)) == 0) {

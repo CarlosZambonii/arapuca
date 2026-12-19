@@ -386,6 +386,12 @@ inline constexpr long kEventPublishWaitMillis = 2000;
 /// use is bounded by twice this, whatever the flood.
 inline constexpr std::uint64_t kMaxEventLogBytes = std::uint64_t{100} * 1024 * 1024;
 
+/// Event log text the sink holds while the disk refuses it (a full
+/// volume, an I/O error). Past this, new events are dropped and counted
+/// as write failures: memory must not grow with a flood the disk cannot
+/// take.
+inline constexpr std::size_t kMaxEventSinkPendingBytes = std::size_t{8} * 1024 * 1024;
+
 /// Smallest event log cap a configuration may ask for. Below this a
 /// cap is not a stricter limit but a self-inflicted denial of
 /// telemetry: every few events rotate the log and discard the

@@ -1,4 +1,5 @@
 #include <arapuca/core/event_sink.hpp>
+#include <arapuca/core/limits.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -9,6 +10,7 @@
 
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -228,7 +230,10 @@ TEST_F(SinkTest, AnOversizedExistingLogRotatesOnTheFirstWrite) {
     JsonlFileSink sink(path_, 1, std::chrono::milliseconds{0}, 4096);
     sink.write(make_event("fresh"));
     sink.flush();
-    EXPECT_EQ(1U, sink.rotations());
+    // The new file fills to the cap again while the limit holds, so a
+    // second rotation is honest; one per event would be in the tens.
+    EXPECT_GE(sink.rotations(), 1U);
+    EXPECT_LE(sink.rotations(), 3U);
     const auto lines = read_lines();
     ASSERT_EQ(1U, lines.size());
     EXPECT_EQ("fresh", nlohmann::json::parse(lines.front()).at("command"));
@@ -416,6 +421,95 @@ TEST_F(SinkTest, AShortWriteIsTruncatedBeforeTheNextEvent) {
     const auto lines = read_lines();
     ASSERT_EQ(1U, lines.size());
     EXPECT_EQ("whole", nlohmann::json::parse(lines[0]).at("command"));
+}
+
+/// Holds the process's file size limit at `bytes` for one scope, so writes
+/// past it fail as on a full disk (EFBIG, SIGXFSZ ignored).
+class FileSizeLimit {
+public:
+    explicit FileSizeLimit(rlim_t bytes) {
+        EXPECT_EQ(0, ::getrlimit(RLIMIT_FSIZE, &saved_));
+        (void)std::signal(SIGXFSZ, SIG_IGN);
+        struct rlimit limit = saved_;
+        limit.rlim_cur = bytes;
+        EXPECT_EQ(0, ::setrlimit(RLIMIT_FSIZE, &limit));
+    }
+
+    FileSizeLimit(const FileSizeLimit&) = delete;
+    FileSizeLimit& operator=(const FileSizeLimit&) = delete;
+    FileSizeLimit(FileSizeLimit&&) = delete;
+    FileSizeLimit& operator=(FileSizeLimit&&) = delete;
+
+    ~FileSizeLimit() {
+        (void)::setrlimit(RLIMIT_FSIZE, &saved_);
+    }
+
+private:
+    struct rlimit saved_ {};
+};
+
+// A disk that takes nothing must not grow the sink's memory: past its
+// bound new events are dropped and counted, and what was held lands once
+// the disk takes writes again.
+TEST_F(SinkTest, PendingTextIsBoundedWhileTheDiskRefusesWrites) {
+    JsonlFileSink sink(path_, 1, std::chrono::hours{1});
+    sink.write(make_event("first"));
+    sink.flush();
+    const auto landed = std::filesystem::file_size(path_);
+    const std::string big(4096, 'x');
+    constexpr int kEvents = 4000;  // about 16 MiB of lines
+    {
+        const FileSizeLimit full(landed);
+        for (int i = 0; i < kEvents; ++i) {
+            sink.write(make_event(big));
+        }
+    }
+    sink.write(make_event("after"));
+    sink.flush();
+    const auto lines = read_lines();
+    const std::size_t line_size = lines.at(1).size() + 1;
+    EXPECT_LT(lines.size(), static_cast<std::size_t>(kEvents));
+    EXPECT_LE((lines.size() - 2) * line_size, arapuca::limits::kMaxEventSinkPendingBytes);
+    EXPECT_GE(sink.write_failures(), static_cast<std::uint64_t>(kEvents) / 2);
+    EXPECT_EQ("after", nlohmann::json::parse(lines.back()).at("command"));
+}
+
+// A rotation reached while a failed flush left text pending: the text goes
+// to the new file, the byte count includes it, and a short write there is
+// repaired at the right offset. Every line in the log still parses, and
+// the sink rotates a few times, not on every event.
+TEST_F(SinkTest, RotationWithPendingTextKeepsTheLogParseable) {
+    JsonlFileSink sink(path_, 1, std::chrono::hours{1}, 8192);
+    const std::string body(150, 'y');
+    for (int i = 0; i < 10; ++i) {
+        sink.write(make_event(body));
+    }
+    sink.flush();
+    const auto landed = std::filesystem::file_size(path_);
+    {
+        // The old file sits exactly at the limit, so its flushes fail. The
+        // lines that pile up have other lengths, so the short write in the
+        // new file stops mid-line.
+        const FileSizeLimit full(landed);
+        for (int i = 0; i < 30; ++i) {
+            sink.write(make_event(body + std::string(static_cast<std::size_t>(17 + i % 5), 'z')));
+        }
+    }
+    sink.write(make_event("whole"));
+    sink.flush();
+    // The new file fills to the cap again while the limit holds, so a
+    // second rotation is honest; one per event would be in the tens.
+    EXPECT_GE(sink.rotations(), 1U);
+    EXPECT_LE(sink.rotations(), 3U);
+    // Both the live log and the rotated one: a torn tail left in place
+    // moves to .1 at the next rotation.
+    for (const auto& file : {path_, std::filesystem::path(path_.string() + ".1")}) {
+        std::ifstream input(file);
+        for (std::string line; std::getline(input, line);) {
+            EXPECT_TRUE(nlohmann::json::accept(line)) << file << ": " << line;
+        }
+    }
+    EXPECT_EQ("whole", nlohmann::json::parse(read_lines().back()).at("command"));
 }
 
 /// A sink that keeps what it was given, in order, so the fan-out can be
