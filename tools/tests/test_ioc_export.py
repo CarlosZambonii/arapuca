@@ -234,3 +234,43 @@ def test_a_part_that_still_reaches_the_cap_refuses_the_feed(monkeypatch, tmp_pat
     assert ioc_export.main() == 2
     assert list(tmp_path.iterdir()) == []
     assert "cut feed" in capsys.readouterr().err
+
+
+def test_the_ip_feed_counts_only_attack_events():
+    # A visitor who only fetched the fake page, or connected and left, is
+    # not an indicator; auth attempts, commands and captures are.
+    for query in (ioc_export.IPS_QUERY, ioc_export.IPS_TOTAL_QUERY):
+        assert "event_type IN" in query
+        assert "http.request" not in query
+        assert "ssh.session_start" not in query
+
+
+def test_a_duplicate_verdict_row_does_not_erase_the_real_verdict(monkeypatch):
+    samples = [{"facet": "a" * 64, "md5": "", "size_bytes": 1, "captures": 2, "first_seen": 1}]
+    seen_queries = []
+
+    def fake_run(query, **_):
+        seen_queries.append(query)
+        if "vt_lookup" in query:
+            # The query itself must not let the duplicate row (0/0, no
+            # label) win latest() over the real verdict.
+            assert "vt_status != 'duplicate'" in query
+            return [
+                {
+                    "facet": "a" * 64,
+                    "detections": 40.0,
+                    "engines": 70.0,
+                    "label": "trojan.mirai",
+                    "status": "ok",
+                }
+            ]
+        return samples
+
+    monkeypatch.setattr(ioc_export, "run_nrql", fake_run)
+    out = ioc_export.collect_hashes("1 day ago", {"account_id": 1, "api_key": "k"})
+    assert out[0]["vt_detections"] == 40
+    assert out[0]["vt_label"] == "trojan.mirai"
+    assert out[0]["vt_status"] == "ok"
+    # Verdicts are cumulative: the lookup may predate the sample window.
+    vt_query = next(q for q in seen_queries if "vt_lookup" in q)
+    assert "90 days ago" in vt_query

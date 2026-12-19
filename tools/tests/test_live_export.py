@@ -466,28 +466,6 @@ def test_build_keeps_an_hourly_series_beside_the_daily_one():
     assert payload["hourly"][0]["at"] == "2023-11-14T22:13:20Z"
 
 
-def test_build_carries_the_classification_breakdown():
-    # The verdicts for sessions long enough to carry one, by protocol: the
-    # page can now show whether the classifier is deciding at all, instead
-    # of that being visible only in the weekly report.
-    payload = live_export.build(_results_for_build(), None)
-    assert payload["classification"] == [
-        {"service": "ssh", "classification": "bot", "sessions": 120},
-        {"service": "ssh", "classification": "human", "sessions": 3},
-        {"service": "telnet", "classification": "unknown", "sessions": 41},
-    ]
-
-
-def test_build_allows_an_empty_classification():
-    # A sensor with no session of three commands yet has no verdicts to
-    # show, and that is a legitimate answer rather than a partial export.
-    results = _results_for_build()
-    results["classification"] = []
-    payload = live_export.build(results, None)
-    assert payload["classification"] == []
-    assert live_export.sanity_problems(payload) == []
-
-
 def test_build_carries_the_technique_the_sensor_mapped_each_command_to():
     # The grouping on the page is the sensor's own classification, not a
     # second set of rules in the browser.
@@ -758,3 +736,55 @@ def test_collect_sessions_offers_the_most_readable_first(monkeypatch):
     sessions = live_export.collect_sessions(_api(), results)
     assert len(sessions) == live_export.REPLAY_SESSIONS
     assert any(live_export.readable_lines(item) == 5 for item in sessions)
+
+
+def test_build_hides_the_city_of_a_single_attacker_origin():
+    payload = live_export.build(_results_for_build(), None)
+    origin = payload["origins"][0]
+    assert origin["attackers"] == 1
+    assert origin["city"] == ""
+    assert origin["lat"] is None and origin["lon"] is None
+    assert origin["country"] == "France"
+
+
+def test_build_recent_timestamps_carry_no_second():
+    payload = live_export.build(_results_for_build(), None)
+    assert payload["recent"][0]["at"].endswith(":00Z")
+
+
+def test_build_does_not_publish_the_classification_breakdown():
+    # The page does not render it; publishing it only tells an attacker
+    # how often the classifier stays undecided.
+    payload = live_export.build(_results_for_build(), None)
+    assert "classification" not in payload
+    assert "classification" not in live_export.QUERIES
+
+
+def test_collecting_since_says_when_it_is_only_a_lower_bound():
+    payload = live_export.build(_results_for_build(), None)
+    assert payload["collecting_since_exact"] is False
+    payload = live_export.build(
+        _results_for_build(), None, collecting_since="2026-11-03T00:00:00Z"
+    )
+    assert payload["collecting_since"] == "2026-11-03T00:00:00Z"
+    assert payload["collecting_since_exact"] is True
+
+
+def test_series_buckets_are_calendar_aligned_and_the_last_is_partial():
+    from datetime import UTC, datetime
+
+    now_ms = int(datetime(2026, 12, 18, 15, 30, tzinfo=UTC).timestamp() * 1000)
+    pinned = live_export.pin_window(live_export.QUERIES["daily"], now_ms)
+    assert "TIMESERIES 1 day" in pinned
+    start = int(pinned.split("SINCE ")[1].split(" ")[0])
+    assert start % 86_400_000 == 0
+    results = _results_for_build()
+    results["daily"] = [
+        {"beginTimeSeconds": 1_766_102_400, "count": 5},  # 2025-12-19T00:00Z
+        {"beginTimeSeconds": 1_766_188_800, "count": 7},  # 2025-12-20T00:00Z
+    ]
+    payload = live_export.build(
+        results, None, now=datetime(2025, 12, 20, 6, 0, tzinfo=UTC)
+    )
+    assert payload["daily"][0]["partial"] is False
+    assert payload["daily"][-1]["partial"] is True

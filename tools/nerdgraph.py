@@ -7,6 +7,7 @@ that matters when this runs unattended on a schedule.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import random
 import re
@@ -47,6 +48,47 @@ def aliases_for(sensor: str) -> tuple[str, ...]:
 
 
 EU_ENDPOINT = "https://api.eu.newrelic.com/graphql"
+
+
+def exclusion_clause() -> str:
+    """NRQL keeping the operator's own addresses out of every export.
+
+    ARAPUCA_EXCLUDED_SOURCES is a comma separated list of addresses and
+    IPv4 networks on octet boundaries (/8, /16, /24): the operator testing
+    from home, a researcher given the address, a monitoring probe. Without
+    it those visitors are published in the IoC feed and on the live page
+    as attackers, masked but with country, network and timestamps.
+
+    Only shapes that translate exactly to NRQL are accepted; anything else
+    is refused loudly rather than silently ignored, because an exclusion
+    that does not exclude is worse than none. Events with no source
+    address are kept: they are lifecycle and verdicts, not visitors."""
+    entries = [
+        entry.strip()
+        for entry in os.environ.get("ARAPUCA_EXCLUDED_SOURCES", "").split(",")
+        if entry.strip()
+    ]
+    conditions: list[str] = []
+    for entry in entries:
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError as error:
+            raise ValueError(f"invalid entry in ARAPUCA_EXCLUDED_SOURCES: {entry!r}") from error
+        if network.num_addresses == 1:
+            conditions.append(f"src_ip != '{network.network_address}'")
+        elif isinstance(network, ipaddress.IPv4Network) and network.prefixlen in (8, 16, 24):
+            octets = str(network.network_address).split(".")[: network.prefixlen // 8]
+            conditions.append("src_ip NOT LIKE '" + ".".join(octets) + ".%'")
+        else:
+            raise ValueError(
+                f"unsupported entry in ARAPUCA_EXCLUDED_SOURCES: {entry!r} "
+                "(use an address, or an IPv4 /8, /16 or /24)"
+            )
+    if not conditions:
+        return ""
+    joined = " AND ".join(conditions)
+    return f" AND (src_ip IS NULL OR src_ip = '' OR ({joined}))"
+
 
 _QUERY = """
 query($accountId: Int!, $nrql: Nrql!) {
@@ -135,6 +177,12 @@ def run_nrql(
         else:
             condition = "sensor IN (" + ", ".join(f"'{name}'" for name in names) + ")"
         nrql = nrql.replace(scope, f"{scope} AND {condition}", 1)
+    clause = exclusion_clause()
+    if clause:
+        scope = "logtype = 'arapuca'"
+        if scope not in nrql:
+            raise ValueError("source exclusion requires an Arapuca query")
+        nrql = nrql.replace(scope, scope + clause, 1)
     payload = {"query": _QUERY, "variables": {"accountId": account_id, "nrql": nrql}}
     headers = {"API-Key": api_key, "Content-Type": "application/json"}
 

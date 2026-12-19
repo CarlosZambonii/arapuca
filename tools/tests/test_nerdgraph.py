@@ -174,3 +174,20 @@ def test_backoff_is_jittered_and_skipped_after_the_last_attempt(monkeypatch):
         nerdgraph.run_nrql("SELECT 1", account_id=1, api_key="k", attempts=3)
     assert len(sleeps) == 2
     assert 1.0 <= sleeps[0] <= 3.0 and 2.0 <= sleeps[1] <= 6.0
+# --- appended to test_nerdgraph.py ---
+def test_excluded_sources_are_filtered_out_of_every_query(monkeypatch):
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "203.0.113.7, 198.51.100.0/24")
+    clause = nerdgraph.exclusion_clause()
+    assert "src_ip != '203.0.113.7'" in clause
+    assert "src_ip NOT LIKE '198.51.100.%'" in clause
+    # Events with no source address (lifecycle, verdicts) are not excluded.
+    assert "src_ip IS NULL" in clause
+
+
+def test_an_unsupported_exclusion_is_refused_not_ignored(monkeypatch):
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "203.0.113.0/25")
+    with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
+        nerdgraph.exclusion_clause()
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "not-an-ip")
+    with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
+        nerdgraph.exclusion_clause()
