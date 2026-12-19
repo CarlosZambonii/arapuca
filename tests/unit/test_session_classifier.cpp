@@ -442,4 +442,57 @@ TEST(HttpAddressAggregates, EvictsTheOldestAtTheCap) {
     EXPECT_EQ(3U, kept.requests);
 }
 
+// A metronome at a deliberate-looking pace is a sleep in a script, not
+// an agent reading output: the HTTP pace needs the same variation gate
+// the shell axis has, or enumeration plus a fixed sleep earns the label.
+TEST(HttpAgentCompatibility, MetronomePaceIsNotDeliberate) {
+    arapuca::enrich::HttpSignals signals;
+    signals.requests = 8;
+    signals.connections = 8;
+    signals.distinct_user_agents = 2;
+    signals.distinct_paths = 6;
+    signals.inter_request_gaps_ms = {3000, 3000, 3000, 3000, 3000, 3000, 3000};
+    const auto result = arapuca::enrich::http_agent_compatibility(signals);
+    EXPECT_EQ(std::string::npos, result.reason.find("deliberate pace")) << result.reason;
+}
+
+// A zero cap is a configuration mistake, not a crash: the aggregate
+// keeps one address instead of dereferencing an empty map.
+TEST(HttpAddressAggregates, ZeroCapDoesNotCrash) {
+    arapuca::enrich::HttpAddressAggregates aggregates(0);
+    const auto signals = aggregates.observe("203.0.113.9", 40000, 1, 1, false, false, 0);
+    EXPECT_EQ(1U, signals.requests);
+    EXPECT_EQ(1U, aggregates.size());
+}
+
+// Continuous traffic never goes idle, so without a maximum age one
+// aggregate merged a reused address forever. Past the age it restarts.
+TEST(HttpAddressAggregates, MaximumAgeRestartsTheAggregate) {
+    arapuca::enrich::HttpAddressAggregates aggregates;
+    arapuca::enrich::HttpSignals signals;
+    for (std::int64_t minute = 0; minute <= 61; ++minute) {
+        signals = aggregates.observe("203.0.113.9", 40000, 1, 1, false, false, minute * 60 * 1000);
+    }
+    EXPECT_LT(signals.requests, 62U);
+}
+
+// The gaps are a sliding window of the most recent requests, not the
+// first 64: a long enumeration is judged on how it behaves now.
+TEST(HttpAddressAggregates, GapsSlideWithRecentRequests) {
+    arapuca::enrich::HttpAddressAggregates aggregates;
+    arapuca::enrich::HttpSignals signals;
+    std::int64_t now = 0;
+    for (int i = 0; i < 70; ++i) {
+        signals = aggregates.observe("203.0.113.9", 40000, 1, 1, false, false, now);
+        now += 100;
+    }
+    for (int i = 0; i < 70; ++i) {
+        signals = aggregates.observe("203.0.113.9", 40000, 1, 1, false, false, now);
+        now += 5000;
+    }
+    ASSERT_EQ(64U, signals.inter_request_gaps_ms.size());
+    EXPECT_EQ(5000, signals.inter_request_gaps_ms.back());
+    EXPECT_EQ(5000, signals.inter_request_gaps_ms.front());
+}
+
 }  // namespace

@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 namespace arapuca::enrich {
 namespace {
@@ -344,35 +346,54 @@ Classification classify_session(const SessionSignals& signals) {
     return result;
 }
 
-HttpSignals HttpAddressAggregates::observe(const std::string& address, int port,
-                                           std::size_t user_agent_hash, std::size_t path_hash,
-                                           bool tool_user_agent, bool browser_user_agent,
+HttpSignals HttpAddressAggregates::observe(const std::string& address,
+                                           int port,
+                                           std::size_t user_agent_hash,
+                                           std::size_t path_hash,
+                                           bool tool_user_agent,
+                                           bool browser_user_agent,
                                            std::int64_t now_ms) {
     // Long enough for an agent pausing between steps, short enough that
     // yesterday's scanner does not merge with today's visitor at a reused
     // address.
     constexpr std::int64_t kIdleMs = 10 * 60 * 1000;
-    // Gaps kept per address. Sixteen was the first requests only, so a
-    // long enumeration was judged on its opening burst.
+    // Continuous traffic never goes idle, so the idle window alone let
+    // one aggregate merge a reused address for as long as it kept
+    // talking. An hour is longer than an enumeration session and short
+    // enough that the next tenant of the address starts clean.
+    constexpr std::int64_t kMaxAgeMs = 60 * 60 * 1000;
+    // Gaps kept per address, the most recent ones: the first 64 judged
+    // a long enumeration on its opening burst forever.
     constexpr std::size_t kMaxGaps = 64;
 
     auto found = entries_.find(address);
-    if (found == entries_.end() || now_ms - found->second.last_seen_ms >= kIdleMs) {
-        if (entries_.size() >= cap_) {
-            std::erase_if(entries_, [now_ms](const auto& entry) {
-                return now_ms - entry.second.last_seen_ms >= kIdleMs;
-            });
-            while (entries_.size() >= cap_) {
-                const auto oldest = std::ranges::min_element(
-                    entries_, {}, [](const auto& entry) { return entry.second.last_seen_ms; });
-                entries_.erase(oldest);
-            }
+    const bool expired =
+        found != entries_.end() && (now_ms - found->second.last_seen_ms >= kIdleMs ||
+                                    now_ms - found->second.first_seen_ms >= kMaxAgeMs);
+    if (found == entries_.end() || expired) {
+        if (expired) {
+            recency_.erase(found->second.recency);
+            entries_.erase(found);
         }
-        found = entries_.insert_or_assign(address, Entry{}).first;
+        while (entries_.size() >= cap_) {
+            entries_.erase(recency_.front());
+            recency_.pop_front();
+        }
+        recency_.push_back(address);
+        Entry fresh;
+        fresh.first_seen_ms = now_ms;
+        fresh.last_seen_ms = now_ms;
+        fresh.recency = std::prev(recency_.end());
+        found = entries_.emplace(address, std::move(fresh)).first;
+    } else {
+        recency_.splice(recency_.end(), recency_, found->second.recency);
     }
     Entry& entry = found->second;
-    if (entry.requests > 0 && entry.gaps.size() < kMaxGaps) {
+    if (entry.requests > 0) {
         entry.gaps.push_back(std::max<std::int64_t>(0, now_ms - entry.last_seen_ms));
+        if (entry.gaps.size() > kMaxGaps) {
+            entry.gaps.erase(entry.gaps.begin());
+        }
     }
     entry.last_seen_ms = now_ms;
     ++entry.requests;
@@ -426,8 +447,7 @@ AgentCompatibility http_agent_compatibility(const HttpSignals& signals) {
         ++families;
         const std::string span =
             signals.connections > 1
-                ? " across " + std::to_string(signals.connections) +
-                      " connections from one address"
+                ? " across " + std::to_string(signals.connections) + " connections from one address"
                 : " on one connection";
         note(reason,
              first,
@@ -440,8 +460,12 @@ AgentCompatibility http_agent_compatibility(const HttpSignals& signals) {
         note(reason, first, std::to_string(signals.distinct_paths) + " distinct paths");
     }
     const double gap = median(signals.inter_request_gaps_ms);
+    // The same variation gate as the shell axis: a metronome at a
+    // deliberate-looking pace is a sleep in a script, and without the
+    // gate enumeration plus a fixed sleep earned the pace family.
+    const double variation = coefficient_of_variation(signals.inter_request_gaps_ms);
     if (signals.inter_request_gaps_ms.size() >= 2 && gap >= kAgentPaceMinMs &&
-        gap <= kAgentPaceMaxMs) {
+        gap <= kAgentPaceMaxMs && variation >= 0.10 && variation <= 0.65) {
         score += kHttpPaceWeight;
         ++families;
         note(reason,
