@@ -1227,13 +1227,28 @@ bool Interpreter::open_output(
         sink = nullptr;
         return true;
     }
-    if (target == "/dev/stdout" || target == "/dev/fd/1") {
-        sink = scope.io.fds[1];
-        return true;
-    }
-    if (target == "/dev/stderr" || target == "/dev/fd/2") {
-        sink = scope.io.fds[2];
-        return true;
+    {
+        const std::string resolved_stream = ctx_->resolve(target);
+        const int stream = standard_stream_of(resolved_stream);
+        if (stream == 1 || stream == 0) {
+            sink = scope.io.fds[1];
+            return true;
+        }
+        if (stream == 2) {
+            sink = scope.io.fds[2];
+            return true;
+        }
+        if (resolved_stream == "/dev/tty" || resolved_stream == "/dev/pts/0") {
+            sink = terminal_ != nullptr ? terminal_ : scope.io.fds[1];
+            return true;
+        }
+        if (resolved_stream == "/dev/zero" || resolved_stream == "/dev/full") {
+            if (resolved_stream == "/dev/full") {
+                return open_failure(scope, target, "No space left on device", false);
+            }
+            sink = nullptr;
+            return true;
+        }
     }
     if (target.starts_with("/dev/tcp/") || target.starts_with("/dev/udp/")) {
         // bash opens a socket for these. The honeypot opens nothing, and a
@@ -1298,8 +1313,19 @@ bool Interpreter::redirect_input(const Redirect& redirect,
         return redirect_failure(scope, target + ": Connection refused");
     }
     auto input = std::make_shared<Input>();
-    if (target == "/dev/null" || target == "/dev/zero") {
-        input->path = target;
+    const std::string resolved_input = ctx_->resolve(target);
+    const std::string canonical_input =
+        ctx_->vfs.canonical(resolved_input, true).value_or(resolved_input);
+    if (standard_stream_of(resolved_input) == 0) {
+        if (scope.io.input) {
+            input = scope.io.input;
+        }
+        input->path = resolved_input;
+    } else if (canonical_input == "/dev/null" || canonical_input == "/dev/zero" ||
+               canonical_input == "/dev/full" || canonical_input == "/dev/random" ||
+               canonical_input == "/dev/urandom") {
+        input->path = canonical_input;
+        input->data = device_content(*ctx_, canonical_input, limits::kMaxPipeBytes);
     } else {
         const std::string path = ctx_->resolve(target);
         const VfsNode* file = ctx_->vfs.find(path);
@@ -1788,6 +1814,7 @@ void Interpreter::refresh_proc_self(const Args& argv) {
         return;
     }
     const std::string pid_text = std::to_string(pid);
+    const std::string base = "/proc/" + pid_text;
     const Identity identity = identity_of(*ctx_);
     const std::string id = std::to_string(identity.uid);
     const std::string gid = std::to_string(identity.gid);
@@ -1796,9 +1823,9 @@ void Interpreter::refresh_proc_self(const Args& argv) {
         (void)group_name;
         groups += std::to_string(group_id) + " ";
     }
-    ctx_->vfs.set_generated("/proc/self/comm", comm + "\n");
-    ctx_->vfs.set_generated(
-        "/proc/self/status",
+    ctx_->vfs.add_generated(base + "/comm", comm + "\n");
+    ctx_->vfs.add_generated(
+        base + "/status",
         "Name:\t" + comm + "\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid_text +
             "\nNgid:\t0\nPid:\t" + pid_text + "\nPPid:\t" + std::to_string(ctx_->pid) +
             "\nTracerPid:\t0\nUid:\t" + id + "\t" + id + "\t" + id + "\t" + id + "\nGid:\t" + gid +
@@ -1830,19 +1857,19 @@ void Interpreter::refresh_proc_self(const Args& argv) {
         cmdline += word;
         cmdline += '\0';
     }
-    ctx_->vfs.set_generated("/proc/self/cmdline", cmdline);
+    ctx_->vfs.add_generated(base + "/cmdline", cmdline);
     std::string environ;
     for (const auto& [name, value] : ctx_->env) {
         environ += name + "=" + value;
         environ += '\0';
     }
-    ctx_->vfs.set_generated("/proc/self/environ", environ);
+    ctx_->vfs.add_generated(base + "/environ", environ);
     const std::string exe = command_path(argv.front());
-    ctx_->vfs.add_generated("/proc/self/exe", "", exe.empty() ? "/usr/bin/" + comm : exe);
-    ctx_->vfs.add_generated("/proc/self/cwd", "", ctx_->cwd);
-    ctx_->vfs.add_generated("/proc/self/root", "", "/");
-    ctx_->vfs.set_generated(
-        "/proc/self/stat",
+    ctx_->vfs.add_generated(base + "/exe", "", exe.empty() ? "/usr/bin/" + comm : exe);
+    ctx_->vfs.add_generated(base + "/cwd", "", ctx_->cwd);
+    ctx_->vfs.add_generated(base + "/root", "", "/");
+    ctx_->vfs.add_generated(
+        base + "/stat",
         std::format("{} ({}) R {} {} {} 34816 {} 4194304 120 0 0 0 0 0 0 0 20 0 1 0 {} "
                     "5812224 262144 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
                     pid,
@@ -1852,16 +1879,27 @@ void Interpreter::refresh_proc_self(const Args& argv) {
                     ctx_->pid,
                     pid,
                     pid));
-    ctx_->vfs.set_generated(
-        "/proc/self/maps",
+    ctx_->vfs.add_generated(
+        base + "/maps",
         "00400000-0040c000 r--p 00000000 08:01 262145                     " +
             (exe.empty() ? "/usr/bin/" + comm : exe) +
             "\n7f0000000000-7f0000021000 r--p 00000000 08:01 262200                     "
             "/usr/lib/x86_64-linux-gnu/libc.so.6\n"
             "7ffd00000000-7ffd00021000 rw-p 00000000 00:00 0                          [stack]\n");
+    ctx_->vfs.add_generated(base + "/cgroup",
+                            "0::/user.slice/user-" + id + ".slice/session-1.scope\n");
     for (int fd = 0; fd < 3; ++fd) {
-        ctx_->vfs.add_generated("/proc/self/fd/" + std::to_string(fd), "", "/dev/pts/0");
+        ctx_->vfs.add_generated(base + "/fd/" + std::to_string(fd), "", "/dev/pts/0");
     }
+    (void)ctx_->vfs.set_owner(base, ctx_->username, ctx_->username);
+    for (const char* name : {"comm", "status", "cmdline", "environ", "stat", "maps", "cgroup"}) {
+        (void)ctx_->vfs.set_owner(base + "/" + name, ctx_->username, ctx_->username);
+    }
+    for (const char* name : {"exe", "cwd", "root"}) {
+        (void)ctx_->vfs.set_link_owner(base + "/" + name, ctx_->username, ctx_->username);
+    }
+    ctx_->vfs.remove_generated("/proc/self");
+    ctx_->vfs.add_generated("/proc/self", "", pid_text);
 }
 
 int Interpreter::run_handler(const CommandHandler& handler,
@@ -1897,9 +1935,14 @@ int Interpreter::run_handler(const CommandHandler& handler,
         telnet::add_device_command(*ctx_, argv);
     }
     const auto remove_process = [this, command_pid, device](const ShellContext*) {
-        if (device && command_pid != 0) {
+        if (command_pid != 0 && command_pid != ctx_->pid) {
             ctx_->vfs.remove_generated("/proc/" + std::to_string(command_pid));
-            telnet::point_proc_self(*ctx_, ctx_->pid);
+            if (device) {
+                telnet::point_proc_self(*ctx_, ctx_->pid);
+            } else {
+                ctx_->vfs.remove_generated("/proc/self");
+                ctx_->vfs.add_generated("/proc/self", "", std::to_string(ctx_->pid));
+            }
         }
     };
     const std::unique_ptr<const ShellContext, decltype(remove_process)> process(ctx_,
@@ -1939,7 +1982,29 @@ int Interpreter::apply_writes(const CommandOutcome& outcome, const std::string& 
     for (const auto& write : outcome.writes) {
         std::string problem;
         const std::string target = ctx_->vfs.canonical(write.path, true).value_or(write.path);
-        if (target == "/dev/null") {
+        const int stream = standard_stream_of(write.path);
+        if (stream == 1 || stream == 0 || write.path == "/dev/tty" || write.path == "/dev/pts/0") {
+            if (!account(write.content.size())) {
+                err(io, command + ": " + write.path + ": No space left on device\n");
+                status = 1;
+            } else if (io.fds[1] != nullptr) {
+                io.fds[1]->append(write.content);
+            }
+            (void)account();
+            continue;
+        }
+        if (stream == 2) {
+            if (io.fds[2] != nullptr) {
+                io.fds[2]->append(write.content);
+            }
+            continue;
+        }
+        if (target == "/dev/null" || target == "/dev/zero") {
+            continue;
+        }
+        if (target == "/dev/full") {
+            err(io, command + ": " + write.path + ": No space left on device\n");
+            status = 1;
             continue;
         }
         if (!can_write(target)) {

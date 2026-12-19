@@ -2980,9 +2980,18 @@ std::string stat_format_line(const ShellContext& context,
                 line += std::format("{:x}", stat_raw_mode(shown));
                 break;
             case 't':
-            case 'T':
-                line += "0";
+            case 'T': {
+                int number = 0;
+                if (shown.mode.starts_with('c') || shown.mode.starts_with('b')) {
+                    const std::string resolved = context.resolve(file);
+                    const std::string canonical =
+                        context.vfs.canonical(resolved, true).value_or(resolved);
+                    const auto [major, minor] = device_numbers(canonical);
+                    number = format[i] == 't' ? major : minor;
+                }
+                line += std::format("{:x}", number);
                 break;
+            }
             case '%':
                 line += '%';
                 break;

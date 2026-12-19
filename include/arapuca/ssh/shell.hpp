@@ -558,6 +558,20 @@ struct StagedSocket {
 /// camera builds its own from /proc.
 [[nodiscard]] std::vector<StagedSocket> staged_sockets(const ShellContext& context);
 
+/// Major and minor numbers of a character device path, as ls -l and
+/// stat %t/%T print them. {0, 0} for anything that is not one of the
+/// staged devices.
+[[nodiscard]] std::pair<int, int> device_numbers(std::string_view path);
+/// Bytes a staged device yields when read: zeros from /dev/zero and
+/// /dev/full, fresh bytes from /dev/random and /dev/urandom, at most
+/// `limit` of them. Empty for any other path.
+[[nodiscard]] std::string device_content(ShellContext& context,
+                                         std::string_view path,
+                                         std::size_t limit);
+/// Which standard stream a resolved path names (/dev/stdin,
+/// /dev/fd/1, /proc/self/fd/2 and their kin): 0, 1 or 2, or -1.
+[[nodiscard]] int standard_stream_of(std::string_view path);
+
 struct CommandOutcome {
     /// What the command writes to standard output.
     std::string output;

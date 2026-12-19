@@ -168,6 +168,7 @@ std::string basename_of(std::string_view path) {
 struct ListedEntry {
     std::string name;
     const VfsNode* node;
+    std::string path;
 };
 
 /// 1K blocks a node takes on ext4 with 4K blocks, as `total` adds them: a
@@ -179,11 +180,13 @@ std::size_t blocks_of(const VfsNode& node) {
     return (node.size() + 4095) / 4096 * 4;
 }
 
-/// The size column of `ls -l`. A character device shows its major and minor
-/// numbers there instead; /dev/null, 1 and 3, is the only one in the tree.
-std::string size_column(const VfsNode& node, bool human) {
-    if (node.mode.starts_with('c')) {
-        return "1, 3";
+/// The size column of `ls -l`. A character or block device shows its
+/// major and minor numbers there instead of a size.
+std::string size_column(const ListedEntry& entry, bool human) {
+    const VfsNode& node = *entry.node;
+    if (node.mode.starts_with('c') || node.mode.starts_with('b')) {
+        const auto [major, minor] = device_numbers(entry.path.empty() ? entry.name : entry.path);
+        return std::to_string(major) + ", " + std::to_string(minor);
     }
     if (!human || node.size() < 1024) {
         return std::to_string(node.size());
@@ -217,7 +220,7 @@ std::vector<std::string> long_lines(const std::vector<ListedEntry>& entries, boo
         links_width = std::max(links_width, link_count(*entry.node).size());
         owner_width = std::max(owner_width, entry.node->owner.size());
         group_width = std::max(group_width, entry.node->group.size());
-        size_width = std::max(size_width, size_column(*entry.node, human).size());
+        size_width = std::max(size_width, size_column(entry, human).size());
     }
     const auto pad_left = [](const std::string& text, std::size_t width) {
         return std::string(width - std::min(width, text.size()), ' ') + text;
@@ -237,7 +240,7 @@ std::vector<std::string> long_lines(const std::vector<ListedEntry>& entries, boo
         std::string line =
             mode + " " + pad_left(link_count(node), links_width) + " " +
             pad_right(node.owner, owner_width) + " " + pad_right(node.group, group_width) + " " +
-            pad_left(size_column(node, human), size_width) + " " + node.mtime + " " + entry.name;
+            pad_left(size_column(entry, human), size_width) + " " + node.mtime + " " + entry.name;
         if (node.is_link()) {
             line += " -> " + node.link_target;
         }
@@ -337,14 +340,14 @@ std::vector<ListedEntry> directory_entries(const ShellContext& context,
     std::vector<ListedEntry> entries;
     if (show_dots) {
         const VfsNode* parent = context.vfs.find(path + "/..");
-        entries.push_back({".", &node});
-        entries.push_back({"..", parent != nullptr ? parent : &node});
+        entries.push_back({".", &node, path});
+        entries.push_back({"..", parent != nullptr ? parent : &node, path + "/.."});
     }
     for (const auto& [name, child] : node.children) {
         if (!show_hidden && !name.empty() && name.front() == '.') {
             continue;
         }
-        entries.push_back({name, &child});
+        entries.push_back({name, &child, (path == "/" ? "/" : path + "/") + name});
     }
     return entries;
 }
@@ -474,7 +477,7 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
             }
             directories.emplace_back(operand, node);
         } else {
-            files.push_back({implicit ? path : operand, node});
+            files.push_back({implicit ? path : operand, node, path});
         }
     }
 
@@ -513,7 +516,7 @@ CommandOutcome cmd_ls(ShellContext& context, const std::vector<std::string>& arg
     };
     std::sort(files.begin(), files.end(), less);
     std::sort(directories.begin(), directories.end(), [&](const auto& a, const auto& b) {
-        return less({a.first, a.second}, {b.first, b.second});
+        return less({a.first, a.second, a.first}, {b.first, b.second, b.first});
     });
     std::reverse(directories.begin(), directories.end());
     if (!files.empty()) {
@@ -761,7 +764,7 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
         if (outcome.output.size() >= limits::kMaxPipeBytes) {
             break;
         }
-        if (target == "-") {
+        if (target == "-" || standard_stream_of(context.resolve(target)) == 0) {
             append(context.input);
             continue;
         }
@@ -782,7 +785,14 @@ CommandOutcome cmd_cat(ShellContext& context, const std::vector<std::string>& ar
             outcome.status = 1;
             continue;
         }
-        append(node->staged_content(limits::kMaxPipeBytes));
+        const std::string canonical =
+            context.vfs.canonical(context.resolve(target), true).value_or(target);
+        if (canonical == "/dev/zero" || canonical == "/dev/full" || canonical == "/dev/random" ||
+            canonical == "/dev/urandom") {
+            append(device_content(context, canonical, limits::kMaxPipeBytes));
+        } else {
+            append(node->staged_content(limits::kMaxPipeBytes));
+        }
     }
     if (has_flag(argv, 'n')) {
         std::string numbered;
@@ -1733,7 +1743,7 @@ std::string ls_long_listing(const std::vector<std::pair<std::string, const VfsNo
     std::vector<ListedEntry> listed;
     listed.reserve(entries.size());
     for (const auto& [name, node] : entries) {
-        listed.push_back({name, node});
+        listed.push_back({name, node, name});
     }
     std::string out;
     for (const std::string& line : long_lines(listed, false)) {
@@ -2310,8 +2320,11 @@ std::string content_type_of(const std::string& name) {
 std::string save_download(ShellContext& context, const std::string& name, const std::string& body) {
     const std::string resolved = context.resolve(name);
     const std::string path = context.vfs.canonical(resolved, true).value_or(resolved);
-    if (path == "/dev/null") {
+    if (path == "/dev/null" || path == "/dev/zero") {
         return {};  // the sink takes the download and keeps nothing
+    }
+    if (path == "/dev/full") {
+        return "No space left on device";
     }
     const VfsNode* existing = context.vfs.find(path);
     if (existing != nullptr && existing->is_directory) {
@@ -2401,9 +2414,12 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
                 ++i;
             } else if (word.find('q') != std::string::npos && word[1] != '-') {
                 quiet = true;  // -qO-, -qOfile and friends
-                if (const std::size_t at = word.find('O');
-                    at != std::string::npos && at + 1 < word.size()) {
-                    output_name = word.substr(at + 1);
+                if (const std::size_t at = word.find('O'); at != std::string::npos) {
+                    if (at + 1 < word.size()) {
+                        output_name = word.substr(at + 1);
+                    } else if (i + 1 < argv.size()) {
+                        output_name = argv[++i];
+                    }
                 }
             }
         }
@@ -2489,7 +2505,10 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         }
         const std::string body = staged_download_body(url);
         const std::size_t length = body.size();
-        const bool to_stdout = output_name == "-";
+        const int output_stream =
+            output_name.empty() ? -1 : standard_stream_of(context.resolve(output_name));
+        const bool to_stdout = output_name == "-" || output_stream == 1 || output_stream == 0;
+        const bool to_stderr = output_stream == 2;
         std::string name = output_name.empty() ? basename_of(url) : output_name;
         if (!to_stdout && output_name.empty()) {
             // A name already here is kept: the new copy is name.1.
@@ -2501,7 +2520,7 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
             }
             name = candidate;
         }
-        if (!spider && !to_stdout) {
+        if (!spider && !to_stdout && !to_stderr) {
             if (const std::string problem = save_download(context, name, body); !problem.empty()) {
                 if (!quiet) {
                     err += name + ": " + problem + "\n";
@@ -2513,6 +2532,9 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         }
         if (to_stdout) {
             outcome.output += body;
+        }
+        if (to_stderr) {
+            outcome.error += body;
         }
         if (quiet) {
             continue;
@@ -3643,7 +3665,10 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
                                0,
                                socket.send_queue,
                                named_endpoint(context, socket.local, query.numeric),
-                               named_endpoint(context, socket.remote, query.numeric),
+                               socket.proto == "tcp6" && socket.state == "ESTABLISHED"
+                                   ? socket.remote.substr(1, socket.remote.find(']') - 1) +
+                                         socket.remote.substr(socket.remote.find(']') + 1)
+                                   : named_endpoint(context, socket.remote, query.numeric),
                                socket.state);
             if (query.programs) {
                 if (pid_visible(context, socket)) {
@@ -4994,8 +5019,9 @@ CommandOutcome cmd_head_tail(ShellContext& context,
     CommandOutcome outcome;
     bool shown_header = false;
     for (const auto& file : options.files) {
+        std::string owned;
         const std::string* text = &context.input;
-        if (file != "-") {
+        if (file != "-" && standard_stream_of(context.resolve(file)) != 0) {
             const VfsNode* node = context.find(file);
             if (node == nullptr) {
                 outcome.error += name;
@@ -5023,7 +5049,18 @@ CommandOutcome cmd_head_tail(ShellContext& context,
                 outcome.status = 1;
                 continue;
             }
-            text = &node->content;
+            const std::string canonical =
+                context.vfs.canonical(context.resolve(file), true).value_or(file);
+            if (canonical == "/dev/zero" || canonical == "/dev/full" ||
+                canonical == "/dev/random" || canonical == "/dev/urandom") {
+                const std::size_t wanted =
+                    options.bytes ? std::min<std::size_t>(options.count + 1, limits::kMaxPipeBytes)
+                                  : limits::kMaxPipeBytes;
+                owned = device_content(context, canonical, wanted);
+                text = &owned;
+            } else {
+                text = &node->content;
+            }
         }
         if ((options.files.size() > 1 && !options.quiet) || options.verbose) {
             if (shown_header) {

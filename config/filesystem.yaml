@@ -42,6 +42,7 @@ root:
       stdin: {type: link, target: "/proc/self/fd/0", mtime: "Nov  2 06:12"}
       stdout: {type: link, target: "/proc/self/fd/1", mtime: "Nov  2 06:12"}
       stderr: {type: link, target: "/proc/self/fd/2", mtime: "Nov  2 06:12"}
+      fd: {type: link, target: "/proc/self/fd", mtime: "Nov  2 06:12"}
   etc:
     type: dir
     children:
@@ -538,35 +539,9 @@ root:
           cgroup:
             type: file
             content: "0::/init.scope\n"
-      self:
-        type: dir
-        children:
-          cgroup:
-            type: file
-            content: "0::/user.slice/user-0.slice/session-1.scope\n"
-          # Written for each command just before it runs, as the process
-          # reading them would see them.
-          comm:
-            type: file
-          status:
-            type: file
-          cmdline:
-            type: file
-          environ:
-            type: file
-          stat:
-            type: file
-          maps:
-            type: file
-          exe: {type: link, target: "/usr/bin/cat"}
-          cwd: {type: link, target: "/root"}
-          root: {type: link, target: "/"}
-          fd:
-            type: dir
-            children:
-              "0": {type: link, target: "/dev/pts/0"}
-              "1": {type: link, target: "/dev/pts/0"}
-              "2": {type: link, target: "/dev/pts/0"}
+      # A link to the reading process, as the kernel makes it; the
+      # session seed points it at the shell, each command at itself.
+      self: {type: link, target: "1"}
       net:
         type: dir
         children:
@@ -674,6 +649,27 @@ root:
         type: dir
   run:
     type: dir
+    children:
+      dbus:
+        type: dir
+        children:
+          system_bus_socket: {type: file, mode: "srwxrwxrwx", owner: messagebus, group: messagebus}
+      postgresql:
+        type: dir
+        owner: postgres
+        group: postgres
+        mode: "drwxrwsr-x"
+        children:
+          ".s.PGSQL.5432": {type: file, mode: "srwxrwxrwx", owner: postgres, group: postgres}
+      systemd:
+        type: dir
+        children:
+          notify: {type: file, mode: "srwxrwxrwx"}
+          journal:
+            type: dir
+            children:
+              syslog: {type: file, mode: "srw-rw-rw-"}
+              stdout: {type: file, mode: "srw-rw-rw-"}
   sbin:
     type: link
     target: usr/sbin
@@ -1015,6 +1011,7 @@ root:
             mode: "-rw-r-----"
             content: |
               Nov  2 06:25:01 srv-web-03 CRON[41881]: (deploy) CMD (/opt/app/scripts/sync.sh)
+      run: {type: link, target: "../run"}
       www:
         type: dir
         owner: www-data

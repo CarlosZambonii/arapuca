@@ -48,6 +48,7 @@
   },
   "/dev": {
    "children": [
+    "fd",
     "full",
     "null",
     "ptmx",
@@ -66,6 +67,16 @@
    "mode": "drwxr-xr-x",
    "mtime": "Nov  2 14:30",
    "owner": "root"
+  },
+  "/dev/fd": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "/proc/self/fd",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 06:12",
+   "owner": "root",
+   "size": 13
   },
   "/dev/full": {
    "content": "",
@@ -822,159 +833,14 @@
    "size": 56
   },
   "/proc/self": {
-   "children": [
-    "cgroup",
-    "cmdline",
-    "comm",
-    "cwd",
-    "environ",
-    "exe",
-    "fd",
-    "maps",
-    "root",
-    "stat",
-    "status"
-   ],
-   "dir": true,
-   "group": "root",
-   "mode": "drwxr-xr-x",
-   "mtime": "Nov  2 14:30",
-   "owner": "root"
-  },
-  "/proc/self/cgroup": {
-   "content": "0::/user.slice/user-0.slice/session-1.scope\n",
-   "dir": false,
-   "group": "root",
-   "mode": "-rw-r--r--",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 44
-  },
-  "/proc/self/cmdline": {
    "content": "",
    "dir": false,
    "group": "root",
-   "mode": "-rw-r--r--",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 0
-  },
-  "/proc/self/comm": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "mode": "-rw-r--r--",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 0
-  },
-  "/proc/self/cwd": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "link": "/root",
-   "mode": "lrwxrwxrwx",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 5
-  },
-  "/proc/self/environ": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "mode": "-rw-r--r--",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 0
-  },
-  "/proc/self/exe": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "link": "/usr/bin/cat",
-   "mode": "lrwxrwxrwx",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 12
-  },
-  "/proc/self/fd": {
-   "children": [
-    "0",
-    "1",
-    "2"
-   ],
-   "dir": true,
-   "group": "root",
-   "mode": "drwxr-xr-x",
-   "mtime": "Nov  2 14:30",
-   "owner": "root"
-  },
-  "/proc/self/fd/0": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "link": "/dev/pts/0",
-   "mode": "lrwxrwxrwx",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 10
-  },
-  "/proc/self/fd/1": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "link": "/dev/pts/0",
-   "mode": "lrwxrwxrwx",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 10
-  },
-  "/proc/self/fd/2": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "link": "/dev/pts/0",
-   "mode": "lrwxrwxrwx",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 10
-  },
-  "/proc/self/maps": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "mode": "-rw-r--r--",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 0
-  },
-  "/proc/self/root": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "link": "/",
+   "link": "1",
    "mode": "lrwxrwxrwx",
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 1
-  },
-  "/proc/self/stat": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "mode": "-rw-r--r--",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 0
-  },
-  "/proc/self/status": {
-   "content": "",
-   "dir": false,
-   "group": "root",
-   "mode": "-rw-r--r--",
-   "mtime": "Nov  2 14:30",
-   "owner": "root",
-   "size": 0
   },
   "/proc/uptime": {
    "content": "443642.71 884213.54\n",
@@ -1072,12 +938,103 @@
    "owner": "root"
   },
   "/run": {
-   "children": [],
+   "children": [
+    "dbus",
+    "postgresql",
+    "systemd"
+   ],
    "dir": true,
    "group": "root",
    "mode": "drwxr-xr-x",
    "mtime": "Nov  2 14:30",
    "owner": "root"
+  },
+  "/run/dbus": {
+   "children": [
+    "system_bus_socket"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/run/dbus/system_bus_socket": {
+   "content": "",
+   "dir": false,
+   "group": "messagebus",
+   "mode": "srwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "messagebus",
+   "size": 0
+  },
+  "/run/postgresql": {
+   "children": [
+    ".s.PGSQL.5432"
+   ],
+   "dir": true,
+   "group": "postgres",
+   "mode": "drwxrwsr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "postgres"
+  },
+  "/run/postgresql/.s.PGSQL.5432": {
+   "content": "",
+   "dir": false,
+   "group": "postgres",
+   "mode": "srwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "postgres",
+   "size": 0
+  },
+  "/run/systemd": {
+   "children": [
+    "journal",
+    "notify"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/run/systemd/journal": {
+   "children": [
+    "stdout",
+    "syslog"
+   ],
+   "dir": true,
+   "group": "root",
+   "mode": "drwxr-xr-x",
+   "mtime": "Nov  2 14:30",
+   "owner": "root"
+  },
+  "/run/systemd/journal/stdout": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "srw-rw-rw-",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 0
+  },
+  "/run/systemd/journal/syslog": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "srw-rw-rw-",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 0
+  },
+  "/run/systemd/notify": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "mode": "srwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 0
   },
   "/sbin": {
    "content": "",
@@ -3820,6 +3777,7 @@
   "/var": {
    "children": [
     "log",
+    "run",
     "www"
    ],
    "dir": true,
@@ -3856,6 +3814,16 @@
    "mtime": "Nov  2 14:30",
    "owner": "root",
    "size": 80
+  },
+  "/var/run": {
+   "content": "",
+   "dir": false,
+   "group": "root",
+   "link": "../run",
+   "mode": "lrwxrwxrwx",
+   "mtime": "Nov  2 14:30",
+   "owner": "root",
+   "size": 6
   },
   "/var/www": {
    "children": [],

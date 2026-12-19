@@ -340,3 +340,106 @@ TEST(PersonaRound2, PrintenvAndEnvReadArgv) {
     EXPECT_EQ("127\n", result.output);
     EXPECT_TRUE(contains(result.error, "nosuchcmd99")) << result.error;
 }
+
+// /proc names the session: its sshd, its shell and the command now
+// running; /proc/self is a link to that command, and /proc/1/exe
+// resolves. ps shows the shell's real parent, not 1.
+TEST(PersonaRound2, ProcNamesTheSession) {
+    auto deploy = make("deploy");
+    const std::string shell_pid = deploy.execute("echo $$").output;
+    const std::string ppid = deploy.execute("echo $PPID").output;
+    EXPECT_NE("1\n", ppid);
+    auto result =
+        deploy.execute("cat /proc/" + shell_pid.substr(0, shell_pid.size() - 1) + "/comm");
+    EXPECT_EQ("bash\n", result.output) << result.error;
+    result = deploy.execute("cat /proc/" + ppid.substr(0, ppid.size() - 1) + "/comm");
+    EXPECT_EQ("sshd\n", result.output) << result.error;
+    result = deploy.execute("readlink /proc/1/exe");
+    EXPECT_EQ("/sbin/init\n", result.output) << result.error;
+    result = deploy.execute("ls -l /proc/self");
+    EXPECT_TRUE(contains(result.output, "/proc/self -> ")) << result.output;
+    result = deploy.execute("readlink /proc/self/exe");
+    EXPECT_EQ("/usr/bin/readlink\n", result.output) << result.error;
+    result = deploy.execute("cat /proc/self/comm");
+    EXPECT_EQ("cat\n", result.output);
+    // The current command has its own /proc entry while it runs.
+    result = deploy.execute("ls /proc/self/fd");
+    EXPECT_TRUE(contains(result.output, "0")) << result.output;
+    result = deploy.execute("ps -o pid,ppid,comm | grep bash");
+    EXPECT_TRUE(contains(result.output, ppid.substr(0, ppid.size() - 1))) << result.output;
+    // A child shell is a new pid whose parent is the session shell.
+    result = deploy.execute("sh -c 'echo $$ $PPID'");
+    EXPECT_TRUE(contains(result.output, " " + shell_pid)) << result.output;
+    EXPECT_NE(shell_pid, result.output.substr(0, result.output.find(' ')) + "\n");
+    result = deploy.execute("bash -c 'echo $BASHPID $PPID'");
+    EXPECT_TRUE(contains(result.output, " " + shell_pid)) << result.output;
+}
+
+// /dev/stdin, stdout, stderr and fd work; /dev/pts/0 exists;
+// /var/run points at /run and the sockets ss names are there.
+TEST(PersonaRound2, DevAndRunExist) {
+    auto deploy = make("deploy");
+    EXPECT_EQ("hi\n", deploy.execute("echo hi | cat /dev/stdin").output);
+    EXPECT_EQ("hi\n", deploy.execute("echo hi > /dev/stdout").output);
+    auto result = deploy.execute("echo hi > /dev/stderr");
+    EXPECT_EQ("hi\n", result.error);
+    EXPECT_EQ("hi\n", deploy.execute("echo hi | cat /dev/fd/0").output);
+    result = deploy.execute("wget -qO /dev/stdout http://1.2.3.4/x");
+    EXPECT_FALSE(result.output.empty()) << result.error;
+    ASSERT_EQ(1U, result.urls.size());
+    result = deploy.execute("ls -l /dev/pts/0");
+    EXPECT_TRUE(contains(result.output, "crw--w----")) << result.output;
+    EXPECT_TRUE(contains(result.output, "deploy tty")) << result.output;
+    result = deploy.execute("readlink /var/run");
+    EXPECT_EQ("../run\n", result.output) << result.error;
+    result = deploy.execute(
+        "ls -l /run/dbus/system_bus_socket /run/systemd/notify "
+        "/var/run/postgresql/.s.PGSQL.5432");
+    EXPECT_TRUE(contains(result.output, "srw")) << result.output;
+    EXPECT_EQ("", result.error) << result.error;
+    result = deploy.execute("test -S /run/dbus/system_bus_socket && echo sock");
+    EXPECT_EQ("sock\n", result.output);
+}
+
+// An IPv6 client is in the socket table, netstat and /proc/net/tcp6.
+TEST(PersonaRound2, Ipv6ClientInSocketTable) {
+    ShellContext ctx;
+    ctx.username = "deploy";
+    ctx.cwd = "/home/deploy";
+    ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
+    ctx.client_address = "2001:db8::7";
+    ctx.client_port = 40000;
+    ctx.interactive = false;
+    arapuca::ssh::assign_session_pids(ctx, 41122);
+    Shell sh(registry(), std::move(ctx));
+    auto result = sh.execute("ss -tn | grep ESTAB");
+    EXPECT_TRUE(contains(result.output, "[2001:db8::7]:40000")) << result.output;
+    result = sh.execute("netstat -tn | grep ESTABLISHED");
+    EXPECT_TRUE(contains(result.output, "2001:db8::7:40000")) << result.output;
+    result = sh.execute("cat /proc/net/tcp6");
+    EXPECT_TRUE(contains(result.output, "01")) << result.output;
+    EXPECT_GT(result.output.size(), 200U) << result.output;
+}
+
+// /dev nodes carry distinct major:minor, stat %t%T agrees, zero and
+// urandom generate capped bytes, and dd takes bs suffixes.
+TEST(PersonaRound2, DevNumbersAndBytes) {
+    auto deploy = make("deploy");
+    auto result = deploy.execute("ls -l /dev/null /dev/zero /dev/full /dev/random /dev/urandom");
+    EXPECT_TRUE(contains(result.output, "1, 3")) << result.output;
+    EXPECT_TRUE(contains(result.output, "1, 5")) << result.output;
+    EXPECT_TRUE(contains(result.output, "1, 7")) << result.output;
+    EXPECT_TRUE(contains(result.output, "1, 8")) << result.output;
+    EXPECT_TRUE(contains(result.output, "1, 9")) << result.output;
+    EXPECT_EQ("13\n", deploy.execute("stat -c '%t%T' /dev/null").output);
+    EXPECT_EQ("15\n", deploy.execute("stat -c '%t%T' /dev/zero").output);
+    result = deploy.execute("head -c 16 /dev/zero | wc -c");
+    EXPECT_EQ("16\n", result.output);
+    result = deploy.execute("head -c 16 /dev/urandom | wc -c");
+    EXPECT_EQ("16\n", result.output);
+    result = deploy.execute("dd if=/dev/zero of=/tmp/z bs=1k count=2 2>/dev/null; wc -c < /tmp/z");
+    EXPECT_EQ("2048\n", result.output) << result.error;
+    result =
+        deploy.execute("dd if=/dev/urandom of=/tmp/r bs=512 count=1 2>/dev/null; wc -c < /tmp/r");
+    EXPECT_EQ("512\n", result.output) << result.error;
+}

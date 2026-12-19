@@ -1423,8 +1423,48 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
         }
         const std::string key = word.substr(0, equals);
         const std::string value = word.substr(equals + 1);
-        const auto number =
-            std::min<std::size_t>(std::strtoull(value.c_str(), nullptr, 10), limits::kMaxPipeBytes);
+        const auto parse_number = [](const std::string& text) {
+            char* end = nullptr;
+            unsigned long long parsed = std::strtoull(text.c_str(), &end, 10);
+            std::size_t multiplier = 1;
+            if (end != nullptr && *end != '\0') {
+                switch (*end) {
+                    case 'c':
+                        multiplier = 1;
+                        break;
+                    case 'w':
+                        multiplier = 2;
+                        break;
+                    case 'b':
+                        multiplier = 512;
+                        break;
+                    case 'k':
+                    case 'K':
+                        multiplier = 1024;
+                        break;
+                    case 'M':
+                        multiplier = 1024 * 1024;
+                        break;
+                    case 'G':
+                        multiplier = 1024ULL * 1024 * 1024;
+                        break;
+                    default:
+                        break;
+                }
+                if (end[1] == 'B') {
+                    multiplier = *end == 'k' || *end == 'K' ? 1000
+                                 : *end == 'M'              ? 1000 * 1000
+                                 : *end == 'G'              ? 1000ULL * 1000 * 1000
+                                                            : multiplier;
+                }
+            }
+            const unsigned long long scaled = parsed > limits::kMaxPipeBytes / multiplier
+                                                  ? limits::kMaxPipeBytes
+                                                  : parsed * multiplier;
+            return static_cast<std::size_t>(
+                std::min<unsigned long long>(scaled, limits::kMaxPipeBytes));
+        };
+        const auto number = parse_number(value);
         if (key == "if") {
             input_file = value;
         } else if (key == "of") {
@@ -1473,13 +1513,19 @@ CommandOutcome cmd_dd(ShellContext& context, const std::vector<std::string>& arg
     std::string zeros;
     std::string_view data = context.input;
     if (!input_file.empty()) {
-        if (input_file == "/dev/zero") {
-            // An endless source of NUL bytes, bounded by what the caller
-            // asked for (or a pipe's worth with no count).
-            const std::size_t wanted = count == static_cast<std::size_t>(-1)
-                                           ? limits::kMaxPipeBytes
-                                           : std::min(count * ibs, limits::kMaxPipeBytes);
-            zeros.assign(wanted, '\0');
+        const std::string canonical_input =
+            context.vfs.canonical(context.resolve(input_file), true).value_or(input_file);
+        if (standard_stream_of(context.resolve(input_file)) == 0) {
+            data = context.input;
+        } else if (canonical_input == "/dev/zero" || canonical_input == "/dev/full" ||
+                   canonical_input == "/dev/random" || canonical_input == "/dev/urandom") {
+            // An endless source, bounded by what the caller asked for
+            // (or a pipe's worth with no count).
+            const std::size_t wanted =
+                count == static_cast<std::size_t>(-1)
+                    ? limits::kMaxPipeBytes
+                    : std::min(count * ibs + skip * ibs, limits::kMaxPipeBytes);
+            zeros = device_content(context, canonical_input, wanted);
             data = zeros;
         } else {
             const VfsNode* node = context.vfs.find(context.resolve(input_file));

@@ -1352,6 +1352,92 @@ std::string staged_download_body(std::string_view url) {
     return body;
 }
 
+std::pair<int, int> device_numbers(std::string_view path) {
+    if (path == "/dev/pts/0" || path.ends_with("/pts/0")) {
+        return {136, 0};
+    }
+    const std::size_t slash = path.rfind('/');
+    const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
+    if (name == "null")
+        return {1, 3};
+    if (name == "zero")
+        return {1, 5};
+    if (name == "full")
+        return {1, 7};
+    if (name == "random")
+        return {1, 8};
+    if (name == "urandom")
+        return {1, 9};
+    if (name == "tty")
+        return {5, 0};
+    if (name == "ptmx")
+        return {5, 2};
+    if (name == "console")
+        return {5, 1};
+    return {0, 0};
+}
+
+std::string device_content(ShellContext& context, std::string_view path, std::size_t limit) {
+    const std::size_t slash = path.rfind('/');
+    const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
+    if (name == "zero" || name == "full") {
+        return std::string(limit, '\0');
+    }
+    if (name != "random" && name != "urandom") {
+        return {};
+    }
+    if (context.random_state == 0) {
+        const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+        context.random_state =
+            (static_cast<std::uint32_t>(ticks) ^
+             static_cast<std::uint32_t>(static_cast<std::uint64_t>(ticks) >> 32U) ^
+             (static_cast<std::uint32_t>(context.pid) * 2654435761U)) |
+            1U;
+    }
+    std::string out(limit, '\0');
+    std::uint32_t state = context.random_state;
+    for (std::size_t i = 0; i < limit; ++i) {
+        state ^= state << 13U;
+        state ^= state >> 17U;
+        state ^= state << 5U;
+        out[i] = static_cast<char>(state >> 24U);
+    }
+    context.random_state = state;
+    return out;
+}
+
+int standard_stream_of(std::string_view path) {
+    if (path == "/dev/stdin")
+        return 0;
+    if (path == "/dev/stdout")
+        return 1;
+    if (path == "/dev/stderr")
+        return 2;
+    const auto fd_of = [](std::string_view tail) {
+        if (tail.size() == 1 && tail[0] >= '0' && tail[0] <= '2') {
+            return tail[0] - '0';
+        }
+        return -1;
+    };
+    if (path.starts_with("/dev/fd/")) {
+        return fd_of(path.substr(8));
+    }
+    if (path.starts_with("/proc/self/fd/")) {
+        return fd_of(path.substr(14));
+    }
+    if (path.starts_with("/proc/")) {
+        const std::size_t fd = path.find("/fd/");
+        if (fd != std::string_view::npos) {
+            const std::string_view pid = path.substr(6, fd - 6);
+            if (!pid.empty() &&
+                std::ranges::all_of(pid, [](char c) { return c >= '0' && c <= '9'; })) {
+                return fd_of(path.substr(fd + 4));
+            }
+        }
+    }
+    return -1;
+}
+
 std::vector<StagedSocket> staged_sockets(const ShellContext& context) {
     std::vector<StagedSocket> sockets = {
         {"tcp", "0.0.0.0:22", "0.0.0.0:*", "LISTEN", 655, "sshd", "root", 18342, 0, true},
@@ -1390,25 +1476,52 @@ std::vector<StagedSocket> staged_sockets(const ShellContext& context) {
                            0,
                            true});
     }
-    const bool ipv4_peer =
-        !context.client_address.empty() && context.client_address.find(':') == std::string::npos;
-    if (ipv4_peer) {
-        const std::uint64_t queue =
-            staged_hash64(context.client_address + ":" + std::to_string(context.client_port) + ":" +
-                          std::to_string(context.parent_pid)) %
-            1460U;
-        sockets.push_back({"tcp",
-                           "10.0.3.14:" + std::to_string(context.local_port),
-                           context.client_address + ":" + std::to_string(context.client_port),
-                           "ESTABLISHED",
-                           context.parent_pid,
-                           "sshd",
-                           "root",
-                           841207,
-                           queue,
-                           true});
+    std::string peer = context.client_address;
+    if (peer.starts_with("::ffff:") && peer.find('.', 7) != std::string::npos) {
+        peer.erase(0, 7);
+    }
+    if (!peer.empty()) {
+        const std::uint64_t hash = staged_hash64(peer + ":" + std::to_string(context.client_port) +
+                                                 ":" + std::to_string(context.parent_pid));
+        const std::uint64_t queue = 1 + hash % 1460U;
+        const std::uint64_t inode = 840000 + hash % 90000U;
+        if (peer.find(':') == std::string::npos) {
+            sockets.push_back({"tcp",
+                               "10.0.3.14:" + std::to_string(context.local_port),
+                               peer + ":" + std::to_string(context.client_port),
+                               "ESTABLISHED",
+                               context.parent_pid,
+                               "sshd",
+                               "root",
+                               inode,
+                               queue,
+                               true});
+        } else {
+            sockets.push_back({"tcp6",
+                               "[fe80::17ff:fe09:9267]:" + std::to_string(context.local_port),
+                               "[" + peer + "]:" + std::to_string(context.client_port),
+                               "ESTABLISHED",
+                               context.parent_pid,
+                               "sshd",
+                               "root",
+                               inode,
+                               queue,
+                               true});
+        }
     }
     sockets.push_back({"tcp6", "[::]:22", "[::]:*", "LISTEN", 655, "sshd", "root", 18344, 0, true});
+    if (context.local_port != 22) {
+        sockets.push_back({"tcp6",
+                           "[::]:" + std::to_string(context.local_port),
+                           "[::]:*",
+                           "LISTEN",
+                           655,
+                           "sshd",
+                           "root",
+                           18345,
+                           0,
+                           true});
+    }
     sockets.push_back({"udp",
                        "127.0.0.53:53",
                        "0.0.0.0:*",
@@ -1525,10 +1638,80 @@ void show_connection(ShellContext& context) {
         const auto [local_host, local_port] = split(socket.local);
         const auto [remote_host, remote_port] = split(socket.remote);
         const auto address = [](const std::string& host, bool v6) {
-            if (v6) {
-                return std::string(32, '0');
+            if (!v6) {
+                return proc_net_address(host).value_or("00000000");
             }
-            return proc_net_address(host).value_or("00000000");
+            std::string text = host;
+            if (text.starts_with('[') && text.ends_with(']')) {
+                text = text.substr(1, text.size() - 2);
+            }
+            if (text == "*" || text.empty()) {
+                text = "::";
+            }
+            std::vector<std::string> groups;
+            const std::size_t gap = text.find("::");
+            const auto split_groups = [&groups](std::string_view part) {
+                std::size_t start = 0;
+                while (start < part.size()) {
+                    const std::size_t colon = part.find(':', start);
+                    groups.emplace_back(part.substr(start, colon - start));
+                    if (colon == std::string_view::npos)
+                        break;
+                    start = colon + 1;
+                }
+            };
+            if (gap == std::string::npos) {
+                split_groups(text);
+            } else {
+                std::vector<std::string> head;
+                std::vector<std::string> tail;
+                const auto collect = [](std::string_view part, std::vector<std::string>& into) {
+                    std::size_t start = 0;
+                    while (start < part.size()) {
+                        const std::size_t colon = part.find(':', start);
+                        into.emplace_back(part.substr(start, colon - start));
+                        if (colon == std::string_view::npos)
+                            break;
+                        start = colon + 1;
+                    }
+                };
+                collect(std::string_view(text).substr(0, gap), head);
+                collect(std::string_view(text).substr(gap + 2), tail);
+                groups = head;
+                for (std::size_t i = head.size() + tail.size(); i < 8; ++i) {
+                    groups.emplace_back("0");
+                }
+                groups.insert(groups.end(), tail.begin(), tail.end());
+            }
+            std::array<unsigned, 16> bytes{};
+            for (std::size_t i = 0; i < groups.size() && i < 8; ++i) {
+                unsigned value = 0;
+                const std::string& group = groups[i];
+                if (group.find('.') != std::string::npos) {
+                    const auto v4 = proc_net_address(group);
+                    if (v4) {
+                        // proc_net_address already byte-reverses; undo it
+                        // into plain network order for the last word.
+                        for (int b = 0; b < 4; ++b) {
+                            unsigned byte = 0;
+                            (void)std::from_chars(
+                                v4->data() + (3 - b) * 2, v4->data() + (3 - b) * 2 + 2, byte, 16);
+                            bytes.at(static_cast<std::size_t>(12 + b)) = byte;
+                        }
+                    }
+                    break;
+                }
+                (void)std::from_chars(group.data(), group.data() + group.size(), value, 16);
+                bytes[i * 2] = (value >> 8U) & 0xFFU;
+                bytes[i * 2 + 1] = value & 0xFFU;
+            }
+            std::string out;
+            for (int word = 0; word < 4; ++word) {
+                for (int b = 3; b >= 0; --b) {
+                    out += hex(bytes.at(static_cast<std::size_t>(word * 4 + b)), 2);
+                }
+            }
+            return out;
         };
         const bool v6 = socket.proto == "tcp6";
         const std::string state = socket.state == "LISTEN"        ? "0A"
@@ -1641,7 +1824,139 @@ void seed_bash_host(ShellContext& context) {
                         owner.gid,
                         process.vsz,
                         process.rss));
+        std::string exe;
+        const std::string command(process.command);
+        if (process.pid == 1) {
+            exe = "/sbin/init";
+        } else if (process.pid == 655) {
+            exe = "/usr/sbin/sshd";
+        } else if (std::string_view(process.comm) == "nginx") {
+            exe = "/usr/sbin/nginx";
+        } else if (std::string_view(process.user) == "postgres") {
+            exe = "/usr/lib/postgresql/14/bin/postgres";
+        } else if (std::string_view(process.comm) == "node") {
+            exe = "/usr/bin/node";
+        } else if (command.starts_with('/')) {
+            exe = command.substr(0, command.find(' '));
+        }
+        if (!exe.empty()) {
+            context.vfs.add_generated(base + "/exe", "", exe);
+        }
+        const std::string cwd = std::string_view(process.user) == "postgres"
+                                    ? "/var/lib/postgresql/14/main"
+                                : std::string_view(process.comm) == "node" ? "/opt/app"
+                                                                           : "/";
+        context.vfs.add_generated(base + "/cwd", "", cwd);
+        context.vfs.add_generated(base + "/root", "", "/");
+        for (int fd = 0; fd < 3; ++fd) {
+            context.vfs.add_generated(base + "/fd/" + std::to_string(fd), "", "/dev/null");
+        }
+        (void)context.vfs.set_owner(base, process.user, process.user);
+        for (const char* name : {"comm", "cmdline", "cgroup", "status"}) {
+            (void)context.vfs.set_owner(base + "/" + name, process.user, process.user);
+        }
+        for (const char* name : {"exe", "cwd", "root"}) {
+            (void)context.vfs.set_link_owner(base + "/" + name, process.user, process.user);
+        }
     }
+    // The session itself: its sshd and its shell have /proc entries of
+    // their own, and /proc/self points at the shell until a command runs.
+    const auto add_session_proc = [&context](int pid,
+                                             const std::string& user,
+                                             const std::string& comm,
+                                             const std::string& cmdline,
+                                             int ppid,
+                                             const std::string& exe,
+                                             const std::string& cwd,
+                                             const std::string& environ) {
+        const std::string base = "/proc/" + std::to_string(pid);
+        const Identity owner = identity_for(user, context.vfs);
+        context.vfs.add_generated(base + "/comm", comm + "\n");
+        context.vfs.add_generated(base + "/cmdline", cmdline);
+        context.vfs.add_generated(
+            base + "/cgroup",
+            "0::/user.slice/user-" + std::to_string(owner.uid) + ".slice/session-1.scope\n");
+        context.vfs.add_generated(base + "/environ", environ);
+        context.vfs.add_generated(
+            base + "/status",
+            std::format("Name:\t{}\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t{}\n"
+                        "Ngid:\t0\nPid:\t{}\nPPid:\t{}\nTracerPid:\t0\n"
+                        "Uid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nFDSize:\t64\n"
+                        "Groups:\t{}\nVmSize:\t    9284 kB\nVmRSS:\t    3120 kB\nThreads:\t1\n",
+                        comm,
+                        pid,
+                        pid,
+                        ppid,
+                        owner.uid,
+                        owner.uid,
+                        owner.uid,
+                        owner.uid,
+                        owner.gid,
+                        owner.gid,
+                        owner.gid,
+                        owner.gid,
+                        owner.gid));
+        context.vfs.add_generated(base + "/stat",
+                                  std::format("{} ({}) S {} {} {} 34816 {} 4194304 120 0 0 0 0 "
+                                              "0 0 0 20 0 1 0 {} 9502720 798720 0 0 0 0 0 0 0 0 "
+                                              "0 0 0 0 0 17 0 0 0 0 0 0\n",
+                                              pid,
+                                              comm,
+                                              ppid,
+                                              pid,
+                                              ppid,
+                                              pid,
+                                              pid));
+        context.vfs.add_generated(base + "/exe", "", exe);
+        context.vfs.add_generated(base + "/cwd", "", cwd);
+        context.vfs.add_generated(base + "/root", "", "/");
+        for (int fd = 0; fd < 3; ++fd) {
+            context.vfs.add_generated(base + "/fd/" + std::to_string(fd), "", "/dev/pts/0");
+        }
+        (void)context.vfs.set_owner(base, user, user);
+        for (const char* name : {"comm", "cmdline", "cgroup", "environ", "status", "stat"}) {
+            (void)context.vfs.set_owner(base + "/" + name, user, user);
+        }
+        for (const char* name : {"exe", "cwd", "root"}) {
+            (void)context.vfs.set_link_owner(base + "/" + name, user, user);
+        }
+    };
+    std::string environ;
+    if (!context.env.empty()) {
+        for (const auto& [name, value] : context.env) {
+            environ += name + "=" + value + '\0';
+        }
+    } else {
+        const std::string home_dir = context.home();
+        environ = "HOME=" + home_dir + '\0' + "USER=" + context.username + '\0' +
+                  "LOGNAME=" + context.username + '\0' + "SHELL=/bin/bash" + '\0' +
+                  "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" + '\0' +
+                  "TERM=xterm-256color" + '\0' + "LANG=en_US.UTF-8" + '\0' +
+                  "PWD=" + (context.cwd.empty() ? home_dir : context.cwd) + '\0';
+    }
+    if (context.parent_pid > 0) {
+        std::string cmdline = "sshd: " + context.username + " [priv]";
+        cmdline += '\0';
+        add_session_proc(
+            context.parent_pid, "root", "sshd", cmdline, 655, "/usr/sbin/sshd", "/", "");
+    }
+    if (context.pid > 0) {
+        std::string cmdline = "-bash";
+        cmdline += '\0';
+        add_session_proc(context.pid,
+                         context.username,
+                         "bash",
+                         cmdline,
+                         context.parent_pid,
+                         "/usr/bin/bash",
+                         context.cwd.empty() ? context.home() : context.cwd,
+                         environ);
+        context.vfs.remove_generated("/proc/self");
+        context.vfs.add_generated("/proc/self", "", std::to_string(context.pid));
+    }
+    context.vfs.add_generated("/dev/pts/0", "");
+    (void)context.vfs.set_mode("/dev/pts/0", "crw--w----");
+    (void)context.vfs.set_owner("/dev/pts/0", context.username, "tty");
     const std::string home = context.home();
     if (home.starts_with("/home/") && context.vfs.find(home) == nullptr &&
         context.vfs.create_directory(home)) {

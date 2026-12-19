@@ -449,13 +449,15 @@ std::optional<bool> Interpreter::test_special_file(std::string_view op,
         const VfsNode* node = ctx_->vfs.find_link(path);
         return node != nullptr && node->is_link();
     }
-    if (op == "-c") {
-        static const std::set<std::string, std::less<>> kCharacter = {
-            "/dev/null", "/dev/zero", "/dev/tty", "/dev/random", "/dev/urandom", "/dev/full"};
-        return kCharacter.contains(path);
+    if (op == "-c" || op == "-b" || op == "-p" || op == "-S") {
+        const VfsNode* node = ctx_->vfs.find(path);
+        if (node == nullptr || node->mode.empty()) {
+            return false;
+        }
+        const char wanted = op == "-c" ? 'c' : op == "-b" ? 'b' : op == "-p" ? 'p' : 's';
+        return node->mode.front() == wanted;
     }
-    static const std::set<std::string, std::less<>> kNever = {
-        "-b", "-p", "-S", "-g", "-u", "-k", "-N"};
+    static const std::set<std::string, std::less<>> kNever = {"-g", "-u", "-k", "-N"};
     if (kNever.contains(op)) {
         return false;
     }
@@ -472,7 +474,7 @@ bool Interpreter::test_file(std::string_view op,
         return true;
     }
     if (op == "-f") {
-        return !node.is_directory;
+        return !node.is_directory && (node.mode.empty() || node.mode.front() == '-');
     }
     if (op == "-d") {
         return node.is_directory;
