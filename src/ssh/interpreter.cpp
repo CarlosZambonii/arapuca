@@ -389,6 +389,13 @@ void Interpreter::write(std::string* target, std::string_view text) {
         // the password prompt. Only the terminal is muted; pipes, files
         // and substitutions still receive their bytes, so the rest of
         // the line computes on the same values it did the first time.
+        // It is kept aside rather than dropped, bounded like the
+        // terminal stream: a replay that never reaches the sudo it
+        // was muted for took another path, and its output has not
+        // been shown to anyone.
+        const std::size_t room =
+            limits::kMaxPipeBytes - std::min(limits::kMaxPipeBytes, streams_->muted.size());
+        streams_->muted.append(text.substr(0, room));
         return;
     }
     const std::size_t room =

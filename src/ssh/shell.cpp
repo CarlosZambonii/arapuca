@@ -8,11 +8,13 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <ctime>
+#include <deque>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <ranges>
-#include <semaphore>
 #include <span>
 #include <sstream>
 #include <string>
@@ -1645,6 +1647,70 @@ std::string Shell::prompt() const {
 
 namespace {
 
+/// The process wide limit on interpreter runs at once, as a fair
+/// queue. A counting semaphore lets a new arrival barge ahead of a
+/// waiter that has been queued for seconds, so under a flood the
+/// work that must not be dropped, a sudo prompt's rest, could wait
+/// behind an endless stream of ordinary lines. Here every waiter
+/// takes a ticket and slots go in ticket order; a timed waiter that
+/// gives up leaves the queue and the next in line proceeds.
+class ShellGate {
+public:
+    /// Wait for a slot however long it takes.
+    void acquire() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const std::uint64_t ticket = next_ticket_++;
+        queue_.push_back(ticket);
+        condition_.wait(lock,
+                        [this, ticket] { return queue_.front() == ticket && available_ > 0; });
+        queue_.pop_front();
+        --available_;
+        // The next in line may also fit.
+        condition_.notify_all();
+    }
+
+    /// Wait up to `budget` for a slot; false when it runs out.
+    bool try_acquire_for(std::chrono::milliseconds budget) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (queue_.empty() && available_ > 0) {
+            --available_;
+            return true;
+        }
+        const std::uint64_t ticket = next_ticket_++;
+        queue_.push_back(ticket);
+        const bool granted = condition_.wait_for(
+            lock, budget, [this, ticket] { return queue_.front() == ticket && available_ > 0; });
+        if (!granted) {
+            const auto at = std::find(queue_.begin(), queue_.end(), ticket);
+            if (at != queue_.end()) {
+                queue_.erase(at);
+            }
+            // Leaving the head of the queue may unblock the next.
+            condition_.notify_all();
+            return false;
+        }
+        queue_.pop_front();
+        --available_;
+        condition_.notify_all();
+        return true;
+    }
+
+    void release() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            ++available_;
+        }
+        condition_.notify_all();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::ptrdiff_t available_ = limits::kMaxConcurrentShells;
+    std::deque<std::uint64_t> queue_;
+    std::uint64_t next_ticket_ = 0;
+};
+
 /// A slot in the process wide limit on interpreter runs at once.
 class RunSlot {
 public:
@@ -1678,10 +1744,26 @@ public:
         return acquired_;
     }
 
+    /// Run `wait` with the slot given back, then take a slot again,
+    /// queueing fairly behind whoever arrived meanwhile. Returns how
+    /// long parking took in all. sleep parks this way: it interprets
+    /// nothing, and sixteen sleeping sessions used to hold every
+    /// slot for up to thirty seconds and starve the rest.
+    std::chrono::steady_clock::duration park(const std::function<void()>& wait) {
+        const auto began = std::chrono::steady_clock::now();
+        if (acquired_) {
+            gate().release();
+            acquired_ = false;
+        }
+        wait();
+        gate().acquire();
+        acquired_ = true;
+        return std::chrono::steady_clock::now() - began;
+    }
+
 private:
-    static std::counting_semaphore<limits::kMaxConcurrentShells>& gate() {
-        static std::counting_semaphore<limits::kMaxConcurrentShells> slots(
-            limits::kMaxConcurrentShells);
+    static ShellGate& gate() {
+        static ShellGate slots;
         return slots;
     }
 
@@ -1751,19 +1833,128 @@ void append_result(Shell::Result& result, const Shell::Result& rest) {
     result.urls.insert(result.urls.end(), rest.urls.begin(), rest.urls.end());
 }
 
-/// Run a line held for its sudo password, once the password line is in.
-/// It is already in the history as typed, so this run leaves no second
-/// entry there.
-// NOLINTNEXTLINE(misc-no-recursion): see Shell::execute
-Shell::Result run_held_line(Shell& shell, const std::string& held, std::string_view stdin_data) {
-    ShellContext& context = shell.context();
-    const std::size_t history_lines = context.history.size();
-    Shell::Result result = shell.execute(held, stdin_data);
-    while (context.history.size() > history_lines) {
-        context.history_bytes -= context.history.back().size();
-        context.history.pop_back();
+/// True when `text`, with quoting stripped, mentions sudo: 'su'do,
+/// su\\do and s""udo all run sudo, and none of them contains the
+/// plain substring. A mention in a comment or a string is a false
+/// positive, which costs one snapshot; a miss costs the held line
+/// its exactly-once replay, so the scan errs towards copying.
+bool mentions_sudo(std::string_view text) {
+    std::string stripped;
+    stripped.reserve(text.size());
+    for (const char c : text) {
+        if (c != '\'' && c != '"' && c != '\\') {
+            stripped += c;
+        }
     }
-    return result;
+    return stripped.find("sudo") != std::string::npos;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): bounded by the parser's node cap
+bool node_mentions_sudo(const script::Node& node) {
+    if (mentions_sudo(node.name) || mentions_sudo(node.source)) {
+        return true;
+    }
+    for (const std::string& word : node.words) {
+        if (mentions_sudo(word)) {
+            return true;
+        }
+    }
+    for (const std::string& assignment : node.assignments) {
+        if (mentions_sudo(assignment)) {
+            return true;
+        }
+    }
+    for (const script::Redirect& redirect : node.redirects) {
+        if (mentions_sudo(redirect.target) || mentions_sudo(redirect.here_body)) {
+            return true;
+        }
+    }
+    for (const auto& patterns : node.patterns) {
+        for (const std::string& pattern : patterns) {
+            if (mentions_sudo(pattern)) {
+                return true;
+            }
+        }
+    }
+    for (const script::NodePtr& child : node.children) {
+        if (child && node_mentions_sudo(*child)) {
+            return true;
+        }
+    }
+    return node.body && node_mentions_sudo(*node.body);
+}
+
+/// Whether this line can reach a sudo prompt at all. The snapshot a
+/// held line replays from copies the whole session, filesystem
+/// included, and every interactive line from a sudo-group login used
+/// to pay it, sudo or not. Now only a line that can prompt pays:
+/// one that mentions sudo, or that can reach it through state an
+/// earlier line left behind, a function, alias, variable or trap
+/// mentioning sudo, a script file the line names, or eval, whose
+/// text is built at run time and cannot be scanned. A sudo built
+/// from encoded text with none of those present still falls to the
+/// no-snapshot replay, as it did before snapshots existed.
+bool line_may_prompt_sudo(const ShellContext& context, std::string_view source) {
+    if (mentions_sudo(source)) {
+        return true;
+    }
+    for (const auto& [name, value] : context.aliases) {
+        if (source.find(name) != std::string_view::npos && mentions_sudo(value)) {
+            return true;
+        }
+    }
+    for (const auto& [name, value] : context.vars) {
+        if (source.find(name) != std::string_view::npos && mentions_sudo(value)) {
+            return true;
+        }
+    }
+    for (const auto& [name, value] : context.env) {
+        if (source.find(name) != std::string_view::npos && mentions_sudo(value)) {
+            return true;
+        }
+    }
+    for (const auto& [signal, value] : context.traps) {
+        (void)signal;
+        if (mentions_sudo(value)) {
+            return true;
+        }
+    }
+    for (const auto& [name, function] : context.functions) {
+        if (source.find(name) != std::string_view::npos && function.body &&
+            node_mentions_sudo(*function.body)) {
+            return true;
+        }
+    }
+    // Tokens that name a file in the fake filesystem: a script the
+    // line sources or runs can hold the sudo the line itself does
+    // not mention. eval is scanned for as a word of its own.
+    std::string token;
+    const auto check_token = [&context](const std::string& candidate) {
+        if (candidate == "eval") {
+            return true;
+        }
+        if (candidate.size() < 2 ||
+            candidate.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                        "0123456789/._-~") != std::string::npos) {
+            return false;
+        }
+        const VfsNode* file = context.vfs.find(context.resolve(candidate));
+        return file != nullptr && !file->is_directory &&
+               mentions_sudo(std::string_view(file->content).substr(0, 256 * 1024));
+    };
+    for (const char c : source) {
+        const bool part = std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '/' ||
+                          c == '.' || c == '_' || c == '-' || c == '~';
+        if (part) {
+            token += c;
+        } else {
+            if (!token.empty() && check_token(token)) {
+                return true;
+            }
+            token.clear();
+        }
+    }
+    return !token.empty() && check_token(token);
 }
 
 /// Run what was typed after the sudo, now that its password is in.
@@ -1775,12 +1966,14 @@ Shell::Result run_sudo_frames(Shell& shell, const CommandRegistry& registry, int
     // a slot in the process wide cap like one. It used to run outside
     // the cap, so every session parked at a sudo prompt could interpret
     // at once past it.
-    const RunSlot slot(RunSlot::WaitForever{});
+    RunSlot slot(RunSlot::WaitForever{});
     ShellContext& context = shell.context();
     Shell::Result result;
     result.status = status;
     Interpreter::Streams streams;
     Interpreter interpreter(registry, context, streams);
+    interpreter.set_park_hook(
+        [&slot](const std::function<void()>& wait) { return slot.park(wait); });
     // The rest of the line gets the time and the fault handling any line
     // gets in Shell::execute: a deadline from what the session has left,
     // and a fault fails the command instead of ending the session.
@@ -1872,7 +2065,7 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
                 context.sudo_refused_ordinals.insert(context.pending_sudo_ordinal);
                 context.sudo_mute_until = context.pending_sudo_ordinal;
                 context.sudo_muted = true;
-                Shell::Result rest = run_held_line(shell, held, stdin_data);
+                Shell::Result rest = shell.execute_held_line(held, stdin_data);
                 note_sudo_prompt(shell, rest);
                 if (shell.context().pending_sudo.empty()) {
                     clear_sudo_replay(shell.context());
@@ -1906,7 +2099,7 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
         context.sudo_preapproved.insert(context.pending_sudo_ordinal);
         context.sudo_mute_until = context.pending_sudo_ordinal;
         context.sudo_muted = true;
-        Shell::Result rest = run_held_line(shell, held, stdin_data);
+        Shell::Result rest = shell.execute_held_line(held, stdin_data);
         note_sudo_prompt(shell, rest);
         if (shell.context().pending_sudo.empty()) {
             clear_sudo_replay(shell.context());
@@ -1939,7 +2132,7 @@ std::optional<Shell::Result> run_pending_sudo(Shell& shell,
     const std::set<int> refused = context.sudo_refused_ordinals;
     clear_sudo_replay(context);
     const std::size_t history_lines = context.history.size();
-    result = shell.execute(quoted, stdin_data);
+    result = shell.execute_must_run(quoted, stdin_data);
     shell.context().sudo_preapproved = preapproved;
     shell.context().sudo_refused_ordinals = refused;
     while (context.history.size() > history_lines) {
@@ -1971,6 +2164,24 @@ void finish_result(ShellContext& context, Interpreter::Streams& streams, Shell::
         streams.err_truncated = false;
     }
     result.output = std::move(streams.out);
+    if (context.sudo_muted) {
+        // The replay never reached the sudo it was muted for: the
+        // line took another path the second time, as a clock, a
+        // shared file or an expired timestamp can make it do. The
+        // muted output is then not a repeat of what was shown
+        // before the prompt but output no one has seen, so it is
+        // shown, and the divergence is logged, instead of the
+        // replay ending in a silence no one can explain. It may
+        // repeat a prefix that did run the same way; that is the
+        // honest cost of not swallowing the rest.
+        if (!streams.muted.empty()) {
+            core::log().warn(
+                "held sudo replay never reached its sudo; showing its divergent output");
+            result.output = std::move(streams.muted) + result.output;
+        }
+        context.sudo_muted = false;
+        context.sudo_mute_until = 0;
+    }
     if (result.output.size() > Shell::kMaxOutputBytes) {
         result.output.resize(Shell::kMaxOutputBytes);
         result.output_truncated = true;
@@ -2008,8 +2219,54 @@ void finish_result(ShellContext& context, Interpreter::Streams& streams, Shell::
 // that is the only recursion: pending_sudo is cleared before the inner
 // call, so the inner line cannot take the sudo branch again and the depth
 // is one. source_login_profile reaches execute the same way, once.
-// NOLINTNEXTLINE(misc-no-recursion)
 Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data) {
+    return execute_with_policy(line, stdin_data, SlotPolicy::Timed);
+}
+
+Shell::Result Shell::execute_must_run(std::string_view line, std::string_view stdin_data) {
+    return execute_with_policy(line, stdin_data, SlotPolicy::WaitForever);
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): the replay re-enters execute once
+Shell::Result Shell::execute_held_line(const std::string& held, std::string_view stdin_data) {
+    const std::vector<std::string> prefix_urls = sudo_prefix_urls_;
+    const std::vector<std::string> prefix_unknown = sudo_prefix_unknown_;
+    const std::size_t history_lines = context_.history.size();
+    Result result = execute_must_run(held, stdin_data);
+    while (context_.history.size() > history_lines) {
+        context_.history_bytes -= context_.history.back().size();
+        context_.history.pop_back();
+    }
+    // The prefix was captured at the prompt; the replay recording it
+    // again is the same fetch, not a second one. One occurrence of
+    // each is removed, so a real second fetch after the sudo stays.
+    // A replay that stopped at another prompt has already recorded
+    // its own prefix capture for the next replay, which replaces
+    // the one consumed here.
+    if (context_.pending_sudo_line.empty()) {
+        sudo_prefix_urls_.clear();
+        sudo_prefix_unknown_.clear();
+    }
+    for (const std::string& url : prefix_urls) {
+        const auto at = std::find(result.urls.begin(), result.urls.end(), url);
+        if (at != result.urls.end()) {
+            result.urls.erase(at);
+        }
+    }
+    for (const std::string& name : prefix_unknown) {
+        const auto at =
+            std::find(result.unknown_commands.begin(), result.unknown_commands.end(), name);
+        if (at != result.unknown_commands.end()) {
+            result.unknown_commands.erase(at);
+        }
+    }
+    return result;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+Shell::Result Shell::execute_with_policy(std::string_view line,
+                                         std::string_view stdin_data,
+                                         SlotPolicy policy) {
     Result result;
 
     if (std::optional<Result> sudo = run_pending_sudo(*this, *registry_, line, stdin_data)) {
@@ -2039,10 +2296,13 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
 
     // A sudo that can prompt is the only thing that can hold this line
     // for a password it cannot resume from. Only a non-root member of
-    // the sudo group on a terminal can be prompted, so only those
-    // lines pay for the snapshot below; a root botnet never copies.
+    // the sudo group on a terminal can be prompted, and only a line
+    // that can reach a sudo at all pays for the snapshot below: the
+    // copy is the whole session, filesystem included, and every
+    // interactive line used to pay it, sudo or not.
     const bool may_prompt = context_.interactive && context_.username != "root" &&
-                            identity_of(context_).in_group("sudo");
+                            identity_of(context_).in_group("sudo") &&
+                            line_may_prompt_sudo(context_, source);
     std::optional<ShellContext> before;
     std::size_t held_before = 0;
 
@@ -2054,8 +2314,15 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
     } else {
         // Only so many lines are interpreted at once, process wide; the rest
         // wait their turn, which under a flood looks like a slow server.
-        const RunSlot slot;
-        if (!slot.acquired()) {
+        // Work behind a sudo prompt waits however long it takes instead
+        // of being dropped: see execute_must_run.
+        std::optional<RunSlot> slot;
+        if (policy == SlotPolicy::WaitForever) {
+            slot.emplace(RunSlot::WaitForever{});
+        } else {
+            slot.emplace();
+        }
+        if (!slot->acquired()) {
             result.status = context_.last_status;
             return result;
         }
@@ -2084,6 +2351,8 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
 
         Interpreter interpreter(*registry_, context_, streams);
         interpreter.set_deadline(started + milliseconds{allowed});
+        interpreter.set_park_hook(
+            [&slot](const std::function<void()>& wait) { return slot->park(wait); });
         const auto account = [&] {
             context_.shell_time += std::chrono::steady_clock::now() - started;
         };
@@ -2123,7 +2392,23 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
         // adopts it: on a real terminal the effects before the sudo
         // stand when the prompt is interrupted.
         context_.sudo_hold_line = false;
-        result.output = streams.out + streams.err;
+        // What the prefix fetched and mistyped is captured now, at
+        // the prompt: Ctrl-C or a disconnect here must not lose it,
+        // and the replay removes its second recording of the same
+        // prefix. A replay that diverged and prompted again without
+        // reaching its sudo shows its muted output here, for the
+        // same reason finish_result shows it at the end of a line.
+        result.urls = streams.urls;
+        for (const std::string& name : streams.unknown) {
+            if (std::find(result.unknown_commands.begin(), result.unknown_commands.end(), name) ==
+                result.unknown_commands.end()) {
+                result.unknown_commands.push_back(name);
+            }
+        }
+        sudo_prefix_urls_ = result.urls;
+        sudo_prefix_unknown_ = result.unknown_commands;
+        result.output =
+            (context_.sudo_muted ? streams.muted : std::string{}) + streams.out + streams.err;
         if (result.output.size() > kMaxOutputBytes) {
             result.output.resize(kMaxOutputBytes);
             result.output_truncated = true;
@@ -2169,13 +2454,9 @@ Shell::Result Shell::execute(std::string_view line, std::string_view stdin_data)
         return result;
     }
 
-    // A replay that never reached the sudo it was muted for, because
-    // the line took another path the second time, must not mute or
-    // preapprove anything on the next line.
-    if (context_.sudo_muted) {
-        context_.sudo_muted = false;
-        context_.sudo_mute_until = 0;
-    }
+    // A replay that never reached the sudo it was muted for is
+    // handled in finish_result, which shows its divergent output
+    // and clears the mute so it cannot leak into the next line.
     sudo_prefix_context_.reset();
     finish_result(context_, streams, result);
     return result;
@@ -2198,6 +2479,8 @@ void Shell::cancel_pending_sudo() {
     context_.sudo_refused_ordinals.clear();
     context_.sudo_mute_until = 0;
     context_.sudo_muted = false;
+    sudo_prefix_urls_.clear();
+    sudo_prefix_unknown_.clear();
 }
 
 void assign_session_pids(ShellContext& context, int sshd_pid) {

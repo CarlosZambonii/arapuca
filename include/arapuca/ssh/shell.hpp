@@ -684,6 +684,24 @@ public:
     /// `ssh host sh < script`.
     Result execute(std::string_view line, std::string_view stdin_data = {});
 
+    /// Execute work that must not be dropped under contention: the
+    /// command a sudo wrapped and the replay of a held line, run
+    /// once the password is in. An ordinary line that cannot get an
+    /// interpreter slot in time is dropped silently, as a slow
+    /// server looks; dropping these instead lost the line, and the
+    /// password typed for it was then read as a command and
+    /// recorded. These wait for a slot however long the holders,
+    /// themselves deadline bounded, take.
+    Result execute_must_run(std::string_view line, std::string_view stdin_data = {});
+
+    /// Replay a line held at its sudo prompt. The prefix before the
+    /// sudo was captured when the prompt was shown, so what the
+    /// replay records again for that prefix is removed from the
+    /// result: one fetch, one capture, whichever way the prompt
+    /// ends. The line is already in the history as typed, so the
+    /// replay leaves no second entry there.
+    Result execute_held_line(const std::string& held, std::string_view stdin_data = {});
+
     /// Read a login script such as /etc/profile into this session, as a
     /// login shell does before its first prompt. Nothing when it is missing.
     void source_login_profile(const std::string& path);
@@ -736,6 +754,12 @@ public:
 #endif
 
 private:
+    enum class SlotPolicy : std::uint8_t { Timed, WaitForever };
+
+    Result execute_with_policy(std::string_view line,
+                               std::string_view stdin_data,
+                               SlotPolicy policy);
+
     const CommandRegistry* registry_;
     ShellContext context_;
     /// Lines of a command still waiting for its closing keyword or quote.
@@ -746,6 +770,10 @@ private:
     /// from the pre-line context instead and discards this.
     std::optional<ShellContext> sudo_prefix_context_;
     std::size_t sudo_prefix_held_ = 0;
+    /// What the prefix of the held line already reported at the
+    /// prompt, so the replay does not report it a second time.
+    std::vector<std::string> sudo_prefix_urls_;
+    std::vector<std::string> sudo_prefix_unknown_;
 };
 
 /// The error a real bash gives, which is what makes an unknown command look
