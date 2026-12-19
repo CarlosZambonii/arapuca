@@ -61,8 +61,7 @@ long long group_id_of(const ShellContext& context, const std::string& group) {
     std::size_t start = 0;
     while (start < node->content.size()) {
         const std::size_t end = node->content.find('\n', start);
-        const std::string_view line =
-            std::string_view(node->content).substr(start, end - start);
+        const std::string_view line = std::string_view(node->content).substr(start, end - start);
         const std::size_t first = line.find(':');
         const std::size_t second =
             first == std::string_view::npos ? first : line.find(':', first + 1);
@@ -73,8 +72,7 @@ long long group_id_of(const ShellContext& context, const std::string& group) {
             long long gid = -1;
             const auto [parsed_end, failure] =
                 std::from_chars(digits.data(), digits.data() + digits.size(), gid);
-            return failure == std::errc{} && parsed_end == digits.data() + digits.size() ? gid
-                                                                                         : -1;
+            return failure == std::errc{} && parsed_end == digits.data() + digits.size() ? gid : -1;
         }
         if (end == std::string::npos) {
             break;
@@ -154,7 +152,8 @@ struct PingStage {
 PingStage stage_ping(const ShellContext& context,
                      bool busybox,
                      const std::string& address,
-                     const std::array<int, 4>& bytes) {
+                     const std::array<int, 4>& bytes,
+                     bool named = false) {
     // Who answers: the persona's own LAN neighbours from its story, the
     // loopback, and public addresses. The rest of the LAN is silent, as
     // an empty subnet is.
@@ -171,7 +170,9 @@ PingStage stage_ping(const ShellContext& context,
     const bool private_address = bytes[0] == 10 ||
                                  (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
                                  (bytes[0] == 192 && bytes[1] == 168);
-    stage.answers = neighbour || !private_address;
+    // A name the resolver answered with a LAN address is a host that
+    // is there; a bare numeric probe of the empty subnet is not.
+    stage.answers = neighbour || !private_address || (named && stage.lan);
 
     // A stable per-target latency: sub-millisecond on the LAN, a dozen
     // milliseconds to a public address, drifting a little per packet.
@@ -298,7 +299,7 @@ CommandOutcome cmd_ping(ShellContext& context, const std::vector<std::string>& a
         (void)parse_ipv4(address, bytes);
     }
 
-    const PingStage stage = stage_ping(context, busybox, address, bytes);
+    const PingStage stage = stage_ping(context, busybox, address, bytes, address != args.target);
     std::string out =
         busybox ? std::format("PING {} ({}): 56 data bytes\n", args.target, address)
                 : std::format("PING {} ({}) 56(84) bytes of data.\n", args.target, address);
@@ -544,15 +545,14 @@ struct FindParser {
                 }
             };
             if (word == "-uid" || word == "-gid") {
-                const std::string_view digits =
-                    given.starts_with('+') || given.starts_with('-')
-                        ? std::string_view(given).substr(1)
-                        : std::string_view(given);
+                const std::string_view digits = given.starts_with('+') || given.starts_with('-')
+                                                    ? std::string_view(given).substr(1)
+                                                    : std::string_view(given);
                 unsigned long long parsed = 0;
                 const auto [end, failure] =
                     std::from_chars(digits.data(), digits.data() + digits.size(), parsed);
-                if (digits.empty() || failure != std::errc{} || end != digits.data() + digits.size() ||
-                    parsed > 4294967295ULL) {
+                if (digits.empty() || failure != std::errc{} ||
+                    end != digits.data() + digits.size() || parsed > 4294967295ULL) {
                     invalid();
                 }
             } else if (word == "-size") {
@@ -560,8 +560,8 @@ struct FindParser {
                 if (rest.starts_with('+') || rest.starts_with('-')) {
                     rest.remove_prefix(1);
                 }
-                if (!rest.empty() && std::string_view("bcwkMG").find(rest.back()) !=
-                                         std::string_view::npos) {
+                if (!rest.empty() &&
+                    std::string_view("bcwkMG").find(rest.back()) != std::string_view::npos) {
                     rest.remove_suffix(1);
                 }
                 unsigned long long parsed = 0;
@@ -571,9 +571,8 @@ struct FindParser {
                     invalid();
                 }
             } else if (word == "-type" &&
-                       (given.size() != 1 ||
-                        std::string_view("bcdpflsD").find(given.front()) ==
-                            std::string_view::npos)) {
+                       (given.size() != 1 || std::string_view("bcdpflsD").find(given.front()) ==
+                                                 std::string_view::npos)) {
                 if (error.empty()) {
                     error = "find: Unknown argument to -type: " + given + "\n";
                 }
@@ -1300,13 +1299,13 @@ bool find_exec_copy_move(ShellContext& context,
         if (program == "mv") {
             // The same gate the direct mv applies: both ends in a
             // place the session may write.
-            const std::string from =
-                context.vfs.canonical(context.resolve(source), false).value_or(context.resolve(source));
-            const std::string to =
-                context.vfs.canonical(context.resolve(target), false).value_or(context.resolve(target));
+            const std::string from = context.vfs.canonical(context.resolve(source), false)
+                                         .value_or(context.resolve(source));
+            const std::string to = context.vfs.canonical(context.resolve(target), false)
+                                       .value_or(context.resolve(target));
             if (!may_write(context, from) || !may_write(context, to)) {
-                outcome.error += "mv: cannot move '" + source + "' to '" + target +
-                                 "': Permission denied\n";
+                outcome.error +=
+                    "mv: cannot move '" + source + "' to '" + target + "': Permission denied\n";
                 all = false;
                 continue;
             }
@@ -1329,8 +1328,8 @@ bool find_exec_copy_move(ShellContext& context,
             continue;
         }
         {
-            const std::string to =
-                context.vfs.canonical(context.resolve(target), true).value_or(context.resolve(target));
+            const std::string to = context.vfs.canonical(context.resolve(target), true)
+                                       .value_or(context.resolve(target));
             if (to == "/dev/null") {
                 continue;  // the sink takes the copy and keeps nothing
             }
@@ -1381,12 +1380,10 @@ bool find_exec_chown(ShellContext& context,
     // An owner or group the host does not have is refused before any
     // file is touched, in chown's words. A numeric id is taken as one.
     const auto numeric = [](const std::string& text) {
-        return !text.empty() &&
-               text.find_first_not_of("0123456789") == std::string::npos;
+        return !text.empty() && text.find_first_not_of("0123456789") == std::string::npos;
     };
     if (!owner.empty() && !numeric(owner) && context.vfs.find("/etc/passwd") != nullptr &&
-        context.vfs.find("/etc/passwd")->content.find("\n" + owner + ":") ==
-            std::string::npos &&
+        context.vfs.find("/etc/passwd")->content.find("\n" + owner + ":") == std::string::npos &&
         !context.vfs.find("/etc/passwd")->content.starts_with(owner + ":")) {
         outcome.error += "chown: invalid user: '" + operands[0] + "'\n";
         return false;
@@ -1431,17 +1428,20 @@ thread_local int exec_nesting = 0;
 
 struct ExecNesting {
     bool allowed = false;
+
     ExecNesting() {
         allowed = exec_nesting < 24;
         if (allowed) {
             ++exec_nesting;
         }
     }
+
     ~ExecNesting() {
         if (allowed) {
             --exec_nesting;
         }
     }
+
     ExecNesting(const ExecNesting&) = delete;
     ExecNesting& operator=(const ExecNesting&) = delete;
 };
@@ -1465,12 +1465,10 @@ std::optional<bool> run_registered(ShellContext& context,
     }
     const std::string program = argv[0].substr(argv[0].find_last_of('/') + 1);
     static const std::set<std::string, std::less<>> kNotPrograms = {
-        "cd",     "export", "exit",   "logout", "sudo",  "su",     "history",
-        "source", ".",      "alias",  "unalias", "set",  "unset",  "shift",
-        "exec",   "eval",   "umask",  "jobs",   "fg",    "bg",     "wait",
-        "sh",     "bash",   "dash",   "echo",   "true",  "false",  "test",
-        "[",      "cat",    "chmod",  "chown",  "cp",    "mv",     "touch",
-        "rm",     "grep",   "ls",
+        "cd",      "export", "exit",  "logout", "sudo",  "su",   "history", "source", ".",  "alias",
+        "unalias", "set",    "unset", "shift",  "exec",  "eval", "umask",   "jobs",   "fg", "bg",
+        "wait",    "sh",     "bash",  "dash",   "echo",  "true", "false",   "test",   "[",  "cat",
+        "chmod",   "chown",  "cp",    "mv",     "touch", "rm",   "grep",    "ls",
     };
     if (kNotPrograms.contains(program)) {
         return std::nullopt;
@@ -1494,8 +1492,7 @@ std::optional<bool> run_registered(ShellContext& context,
     outcome.urls.insert(outcome.urls.end(), ran.urls.begin(), ran.urls.end());
     bool ok = ran.status == 0;
     for (const auto& write : ran.writes) {
-        const std::string target =
-            context.vfs.canonical(write.path, true).value_or(write.path);
+        const std::string target = context.vfs.canonical(write.path, true).value_or(write.path);
         if (target == "/dev/null") {
             continue;
         }
@@ -1551,6 +1548,27 @@ std::vector<ShWord> sh_words(ShellContext& context,
             in_word = false;
         }
     };
+    // An unquoted expansion splits on whitespace, as the real shell
+    // splits it; a quoted one stays the one word it was written as.
+    const auto append_expansion = [&](const std::string& value, bool quoted) {
+        if (quoted) {
+            word += value;
+            in_word = true;
+            return;
+        }
+        std::size_t at = 0;
+        while (at < value.size()) {
+            if (value[at] == ' ' || value[at] == '\t' || value[at] == '\n') {
+                flush();
+                ++at;
+                continue;
+            }
+            const std::size_t end = value.find_first_of(" \t\n", at);
+            word += value.substr(at, end - at);
+            in_word = true;
+            at = end == std::string::npos ? value.size() : end;
+        }
+    };
     const auto variable = [&](const std::string& name) -> std::string {
         if (name == "?") {
             return std::to_string(context.last_status);
@@ -1592,7 +1610,7 @@ std::vector<ShWord> sh_words(ShellContext& context,
         }
         return {};
     };
-    const auto substitute = [&](const std::string& script) {
+    const auto substitute = [&](const std::string& script, bool quoted) {
         CommandOutcome inner;
         const std::string saved_input = context.input;
         context.input.clear();
@@ -1603,11 +1621,10 @@ std::vector<ShWord> sh_words(ShellContext& context,
         while (!inner.output.empty() && inner.output.back() == '\n') {
             inner.output.pop_back();
         }
-        word += inner.output;
-        in_word = true;
+        append_expansion(inner.output, quoted);
     };
     // Expand one $... at `at`, advancing past it.
-    const auto expand_dollar = [&](std::size_t& at) {
+    const auto expand_dollar = [&](std::size_t& at, bool quoted) {
         if (at + 1 >= text.size()) {
             word += '$';
             ++at;
@@ -1634,7 +1651,7 @@ std::vector<ShWord> sh_words(ShellContext& context,
                 ++end;
             }
             const std::size_t close = depth == 0 ? end - 1 : text.size();
-            substitute(text.substr(at + 2, close - (at + 2)));
+            substitute(text.substr(at + 2, close - (at + 2)), quoted);
             at = end;
             return;
         }
@@ -1645,7 +1662,7 @@ std::vector<ShWord> sh_words(ShellContext& context,
                 ++at;
                 return;
             }
-            word += variable(text.substr(at + 2, close - at - 2));
+            append_expansion(variable(text.substr(at + 2, close - at - 2)), quoted);
             at = close + 1;
             return;
         }
@@ -1660,12 +1677,12 @@ std::vector<ShWord> sh_words(ShellContext& context,
                     ++end;
                 }
             }
-            word += variable(text.substr(at + 1, end - at - 1));
+            append_expansion(variable(text.substr(at + 1, end - at - 1)), quoted);
             at = end;
             return;
         }
         if (std::string_view("@*#?$!-_").find(next) != std::string_view::npos) {
-            word += variable(std::string(1, next));
+            append_expansion(variable(std::string(1, next)), quoted);
             at += 2;
             return;
         }
@@ -1688,14 +1705,14 @@ std::vector<ShWord> sh_words(ShellContext& context,
                 quote = 0;
                 ++at;
             } else if (c == '$') {
-                expand_dollar(at);
+                expand_dollar(at, true);
             } else if (c == '`') {
                 const std::size_t close = text.find('`', at + 1);
                 if (close == std::string::npos) {
                     word += c;
                     ++at;
                 } else {
-                    substitute(text.substr(at + 1, close - at - 1));
+                    substitute(text.substr(at + 1, close - at - 1), true);
                     at = close + 1;
                 }
             } else {
@@ -1712,8 +1729,7 @@ std::vector<ShWord> sh_words(ShellContext& context,
             flush();
             ++at;
         } else if (c == '$') {
-            in_word = true;
-            expand_dollar(at);
+            expand_dollar(at, false);
         } else if (c == '`') {
             const std::size_t close = text.find('`', at + 1);
             if (close == std::string::npos) {
@@ -1721,7 +1737,7 @@ std::vector<ShWord> sh_words(ShellContext& context,
                 in_word = true;
                 ++at;
             } else {
-                substitute(text.substr(at + 1, close - at - 1));
+                substitute(text.substr(at + 1, close - at - 1), false);
                 at = close + 1;
             }
         } else if (c == '\\' && at + 1 < text.size()) {
@@ -1791,10 +1807,9 @@ bool sh_redirect_write(ShellContext& context,
         outcome.error += "sh: " + target + ": Permission denied\n";
         return false;
     }
-    const bool written =
-        existing != nullptr
-            ? context.vfs.write_file(resolved, content, append) == Vfs::WriteResult::Ok
-            : context.create_file(resolved, content);
+    const bool written = existing != nullptr ? context.vfs.write_file(resolved, content, append) ==
+                                                   Vfs::WriteResult::Ok
+                                             : context.create_file(resolved, content);
     if (!written) {
         outcome.error += "sh: " + target + ": Permission denied\n";
         return false;
@@ -2452,41 +2467,43 @@ struct FindEval {
     /// run (or not) as the real find runs them.
     bool run(const FindExpr& expr) {
         using Kind = FindExpr::Kind;
+
         struct Frame {
             const FindExpr* node;
             int stage = 0;  // 0 enter, 1 left done
             bool left = false;
         };
+
         std::vector<Frame> stack{{&expr, 0, false}};
         bool result = true;
         while (!stack.empty()) {
             Frame& frame = stack.back();
-            const FindExpr& node = *frame.node;
-            if (node.kind != Kind::Not && node.kind != Kind::And && node.kind != Kind::Or) {
-                result = run_leaf(node);
+            const FindExpr& current = *frame.node;
+            if (current.kind != Kind::Not && current.kind != Kind::And &&
+                current.kind != Kind::Or) {
+                result = run_leaf(current);
                 stack.pop_back();
                 continue;
             }
             if (frame.stage == 0) {
                 frame.stage = 1;
-                stack.push_back({node.kids[0].get(), 0, false});
+                stack.push_back({current.kids[0].get(), 0, false});
                 continue;
             }
-            if (node.kind == Kind::Not) {
+            if (current.kind == Kind::Not) {
                 result = !result;
                 stack.pop_back();
                 continue;
             }
             if (frame.stage == 1) {
                 frame.left = result;
-                const bool decided =
-                    node.kind == Kind::And ? !result : result;
+                const bool decided = current.kind == Kind::And ? !result : result;
                 if (decided) {
                     stack.pop_back();
                     continue;
                 }
                 frame.stage = 2;
-                stack.push_back({node.kids[1].get(), 0, false});
+                stack.push_back({current.kids[1].get(), 0, false});
                 continue;
             }
             stack.pop_back();  // result already holds the right side

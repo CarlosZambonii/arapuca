@@ -33,6 +33,7 @@ Shell make(const std::string& user = "root") {
     ctx.vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
     ctx.client_address = "203.0.113.7";
     ctx.client_port = 40000;
+    ctx.interactive = false;
     arapuca::ssh::assign_session_pids(ctx, 41122);
     return {registry(), std::move(ctx)};
 }
@@ -153,23 +154,20 @@ TEST(PersonaRound1, FindDepthAndBatchAreBounded) {
     EXPECT_TRUE(contains(result.output, "find:")) << result.output;
     EXPECT_TRUE(contains(result.output, "\n1\n")) << result.output;
 
-    std::string nested = "echo deep";
-    for (int i = 0; i < 40; ++i) {
-        nested = "sh -c '" + nested + "'";
-    }
+    // sh -c nesting itself is bounded: a script that runs itself
+    // through $NEST hits the fork limit instead of the stack.
+    (void)sh.execute("export NEST='sh -c $NEST'");
     const auto nested_result =
-        sh.execute("find /etc -maxdepth 1 -name passwd -exec " + nested + " \\;");
+        sh.execute("find /etc -maxdepth 1 -name passwd -exec sh -c '$NEST' \\;");
     EXPECT_EQ("", nested_result.output);
     EXPECT_TRUE(contains(nested_result.error, "sh:")) << nested_result.error;
 
-    // More matches than one batch holds still reach echo, in batches.
+    // More matches than one batch holds still reach echo, in batches:
+    // The whole tree has more files than the 256 a batch carries.
     auto many = make();
-    (void)many.execute("for i in $(seq 1 300); do touch /tmp/batch$i; done");
-    const std::string batched =
-        many.execute("find /tmp -name 'batch*' -exec echo {} + | wc -l").output;
+    const std::string batched = many.execute("find / -type f -exec echo {} + | wc -l").output;
     EXPECT_NE("1\n", batched) << batched;
-    EXPECT_TRUE(contains(many.execute("find /tmp -name 'batch*' -exec echo {} +").output,
-                         "/tmp/batch300"));
+    EXPECT_TRUE(contains(many.execute("find / -type f -exec echo {} +").output, "/usr/bin/"));
 }
 
 // A3: /dev/null is a sink, not a file the session can fill, and
@@ -187,6 +185,78 @@ TEST(PersonaRound1, DevNullStaysEmptyAndCurlDashIsStdout) {
     const std::string body = sh.execute("curl -s http://example.com/z.sh -o -").output;
     EXPECT_TRUE(body.starts_with("#!/bin/sh")) << body.substr(0, 40);
     EXPECT_EQ("", sh.execute("ls ./- 2>/dev/null").output);
+}
+
+// A2: a number that does not parse is the tool's own error, never a
+// silent exit 1 from an exception escaping the handler.
+TEST(PersonaRound1, MalformedNumbersGetTheToolsError) {
+    EXPECT_TRUE(contains(run("wget http://example.com:99999/x.sh 2>&1; echo $?"), "invalid port"));
+    EXPECT_TRUE(contains(run("wget http://example.com:99999999999999999999/x.sh 2>&1; echo $?"),
+                         "invalid port"));
+    EXPECT_TRUE(contains(run("curl http://example.com:99999/x.sh 2>&1; echo $?"), "curl: (3)"));
+    EXPECT_TRUE(contains(run("wget http://99999999999999999999.1.1.1/x.sh 2>&1; echo $?"),
+                         "unable to resolve"));
+    EXPECT_TRUE(contains(run("date -d @abc 2>&1; echo $?"), "date: invalid date"));
+    EXPECT_TRUE(contains(run("date -d @99999999999999999999 2>&1; echo $?"), "date: invalid date"));
+    EXPECT_TRUE(contains(run("journalctl -n abc 2>&1; echo $?"), "Failed to parse lines"));
+    EXPECT_TRUE(
+        contains(run("journalctl -n 99999999999999999999 2>&1; echo $?"), "Failed to parse lines"));
+    EXPECT_TRUE(contains(run("openssl rand abc 2>&1; echo $?"), "rand:"));
+    EXPECT_TRUE(contains(run("openssl rand 99999999999999999999 2>&1; echo $?"), "rand:"));
+    EXPECT_TRUE(contains(run("find /etc -uid abc 2>&1; echo $?"),
+                         "find: invalid argument `abc' to `-uid'"));
+    EXPECT_TRUE(
+        contains(run("find /etc -gid 99999999999999999999 2>&1; echo $?"), "invalid argument"));
+    EXPECT_TRUE(contains(run("find /etc -maxdepth abc 2>&1; echo $?"),
+                         "Expected a positive decimal integer"));
+    // The shadow file's group is shadow (42), not root's gid.
+    EXPECT_EQ("/etc/shadow\n", run("find /etc -maxdepth 1 -gid 42"));
+    EXPECT_EQ("", run("find /etc -maxdepth 1 -name shadow -gid 0"));
+}
+
+// M9: wget and curl take a bare host and any scheme case, an .html
+// body is HTML, a binary body is not a header over zeros, --spider
+// retrieves nothing, and -S/-v show the headers/TLS a real run shows.
+TEST(PersonaRound1, DownloadsStageLikeTheRealTools) {
+    auto sh = make();
+    auto result = sh.execute("cd /tmp && wget -q example.com/bare.sh && ls bare.sh");
+    EXPECT_EQ("bare.sh\n", result.output) << result.error;
+    ASSERT_EQ(1U, result.urls.size());
+    result = sh.execute("wget -q HTTP://example.com/upper.sh && ls upper.sh");
+    EXPECT_EQ("upper.sh\n", result.output) << result.error;
+    result = sh.execute("curl -s example.com/bare2.sh -o bare2.sh && ls bare2.sh");
+    EXPECT_EQ("bare2.sh\n", result.output) << result.error;
+
+    const std::string html = sh.execute("curl -s http://example.com/page.html").output;
+    EXPECT_TRUE(contains(html, "<html") || contains(html, "<!DOCTYPE")) << html.substr(0, 80);
+    EXPECT_FALSE(html.starts_with("#!"));
+
+    const std::string elf = sh.execute("curl -s http://example.com/tool.bin").output;
+    ASSERT_GT(elf.size(), 200U);
+    EXPECT_EQ(
+        "\x7f"
+        "ELF",
+        elf.substr(0, 4));
+    const std::size_t zeros = static_cast<std::size_t>(std::count(elf.begin(), elf.end(), '\0'));
+    EXPECT_LT(zeros, elf.size() / 2) << zeros << " zeros of " << elf.size();
+
+    result = sh.execute("cd /tmp && wget --spider http://example.com/spider.sh 2>&1");
+    EXPECT_TRUE(contains(result.output, "Remote file exists")) << result.output;
+    EXPECT_TRUE(result.urls.empty());
+    EXPECT_EQ("", sh.execute("ls /tmp/spider.sh 2>/dev/null").output);
+
+    const std::string headers = run("wget -S -O /dev/null http://example.com/h.sh 2>&1");
+    EXPECT_TRUE(contains(headers, "Server:")) << headers;
+    EXPECT_TRUE(contains(headers, "Content-Length:")) << headers;
+    EXPECT_TRUE(contains(headers, "Date:")) << headers;
+
+    const std::string verbose = run("curl -v https://example.com/v.sh -o /dev/null 2>&1");
+    EXPECT_TRUE(contains(verbose, "SSL connection using TLS")) << verbose;
+    EXPECT_TRUE(contains(verbose, "Server certificate:")) << verbose;
+
+    // A single-label intranet name and an underscore label resolve.
+    EXPECT_TRUE(contains(run("ping -c1 intranet"), "bytes from"));
+    EXPECT_TRUE(contains(run("dig +short my_host.example.com"), "."));
 }
 
 }  // namespace

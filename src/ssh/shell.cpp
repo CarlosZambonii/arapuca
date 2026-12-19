@@ -987,25 +987,32 @@ std::uint64_t staged_hash64(std::string_view text) {
 }
 
 bool plausible_domain(std::string_view name) {
-    if (name.size() < 4 || name.size() > 253 || name.find('.') == std::string_view::npos) {
-        return false;
-    }
-    std::string_view tld = name.substr(name.rfind('.') + 1);
-    if (tld.size() < 2 || std::ranges::any_of(tld, [](char c) { return c < 'a' || c > 'z'; })) {
+    if (name.empty() || name.size() > 253) {
         return false;
     }
     static constexpr std::array<std::string_view, 6> kReserved = {
         "invalid", "example", "test", "local", "localhost", "internal"};
-    if (std::ranges::find(kReserved, tld) != kReserved.end()) {
+    const bool single_label = name.find('.') == std::string_view::npos;
+    if (!single_label) {
+        std::string_view tld = name.substr(name.rfind('.') + 1);
+        if (tld.size() < 2 || std::ranges::any_of(tld, [](char c) { return c < 'a' || c > 'z'; })) {
+            return false;
+        }
+        if (std::ranges::find(kReserved, tld) != kReserved.end()) {
+            return false;
+        }
+    } else if (std::ranges::find(kReserved, name) != kReserved.end()) {
         return false;
     }
     std::size_t start = 0;
     while (start <= name.size()) {
         const std::size_t dot = name.find('.', start);
         const std::string_view label = name.substr(start, dot - start);
+        // Underscores ride along in real names (my_host, _dmarc) and
+        // resolvers answer them; only the TLD is letters alone.
         if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
             std::ranges::any_of(label, [](char c) {
-                return !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-';
+                return !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' && c != '_';
             })) {
             return false;
         }
@@ -1067,10 +1074,20 @@ std::optional<std::string> staged_resolve(const ShellContext& context, std::stri
     if (!plausible_domain(lower)) {
         return std::nullopt;
     }
+    const std::uint64_t hash = staged_hash64(lower);
+    if (lower.find('.') == std::string::npos) {
+        // A single label is a name on the persona's own LAN, the way
+        // a search domain or LLMNR would answer it: an address beside
+        // the host's, never the host itself.
+        int host = 9 + static_cast<int>(hash % 40U);
+        if (host >= 14) {
+            ++host;
+        }
+        return "10.0.3." + std::to_string(host);
+    }
     // One address of its own in a block hosting providers announce,
     // never a documentation, private or reserved one.
     static constexpr std::array<unsigned, 10> kFirst = {5, 31, 45, 46, 77, 91, 103, 176, 185, 193};
-    const std::uint64_t hash = staged_hash64(lower);
     return std::format("{}.{}.{}.{}",
                        kFirst.at(hash % kFirst.size()),
                        (hash >> 8U) & 0xFFU,
@@ -1088,12 +1105,42 @@ std::string staged_download_body(std::string_view url) {
     if (const std::size_t query = path.find('?'); query != std::string::npos) {
         path.resize(query);
     }
-    const bool script = path.ends_with(".sh") || path.ends_with(".py") || path.ends_with(".pl") ||
-                        path.ends_with(".txt") || path.ends_with(".html") || path.ends_with('/') ||
-                        path.find('/', path.find("://") + 3) == std::string::npos;
-    std::string body;
-    if (script) {
-        body = path.ends_with(".py") ? "#!/usr/bin/env python3\n" : "#!/bin/sh\n";
+    std::string lower = path;
+    std::ranges::transform(
+        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto pad_lines = [size](std::string body, const std::string& line) {
+        while (body.size() < size) {
+            const std::size_t room = size - body.size();
+            if (room <= line.size()) {
+                body.append(line.substr(0, room));
+                break;
+            }
+            body += line;
+        }
+        body.resize(size);
+        return body;
+    };
+    if (lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with('/') ||
+        lower.find('/', lower.find("://") + 3) == std::string::npos) {
+        // A page is a page, not a shell script in a trench coat.
+        return pad_lines(
+                   "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+                   "<title>Welcome</title>\n</head>\n<body>\n<h1>It works!</h1>\n<!-- ",
+                   "........................................................................\n")
+                   .substr(0, size - 22) +
+               " -->\n</body>\n</html>\n";
+    }
+    if (lower.ends_with(".txt") || lower.ends_with(".md")) {
+        return pad_lines(
+            "This file was generated for download.\n",
+            "........................................................................\n");
+    }
+    if (lower.ends_with(".sh") || lower.ends_with(".py") || lower.ends_with(".pl") ||
+        lower.ends_with(".php")) {
+        std::string body = lower.ends_with(".py")    ? "#!/usr/bin/env python3\n"
+                           : lower.ends_with(".pl")  ? "#!/usr/bin/perl\n"
+                           : lower.ends_with(".php") ? "<?php\n"
+                                                     : "#!/bin/sh\n";
         // Comment padding to the announced size: a script a probe
         // cats reads as one, and there is nothing in it to run.
         while (body.size() < size) {
@@ -1109,11 +1156,81 @@ std::string staged_download_body(std::string_view url) {
         }
         return body;
     }
-    // An ELF header and padding, as a staged binary.
-    body.assign(size, '\0');
-    const std::array<char, 20> header = {'\x7f', 'E', 'L', 'F', 2, 1, 1, 0, 0,  0,
-                                         0,      0,   0,   0,   0, 0, 2, 0, 62, 0};
-    std::copy(header.begin(), header.end(), body.begin());
+    // A staged binary: a full ELF64 header with program headers, then
+    // deterministic non-zero bytes where the code and data would be,
+    // so xxd and strings do not read a header over a field of zeros.
+    std::string body(size, '\0');
+    std::uint64_t state = staged_hash64(url) | 1ULL;
+    for (std::size_t i = 0; i < size; ++i) {
+        state ^= state << 13U;
+        state ^= state >> 7U;
+        state ^= state << 17U;
+        body[i] = static_cast<char>(state >> 32U);
+    }
+    const auto put16 = [&body](std::size_t at, std::uint32_t value) {
+        body[at] = static_cast<char>(value & 0xffU);
+        body[at + 1] = static_cast<char>((value >> 8U) & 0xffU);
+    };
+    const auto put32 = [&body](std::size_t at, std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) {
+            body[at + static_cast<std::size_t>(i)] =
+                static_cast<char>((value >> (8U * static_cast<unsigned>(i))) & 0xffU);
+        }
+    };
+    const auto put64 = [&body](std::size_t at, std::uint64_t value) {
+        for (int i = 0; i < 8; ++i) {
+            body[at + static_cast<std::size_t>(i)] =
+                static_cast<char>((value >> (8U * static_cast<unsigned>(i))) & 0xffU);
+        }
+    };
+    body.replace(0,
+                 4,
+                 "\x7f"
+                 "ELF");
+    body[4] = 2;  // ELFCLASS64
+    body[5] = 1;  // little endian
+    body[6] = 1;  // version
+    for (std::size_t i = 7; i < 16; ++i) {
+        body[i] = 0;
+    }
+    put16(16, 3);   // ET_DYN, a PIE
+    put16(18, 62);  // x86-64
+    put32(20, 1);
+    put64(24, 0x1060);  // entry
+    put64(32, 64);      // program headers follow the header
+    put64(40, 0);       // no section table in a stripped binary
+    put32(48, 0);
+    put16(52, 64);
+    put16(54, 56);
+    put16(56, 2);
+    put16(58, 64);
+    put16(60, 0);
+    put16(62, 0);
+    // Two program headers: the interpreter and a loadable segment.
+    put32(64, 3);  // PT_INTERP
+    put32(68, 4);
+    put64(72, 0x238);
+    put64(80, 0x238);
+    put64(88, 0x238);
+    put64(96, 28);
+    put64(104, 28);
+    put64(112, 1);
+    put32(120, 1);  // PT_LOAD
+    put32(124, 5);
+    put64(128, 0);
+    put64(136, 0);
+    put64(144, 0);
+    put64(152, size);
+    put64(160, size);
+    put64(168, 0x1000);
+    const std::string interp = "/lib64/ld-linux-x86-64.so.2";
+    if (size > 0x238 + interp.size()) {
+        body.replace(0x238, interp.size() + 1, interp + '\0');
+    }
+    const std::string symbols = "main\0printf\0__libc_start_main\0GLIBC_2.34\0";
+    if (size > symbols.size() + 16) {
+        body.replace(size - symbols.size() - 8, symbols.size(), symbols);
+    }
     return body;
 }
 

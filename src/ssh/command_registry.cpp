@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -118,8 +119,30 @@ bool has_option(const std::vector<std::string>& argv, std::string_view option) {
 }
 
 bool looks_like_url(std::string_view token) {
-    return token.starts_with("http://") || token.starts_with("https://") ||
-           token.starts_with("ftp://") || token.starts_with("tftp://");
+    // A scheme in any case (HTTP:// is http), or the bare host[/path]
+    // both tools read as http://host/path: example.com/x.sh,
+    // localhost:8000/x, 10.0.3.9/x. A plain word with no dot, port or
+    // path is a file operand, not a URL.
+    std::string lower(token.substr(0, std::min<std::size_t>(token.size(), 8)));
+    std::ranges::transform(
+        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.starts_with("http://") || lower.starts_with("https://") ||
+        lower.starts_with("ftp://") || lower.starts_with("tftp://")) {
+        return true;
+    }
+    if (token.empty() || token.front() == '-' || token.front() == '/' || token.front() == '.') {
+        return false;
+    }
+    const std::string_view authority = token.substr(0, token.find('/'));
+    if (authority.empty() ||
+        authority.find_first_not_of(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:@[]") !=
+            std::string_view::npos) {
+        return false;
+    }
+    return authority.find('.') != std::string_view::npos ||
+           authority.find(':') != std::string_view::npos ||
+           token.find('/') != std::string_view::npos || authority == "localhost";
 }
 
 std::string basename_of(std::string_view path) {
@@ -1915,7 +1938,9 @@ CommandOutcome cmd_lsattr(ShellContext& context, const std::vector<std::string>&
 }
 
 /// A URL as wget and curl read it: scheme, host, port and path, with
-/// the defaults each scheme carries.
+/// the defaults each scheme carries. A port that is not a number in
+/// range is kept as written in `invalid_port`, so each tool can refuse
+/// it in its own words instead of an exception escaping the handler.
 struct StagedUrl {
     std::string scheme;
     std::string host;
@@ -1923,12 +1948,16 @@ struct StagedUrl {
     bool explicit_port = false;
     std::string path = "/";
     bool numeric = false;
+    std::string invalid_port;
 };
 
 StagedUrl parse_url(const std::string& url) {
     StagedUrl out;
     const std::size_t scheme_end = url.find("://");
     out.scheme = scheme_end == std::string::npos ? "http" : url.substr(0, scheme_end);
+    std::ranges::transform(out.scheme, out.scheme.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
     std::string_view rest =
         std::string_view(url).substr(scheme_end == std::string::npos ? 0 : scheme_end + 3);
     const std::size_t slash = rest.find('/');
@@ -1940,38 +1969,46 @@ StagedUrl parse_url(const std::string& url) {
         authority.remove_prefix(at + 1);
     }
     out.port = out.scheme == "https" ? 443 : out.scheme == "ftp" ? 21 : 80;
+    const auto read_port = [&out](std::string_view digits) {
+        out.explicit_port = true;
+        long long port = 0;
+        const auto [end, failure] =
+            std::from_chars(digits.data(), digits.data() + digits.size(), port);
+        if (digits.empty() || failure != std::errc{} || end != digits.data() + digits.size() ||
+            port < 0 || port > 65535) {
+            out.invalid_port = std::string(digits);
+            return;
+        }
+        out.port = static_cast<int>(port);
+    };
     if (authority.starts_with('[')) {
         const std::size_t close = authority.find(']');
         out.host = std::string(authority.substr(1, close - 1));
         out.numeric = true;
         if (close != std::string_view::npos && close + 1 < authority.size() &&
             authority[close + 1] == ':') {
-            out.port = std::stoi(std::string(authority.substr(close + 2)));
-            out.explicit_port = true;
+            read_port(authority.substr(close + 2));
         }
         return out;
     }
-    if (const std::size_t colon = authority.rfind(':'); colon != std::string_view::npos) {
-        const std::string_view digits = authority.substr(colon + 1);
-        if (!digits.empty() && digits.find_first_not_of("0123456789") == std::string_view::npos) {
-            out.port = std::stoi(std::string(digits));
-            out.explicit_port = true;
-            authority = authority.substr(0, colon);
-        }
+    if (const std::size_t colon = authority.rfind(':'); colon != std::string::npos) {
+        read_port(authority.substr(colon + 1));
+        authority = authority.substr(0, colon);
     }
     out.host = std::string(authority);
-    std::array<int, 4> bytes{};
     out.numeric = [&] {
         std::size_t start = 0;
         for (int part = 0; part < 4; ++part) {
             const std::size_t dot = out.host.find('.', start);
-            const std::string piece = out.host.substr(start, dot - start);
-            if (piece.empty() || piece.find_first_not_of("0123456789") != std::string::npos ||
-                std::stoi(piece) > 255 || (part < 3 && dot == std::string::npos) ||
+            const std::string_view piece = std::string_view(out.host).substr(start, dot - start);
+            int value = 0;
+            const auto [end, failure] =
+                std::from_chars(piece.data(), piece.data() + piece.size(), value);
+            if (piece.empty() || failure != std::errc{} || end != piece.data() + piece.size() ||
+                value > 255 || (part < 3 && dot == std::string::npos) ||
                 (part == 3 && dot != std::string::npos)) {
                 return false;
             }
-            bytes.at(static_cast<std::size_t>(part)) = std::stoi(piece);
             start = dot + 1;
         }
         return true;
@@ -1989,6 +2026,18 @@ std::string wget_stamp() {
         return stamp.data();
     }
     return "2026-11-02 06:31:04";
+}
+
+/// The Date header as an HTTP server writes it, live.
+std::string http_date() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+    std::array<char, 40> stamp{};
+    if (::gmtime_r(&now, &utc) != nullptr &&
+        std::strftime(stamp.data(), stamp.size(), "%a, %d %b %Y %H:%M:%S GMT", &utc) > 0) {
+        return stamp.data();
+    }
+    return "Mon, 02 Nov 2026 06:31:04 GMT";
 }
 
 /// A byte count as wget's Length line rounds it: 1894 (1.8K).
@@ -2093,7 +2142,6 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
             server_response = true;
         } else if (looks_like_url(word)) {
             urls.push_back(word);
-            outcome.urls.push_back(word);
         } else if (word.starts_with('-') && word.size() > 1) {
             // An option whose value is the next word: consume it so a
             // header or user agent is never read as a URL.
@@ -2128,9 +2176,19 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         outcome.status = 1;
         return outcome;
     }
+    if (!spider) {
+        // --spider only asks whether the file is there; nothing is
+        // retrieved, so nothing is handed to the capture engine.
+        outcome.urls = urls;
+    }
 
     for (const std::string& url : urls) {
         const StagedUrl target = parse_url(url);
+        if (!target.invalid_port.empty()) {
+            outcome.error += "wget: invalid port number \u2018" + target.invalid_port + "\u2019\n";
+            outcome.status = 1;
+            continue;
+        }
         const std::string stamp = wget_stamp();
         std::string err;
         if (!quiet && !no_verbose) {
@@ -2166,8 +2224,27 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
             }
             err += "HTTP request sent, awaiting response... 200 OK\n";
             if (server_response) {
-                err += "  HTTP/1.1 200 OK\n  Content-Type: " + content_type_of(basename_of(url)) +
-                       "\n";
+                const std::size_t length = staged_download_size(url);
+                err +=
+                    "  HTTP/1.1 200 OK\n"
+                    "  Server: nginx/1.18.0 (Ubuntu)\n"
+                    "  Date: " +
+                    http_date() +
+                    "\n"
+                    "  Content-Type: " +
+                    content_type_of(basename_of(url)) +
+                    "\n"
+                    "  Content-Length: " +
+                    std::to_string(length) +
+                    "\n"
+                    "  Connection: keep-alive\n"
+                    "  Last-Modified: " +
+                    http_date() +
+                    "\n"
+                    "  ETag: \"" +
+                    std::format("{:x}-{:x}", length, length * 2654435761ULL % 0xFFFFFFULL) +
+                    "\"\n"
+                    "  Accept-Ranges: bytes\n";
             }
         }
         const std::string body = staged_download_body(url);
@@ -2218,11 +2295,14 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
                            length,
                            wget_human(length),
                            content_type_of(basename_of(url)));
-        err += "Saving to: '" +
-               (spider      ? std::string("unspecified")
-                : to_stdout ? std::string("STDOUT")
-                            : name) +
-               "'\n\n";
+        if (spider) {
+            err +=
+                "Remote file exists and could contain further links,\n"
+                "but recursion is disabled -- not retrieving.\n\n";
+            outcome.error += err;
+            continue;
+        }
+        err += "Saving to: '" + (to_stdout ? std::string("STDOUT") : name) + "'\n\n";
         if (!spider) {
             std::string shown = to_stdout ? "-" : basename_of(name);
             shown.resize(std::max<std::size_t>(shown.size(), 20), ' ');
@@ -2330,6 +2410,15 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
 
     for (const std::string& url : urls) {
         const StagedUrl target = parse_url(url);
+        if (!target.invalid_port.empty()) {
+            if (!silent || show_error) {
+                outcome.error +=
+                    "curl: (3) URL rejected: Port number was not a decimal "
+                    "number between 0 and 65535\n";
+            }
+            outcome.status = 3;
+            continue;
+        }
         const std::optional<std::string> address =
             target.numeric ? std::optional(target.host) : staged_resolve(context, target.host);
         if (!address) {
@@ -2345,34 +2434,87 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
         }
         const std::string body = staged_download_body(url);
         // -o - is stdout, as wget -O - is; it never makes a file '-'.
-        const std::string name = output_name == "-"    ? std::string()
+        const std::string name = output_name == "-"     ? std::string()
                                  : !output_name.empty() ? output_name
                                  : remote_name          ? basename_of(url)
                                                         : std::string();
         if (verbose) {
             outcome.error += std::format(
                 "*   Trying {}:{}...\n"
-                "* Connected to {} ({}) port {} (#0)\n"
-                "> {} {} HTTP/1.1\n"
-                "> Host: {}{}\n"
-                "> User-Agent: curl/7.81.0\n"
-                "> Accept: */*\n"
-                ">\n"
-                "< HTTP/1.1 200 OK\n"
-                "< Content-Type: {}\n"
-                "< Content-Length: {}\n"
-                "<\n",
+                "* Connected to {} ({}) port {} (#0)\n",
                 *address,
                 target.port,
                 target.host,
                 *address,
-                target.port,
-                head_only ? "HEAD" : "GET",
-                target.path,
-                target.host,
-                target.explicit_port ? ":" + std::to_string(target.port) : "",
-                content_type_of(basename_of(url)),
-                body.size());
+                target.port);
+            if (target.scheme == "https") {
+                // The TLS handshake and certificate a real curl -v
+                // prints before the request, in its words.
+                outcome.error += std::format(
+                    "* ALPN, offering h2\n"
+                    "* ALPN, offering http/1.1\n"
+                    "*  CAfile: /etc/ssl/certs/ca-certificates.crt\n"
+                    "*  CApath: /etc/ssl/certs\n"
+                    "* TLSv1.3 (OUT), TLS handshake, Client hello (1):\n"
+                    "* TLSv1.3 (IN), TLS handshake, Server hello (2):\n"
+                    "* TLSv1.3 (IN), TLS handshake, Encrypted Extensions (8):\n"
+                    "* TLSv1.3 (IN), TLS handshake, Certificate (11):\n"
+                    "* TLSv1.3 (IN), TLS handshake, CERT verify (15):\n"
+                    "* TLSv1.3 (IN), TLS handshake, Finished (20):\n"
+                    "* TLSv1.3 (OUT), TLS change cipher, Change cipher spec (1):\n"
+                    "* TLSv1.3 (OUT), TLS handshake, Finished (20):\n"
+                    "* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384\n"
+                    "* ALPN, server accepted to use h2\n"
+                    "* Server certificate:\n"
+                    "*  subject: CN={}\n"
+                    "*  subjectAltName: host \"{}\" matched cert's \"{}\"\n"
+                    "*  issuer: C=US; O=Let's Encrypt; CN=R3\n"
+                    "*  SSL certificate verify ok.\n"
+                    "* Using HTTP2, server supports multiplexing\n"
+                    "* Connection state changed (HTTP/2 confirmed)\n"
+                    "> {} {} HTTP/2\n"
+                    "> Host: {}{}\n"
+                    "> user-agent: curl/7.81.0\n"
+                    "> accept: */*\n"
+                    ">\n"
+                    "< HTTP/2 200 \n"
+                    "< server: nginx/1.18.0 (Ubuntu)\n"
+                    "< date: {}\n"
+                    "< content-type: {}\n"
+                    "< content-length: {}\n"
+                    "<\n",
+                    target.host,
+                    target.host,
+                    target.host,
+                    head_only ? "HEAD" : "GET",
+                    target.path,
+                    target.host,
+                    target.explicit_port ? ":" + std::to_string(target.port) : "",
+                    http_date(),
+                    content_type_of(basename_of(url)),
+                    body.size());
+            } else {
+                outcome.error += std::format(
+                    "> {} {} HTTP/1.1\n"
+                    "> Host: {}{}\n"
+                    "> User-Agent: curl/7.81.0\n"
+                    "> Accept: */*\n"
+                    ">\n"
+                    "< HTTP/1.1 200 OK\n"
+                    "< Server: nginx/1.18.0 (Ubuntu)\n"
+                    "< Date: {}\n"
+                    "< Content-Type: {}\n"
+                    "< Content-Length: {}\n"
+                    "< Connection: keep-alive\n"
+                    "<\n",
+                    head_only ? "HEAD" : "GET",
+                    target.path,
+                    target.host,
+                    target.explicit_port ? ":" + std::to_string(target.port) : "",
+                    http_date(),
+                    content_type_of(basename_of(url)),
+                    body.size());
+            }
         }
         if (head_only) {
             outcome.output +=
@@ -2568,13 +2710,13 @@ CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& 
         }
         if (is_chmod) {
             if (context.username != "root" && node->owner != context.username) {
-                outcome.error += "chmod: changing permissions of '" + words[i] +
-                                 "': Operation not permitted\n";
+                outcome.error +=
+                    "chmod: changing permissions of '" + words[i] + "': Operation not permitted\n";
                 outcome.status = 1;
                 continue;
             }
-            if (!context.vfs.set_mode(
-                    path, apply_mode(node->mode, words.front(), node->is_directory))) {
+            if (!context.vfs.set_mode(path,
+                                      apply_mode(node->mode, words.front(), node->is_directory))) {
                 // chattr +i: the change is refused even to root.
                 outcome.error +=
                     "chmod: changing permissions of '" + words[i] + "': Operation not permitted\n";
@@ -2586,10 +2728,9 @@ CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& 
         // own file to a group it belongs to, and nothing else.
         const std::string owner = new_owner.empty() ? node->owner : new_owner;
         const std::string group = new_group.empty() ? node->group : new_group;
-        const bool allowed =
-            context.username == "root" ||
-            (node->owner == context.username && owner == node->owner &&
-             (group == node->group || identity_of(context).in_group(group)));
+        const bool allowed = context.username == "root" ||
+                             (node->owner == context.username && owner == node->owner &&
+                              (group == node->group || identity_of(context).in_group(group)));
         if (!allowed) {
             outcome.error +=
                 "chown: changing ownership of '" + words[i] + "': Operation not permitted\n";
@@ -2896,8 +3037,7 @@ CommandOutcome cmd_touch(ShellContext& context, const std::vector<std::string>& 
                        may_write(context, context.vfs.canonical(path, true).value_or(path))) {
                 context.vfs.touch(context.vfs.canonical(path, true).value_or(path));
             } else {
-                outcome.error +=
-                    "touch: setting times of '" + target + "': Permission denied\n";
+                outcome.error += "touch: setting times of '" + target + "': Permission denied\n";
                 outcome.status = 1;
             }
             continue;
@@ -3643,6 +3783,227 @@ CommandOutcome cmd_hostname(ShellContext& context, const std::vector<std::string
     return ok(context.hostname + "\n");
 }
 
+/// What `date -d` was given, as an epoch: @seconds, now/today/
+/// tomorrow/yesterday, a calendar date with an optional time,
+/// next/last weekday, and relative offsets ("+1 day", "2 hours ago",
+/// "next week") in combination. Nothing when GNU date would refuse
+/// it, so the caller can refuse it in GNU's words.
+std::optional<std::int64_t> parse_date_when(const std::string& given) {
+    const std::int64_t now = std::time(nullptr);
+    if (given.starts_with('@')) {
+        std::int64_t epoch = 0;
+        const std::string_view digits = std::string_view(given).substr(1);
+        const auto [end, failure] =
+            std::from_chars(digits.data(), digits.data() + digits.size(), epoch);
+        if (digits.empty() || failure != std::errc{} || end != digits.data() + digits.size()) {
+            return std::nullopt;
+        }
+        return epoch;
+    }
+    std::string lower = given;
+    std::ranges::transform(
+        lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::istringstream fields(lower);
+    std::vector<std::string> words;
+    for (std::string word; fields >> word;) {
+        words.push_back(word);
+    }
+    if (words.empty()) {
+        return std::nullopt;
+    }
+    std::int64_t base = now;
+    bool have_base = false;
+    std::int64_t offset = 0;
+    const auto midnight = [](std::int64_t epoch) {
+        return epoch - ((epoch % 86400) + 86400) % 86400;
+    };
+    const auto unit_seconds = [](const std::string& unit) -> std::optional<std::int64_t> {
+        static const std::map<std::string, std::int64_t, std::less<>> kDateUnits = {
+            {"second", 1},
+            {"seconds", 1},
+            {"sec", 1},
+            {"minute", 60},
+            {"minutes", 60},
+            {"min", 60},
+            {"hour", 3600},
+            {"hours", 3600},
+            {"day", 86400},
+            {"days", 86400},
+            {"week", 604800},
+            {"weeks", 604800},
+            {"month", 2592000},
+            {"months", 2592000},
+            {"year", 31536000},
+            {"years", 31536000},
+        };
+        const auto found = kDateUnits.find(unit);
+        return found == kDateUnits.end() ? std::nullopt : std::optional(found->second);
+    };
+    static const std::map<std::string, int, std::less<>> kWeekdays = {
+        {"sunday", 0},
+        {"monday", 1},
+        {"tuesday", 2},
+        {"wednesday", 3},
+        {"thursday", 4},
+        {"friday", 5},
+        {"saturday", 6},
+        {"sun", 0},
+        {"mon", 1},
+        {"tue", 2},
+        {"wed", 3},
+        {"thu", 4},
+        {"fri", 5},
+        {"sat", 6},
+    };
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        const std::string& word = words[i];
+        if (word == "now") {
+            base = now;
+            have_base = true;
+        } else if (word == "today") {
+            base = midnight(now);
+            have_base = true;
+        } else if (word == "tomorrow") {
+            base = midnight(now) + 86400;
+            have_base = true;
+        } else if (word == "yesterday") {
+            base = midnight(now) - 86400;
+            have_base = true;
+        } else if (word == "next" || word == "last") {
+            if (i + 1 >= words.size()) {
+                return std::nullopt;
+            }
+            const std::string& what = words[++i];
+            if (const auto unit = unit_seconds(what)) {
+                offset += (word == "next" ? *unit : -*unit);
+                continue;
+            }
+            const auto weekday = kWeekdays.find(what);
+            if (weekday == kWeekdays.end()) {
+                return std::nullopt;
+            }
+            std::tm utc{};
+            const std::time_t when = midnight(now);
+            if (::gmtime_r(&when, &utc) == nullptr) {
+                return std::nullopt;
+            }
+            int delta = (weekday->second - utc.tm_wday + 7) % 7;
+            if (word == "next") {
+                base = midnight(now) + static_cast<std::int64_t>(delta == 0 ? 7 : delta) * 86400;
+            } else {
+                base =
+                    midnight(now) - static_cast<std::int64_t>(delta == 0 ? 7 : 7 - delta) * 86400;
+            }
+            have_base = true;
+        } else if (const auto weekday = kWeekdays.find(word); weekday != kWeekdays.end()) {
+            std::tm utc{};
+            const std::time_t when = midnight(now);
+            if (::gmtime_r(&when, &utc) == nullptr) {
+                return std::nullopt;
+            }
+            const int delta = (weekday->second - utc.tm_wday + 7) % 7;
+            base = midnight(now) + static_cast<std::int64_t>(delta) * 86400;
+            have_base = true;
+        } else if (word.size() >= 8 && std::isdigit(static_cast<unsigned char>(word[0])) != 0 &&
+                   (word.find('-') != std::string::npos || word.find('/') != std::string::npos) &&
+                   word.find(':') == std::string::npos) {
+            // YYYY-MM-DD or YYYY/MM/DD
+            std::string cleaned = word;
+            std::ranges::replace(cleaned, '/', '-');
+            int year = 0;
+            int month = 0;
+            int day = 0;
+            const auto part = [](std::string_view text, int& value) {
+                const auto [end, failure] =
+                    std::from_chars(text.data(), text.data() + text.size(), value);
+                return failure == std::errc{} && end == text.data() + text.size();
+            };
+            const std::size_t first = cleaned.find('-');
+            const std::size_t second = cleaned.find('-', first + 1);
+            if (second == std::string::npos ||
+                !part(std::string_view(cleaned).substr(0, first), year) ||
+                !part(std::string_view(cleaned).substr(first + 1, second - first - 1), month) ||
+                !part(std::string_view(cleaned).substr(second + 1), day) || month < 1 ||
+                month > 12 || day < 1 || day > 31 || year < 1970 || year > 2100) {
+                return std::nullopt;
+            }
+            std::tm parts{};
+            parts.tm_year = year - 1900;
+            parts.tm_mon = month - 1;
+            parts.tm_mday = day;
+            const std::time_t epoch = ::timegm(&parts);
+            if (epoch < 0 || parts.tm_mon != month - 1 || parts.tm_mday != day) {
+                return std::nullopt;
+            }
+            base = static_cast<std::int64_t>(epoch);
+            have_base = true;
+        } else if (word.find(':') != std::string::npos &&
+                   std::isdigit(static_cast<unsigned char>(word[0])) != 0) {
+            // HH:MM[:SS] on the base day (today when no date was given)
+            int hour = 0;
+            int minute = 0;
+            int second = 0;
+            const auto part = [](std::string_view text, int& value) {
+                const auto [end, failure] =
+                    std::from_chars(text.data(), text.data() + text.size(), value);
+                return failure == std::errc{} && end == text.data() + text.size();
+            };
+            const std::size_t first = word.find(':');
+            const std::size_t second_colon = word.find(':', first + 1);
+            if (!part(std::string_view(word).substr(0, first), hour) ||
+                !part(std::string_view(word).substr(first + 1,
+                                                    second_colon == std::string::npos
+                                                        ? second_colon
+                                                        : second_colon - first - 1),
+                      minute) ||
+                (second_colon != std::string::npos &&
+                 !part(std::string_view(word).substr(second_colon + 1), second)) ||
+                hour > 23 || minute > 59 || second > 60) {
+                return std::nullopt;
+            }
+            base = midnight(have_base ? base : now) + hour * 3600 + minute * 60 + second;
+            have_base = true;
+        } else {
+            // [+-]N unit [ago], or a bare unit meaning one of it.
+            std::string_view digits(word);
+            std::int64_t sign = 1;
+            if (digits.starts_with('+')) {
+                digits.remove_prefix(1);
+            } else if (digits.starts_with('-')) {
+                sign = -1;
+                digits.remove_prefix(1);
+            }
+            long long count = 1;
+            std::string unit;
+            if (!digits.empty() && std::isdigit(static_cast<unsigned char>(digits.front())) != 0) {
+                const auto [end, failure] =
+                    std::from_chars(digits.data(), digits.data() + digits.size(), count);
+                if (failure != std::errc{} || end != digits.data() + digits.size() ||
+                    count > 1000000) {
+                    return std::nullopt;
+                }
+                if (i + 1 >= words.size()) {
+                    return std::nullopt;
+                }
+                unit = words[++i];
+            } else {
+                unit = word;
+            }
+            const auto seconds = unit_seconds(unit);
+            if (!seconds) {
+                return std::nullopt;
+            }
+            std::int64_t delta = sign * count * *seconds;
+            if (i + 1 < words.size() && words[i + 1] == "ago") {
+                delta = -delta;
+                ++i;
+            }
+            offset += delta;
+        }
+    }
+    return (have_base ? base : now) + offset;
+}
+
 /// date, with the format letters GNU date has that put_time does not:
 /// %s the epoch, %N nanoseconds (and %3N/%6N/%9N), %:z the zone with
 /// its colon. The clock is the persona's live one, so two dates in a
@@ -3664,13 +4025,34 @@ CommandOutcome cmd_date(ShellContext& context, const std::vector<std::string>& a
             iso = true;
         } else if ((word == "-d" || word == "--date") && i + 1 < argv.size()) {
             const std::string& when = argv[++i];
-            if (when.starts_with('@')) {
-                at_epoch = std::stoll(when.substr(1));
-            } else if (when == "now") {
-                at_epoch = std::time(nullptr);
+            at_epoch = parse_date_when(when);
+            if (!at_epoch) {
+                return fail("date: invalid date \u2018" + when + "\u2019\n");
             }
-        } else if (word.starts_with("--date=@")) {
-            at_epoch = std::stoll(word.substr(8));
+        } else if (word.starts_with("--date=")) {
+            const std::string when = word.substr(7);
+            at_epoch = parse_date_when(when);
+            if (!at_epoch) {
+                return fail("date: invalid date \u2018" + when + "\u2019\n");
+            }
+        } else if (word == "--help") {
+            return ok(
+                "Usage: date [OPTION]... [+FORMAT]\n"
+                "  or:  date [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]\n"
+                "Display the current time in the given FORMAT, or set the system date.\n\n"
+                "  -d, --date=STRING         display time described by STRING, not 'now'\n"
+                "  -R, --rfc-email           output date and time in RFC 5322 format\n"
+                "  -u, --utc, --universal    print or set Coordinated Universal Time (UTC)\n"
+                "      --help        display this help and exit\n"
+                "      --version     output version information and exit\n");
+        } else if (word == "--version") {
+            return ok("date (GNU coreutils) 8.32\n");
+        } else if (!word.starts_with('-')) {
+            return fail("date: extra operand \u2018" + word +
+                        "\u2019\nTry 'date --help' for more information.\n");
+        } else if (word.size() > 1 && word[1] != '-') {
+            return fail("date: invalid option -- '" + std::string(1, word[1]) +
+                        "'\nTry 'date --help' for more information.\n");
         }
     }
     const auto now = std::chrono::system_clock::now();
@@ -4853,12 +5235,29 @@ CommandOutcome cmd_journalctl(ShellContext& context, const std::vector<std::stri
     std::string unit;
     long lines = 10;
     for (std::size_t i = 1; i < argv.size(); ++i) {
+        std::string lines_given;
         if ((argv[i] == "-u" || argv[i] == "--unit") && i + 1 < argv.size()) {
             unit = argv[++i];
         } else if ((argv[i] == "-n" || argv[i] == "--lines") && i + 1 < argv.size()) {
-            lines = std::stol(argv[++i]);
+            lines_given = argv[++i];
+        } else if (argv[i].starts_with("--lines=")) {
+            lines_given = argv[i].substr(8);
         } else if (argv[i].starts_with("-n") && argv[i].size() > 2) {
-            lines = std::stol(argv[i].substr(2));
+            lines_given = argv[i].substr(2);
+        }
+        if (!lines_given.empty()) {
+            if (lines_given == "all") {
+                lines = -1;
+                continue;
+            }
+            long parsed = 0;
+            const auto [end, failure] = std::from_chars(
+                lines_given.data(), lines_given.data() + lines_given.size(), parsed);
+            if (failure != std::errc{} || end != lines_given.data() + lines_given.size() ||
+                parsed < 0) {
+                return fail("Failed to parse lines '" + lines_given + "'.\n");
+            }
+            lines = parsed;
         }
     }
     const auto clock = host_clock(context);
@@ -5045,8 +5444,20 @@ CommandOutcome cmd_openssl(ShellContext& /*context*/, const std::vector<std::str
         for (std::size_t i = 2; i < argv.size(); ++i) {
             if (argv[i] == "-hex") {
                 hex = true;
-            } else if (argv[i].find_first_not_of("0123456789") == std::string::npos) {
-                count = std::stol(argv[i]);
+            } else if (argv[i].starts_with('-')) {
+                return fail("rand: Unknown option: " + argv[i] +
+                            "\nrand: Use -help for summary.\n");
+            } else {
+                long parsed = 0;
+                const auto [end, failure] =
+                    std::from_chars(argv[i].data(), argv[i].data() + argv[i].size(), parsed);
+                if (failure != std::errc{} || end != argv[i].data() + argv[i].size() ||
+                    parsed < 0) {
+                    return fail("rand: '" + argv[i] +
+                                "' is not a valid number of bytes\n"
+                                "rand: Use -help for summary.\n");
+                }
+                count = parsed;
             }
         }
         count = std::clamp(count, 0L, 4096L);
