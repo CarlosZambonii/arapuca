@@ -352,6 +352,28 @@ addresses are shown with the host part masked, because an attacker should
 recognise their own attempt while a bystander on a shared address is not
 named.
 
+The scheduled exports read their configuration from repository secrets and
+variables, which a fork does not inherit; create them before enabling the
+workflows, or the exports run without them:
+
+```bash
+gh secret set NEW_RELIC_ACCOUNT_ID
+gh secret set NEW_RELIC_API_KEY
+# The operator's own addresses, comma separated, kept out of the feed,
+# the page and the report. A secret: the list names the access path.
+gh secret set ARAPUCA_EXCLUDED_SOURCES
+gh variable set NEW_RELIC_REGION --body US
+gh variable set ARAPUCA_SENSOR_NAME --body arapuca-sa-saopaulo-1
+gh variable set ARAPUCA_SENSOR_LOCATION --body "<lat>,<lon>,<city>,<country>"
+# When collection really started, ISO 8601; without it the page dates
+# collection from the earliest retained event and says "at least".
+gh variable set ARAPUCA_COLLECTING_SINCE --body "2026-11-03T00:00:00Z"
+gh variable set ARAPUCA_PUBLIC_HOST --body "<public host>"
+```
+
+An unset `ARAPUCA_EXCLUDED_SOURCES` excludes nobody, so the operator's own
+testing is published as attacks until it is set.
+
 ### IoC feed
 
 [`iocs/`](iocs/) is regenerated daily and [`reports/`](reports/) weekly, both
@@ -392,20 +414,23 @@ redirects, and plain `http://` is refused unless it points at this machine's
 loopback (`--allow-plain-http` overrides that for a network you trust). An
 archive that fails on its own side (it will not open, its hash or sidecar is
 wrong) three runs in a row is set aside in `.azul-dead-letter.json` and no
-longer fails the run; so is a sample the dispatcher refuses permanently
-(401, 403, 404, 413, 422), with the status recorded. `push --retry-dead`
-tries those again once the cause is fixed. Other delivery failures are
-never set aside; three in a row, an unreachable dispatcher, or the run
-deadline ends the push. Example systemd units in `deploy/systemd/` run the
+longer fails the run; so is a sample the dispatcher refuses for its own
+sake (413, 422), with the status recorded. `push --retry-dead` tries those
+again once the cause is fixed. A refusal of the run itself (401, 403, 404:
+credentials or endpoint) aborts the push at the first sample and sets
+nothing aside. Other delivery failures are never set aside; three in a
+row, an unreachable dispatcher, an answer that does not prove refusal, or
+the run deadline ends the push. Example systemd units in `deploy/systemd/` run the
 sync hourly; nothing is scheduled until the operator installs them.
 
 `prune` deletes the local copies of samples the dispatcher already has and
 that were both captured and sent more than `--older-than-days` ago (30 by
-default; `--dry-run` lists them), and, past the same age, archives turned
-away for a broken sidecar and orphan sidecars. A valid sample not yet sent
-is never deleted. What it deletes is
-recorded in `.azul-pruned.json`, and `pull` leaves those on the VPS instead of
-copying them back. A state file that cannot be read stops
+default, at least 1; `--dry-run` lists them), and, past the same age,
+archives turned away for a broken sidecar and orphan sidecars. A valid
+sample not yet sent is never deleted. Sent samples it deletes are recorded
+in `.azul-pruned.json`, and `pull` leaves those on the VPS instead of
+copying them back; a never-sent archive is not recorded, so one whose
+sidecar is repaired on the VPS can return. A state file that cannot be read stops
 the run instead of being taken as empty, and so does a missing local
 directory; an archive whose sidecar cannot be read makes the run exit 1. The
 dispatcher must have the `arapuca` source configured (`DP__EVENTS__SOURCES`).

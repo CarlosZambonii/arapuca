@@ -10,9 +10,10 @@ plus iocs/latest-ips.csv and iocs/latest-hashes.csv, which are stable paths
 something else can fetch without knowing today's date.
 
 Everything published here was observed by this sensor. An address appears
-because it tried to log in, ran a command, or fetched a sample: merely
-connecting, or fetching the fake web page the showcase invites visitors to
-try, is not an indicator and is not published. The operator's own
+because it tried to log in, ran a command, fetched a sample, asked SSH
+for a proxy channel, or took a decoy file over HTTP: merely connecting,
+or fetching the fake web page the showcase invites visitors to try, is
+not an indicator and is not published. The operator's own
 addresses can be kept out entirely with ARAPUCA_EXCLUDED_SOURCES (see
 nerdgraph.exclusion_clause). There is no confidence score: an address here
 did the thing, and the timestamps say when.
@@ -31,7 +32,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from live_export import ATTACK_EVENTS, mask
+from live_export import ATTACK_CLAUSE, mask
 from nerdgraph import DEFAULT_SENSOR, ApiSettings, run_nrql, settings_from_environment
 
 IPS_QUERY = f"""
@@ -42,7 +43,7 @@ SELECT count(*) AS events,
        latest(geo.country_iso) AS country,
        latest(geo.as_org) AS network
 FROM Log
-WHERE logtype = 'arapuca' AND event_type IN ({ATTACK_EVENTS})
+WHERE logtype = 'arapuca' AND {ATTACK_CLAUSE}
   AND src_ip IS NOT NULL AND src_ip != ''{{part}}
 FACET src_ip
 LIMIT MAX
@@ -65,7 +66,7 @@ SINCE {window}
 IPS_TOTAL_QUERY = f"""
 SELECT uniqueCount(src_ip) AS total
 FROM Log
-WHERE logtype = 'arapuca' AND event_type IN ({ATTACK_EVENTS})
+WHERE logtype = 'arapuca' AND {ATTACK_CLAUSE}
   AND src_ip IS NOT NULL AND src_ip != ''
 SINCE {{window}}
 """
@@ -81,7 +82,8 @@ VT_QUERY = """
 SELECT latest(vt_detections) AS detections,
        latest(vt_total_engines) AS engines,
        latest(vt_popular_label) AS label,
-       latest(vt_status) AS status
+       latest(vt_status) AS status,
+       latest(timestamp) AS checked_at
 FROM Log
 WHERE logtype = 'arapuca' AND event_type = 'capture.vt_lookup'
   AND vt_status != 'duplicate'
@@ -246,6 +248,13 @@ def collect_hashes(window: str, api: ApiSettings) -> list[dict[str, Any]]:
         if not sha256:
             continue
         verdict = verdicts.get(sha256, {})
+        # latest() is per field: the newest row can be an error while
+        # the counts still come from an older ok row, publishing a
+        # verdict the status contradicts. Only an ok status carries
+        # counts and a label; anything else says so and carries none.
+        # checked_at dates the verdict, which the 90 day window can
+        # make far older than the sample beside it.
+        ok = verdict.get("status") == "ok"
         out.append(
             {
                 "sha256": sha256,
@@ -255,9 +264,10 @@ def collect_hashes(window: str, api: ApiSettings) -> list[dict[str, Any]]:
                 "first_seen": as_timestamp(row.get("first_seen")),
                 # NRQL returns latest() of a number as a float, which the
                 # feed published as 23.0. Counts are integers.
-                "vt_detections": _count(verdict.get("detections")),
-                "vt_total_engines": _count(verdict.get("engines")),
-                "vt_label": verdict.get("label") or "",
+                "vt_detections": _count(verdict.get("detections")) if ok else None,
+                "vt_total_engines": _count(verdict.get("engines")) if ok else None,
+                "vt_label": (verdict.get("label") or "") if ok else "",
+                "vt_checked_at": as_timestamp(verdict.get("checked_at")),
                 # Why the counts are what they are. Without it a null
                 # detection count cannot tell "VirusTotal has never seen
                 # this hash" from "nobody asked", and a reader of the feed
@@ -353,6 +363,7 @@ def main() -> int:
         "vt_total_engines",
         "vt_label",
         "vt_status",
+        "vt_checked_at",
     ]
 
     write_csv(directory / f"ips-{today}.csv", ips, ip_columns)

@@ -1175,6 +1175,7 @@ h3.sub {
 .timeline { margin: 2px 0 18px; }
 .timeline svg { display: block; width: 100%; height: 44px; overflow: visible; }
 .timeline .bar { fill: var(--amber-deep); transition: fill 0.1s; }
+.timeline .bar.partial { opacity: 0.45; }
 .timeline .bar.on { fill: var(--amber); }
 .timeline .track { fill: var(--line); }
 .timeline .hit { fill: transparent; }

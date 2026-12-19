@@ -192,3 +192,23 @@ def test_an_unsupported_exclusion_is_refused_not_ignored(monkeypatch):
     monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "not-an-ip")
     with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
         nerdgraph.exclusion_clause()
+
+
+def test_an_exclusion_network_must_be_written_as_its_network_address(monkeypatch):
+    # 198.51.100.7/24 silently widened to the whole /24, excluding 254
+    # addresses the operator never named.
+    monkeypatch.setenv("ARAPUCA_EXCLUDED_SOURCES", "198.51.100.7/24")
+    with pytest.raises(ValueError, match="ARAPUCA_EXCLUDED_SOURCES"):
+        nerdgraph.exclusion_clause()
+
+
+def test_exclusions_cover_the_forms_the_sensor_can_record(monkeypatch):
+    monkeypatch.setenv(
+        "ARAPUCA_EXCLUDED_SOURCES", "203.0.113.7, 2001:0db8:0000:0000:0000:0000:0000:0001"
+    )
+    clause = nerdgraph.exclusion_clause()
+    # The IPv4-mapped form an HTTP event can carry, and the canonical
+    # compressed IPv6 the sensor records, from an expanded entry.
+    assert "src_ip != '::ffff:203.0.113.7'" in clause
+    assert "src_ip != '2001:db8::1'" in clause
+    assert "2001:0db8:0000" in clause

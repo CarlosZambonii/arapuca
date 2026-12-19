@@ -34,6 +34,9 @@ jobs:
           NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
           NEW_RELIC_REGION: ${{ vars.NEW_RELIC_REGION || 'US' }}
           ARAPUCA_SENSOR_NAME: ${{ vars.ARAPUCA_SENSOR_NAME || 'arapuca-sa-saopaulo-1' }}
+          # The operator's own addresses, kept out of every export. A secret,
+          # not a variable: the list itself names the access path.
+          ARAPUCA_EXCLUDED_SOURCES: ${{ secrets.ARAPUCA_EXCLUDED_SOURCES }}
         run: python tools/weekly_report.py
 
       - name: Commit the report

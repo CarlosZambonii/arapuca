@@ -238,10 +238,12 @@ def test_a_part_that_still_reaches_the_cap_refuses_the_feed(monkeypatch, tmp_pat
 
 def test_the_ip_feed_counts_only_attack_events():
     # A visitor who only fetched the fake page, or connected and left, is
-    # not an indicator; auth attempts, commands and captures are.
+    # not an indicator; auth attempts, commands, captures, channel
+    # requests and decoy takes are. A bare http.request is not: only
+    # one carrying a decoy counts.
     for query in (ioc_export.IPS_QUERY, ioc_export.IPS_TOTAL_QUERY):
         assert "event_type IN" in query
-        assert "http.request" not in query
+        assert "event_type = 'http.request' AND decoy IS NOT NULL" in query
         assert "ssh.session_start" not in query
 
 
@@ -274,3 +276,38 @@ def test_a_duplicate_verdict_row_does_not_erase_the_real_verdict(monkeypatch):
     # Verdicts are cumulative: the lookup may predate the sample window.
     vt_query = next(q for q in seen_queries if "vt_lookup" in q)
     assert "90 days ago" in vt_query
+
+
+def test_the_feed_includes_pure_http_and_channel_denied_attackers():
+    # A scanner that only takes decoys over HTTP, and an SSH client that
+    # only asks for a proxy channel, are attackers; a page fetch is not.
+    for query in (ioc_export.IPS_QUERY, ioc_export.IPS_TOTAL_QUERY):
+        assert "ssh.channel_denied" in query
+        assert "http.request" in query
+        assert "decoy IS NOT NULL" in query
+        assert "ssh.session_start" not in query
+
+
+def test_an_error_verdict_does_not_borrow_counts_from_an_older_ok(monkeypatch):
+    samples = [{"facet": "a" * 64, "md5": "", "size_bytes": 1, "captures": 2, "first_seen": 1}]
+
+    def fake_run(query, **_):
+        if "vt_lookup" in query:
+            return [
+                {
+                    "facet": "a" * 64,
+                    "detections": 40.0,
+                    "engines": 70.0,
+                    "label": "trojan.mirai",
+                    "status": "error",
+                    "checked_at": 1_700_000_000_000,
+                }
+            ]
+        return samples
+
+    monkeypatch.setattr(ioc_export, "run_nrql", fake_run)
+    out = ioc_export.collect_hashes("1 day ago", {"account_id": 1, "api_key": "k"})
+    assert out[0]["vt_status"] == "error"
+    assert out[0]["vt_detections"] is None
+    assert out[0]["vt_label"] == ""
+    assert out[0]["vt_checked_at"] == "2023-11-14T22:13:20Z"

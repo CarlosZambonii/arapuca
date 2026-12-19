@@ -59,6 +59,12 @@ jobs:
           NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
           NEW_RELIC_REGION: ${{ vars.NEW_RELIC_REGION || 'US' }}
           ARAPUCA_SENSOR_NAME: ${{ vars.ARAPUCA_SENSOR_NAME || 'arapuca-sa-saopaulo-1' }}
+          # The operator's own addresses, kept out of every export. A secret,
+          # not a variable: the list itself names the access path.
+          ARAPUCA_EXCLUDED_SOURCES: ${{ secrets.ARAPUCA_EXCLUDED_SOURCES }}
+          # When collection really started, if the operator recorded it;
+          # empty leaves the page dating it from the earliest event.
+          ARAPUCA_COLLECTING_SINCE: ${{ vars.ARAPUCA_COLLECTING_SINCE }}
         run: |
           python tools/live_export.py \
             --sensor-location "${{ vars.ARAPUCA_SENSOR_LOCATION }}" \

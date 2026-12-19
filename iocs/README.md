@@ -12,8 +12,10 @@ telemetry over the preceding 24 hours. Nothing here comes from a third party fee
 
 ## What an entry means
 
-An address is here because it tried to log in, ran a command, or fetched a
-sample. Merely connecting, or fetching the fake web page, is not listed:
+An address is here because it tried to log in, ran a command, fetched a
+sample, asked SSH for a proxy channel, or took a decoy file over HTTP.
+Merely connecting, or fetching the fake web page without taking a decoy,
+is not listed:
 the sensor has a public showcase page that invites visitors to try it, and
 a visit is not an attack. The operator's own addresses are excluded by
 configuration (`ARAPUCA_EXCLUDED_SOURCES`) when the feed is generated.
@@ -40,7 +42,10 @@ uploaded anywhere.
 `vt_status` says what the counts mean. `ok` is a verdict; `not_found` means
 VirusTotal has never seen that hash, which is the most interesting case in
 the file; `pending`, `disabled`, `rate_limited` and `error` mean no verdict
-was obtained, and the counts are empty. A sample captured again does not
+was obtained, and the counts and label are empty rather than borrowed from
+an older lookup. `vt_checked_at` dates the lookup the status came from:
+verdicts are carried forward for up to 90 days, so an `ok` beside today's
+sample can be a verdict from weeks ago, and detection counts move. A sample captured again does not
 spend a second lookup: the feed carries the last real verdict forward
 instead of publishing the recapture's empty one. Publishing `vt_status` at
 all is a deliberate trade-off: whoever sent a unique sample can confirm it
