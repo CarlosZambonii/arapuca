@@ -2296,7 +2296,7 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
     if (context_.persona == Persona::Bash) {
         // What ~/.bashrc sets on Ubuntu, so the session answers like
         // the file it can cat: prompt, aliases, history sizes.
-        context_.vars.try_emplace("PS1", "${debian_chroot:+($debian_chroot)}\\u@\\h:\\w\\$ ");
+        context_.vars.try_emplace("PS1", "\\u@\\h:\\w\\$ ");
         context_.vars.try_emplace("PS2", "> ");
         context_.vars.try_emplace("HISTSIZE", "1000");
         context_.vars.try_emplace("HISTFILESIZE", "2000");
@@ -2305,10 +2305,6 @@ Shell::Shell(const CommandRegistry& registry, ShellContext context)
         context_.aliases.try_emplace("ll", "ls -alF");
         context_.aliases.try_emplace("la", "ls -A");
         context_.aliases.try_emplace("l", "ls -CF");
-        context_.aliases.try_emplace("grep", "grep --color=auto");
-        context_.aliases.try_emplace("fgrep", "fgrep --color=auto");
-        context_.aliases.try_emplace("egrep", "egrep --color=auto");
-        context_.aliases.try_emplace("ls", "ls --color=auto");
     }
     seed_bash_arrays(context_);
     recount_variable_bytes(context_);

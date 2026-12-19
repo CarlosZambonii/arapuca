@@ -465,7 +465,8 @@ TEST(HostFilesReview, ALinkIntoRootIsStillRoot) {
 
 TEST(HostFilesReview, GeneratedFilesNeverWriteThroughALink) {
     // The shell refuses the link in /proc; the VFS refuses it again.
-    EXPECT_EQ("srv-web-03\n",
+    // rm names the refusal, as GNU rm does on procfs even with -f.
+    EXPECT_EQ("srv-web-03\nrm: cannot remove '/proc/self/comm': Permission denied\n",
               run("rm -f /proc/self/comm; ln -s /etc/hostname /proc/self/comm 2>/dev/null; "
                   "cat /etc/hostname"));
     auto vfs = Vfs::from_file(std::string(ARAPUCA_CONFIG_DIR) + "/filesystem.yaml");
@@ -523,10 +524,10 @@ TEST(HostFilesReview, AnIpv6OrUnknownPeerIsNotReplaced) {
         return Shell(kRegistry, std::move(context));
     };
     // An IPv6 peer is named as it is, not swapped for a made up IPv4 one;
-    // it has no tcp line, as it would be in tcp6.
+    // its established line is tcp6, so /proc/net/tcp has none.
     Shell v6 = shell_from("2001:db8::7");
     EXPECT_EQ(v6.execute("who").output, "root     pts/0        2026-11-02 06:30 (2001:db8::7)\n");
-    EXPECT_EQ(v6.execute("netstat -tn | grep -c ESTABLISHED").output, "0\n");
+    EXPECT_EQ(v6.execute("netstat -tn | grep -c ESTABLISHED").output, "1\n");
     EXPECT_EQ(v6.execute("grep -c ' 01 ' /proc/net/tcp").output, "0\n");
     // An address that could not be read: who shows no host at all.
     Shell unknown = shell_from("");

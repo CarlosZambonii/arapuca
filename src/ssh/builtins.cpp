@@ -4353,6 +4353,11 @@ int Interpreter::b_shell(Args& argv, Io& io) {
         dialect = base == "bash" ? script::Dialect::Bash : script::Dialect::Dash;
     }
     const util::ScopedValue<script::Dialect> scope(dialect_, dialect);
+    // Aliases are not exported: a dash child starts with none, however
+    // the bash session that launched it was aliased.
+    const util::ScopedValue<std::map<std::string, std::string>> alias_scope(
+        ctx_->aliases,
+        dialect == script::Dialect::Dash ? std::map<std::string, std::string>{} : ctx_->aliases);
 
     if (call.command) {
         if (rest.empty()) {
