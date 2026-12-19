@@ -134,6 +134,8 @@ arapuca::core::Event make_lifecycle_event(arapuca::core::EventBus& bus,
     if (sink != nullptr) {
         event.detail["written_events"] = sink->written();
         event.detail["write_failures"] = sink->write_failures();
+        event.detail["event_log_rotations"] = sink->rotations();
+        event.detail["event_log_quota_dropped"] = sink->quota_dropped();
     }
     return event;
 }
@@ -308,8 +310,11 @@ int main(int argc, char** argv) {
         // integration point for a second destination; nothing else is wired
         // in, and the lifecycle counters below still read the file sink
         // directly, because it is the record of truth.
-        auto file_sink = std::make_unique<arapuca::core::JsonlFileSink>(
-            config.events.path, config.events.flush_every, config.events.flush_interval);
+        auto file_sink =
+            std::make_unique<arapuca::core::JsonlFileSink>(config.events.path,
+                                                           config.events.flush_every,
+                                                           config.events.flush_interval,
+                                                           config.events.max_bytes);
         arapuca::core::JsonlFileSink* file_sink_ptr = file_sink.get();
         arapuca::core::FanOutSink sink;
         sink.add(std::move(file_sink));

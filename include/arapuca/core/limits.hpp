@@ -379,4 +379,16 @@ inline constexpr std::size_t kMaxEventBusBytes = std::size_t{32} * 1024 * 1024;
 /// before it is dropped and counted. A stalled disk must not hang sessions.
 inline constexpr long kEventPublishWaitMillis = 2000;
 
+/// Bytes the event log file may reach before the sink rotates it
+/// aside itself. logrotate's maxsize is the same 100M, but it runs on
+/// a timer: a botnet flooding events between runs could fill the
+/// volume first. The sink keeps one rotated file, so the log's disk
+/// use is bounded by twice this, whatever the flood.
+inline constexpr std::uint64_t kMaxEventLogBytes = std::uint64_t{100} * 1024 * 1024;
+
+/// Events between flushes of the event log. Flushing less often than the
+/// bus holds is meaningless, and a huge value would leave the last
+/// events in a stdio buffer through a crash.
+inline constexpr std::size_t kMaxFlushEvery = kEventBusCapacity;
+
 }  // namespace arapuca::limits

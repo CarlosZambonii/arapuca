@@ -164,11 +164,12 @@ Config Config::parse_checked(const std::string& yaml_text) {
     if (const YAML::Node events = root["events"]) {
         check_keys(events,
                    "events",
-                   {"path", "flush_every", "bus_capacity", "flush_interval_ms"},
+                   {"path", "flush_every", "bus_capacity", "flush_interval_ms", "max_bytes"},
                    warnings);
         read_path(events, "path", config.events.path);
         read(events, "flush_every", config.events.flush_every);
         read(events, "bus_capacity", config.events.bus_capacity);
+        read(events, "max_bytes", config.events.max_bytes);
         auto interval_ms = static_cast<std::size_t>(config.events.flush_interval.count());
         read(events, "flush_interval_ms", interval_ms);
         config.events.flush_interval =
@@ -582,6 +583,7 @@ std::vector<std::string> Config::validate_and_clamp() {
             throw ConfigError(std::string(name) + " must be greater than zero");
         }
     };
+    require_positive(events.max_bytes, "events.max_bytes");
     require_positive(ssh.session_timeout.count(), "ssh.session_timeout_seconds");
     require_positive(telnet.session_timeout.count(), "telnet.session_timeout_seconds");
     if (capture.enabled) {
@@ -619,6 +621,8 @@ std::vector<std::string> Config::validate_and_clamp() {
     // Everything below is a ceiling, never a floor. A configuration file can
     // ask for stricter limits than the compiled ones and gets them.
     clamp_to(events.bus_capacity, limits::kEventBusCapacity, "events.bus_capacity", clamped);
+    clamp_to(events.flush_every, limits::kMaxFlushEvery, "events.flush_every", clamped);
+    clamp_to(events.max_bytes, limits::kMaxEventLogBytes, "events.max_bytes", clamped);
     clamp_to(ssh.max_sessions, limits::kMaxSshSessions, "ssh.max_sessions", clamped);
     clamp_to(
         ssh.max_sessions_per_ip, limits::kMaxSshSessionsPerIp, "ssh.max_sessions_per_ip", clamped);
