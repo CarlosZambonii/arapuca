@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
 
 namespace {
@@ -97,6 +98,23 @@ TEST(Redaction, SecretsWithoutASchemeAreRedacted) {
     // Ordinary assignments and words survive.
     EXPECT_EQ("page=2 side=left echo hello | sudo id",
               redact_urls_in_text("page=2 side=left echo hello | sudo id"));
+}
+
+// Every match on a long line is redacted, and the cost stays linear: an
+// exec stdin of 64 KiB packed with assignments, credentials and userinfo
+// once took one full copy and rescan per match.
+TEST(Redaction, ManyBareSecretsAreRedactedInLinearTime) {
+    std::string line;
+    std::string expected;
+    while (line.size() < 64 * 1024) {
+        line += "pw=1 Bearer t u:p@h ";
+        expected += "pw=[redacted] Bearer [redacted] u:[redacted]@h ";
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const std::string redacted = redact_urls_in_text(line);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    EXPECT_EQ(expected, redacted);
+    EXPECT_LT(elapsed, std::chrono::seconds(1));
 }
 
 TEST(Redaction, PlainAsciiPassesThrough) {

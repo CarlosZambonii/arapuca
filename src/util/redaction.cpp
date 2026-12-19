@@ -9,6 +9,8 @@
 #include <format>
 #include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace arapuca::util {
 namespace {
@@ -304,12 +306,39 @@ std::string lower_of(std::string_view text) {
 /// header, a bare token= assignment, userinfo with no scheme, and
 /// the password piped or here-stringed into sudo -S. Each pattern
 /// is narrow enough that ordinary command text survives.
-// Re-enters after each replacement until nothing is left to redact; one
-// pass over every bare-secret shape, kept whole.
-// NOLINTNEXTLINE(misc-no-recursion,readability-function-cognitive-complexity)
+// One forward pass per bare-secret shape. Each replacement moves the scan
+// past itself, so the work is linear in the text: a line of thousands of
+// matches costs one copy, not one copy and one rescan per match.
+// "[redacted]" lowers to itself, so `lower` stays aligned with `result`.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::string redact_bare_secrets(std::string_view text) {
+    constexpr std::string_view kRedacted = "[redacted]";
     std::string result(text);
-    const std::string lower = lower_of(result);
+    std::string lower = lower_of(result);
+    const auto replace = [&result, &lower, kRedacted](std::size_t begin, std::size_t count) {
+        result.replace(begin, count, kRedacted);
+        lower.replace(begin, count, kRedacted);
+    };
+    // A stage collects its spans in order over the unchanged text, then
+    // rebuilds once.
+    std::vector<std::pair<std::size_t, std::size_t>> spans;
+    const auto apply = [&result, &lower, &spans, kRedacted] {
+        if (spans.empty()) {
+            return;
+        }
+        std::string out;
+        out.reserve(result.size() + spans.size() * kRedacted.size());
+        std::size_t from = 0;
+        for (const auto& [begin, count] : spans) {
+            out.append(result, from, begin - from);
+            out += kRedacted;
+            from = begin + count;
+        }
+        out.append(result, from);
+        result = std::move(out);
+        lower = lower_of(result);
+        spans.clear();
+    };
     // Bearer / Basic credentials.
     for (const std::string_view scheme : {"bearer ", "basic "}) {
         for (std::size_t at = lower.find(scheme); at != std::string::npos;
@@ -320,10 +349,11 @@ std::string redact_bare_secrets(std::string_view text) {
                 ++end;
             }
             if (end > begin) {
-                result.replace(begin, end - begin, "[redacted]");
-                return redact_bare_secrets(result);
+                spans.emplace_back(begin, end - begin);
+                at = end - 1;
             }
         }
+        apply();
     }
     // sudo -S <<<password
     if (lower.find("sudo") != std::string::npos) {
@@ -338,42 +368,40 @@ std::string redact_bare_secrets(std::string_view text) {
                    std::string_view(" \t\r\n;|&'\"").find(result[end]) == std::string_view::npos) {
                 ++end;
             }
-            if (end > begin && result.substr(begin, end - begin) != "[redacted]") {
-                result.replace(begin, end - begin, "[redacted]");
-                return redact_bare_secrets(result);
+            if (end > begin && result.substr(begin, end - begin) != kRedacted) {
+                replace(begin, end - begin);
             }
         }
         // echo password | sudo -S ...
-        const std::size_t pipe = result.find('|');
-        if (pipe != std::string::npos &&
-            lower_of(std::string_view(result).substr(pipe)).find("sudo") != std::string::npos &&
-            lower_of(std::string_view(result).substr(pipe)).find("-s") != std::string::npos) {
-            for (const std::string_view producer : {"echo ", "printf "}) {
-                const std::size_t at = lower.find(producer);
-                if (at == std::string::npos || at > pipe) {
-                    continue;
+        for (const std::string_view producer : {"echo ", "printf "}) {
+            const std::size_t pipe = result.find('|');
+            if (pipe == std::string::npos || lower.find("sudo", pipe) == std::string::npos ||
+                lower.find("-s", pipe) == std::string::npos) {
+                break;
+            }
+            const std::size_t at = lower.find(producer);
+            if (at == std::string::npos || at > pipe) {
+                continue;
+            }
+            std::size_t begin = at + producer.size();
+            while (begin < pipe && (result[begin] == ' ' || result[begin] == '-')) {
+                // Skip echo's own flags (-n, -e) as whole words.
+                std::size_t word_end = begin;
+                while (word_end < pipe && result[word_end] != ' ') {
+                    ++word_end;
                 }
-                std::size_t begin = at + producer.size();
-                while (begin < pipe && (result[begin] == ' ' || result[begin] == '-')) {
-                    // Skip echo's own flags (-n, -e) as whole words.
-                    std::size_t word_end = begin;
-                    while (word_end < pipe && result[word_end] != ' ') {
-                        ++word_end;
-                    }
-                    if (result[begin] == '-' && word_end - begin <= 3) {
-                        begin = word_end + 1;
-                    } else {
-                        break;
-                    }
+                if (result[begin] == '-' && word_end - begin <= 3) {
+                    begin = word_end + 1;
+                } else {
+                    break;
                 }
-                std::size_t end = begin;
-                while (end < pipe && result[end] != ' ' && result[end] != '\t') {
-                    ++end;
-                }
-                if (end > begin && result.substr(begin, end - begin) != "[redacted]") {
-                    result.replace(begin, end - begin, "[redacted]");
-                    return redact_bare_secrets(result);
-                }
+            }
+            std::size_t end = begin;
+            while (end < pipe && result[end] != ' ' && result[end] != '\t') {
+                ++end;
+            }
+            if (end > begin && result.substr(begin, end - begin) != kRedacted) {
+                replace(begin, end - begin);
             }
         }
     }
@@ -389,7 +417,7 @@ std::string redact_bare_secrets(std::string_view text) {
         if (colon == std::string::npos || colon >= at || colon == begin) {
             continue;
         }
-        if (result.substr(colon + 1, at - colon - 1) == "[redacted]") {
+        if (result.substr(colon + 1, at - colon - 1) == kRedacted) {
             continue;
         }
         // The host side must look like a host, not a sentence.
@@ -402,9 +430,9 @@ std::string redact_bare_secrets(std::string_view text) {
         if (host_end == at + 1) {
             continue;
         }
-        result.replace(colon + 1, at - colon - 1, "[redacted]");
-        return redact_bare_secrets(result);
+        spans.emplace_back(colon + 1, at - colon - 1);
     }
+    apply();
     // Bare sensitive assignments: token=..., otp=..., private_key=...
     for (std::size_t at = result.find('='); at != std::string::npos;
          at = result.find('=', at + 1)) {
@@ -421,11 +449,12 @@ std::string redact_bare_secrets(std::string_view text) {
                std::string_view(" \t\r\n;|&'\"").find(result[end]) == std::string_view::npos) {
             ++end;
         }
-        if (end > at + 1 && result.substr(at + 1, end - at - 1) != "[redacted]") {
-            result.replace(at + 1, end - at - 1, "[redacted]");
-            return redact_bare_secrets(result);
+        if (end > at + 1 && result.substr(at + 1, end - at - 1) != kRedacted) {
+            spans.emplace_back(at + 1, end - at - 1);
+            at = end - 1;
         }
     }
+    apply();
     return result;
 }
 
