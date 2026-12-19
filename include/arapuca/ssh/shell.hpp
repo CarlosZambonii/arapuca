@@ -48,8 +48,9 @@ enum class Persona : std::uint8_t {
 
 /// Everything one session knows about itself. Each session owns its own copy,
 /// so a file an attacker creates is theirs alone and is gone afterwards.
-// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): one per session; field order is by
-// topic
+// Field order is by topic, and there is one of these per session, so the
+// padding is not worth scattering related fields for.
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
 struct ShellContext {
     std::string username = "root";
     std::string hostname = "srv-web-03";
