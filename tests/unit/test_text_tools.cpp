@@ -127,9 +127,12 @@ TEST(TextTools, LoopsInAwkAndSedStop) {
 // crash, kept in tests/fuzz/crashes/shell/.
 TEST(TextTools, AwkBreakContinueNextOutsideTheirPlaceAreErrors) {
     auto sh = make();
-    for (const char* program : {"awk 'BEGIN { break }'", "awk 'BEGIN { continue }'",
-                                "awk 'BEGIN { next }'", "awk 'END { break }'",
-                                "awk 'END { continue }'", "awk 'END { next }'",
+    for (const char* program : {"awk 'BEGIN { break }'",
+                                "awk 'BEGIN { continue }'",
+                                "awk 'BEGIN { next }'",
+                                "awk 'END { break }'",
+                                "awk 'END { continue }'",
+                                "awk 'END { next }'",
                                 "printf 'x\\n' | awk '{ break }'",
                                 "printf 'x\\n' | awk '{ continue }'"}) {
         const auto outcome = sh.execute(program);
@@ -138,7 +141,7 @@ TEST(TextTools, AwkBreakContinueNextOutsideTheirPlaceAreErrors) {
     }
     // And in their place they still work.
     EXPECT_EQ("1\n", sh.execute("awk 'BEGIN { while (1) { print 1; break } }'").output);
-    EXPECT_EQ("x\n", sh.execute("printf 'x\\ny\\n' | awk '{ print; next } { print }'").output);
+    EXPECT_EQ("x\ny\n", sh.execute("printf 'x\\ny\\n' | awk '{ print; next } { print }'").output);
 }
 
 TEST(TextTools, HostilePatternsAreLinear) {
