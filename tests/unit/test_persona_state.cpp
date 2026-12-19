@@ -762,7 +762,7 @@ TEST(PersonaState, CapsHoldOnLoad) {
     EXPECT_EQ(log.back(), "line 39");
     std::size_t logins = 0;
     for (int i = 0; i < 20; ++i) {
-        logins += state.last_login("user" + std::to_string(i)).has_value() ? 1 : 0;
+        logins += state.last_login("user" + std::to_string(i)).has_value() ? 1U : 0U;
     }
     EXPECT_EQ(logins, PersonaState::kMaxLastLogins);
     std::filesystem::remove_all(path.parent_path());

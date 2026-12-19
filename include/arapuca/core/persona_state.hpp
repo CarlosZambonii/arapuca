@@ -44,7 +44,8 @@ struct RememberedFile {
     std::string persona = "ssh";
     /// The mode `ls -l` showed, so a mark chmodded 777 is still 777 on
     /// the next visit. Empty keeps the default a new file gets.
-    std::string mode;
+    // NOLINTNEXTLINE(readability-redundant-member-init): aggregate callers omit it
+    std::string mode{};
     /// The inode it had, so stat does not renumber a returning mark.
     /// Zero: the filesystem assigns one when it is seeded.
     std::uint64_t inode = 0;
@@ -56,7 +57,8 @@ struct RememberedFile {
     /// tie: the cap evicts by this and the mtime, never by name.
     std::uint64_t order = 0;
     /// The group ls -l showed; empty keeps the owner's name.
-    std::string group;
+    // NOLINTNEXTLINE(readability-redundant-member-init): aggregate callers omit it
+    std::string group{};
 };
 
 /// The last successful login of one user, for the MOTD and auth.log.
