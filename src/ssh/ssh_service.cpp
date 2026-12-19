@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -34,20 +33,11 @@ namespace {
 using core::Event;
 using core::EventType;
 
-/// The sshd pid of the next SSH session. Sessions get rising pids, as a
-/// host's logins do, from a start that differs at each run; the range
-/// keeps a pid at five digits, the width ps gives it.
-int next_session_pid() {
-    constexpr int kFirst = 30000;
-    constexpr int kSpan = 60000;
-    static std::atomic<int> counter{[] {
-        std::random_device device;
-        return static_cast<int>(device() % static_cast<unsigned>(kSpan));
-    }()};
-    // Other processes run between two logins: a step of 40 to 167.
-    const int step = 40 + static_cast<int>(std::random_device{}() % 128U);
-    const int at = counter.fetch_add(step) % kSpan;
-    return kFirst + (at < 0 ? at + kSpan : at);
+/// How far the session pid jumps between two logins: other processes
+/// run in between. The pid itself is claimed from the persona state,
+/// so it only moves forward across restarts.
+int session_pid_step() {
+    return 40 + static_cast<int>(std::random_device{}() % 128U);
 }
 
 /// Peer address of a libssh session, as text. Empty when it cannot be read,
@@ -879,7 +869,10 @@ ShellContext SshService::Session::new_context() const {
     // names no host, as utmp does, rather than a made up one.
     context.client_address = source_ip_;
     context.client_port = source_port_;
-    assign_session_pids(context, next_session_pid());
+    assign_session_pids(context,
+                        service_.clock_ != nullptr && service_.clock_->state() != nullptr
+                            ? service_.clock_->state()->claim_session_pid("ssh", session_pid_step())
+                            : 41122);
     return context;
 }
 
@@ -1054,7 +1047,8 @@ void SshService::Session::interactive() {
     // The first login a user makes names the "Accepted publickey for
     // deploy from 10.0.3.9" line in the shipped auth.log; after that
     // the persisted last login is named, the same one auth.log gained.
-    std::string last_login = "Last login: Mon Nov  2 03:11:07 2026 from 10.0.3.9\r\n";
+    std::string last_login =
+        username_ == "deploy" ? "Last login: Mon Nov  2 03:11:07 2026 from 10.0.3.9\r\n" : "";
     if (previous_login) {
         const auto when = static_cast<std::time_t>(previous_login->epoch);
         std::tm parts{};

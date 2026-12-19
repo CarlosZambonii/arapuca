@@ -38,6 +38,10 @@ struct VfsNode {
     /// Rendered by `ls -l`. Fabricated, and stable across sessions so an
     /// attacker returning later sees a consistent machine.
     std::string mtime = "Nov  2 14:30";
+    /// The same moment as an epoch, with seconds, when the clock that
+    /// stamped it knew one: stat prints it exactly instead of reading
+    /// the ls stamp back at minute precision. Zero: only the stamp.
+    std::int64_t mtime_epoch = 0;
     std::size_t mtime_order = 0;
     std::size_t inode = 0;
     std::map<std::string, VfsNode> children;
@@ -122,9 +126,14 @@ public:
     /// The time, as ls shows it, that a file made or written from now on
     /// gets. Empty keeps the node's default, for a host whose clock stands
     /// still.
-    void set_clock(std::string mtime) {
+    void set_clock(std::string mtime, std::int64_t epoch = 0) {
         clock_ = std::move(mtime);
+        clock_epoch_ = epoch;
     }
+
+    /// Give a node a chosen inode, as a remembered /tmp mark comes
+    /// back with the one it had. False when the path is not there.
+    bool set_inode(std::string_view absolute_path, std::size_t inode);
 
     enum class WriteResult : std::uint8_t {
         Ok,
@@ -241,11 +250,16 @@ public:
 
 private:
     std::string clock_;
+    std::int64_t clock_epoch_ = 0;
 
     void stamp(VfsNode& node) {
         node.mtime_order = ++mtime_order_;
         if (!clock_.empty()) {
             node.mtime = clock_;
+            node.mtime_epoch = clock_epoch_;
+        }
+        if (node.inode == 0) {
+            node.inode = ++next_inode_;
         }
     }
 
@@ -254,7 +268,7 @@ private:
 
     VfsNode root_;
     std::size_t mtime_order_ = 0;
-    std::size_t next_inode_ = 0;
+    std::size_t next_inode_ = 262144;
     std::size_t created_ = 0;
     std::size_t written_bytes_ = 0;
 };

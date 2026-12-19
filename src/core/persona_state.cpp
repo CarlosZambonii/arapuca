@@ -35,6 +35,32 @@ bool plain_name(std::string_view name, std::size_t limit) {
     });
 }
 
+/// A remembered file's name: a plain base name, which may carry a
+/// space, as `touch "my mark"` leaves one. No separator, no control,
+/// never "." or "..".
+bool plain_file_name(std::string_view name) {
+    if (name.empty() || name.size() > 64 || name == "." || name == "..") {
+        return false;
+    }
+    return std::ranges::all_of(name, [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte >= 0x20 && byte < 0x7f && c != '/';
+    });
+}
+
+/// A mode string `ls -l` could have printed, or empty.
+bool plain_mode(std::string_view mode) {
+    if (mode.empty()) {
+        return true;
+    }
+    if (mode.size() != 10 || std::string_view("-dlbcps").find(mode[0]) == std::string_view::npos) {
+        return false;
+    }
+    return std::ranges::all_of(mode.substr(1), [](char c) {
+        return std::string_view("rwxstST-").find(c) != std::string_view::npos;
+    });
+}
+
 bool plain_address(std::string_view address) {
     return !address.empty() && address.size() <= 64 && std::ranges::all_of(address, [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
@@ -46,16 +72,27 @@ bool plain_address(std::string_view address) {
 /// is never persisted: the next visitor reads the MOTD and auth.log,
 /// and a real address there hands one attacker the previous one's
 /// address (the operator's included, when they test from home). Each
-/// user keeps one staged workstation address on the persona's LAN,
-/// stable across visits, so the log still tells a coherent story.
-std::string staged_login_address(std::string_view user) {
+/// visit is staged from a workstation address on the persona's LAN,
+/// varying deterministically with the visit's epoch: the same visit
+/// always stages the same pair, so the MOTD and the auth.log line of
+/// one login agree, and the next visit moves, as a DHCP lease does.
+std::uint32_t staged_hash(std::string_view user, std::int64_t epoch) {
     std::uint32_t hash = 2166136261U;
     for (const char c : user) {
         hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
     }
+    auto mix = static_cast<std::uint64_t>(epoch);
+    for (int i = 0; i < 8; ++i) {
+        hash = (hash ^ static_cast<unsigned char>(mix & 0xffU)) * 16777619U;
+        mix >>= 8U;
+    }
+    return hash;
+}
+
+std::string staged_login_address(std::string_view user, std::int64_t epoch) {
     // 10.0.3.9 to 10.0.3.48, skipping the host itself (.14) and the
     // neighbours /etc/hosts names (.22 staging, .23 redis).
-    int host = 9 + static_cast<int>(hash % 40U);
+    int host = 9 + static_cast<int>(staged_hash(user, epoch) % 40U);
     if (host >= 14) {
         ++host;
     }
@@ -65,18 +102,30 @@ std::string staged_login_address(std::string_view user) {
     return "10.0.3." + std::to_string(host);
 }
 
-std::uint16_t staged_login_port(std::string_view user) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : user) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
+std::uint16_t staged_login_port(std::string_view user, std::int64_t epoch) {
+    return static_cast<std::uint16_t>(40000U + (staged_hash(user, epoch) >> 8U) % 20000U);
+}
+
+/// Whether an address is one the staging could have produced, so an
+/// auth.log line already staged keeps its pair and only a line naming
+/// somewhere else (a real peer, from a state file written before the
+/// staging) is rewritten.
+bool staged_address(std::string_view address) {
+    constexpr std::string_view kPrefix = "10.0.3.";
+    if (!address.starts_with(kPrefix)) {
+        return false;
     }
-    return static_cast<std::uint16_t>(40000U + (hash >> 8U) % 20000U);
+    const std::string_view rest = address.substr(kPrefix.size());
+    int host = 0;
+    const auto [end, error] = std::from_chars(rest.data(), rest.data() + rest.size(), host);
+    return error == std::errc{} && end == rest.data() + rest.size() && host >= 9 && host <= 51 &&
+           host != 14 && host != 22 && host != 23;
 }
 
 /// Rewrite the peer in an auth log line to the staged address of the
 /// user it names, on the way in and on load, so a state file written
 /// before this rule cannot keep showing a real address either.
-std::string scrub_auth_line(std::string line) {
+std::string scrub_auth_line(std::string line, std::int64_t epoch = 0) {
     const std::size_t from = line.find(" from ");
     if (from == std::string::npos) {
         return line;
@@ -91,14 +140,19 @@ std::string scrub_auth_line(std::string line) {
     if (for_at != std::string::npos) {
         user = line.substr(for_at + 5, from - (for_at + 5));
     }
+    if (staged_address(line.substr(address_at, port_at - address_at))) {
+        return line;  // already staged: the MOTD names this same pair
+    }
     const std::size_t digits_at = port_at + 6;
     std::size_t digits_end = digits_at;
     while (digits_end < line.size() &&
            std::isdigit(static_cast<unsigned char>(line[digits_end])) != 0) {
         ++digits_end;
     }
-    return line.substr(0, address_at) + staged_login_address(user) + " port " +
-           std::to_string(staged_login_port(user)) + line.substr(digits_end);
+    // A line with no visit epoch to stage from (a state file from
+    // before the staging) takes the epoch-free pair.
+    return line.substr(0, address_at) + staged_login_address(user, epoch) + " port " +
+           std::to_string(staged_login_port(user, epoch)) + line.substr(digits_end);
 }
 
 /// One printable line, capped: an auth log line is shown to the next
@@ -230,12 +284,47 @@ void PersonaState::load_line(const std::string& line) {
         std::string boot;
         std::string accesses;
         std::string last_uptime;
+        std::string next_pid;
         if (fields >> name >> boot >> accesses >> last_uptime && plain_name(name, 32)) {
             Persona persona;
             persona.boot_epoch = parse_i64(boot);
             persona.accesses = parse_u64(accesses);
             persona.last_uptime = std::max<std::int64_t>(0, parse_i64(last_uptime));
+            if (fields >> next_pid) {
+                const auto claimed = parse_i64(next_pid);
+                persona.next_session_pid =
+                    claimed >= 30000 && claimed <= 89999 ? static_cast<int>(claimed) : 0;
+            }
             personas_[name] = persona;
+        }
+    } else if (kind == "tmpfile2") {
+        // tmpfile2 persona name64 mtime owner mode64 inode declared order content64
+        std::string persona;
+        std::string name64;
+        std::string mtime;
+        std::string owner;
+        std::string mode64;
+        std::string inode;
+        std::string declared;
+        std::string order;
+        std::string encoded;
+        if (fields >> persona >> name64 >> mtime >> owner >> mode64 >> inode >> declared >> order >>
+                encoded &&
+            (persona == "ssh" || persona == "telnet") && plain_name(owner, 32)) {
+            const auto name = base64_decode(name64, 64);
+            const auto mode =
+                mode64 == "-" ? std::optional<std::string>("") : base64_decode(mode64, 16);
+            auto content = encoded == "-" ? std::optional<std::string>("")
+                                          : base64_decode(encoded, kMaxRememberedFileBytes);
+            if (name && plain_file_name(*name) && mode && plain_mode(*mode) && content) {
+                RememberedFile file{
+                    *name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0};
+                file.mode = *mode;
+                file.inode = parse_u64(inode);
+                file.declared_size = parse_u64(declared);
+                file.order = parse_u64(order);
+                remembered_.push_back(std::move(file));
+            }
         }
     } else if (kind == "tmpfile") {
         std::string persona;
@@ -248,7 +337,7 @@ void PersonaState::load_line(const std::string& line) {
             plain_name(owner, 32)) {
             if (auto content = base64_decode(encoded, kMaxRememberedFileBytes)) {
                 remembered_.push_back(
-                    {name, std::move(*content), owner, parse_i64(mtime), persona});
+                    {name, std::move(*content), owner, parse_i64(mtime), persona, {}, 0, 0, 0});
             }
         }
     } else if (kind == "authlog") {
@@ -257,7 +346,18 @@ void PersonaState::load_line(const std::string& line) {
             if (auto decoded = base64_decode(encoded, kMaxAuthLogLineBytes)) {
                 const std::string clean = one_line(*decoded, kMaxAuthLogLineBytes);
                 if (!clean.empty()) {
-                    auth_log_.push_back(scrub_auth_line(clean));
+                    std::int64_t epoch = 0;
+                    const std::size_t from = clean.find(" from ");
+                    const std::size_t for_at =
+                        from == std::string::npos ? std::string::npos : clean.rfind(" for ", from);
+                    if (for_at != std::string::npos) {
+                        const std::string user = clean.substr(for_at + 5, from - (for_at + 5));
+                        if (const auto login = last_logins_.find(user);
+                            login != last_logins_.end()) {
+                            epoch = login->second.epoch;
+                        }
+                    }
+                    auth_log_.push_back(scrub_auth_line(clean, epoch));
                 }
             }
         }
@@ -270,8 +370,12 @@ void PersonaState::load_line(const std::string& line) {
             plain_address(address)) {
             (void)address;
             (void)port;
+            const std::int64_t when = parse_i64(epoch);
+            // The stored address is staged already; recomputing from
+            // the epoch keeps a state file written before the staging
+            // from showing a real peer, and names the same pair.
             last_logins_[user] = {
-                parse_i64(epoch), staged_login_address(user), staged_login_port(user)};
+                when, staged_login_address(user, when), staged_login_port(user, when)};
         }
     }
 }
@@ -284,7 +388,7 @@ void PersonaState::save_locked() {
     out << "# arapuca persona state v1\n";
     for (const auto& [name, persona] : personas_) {
         out << "persona " << name << ' ' << persona.boot_epoch << ' ' << persona.accesses << ' '
-            << persona.last_uptime << '\n';
+            << persona.last_uptime << ' ' << persona.next_session_pid << '\n';
     }
     for (const auto& [user, login] : last_logins_) {
         out << "login " << user << ' ' << login.epoch << ' ' << login.address << ' ' << login.port
@@ -294,8 +398,11 @@ void PersonaState::save_locked() {
         out << "authlog " << base64_encode(line) << '\n';
     }
     for (const RememberedFile& file : remembered_) {
-        out << "tmpfile " << file.persona << ' ' << file.name << ' ' << file.mtime_epoch << ' '
-            << file.owner << ' ' << base64_encode(file.content) << '\n';
+        out << "tmpfile2 " << file.persona << ' ' << base64_encode(file.name) << ' '
+            << file.mtime_epoch << ' ' << file.owner << ' '
+            << (file.mode.empty() ? "-" : base64_encode(file.mode)) << ' ' << file.inode << ' '
+            << file.declared_size << ' ' << file.order << ' '
+            << (file.content.empty() ? "-" : base64_encode(file.content)) << '\n';
     }
     const std::string text = out.str();
 
@@ -408,37 +515,70 @@ std::vector<RememberedFile> PersonaState::remembered_files(const std::string& pe
 namespace {
 
 std::vector<RememberedFile> cap_remembered(std::vector<RememberedFile> files) {
-    std::vector<RememberedFile> kept;
-    std::size_t total = 0;
-    // Newest first while the caps are applied, so a flood of new files
-    // evicts the oldest marks rather than the one just left.
-    for (const RememberedFile& newest : std::views::reverse(files)) {
-        RememberedFile file = newest;
-        if (!plain_name(file.name, 64)) {
+    // Clean and truncate first: a file past the per-file cap keeps its
+    // declared size and the head of its content, so it comes back the
+    // size it was, not vanished.
+    std::vector<RememberedFile> clean;
+    for (RememberedFile& file : files) {
+        if (!plain_file_name(file.name)) {
             continue;
         }
         if (!plain_name(file.owner, 32)) {
             file.owner = "root";
         }
+        if (!plain_mode(file.mode)) {
+            file.mode.clear();
+        }
         if (file.persona != "ssh" && file.persona != "telnet") {
             file.persona = "ssh";
+        }
+        if (file.declared_size < file.content.size()) {
+            file.declared_size = file.content.size();
         }
         if (file.content.size() > PersonaState::kMaxRememberedFileBytes) {
             file.content.resize(PersonaState::kMaxRememberedFileBytes);
         }
-        if (kept.size() >= PersonaState::kMaxRememberedFiles ||
-            total + file.content.size() > PersonaState::kMaxRememberedTotalBytes) {
-            continue;
-        }
-        if (std::ranges::any_of(kept, [&](const RememberedFile& other) {
-                return other.name == file.name && other.persona == file.persona;
-            })) {
-            continue;
-        }
-        total += file.content.size();
-        kept.push_back(std::move(file));
+        clean.push_back(std::move(file));
     }
-    std::ranges::reverse(kept);
+    // One entry per (persona, name): the newest of duplicates wins.
+    std::ranges::stable_sort(clean, [](const RememberedFile& a, const RememberedFile& b) {
+        return a.mtime_epoch != b.mtime_epoch ? a.mtime_epoch < b.mtime_epoch : a.order < b.order;
+    });
+    std::vector<RememberedFile> unique;
+    for (RememberedFile& file : clean) {
+        std::erase_if(unique, [&](const RememberedFile& other) {
+            return other.name == file.name && other.persona == file.persona;
+        });
+        unique.push_back(std::move(file));
+    }
+    // The caps are per persona: a flood on the SSH host must not expel
+    // the camera's marks. Newest first while they apply, so the oldest
+    // marks go, by mtime and then by the order they were left in.
+    std::vector<RememberedFile> kept;
+    for (const char* persona : {"ssh", "telnet"}) {
+        std::size_t count = 0;
+        std::size_t total = 0;
+        std::vector<RememberedFile> mine;
+        for (const RememberedFile& file : std::views::reverse(unique)) {
+            if (file.persona != persona) {
+                continue;
+            }
+            if (count >= PersonaState::kMaxRememberedFiles ||
+                total + file.content.size() > PersonaState::kMaxRememberedTotalBytes) {
+                continue;
+            }
+            ++count;
+            total += file.content.size();
+            mine.push_back(file);
+        }
+        std::ranges::reverse(mine);
+        kept.insert(
+            kept.end(), std::make_move_iterator(mine.begin()), std::make_move_iterator(mine.end()));
+    }
+    // Oldest first overall, the order remembered_files promises.
+    std::ranges::stable_sort(kept, [](const RememberedFile& a, const RememberedFile& b) {
+        return a.mtime_epoch != b.mtime_epoch ? a.mtime_epoch < b.mtime_epoch : a.order < b.order;
+    });
     return kept;
 }
 
@@ -475,7 +615,8 @@ std::vector<RememberedFile> PersonaState::update_remembered(std::vector<Remember
     std::vector<RememberedFile> kept = cap_remembered(std::move(merged));
     const auto same = [](const RememberedFile& a, const RememberedFile& b) {
         return a.name == b.name && a.content == b.content && a.owner == b.owner &&
-               a.mtime_epoch == b.mtime_epoch && a.persona == b.persona;
+               a.mtime_epoch == b.mtime_epoch && a.persona == b.persona && a.mode == b.mode &&
+               a.inode == b.inode && a.declared_size == b.declared_size && a.order == b.order;
     };
     if (!std::ranges::equal(kept, remembered_, same)) {
         remembered_ = kept;
@@ -523,8 +664,8 @@ void PersonaState::record_login(const std::string& user, LastLogin login) {
     }
     // The peer address and port are replaced, never stored: see
     // staged_login_address.
-    login.address = staged_login_address(user);
-    login.port = staged_login_port(user);
+    login.address = staged_login_address(user, login.epoch);
+    login.port = staged_login_port(user, login.epoch);
     const std::lock_guard lock(mutex_);
     last_logins_[user] = std::move(login);
     while (last_logins_.size() > kMaxLastLogins) {
@@ -534,6 +675,24 @@ void PersonaState::record_login(const std::string& user, LastLogin login) {
         last_logins_.erase(oldest);
     }
     save_locked();
+}
+
+int PersonaState::claim_session_pid(const std::string& persona, int step) {
+    const std::lock_guard lock(mutex_);
+    Persona& entry = personas_[persona];
+    if (entry.next_session_pid == 0) {
+        // A fresh persona starts where its shipped log left off, in
+        // the five digit range ps gives a pid.
+        entry.next_session_pid = 41122;
+    }
+    const int claimed = entry.next_session_pid;
+    int next = claimed + std::clamp(step, 1, 1000);
+    if (next > 89999) {
+        next = 30000 + (next - 90000);
+    }
+    entry.next_session_pid = next;
+    save_locked();
+    return claimed;
 }
 
 PersonaClock::PersonaClock(std::shared_ptr<PersonaState> state,

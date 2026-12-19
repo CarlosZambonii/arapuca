@@ -304,6 +304,7 @@ std::vector<std::string_view> split_path(std::string_view path) {
 Vfs::Vfs() {
     root_.is_directory = true;
     root_.mode = "drwxr-xr-x";
+    root_.inode = 2;  // ext4's root
 }
 
 Vfs Vfs::from_yaml(const std::string& yaml_text) {
@@ -384,6 +385,17 @@ Vfs Vfs::from_yaml(const std::string& yaml_text) {
         node->mtime_order = order;
     }
     vfs.mtime_order_ = order;
+
+    // Every node an inode, assigned in tree order so the same tree
+    // numbers the same on every load: stat, ls -i and find -ls agree,
+    // and none of them prints the 0 a fresh node starts with.
+    std::vector<VfsNode*> in_tree_order;
+    collect_nodes(vfs.root_, in_tree_order);
+    for (VfsNode* node : in_tree_order) {
+        if (node->inode == 0) {
+            node->inode = ++vfs.next_inode_;
+        }
+    }
 
     return vfs;
 }
@@ -875,8 +887,19 @@ void Vfs::share_inode(std::string_view source, std::string_view target) {
         }
         link->inode = original->inode;
         link->mtime = original->mtime;
+        link->mtime_epoch = original->mtime_epoch;
         link->mtime_order = original->mtime_order;
     }
+}
+
+bool Vfs::set_inode(std::string_view absolute_path, std::size_t inode) {
+    VfsNode* node = find_mutable(absolute_path);
+    if (node == nullptr || inode == 0) {
+        return false;
+    }
+    node->inode = inode;
+    next_inode_ = std::max(next_inode_, inode);
+    return true;
 }
 
 void Vfs::remove_generated(std::string_view absolute_path) {

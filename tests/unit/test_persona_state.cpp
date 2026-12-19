@@ -123,7 +123,7 @@ TEST(PersonaState, RememberedFilesAreCappedAgainstAFlood) {
                          1'800'000'000 + i});
     }
     flood.push_back({"../../etc/passwd", "nope", "root", 1});
-    flood.push_back({"good.txt", "hello\n", "deploy", 1'800'000'100});
+    flood.push_back({"good.txt", "hello\n", "deploy", 1'800'000'300});
     const auto kept = state.remember_files(flood);
     EXPECT_LE(kept.size(), PersonaState::kMaxRememberedFiles);
     std::size_t total = 0;
@@ -298,3 +298,121 @@ TEST(PersonaState, ARealPeerAddressInAnOldStateFileIsScrubbedOnLoad) {
     EXPECT_NE(log[0].find(address), std::string::npos) << log[0];
     std::filesystem::remove_all(path.parent_path());
 }
+
+namespace {
+
+// A4: the /tmp cap evicts by recency, not by name, and each persona
+// has its own cap: a flood on the SSH host must not expel the
+// camera's marks.
+TEST(PersonaState, RememberedCapEvictsOldestAndStaysPerPersona) {
+    PersonaState state;
+    std::vector<RememberedFile> flood;
+    for (int i = 0; i < 40; ++i) {
+        // Names in reverse alphabetical order of age: the newest is
+        // alphabetically first, so an alphabetical cap would drop it.
+        flood.push_back(
+            {"z" + std::to_string(100 - i) + ".txt", "x", "root", 1'800'000'000 + i, "ssh"});
+    }
+    const auto kept = state.update_remembered(flood, {}, "ssh");
+    ASSERT_EQ(kept.size(), PersonaState::kMaxRememberedFiles);
+    bool newest_kept = false;
+    bool oldest_kept = false;
+    for (const RememberedFile& file : kept) {
+        newest_kept = newest_kept || file.name == "z61.txt";
+        oldest_kept = oldest_kept || file.name == "z100.txt";
+    }
+    EXPECT_TRUE(newest_kept);
+    EXPECT_FALSE(oldest_kept);
+
+    (void)state.update_remembered({{"camera.txt", "c", "root", 10, "telnet"}}, {}, "telnet");
+    std::vector<RememberedFile> more;
+    for (int i = 0; i < 40; ++i) {
+        more.push_back({"flood" + std::to_string(i), "y", "root", 1'800'100'000 + i, "ssh"});
+    }
+    (void)state.update_remembered(more, {}, "ssh");
+    const auto camera = state.remembered_files("telnet");
+    ASSERT_EQ(camera.size(), 1U);
+    EXPECT_EQ(camera[0].name, "camera.txt");
+}
+
+// A4: a name with a space, the mode, the inode and the declared size
+// of a truncated file all survive the round trip to disk.
+TEST(PersonaState, RememberedFileKeepsNameModeInodeAndSize) {
+    const auto path = temp_state("tmpfile2");
+    {
+        PersonaState state(path);
+        RememberedFile file{"my mark.sh", std::string(9000, 'x'), "deploy", 1'800'000'123, "ssh"};
+        file.mode = "-rwxr-xr-x";
+        file.inode = 424242;
+        (void)state.remember_files({file});
+    }
+    {
+        PersonaState state(path);
+        const auto files = state.remembered_files();
+        ASSERT_EQ(files.size(), 1U);
+        EXPECT_EQ(files[0].name, "my mark.sh");
+        EXPECT_EQ(files[0].mode, "-rwxr-xr-x");
+        EXPECT_EQ(files[0].inode, 424242U);
+        // Truncated to the per-file cap, with the original size kept.
+        EXPECT_EQ(files[0].content.size(), PersonaState::kMaxRememberedFileBytes);
+        EXPECT_EQ(files[0].declared_size, 9000U);
+        EXPECT_EQ(files[0].mtime_epoch, 1'800'000'123);
+    }
+    std::filesystem::remove_all(path.parent_path());
+}
+
+// A5: session pids only move forward, across restarts too.
+TEST(PersonaState, SessionPidsOnlyMoveForwardAcrossRestarts) {
+    const auto path = temp_state("pids");
+    int first = 0;
+    int second = 0;
+    {
+        PersonaState state(path);
+        first = state.claim_session_pid("ssh", 100);
+        second = state.claim_session_pid("ssh", 100);
+        EXPECT_GT(second, first);
+    }
+    {
+        PersonaState state(path);
+        const int third = state.claim_session_pid("ssh", 100);
+        EXPECT_GT(third, second);
+    }
+    std::filesystem::remove_all(path.parent_path());
+}
+
+// A6: the staged login address and port vary by visit, deterministically:
+// the same visit always stages the same pair, later visits move.
+TEST(PersonaState, StagedLoginVariesByVisit) {
+    PersonaState state;
+    std::set<std::string> seen;
+    for (int visit = 0; visit < 8; ++visit) {
+        const std::int64_t epoch = 1'800'000'000 + visit * 3600;
+        state.record_login("deploy", {epoch, "203.0.113.7", 40000});
+        const auto login = state.last_login("deploy");
+        ASSERT_TRUE(login.has_value());
+        const auto record = login.value_or(arapuca::core::LastLogin{});
+        EXPECT_TRUE(record.address.starts_with("10.0.3.")) << record.address;
+        EXPECT_NE(record.address, "10.0.3.14");
+        EXPECT_NE(record.address, "10.0.3.22");
+        EXPECT_NE(record.address, "10.0.3.23");
+        seen.insert(record.address + ":" + std::to_string(record.port));
+    }
+    EXPECT_GT(seen.size(), 3U);
+    // Deterministic: recording the same visit again stages the same pair.
+    state.record_login("deploy", {1'800'000'000, "198.51.100.1", 12345});
+    const auto again = state.last_login("deploy");
+    ASSERT_TRUE(again.has_value());
+    const std::string pair = again->address + ":" + std::to_string(again->port);
+    EXPECT_TRUE(seen.contains(pair)) << pair;
+    // The auth log line for a visit names the same staged pair the
+    // MOTD will: scrubbing keeps an already staged address.
+    state.append_auth_log({"Dec 18 01:00:00 srv sshd[1]: Accepted password for deploy from " +
+                           again->address + " port " + std::to_string(again->port) + " ssh2"});
+    const auto log = state.auth_log_lines();
+    ASSERT_FALSE(log.empty());
+    EXPECT_NE(log.back().find(again->address), std::string::npos) << log.back();
+    EXPECT_NE(log.back().find("port " + std::to_string(again->port)), std::string::npos)
+        << log.back();
+}
+
+}  // namespace
