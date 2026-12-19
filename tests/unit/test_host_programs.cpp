@@ -558,7 +558,7 @@ TEST(HostPrograms, WgetAndCurlForms) {
     EXPECT_NE(std::string::npos, run("curl -sI http://example.com/").find("200 OK"));
     auto sh = make();
     (void)sh.execute("curl -s -o /tmp/c.html http://example.com/");
-    EXPECT_NE(std::string::npos, sh.execute("head -c 20 /tmp/c.html").output.find("#!/bin/sh"));
+    EXPECT_NE(std::string::npos, sh.execute("head -c 20 /tmp/c.html").output.find("<!DOCTYPE"));
 }
 
 TEST(HostPrograms, WhoWUptimeLast) {
