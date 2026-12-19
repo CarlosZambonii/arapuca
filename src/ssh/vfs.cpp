@@ -616,11 +616,21 @@ std::vector<std::string> Vfs::list(std::string_view absolute_path) const {
 }
 
 bool Vfs::create_file(std::string_view absolute_path, std::string content) {
+    // The character devices are sinks, not files: writing one keeps
+    // nothing, so a download to /dev/null cannot poison the session's
+    // /dev/null for the next cat. /dev/full refuses, as it does.
+    const auto sink = canonical(absolute_path, true);
+    if (sink && (*sink == "/dev/null" || *sink == "/dev/zero")) {
+        return true;
+    }
+    if (sink && *sink == "/dev/full") {
+        return false;
+    }
     if (created_ >= kMaxCreatedNodes) {
         return false;
     }
     // Through a link at the end, the file created is the link's target.
-    const auto target = canonical(absolute_path, true);
+    const auto target = sink;
     if (!target) {
         return false;
     }
@@ -664,6 +674,12 @@ Vfs::WriteResult Vfs::write_file(std::string_view absolute_path,
     const auto target = canonical(absolute_path, true);
     if (!target) {
         return WriteResult::Loop;
+    }
+    if (*target == "/dev/null" || *target == "/dev/zero") {
+        return WriteResult::Ok;  // the sink keeps nothing
+    }
+    if (*target == "/dev/full") {
+        return WriteResult::Limit;
     }
     std::string leaf;
     VfsNode* parent = parent_of(*target, leaf);

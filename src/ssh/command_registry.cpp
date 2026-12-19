@@ -2021,6 +2021,9 @@ std::string content_type_of(const std::string& name) {
 std::string save_download(ShellContext& context, const std::string& name, const std::string& body) {
     const std::string resolved = context.resolve(name);
     const std::string path = context.vfs.canonical(resolved, true).value_or(resolved);
+    if (path == "/dev/null") {
+        return {};  // the sink takes the download and keeps nothing
+    }
     const VfsNode* existing = context.vfs.find(path);
     if (existing != nullptr && existing->is_directory) {
         return "Is a directory";
@@ -2341,9 +2344,11 @@ CommandOutcome cmd_curl(ShellContext& context, const std::vector<std::string>& a
             continue;
         }
         const std::string body = staged_download_body(url);
-        const std::string name = !output_name.empty() ? output_name
-                                 : remote_name        ? basename_of(url)
-                                                      : std::string();
+        // -o - is stdout, as wget -O - is; it never makes a file '-'.
+        const std::string name = output_name == "-"    ? std::string()
+                                 : !output_name.empty() ? output_name
+                                 : remote_name          ? basename_of(url)
+                                                        : std::string();
         if (verbose) {
             outcome.error += std::format(
                 "*   Trying {}:{}...\n"
@@ -2525,6 +2530,32 @@ CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& 
                     argv.front() + " --help' for more information.\n");
     }
     const bool is_chmod = argv.front() == "chmod";
+    // chown's operand is owner[:group]; an owner or group the host
+    // does not have is refused before any file is touched.
+    std::string new_owner;
+    std::string new_group;
+    if (!is_chmod) {
+        new_owner = words.front();
+        if (const std::size_t colon = new_owner.find(':'); colon != std::string::npos) {
+            new_group = new_owner.substr(colon + 1);
+            new_owner = new_owner.substr(0, colon);
+        }
+        const auto numeric = [](const std::string& text) {
+            return !text.empty() && text.find_first_not_of("0123456789") == std::string::npos;
+        };
+        const VfsNode* passwd = context.vfs.find("/etc/passwd");
+        if (!new_owner.empty() && !numeric(new_owner) && passwd != nullptr &&
+            passwd->content.find("\n" + new_owner + ":") == std::string::npos &&
+            !passwd->content.starts_with(new_owner + ":")) {
+            return fail("chown: invalid user: '" + words.front() + "'\n");
+        }
+        const VfsNode* group_file = context.vfs.find("/etc/group");
+        if (!new_group.empty() && !numeric(new_group) && group_file != nullptr &&
+            group_file->content.find("\n" + new_group + ":") == std::string::npos &&
+            !group_file->content.starts_with(new_group + ":")) {
+            return fail("chown: invalid group: '" + words.front() + "'\n");
+        }
+    }
     CommandOutcome outcome;
     for (std::size_t i = 1; i < words.size(); ++i) {
         const std::string path = context.resolve(words[i]);
@@ -2535,19 +2566,37 @@ CommandOutcome cmd_chmod(ShellContext& context, const std::vector<std::string>& 
             outcome.status = 1;
             continue;
         }
-        if (context.username != "root" && node->owner != context.username) {
-            outcome.error += argv.front() + ": changing permissions of '" + words[i] +
-                             "': Operation not permitted\n";
+        if (is_chmod) {
+            if (context.username != "root" && node->owner != context.username) {
+                outcome.error += "chmod: changing permissions of '" + words[i] +
+                                 "': Operation not permitted\n";
+                outcome.status = 1;
+                continue;
+            }
+            if (!context.vfs.set_mode(
+                    path, apply_mode(node->mode, words.front(), node->is_directory))) {
+                // chattr +i: the change is refused even to root.
+                outcome.error +=
+                    "chmod: changing permissions of '" + words[i] + "': Operation not permitted\n";
+                outcome.status = 1;
+            }
+            continue;
+        }
+        // Only root gives a file away; an ordinary user may move its
+        // own file to a group it belongs to, and nothing else.
+        const std::string owner = new_owner.empty() ? node->owner : new_owner;
+        const std::string group = new_group.empty() ? node->group : new_group;
+        const bool allowed =
+            context.username == "root" ||
+            (node->owner == context.username && owner == node->owner &&
+             (group == node->group || identity_of(context).in_group(group)));
+        if (!allowed) {
+            outcome.error +=
+                "chown: changing ownership of '" + words[i] + "': Operation not permitted\n";
             outcome.status = 1;
             continue;
         }
-        if (is_chmod && !context.vfs.set_mode(
-                            path, apply_mode(node->mode, words.front(), node->is_directory))) {
-            // chattr +i: the change is refused even to root.
-            outcome.error +=
-                "chmod: changing permissions of '" + words[i] + "': Operation not permitted\n";
-            outcome.status = 1;
-        }
+        (void)context.vfs.set_owner(path, owner, group);
     }
     return outcome;
 }
@@ -2843,8 +2892,13 @@ CommandOutcome cmd_touch(ShellContext& context, const std::vector<std::string>& 
                 outcome.error +=
                     "touch: setting times of '" + target + "': Operation not permitted\n";
                 outcome.status = 1;
-            } else if (may_write(context, context.vfs.canonical(path, true).value_or(path))) {
+            } else if (context.username == "root" || node->owner == context.username ||
+                       may_write(context, context.vfs.canonical(path, true).value_or(path))) {
                 context.vfs.touch(context.vfs.canonical(path, true).value_or(path));
+            } else {
+                outcome.error +=
+                    "touch: setting times of '" + target + "': Permission denied\n";
+                outcome.status = 1;
             }
             continue;
         }

@@ -26,6 +26,7 @@ add_executable(arapuca_unit_tests
     unit/test_script_parser.cpp
     unit/test_session_classifier.cpp
     unit/test_shell.cpp
+    unit/test_shell_persona_round1.cpp
     unit/test_text_commands.cpp
     unit/test_shell_builtins.cpp
     unit/test_shell_bash_parity.cpp
