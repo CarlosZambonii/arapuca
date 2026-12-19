@@ -55,17 +55,17 @@ std::int64_t json_epoch(const nlohmann::json& object, const char* key) {
     const auto& value = object.at(key);
     if (value.is_number_unsigned()) {
         return static_cast<std::int64_t>(
-            std::min<std::uint64_t>(value.get<std::uint64_t>(), 253402300799ULL));
+            std::min<std::uint64_t>(value.get<std::uint64_t>(), 4102444800ULL));
     }
     if (value.is_number_integer()) {
-        return std::clamp<std::int64_t>(value.get<std::int64_t>(), 0, 253402300799LL);
+        return std::clamp<std::int64_t>(value.get<std::int64_t>(), 0, 4102444800LL);
     }
     if (value.is_number_float()) {
         const double number = value.get<double>();
         if (!(number > 0.0)) {
             return 0;
         }
-        return static_cast<std::int64_t>(std::min(number, 253402300799.0));
+        return static_cast<std::int64_t>(std::min(number, 4102444800.0));
     }
     return 0;
 }
