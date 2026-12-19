@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -539,6 +540,61 @@ TEST(PersonaRound1, LastAndGroupsAnswerTheirArguments) {
     const auto groups = sh.execute("groups nosuchuser");
     EXPECT_NE(0, groups.status);
     EXPECT_TRUE(contains(groups.error, "no such user")) << groups.error;
+}
+
+TEST(PersonaRound1, PingAnswersOnlyWhatWouldAnswer) {
+    auto sh = make();
+    // Reserved and documentation addresses do not answer.
+    for (const char* target : {"192.0.2.1",
+                               "198.51.100.1",
+                               "203.0.113.1",
+                               "240.0.0.1",
+                               "224.0.0.1",
+                               "0.0.0.0",
+                               "255.255.255.255"}) {
+        const auto result = sh.execute(std::string("ping -c1 -W1 ") + target);
+        EXPECT_FALSE(contains(result.output, "bytes from")) << target << result.output;
+        EXPECT_NE(0, result.status) << target;
+    }
+    EXPECT_TRUE(contains(sh.execute("ping -c1 8.8.8.8").output, "bytes from"));
+    // -c is validated, -s sizes the packet.
+    EXPECT_NE(0, sh.execute("ping -c 0 8.8.8.8").status);
+    EXPECT_TRUE(contains(sh.execute("ping -c abc 8.8.8.8").error, "bad number of packets"));
+    EXPECT_TRUE(contains(sh.execute("ping -c1 -s 100 8.8.8.8").output, "108 bytes from"));
+    EXPECT_TRUE(contains(sh.execute("ping -c1 -s 100 8.8.8.8").output, "100(128) bytes"));
+    // Two pings in the same second do not share every time.
+    const std::string first = sh.execute("ping -c3 8.8.8.8").output;
+    std::set<std::string> times;
+    std::size_t at = 0;
+    while ((at = first.find("time=", at)) != std::string::npos) {
+        times.insert(first.substr(at, 12));
+        ++at;
+    }
+    EXPECT_GT(times.size(), 1U) << first;
+}
+
+TEST(PersonaRound1, SleepAndDateSpeakGnu) {
+    auto sh = make();
+    EXPECT_TRUE(contains(sh.execute("sleep --help").output, "Usage: sleep"));
+    EXPECT_TRUE(contains(sh.execute("sleep --version").output, "sleep (GNU coreutils)"));
+    EXPECT_EQ(0, sh.execute("sleep 0").status);
+    // date -d relative and absolute forms
+    const std::string tomorrow = sh.execute("date -d tomorrow +%F").output;
+    const std::string today = sh.execute("date +%F").output;
+    EXPECT_NE(tomorrow, today);
+    EXPECT_EQ("2026-01-02\n", sh.execute("date -d '2026-01-02' +%F").output);
+    EXPECT_EQ("2026-01-03\n", sh.execute("date -d '2026-01-02 +1 day' +%F").output);
+    EXPECT_NE(sh.execute("date -d yesterday +%F").output, today);
+    EXPECT_NE(0, sh.execute("date -d 'next funday'").status);
+}
+
+TEST(PersonaRound1, HostnamePropagates) {
+    auto sh = make();
+    (void)sh.execute("hostname srv-web-07");
+    EXPECT_EQ("srv-web-07\n", sh.execute("hostname").output);
+    EXPECT_EQ("srv-web-07\n", sh.execute("cat /etc/hostname").output);
+    const std::string netstat = sh.execute("netstat -tn").output;
+    EXPECT_FALSE(contains(netstat, "srv-web-03")) << netstat;
 }
 
 }  // namespace

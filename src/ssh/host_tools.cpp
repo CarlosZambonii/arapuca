@@ -104,20 +104,48 @@ bool parse_ipv4(std::string_view text, std::array<int, 4>& bytes) {
 
 struct PingArgs {
     long count = 4;
+    long size = 56;
     std::string target;
+    std::string error;
 };
 
-PingArgs parse_ping_args(const std::vector<std::string>& argv) {
+PingArgs parse_ping_args(const std::vector<std::string>& argv, bool busybox) {
     PingArgs args;
+    const auto number = [&](const std::string& given, long& into, const char* what) {
+        long parsed = 0;
+        const auto [end, failure] =
+            std::from_chars(given.data(), given.data() + given.size(), parsed);
+        if (failure != std::errc{} || end != given.data() + given.size() || parsed < 0) {
+            args.error = busybox ? "ping: invalid number '" + given + "'\n"
+                                 : "ping: " + std::string(what) + ": '" + given + "'\n";
+            return;
+        }
+        into = parsed;
+    };
     for (std::size_t i = 1; i < argv.size(); ++i) {
         const std::string& word = argv[i];
         if (word == "-c" && i + 1 < argv.size()) {
-            args.count = std::strtol(argv[++i].c_str(), nullptr, 10);
+            number(argv[++i], args.count, "bad number of packets to transmit");
+            if (args.count == 0 && args.error.empty()) {
+                args.error = "ping: bad number of packets to transmit\n";
+            }
         } else if (word.starts_with("-c") && word.size() > 2) {
-            args.count = std::strtol(word.substr(2).c_str(), nullptr, 10);
-        } else if ((word == "-W" || word == "-w" || word == "-i" || word == "-s" || word == "-t") &&
+            number(word.substr(2), args.count, "bad number of packets to transmit");
+            if (args.count == 0 && args.error.empty()) {
+                args.error = "ping: bad number of packets to transmit\n";
+            }
+        } else if (word == "-s" && i + 1 < argv.size()) {
+            number(argv[++i], args.size, "bad packet size");
+        } else if (word.starts_with("-s") && word.size() > 2) {
+            number(word.substr(2), args.size, "bad packet size");
+        } else if ((word == "-W" || word == "-w" || word == "-i" || word == "-t") &&
                    i + 1 < argv.size()) {
             ++i;  // an option with a value the staging does not need
+        } else if (word.starts_with('-') && word.size() > 1 &&
+                   word.find_first_not_of("-46nqvf") != std::string::npos) {
+            if (args.error.empty()) {
+                args.error = "ping: invalid option -- '" + std::string(1, word[1]) + "'\n";
+            }
         } else if (!word.starts_with('-')) {
             args.target = word;
         }
@@ -144,6 +172,7 @@ struct PingStage {
     std::string own;
     bool lan = false;
     bool answers = false;
+    bool unreachable = false;
     std::uint32_t hash = 0;
     double base = 0.0;
     int ttl = 64;
@@ -169,10 +198,22 @@ PingStage stage_ping(const ShellContext& context,
         (!camera && (address == "10.0.3.9" || address == "10.0.3.22" || address == "10.0.3.23"));
     const bool private_address = bytes[0] == 10 ||
                                  (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
-                                 (bytes[0] == 192 && bytes[1] == 168);
+                                 (bytes[0] == 192 && bytes[1] == 168) ||
+                                 (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) ||
+                                 (bytes[0] == 169 && bytes[1] == 254);
+    // Reserved, documentation, benchmarking, multicast and broadcast
+    // addresses have no host behind them to answer.
+    const bool unanswerable =
+        bytes[0] == 0 || bytes[0] >= 224 ||
+        (bytes[0] == 192 && bytes[1] == 0 && (bytes[2] == 0 || bytes[2] == 2)) ||
+        (bytes[0] == 198 && bytes[1] == 51 && bytes[2] == 100) ||
+        (bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113) ||
+        (bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19)) ||
+        (bytes[0] == 192 && bytes[1] == 88 && bytes[2] == 99);
+    stage.unreachable = stage.lan && !neighbour && !named;
     // A name the resolver answered with a LAN address is a host that
     // is there; a bare numeric probe of the empty subnet is not.
-    stage.answers = neighbour || !private_address || (named && stage.lan);
+    stage.answers = !unanswerable && (neighbour || !private_address || (named && stage.lan));
 
     // A stable per-target latency: sub-millisecond on the LAN, a dozen
     // milliseconds to a public address, drifting a little per packet.
@@ -183,7 +224,10 @@ PingStage stage_ping(const ShellContext& context,
     // The host drifts as time passes: two runs a second apart do not
     // print the same times to the microsecond, as a real link would not.
     const auto uptime = static_cast<std::uint64_t>(host_clock(context)->uptime_seconds());
+    const auto nanos =
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
     hash ^= static_cast<std::uint32_t>(uptime * 2654435761ULL);
+    hash ^= static_cast<std::uint32_t>(nanos >> 10U);
     hash *= 16777619U;
     stage.hash = hash;
     if (address == "127.0.0.1") {
@@ -204,11 +248,12 @@ struct PingTally {
     double highest = 0.0;
 };
 
-std::string ping_replies(bool busybox, const PingStage& stage, long count, PingTally& tally) {
+std::string ping_replies(
+    bool busybox, const PingStage& stage, long count, long size, PingTally& tally) {
     std::string out;
     for (long seq = 1; seq <= count; ++seq) {
         if (!stage.answers) {
-            if (!busybox) {
+            if (!busybox && stage.unreachable) {
                 out += std::format(
                     "From {} icmp_seq={} Destination Host Unreachable\n", stage.own, seq);
             }
@@ -222,13 +267,15 @@ std::string ping_replies(bool busybox, const PingStage& stage, long count, PingT
         tally.highest = std::max(tally.highest, time);
         ++tally.received;
         if (busybox) {
-            out += std::format("64 bytes from {}: seq={} ttl={} time={:.3f} ms\n",
+            out += std::format("{} bytes from {}: seq={} ttl={} time={:.3f} ms\n",
+                               size + 8,
                                stage.address,
                                seq - 1,
                                stage.ttl,
                                time);
         } else {
-            out += std::format("64 bytes from {}: icmp_seq={} ttl={} time={:.3f} ms\n",
+            out += std::format("{} bytes from {}: icmp_seq={} ttl={} time={:.3f} ms\n",
+                               size + 8,
                                stage.address,
                                seq,
                                stage.ttl,
@@ -281,7 +328,10 @@ std::string ping_statistics(bool busybox,
 
 CommandOutcome cmd_ping(ShellContext& context, const std::vector<std::string>& argv) {
     const bool busybox = context.persona == Persona::Busybox;
-    const PingArgs args = parse_ping_args(argv);
+    const PingArgs args = parse_ping_args(argv, busybox);
+    if (!args.error.empty()) {
+        return fail(args.error, 2);
+    }
     if (args.target.empty()) {
         return ping_usage(busybox);
     }
@@ -301,10 +351,14 @@ CommandOutcome cmd_ping(ShellContext& context, const std::vector<std::string>& a
 
     const PingStage stage = stage_ping(context, busybox, address, bytes, address != args.target);
     std::string out =
-        busybox ? std::format("PING {} ({}): 56 data bytes\n", args.target, address)
-                : std::format("PING {} ({}) 56(84) bytes of data.\n", args.target, address);
+        busybox ? std::format("PING {} ({}): {} data bytes\n", args.target, address, args.size)
+                : std::format("PING {} ({}) {}({}) bytes of data.\n",
+                              args.target,
+                              address,
+                              args.size,
+                              args.size + 28);
     PingTally tally;
-    out += ping_replies(busybox, stage, count, tally);
+    out += ping_replies(busybox, stage, count, args.size, tally);
     out += ping_statistics(busybox, args.target, count, tally);
     CommandOutcome outcome = ok(std::move(out));
     outcome.status = tally.received > 0 ? 0 : 1;

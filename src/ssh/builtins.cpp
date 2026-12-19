@@ -5031,6 +5031,23 @@ int Interpreter::b_env(Args& argv, Io& io) {
 }
 
 int Interpreter::b_sleep(Args& argv, Io& io) {
+    if (argv.size() >= 2 && ctx_->persona != Persona::Busybox && argv[1] == "--help") {
+        out(io,
+            "Usage: sleep NUMBER[SUFFIX]...\n"
+            "  or:  sleep OPTION\n"
+            "Pause for NUMBER seconds.  SUFFIX may be 's' for seconds (the default),\n"
+            "'m' for minutes, 'h' for hours or 'd' for days.  Unlike most\n"
+            "implementations that require NUMBER be an integer, here NUMBER may be\n"
+            "an arbitrary floating point number.  Given two or more arguments, pause\n"
+            "for the amount of time specified by the sum of their values.\n\n"
+            "      --help        display this help and exit\n"
+            "      --version     output version information and exit\n");
+        return 0;
+    }
+    if (argv.size() >= 2 && ctx_->persona != Persona::Busybox && argv[1] == "--version") {
+        out(io, "sleep (GNU coreutils) 8.32\n");
+        return 0;
+    }
     if (argv.size() < 2) {
         err(io,
             argv.front() + ": missing operand\nTry '" + argv.front() +

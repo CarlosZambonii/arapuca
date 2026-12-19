@@ -4318,7 +4318,18 @@ CommandOutcome cmd_hostname(ShellContext& context, const std::vector<std::string
             if (context.username != "root") {
                 return fail("hostname: you must be root to change the host name\n", 1);
             }
+            const std::string previous = context.hostname;
             context.hostname = word;
+            context.vfs.set_generated("/etc/hostname", word + "\n");
+            if (const VfsNode* hosts = context.vfs.find("/etc/hosts")) {
+                std::string content = hosts->content;
+                std::size_t at = 0;
+                while ((at = content.find(previous, at)) != std::string::npos) {
+                    content.replace(at, previous.size(), word);
+                    at += word.size();
+                }
+                context.vfs.set_generated("/etc/hosts", std::move(content));
+            }
             return ok();
         }
     }
