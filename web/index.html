@@ -20,6 +20,7 @@
      link rel=icon is present. -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0f17'/%3E%3Cpath d='M7 10l6 6-6 6' fill='none' stroke='%23f2a33c' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='17' y='20' width='9' height='3' rx='1.5' fill='%23f2a33c'/%3E%3C/svg%3E">
 
+<meta name="theme-color" content="#080c18">
 <link rel="canonical" href="https://carloszambonii.github.io/arapuca/">
 
 <!-- The link preview. og:image has to be an absolute URL and a file that
@@ -51,14 +52,13 @@
 </head>
 
 <body>
+<a class="skip" href="#main" data-i18n="skipLink">Skip to the content</a>
 <div class="wrap">
 
   <header class="masthead">
     <div class="topline">
       <p class="eyebrow"><span class="pulse" aria-hidden="true"></span><span id="status">live sensor</span><span id="uptime" class="uptime"></span></p>
       <div class="topline-right">
-      <button type="button" class="theme-btn" id="theme-btn" aria-pressed="false"
-              data-i18n-label="themeLabel" aria-label="Phosphor mode">CRT</button>
       <div class="lang" role="group" aria-label="Language">
         <button type="button" class="lang-btn" data-lang="en">EN</button>
         <button type="button" class="lang-btn" data-lang="pt">PT</button>
@@ -80,14 +80,22 @@
 
       <div class="hero-globe">
         <div class="map-frame">
-          <svg id="map" role="img" tabindex="0"
+          <svg id="map" role="group" tabindex="0" data-i18n-label="mapLabel"
                aria-label="A globe of attack origins. Drag to spin it, scroll or pinch to zoom."></svg>
           <div class="map-zoom">
             <button type="button" id="zoom-in" aria-label="Zoom in" data-i18n-label="zoomIn">+</button>
             <button type="button" id="zoom-out" aria-label="Zoom out" data-i18n-label="zoomOut">−</button>
             <button type="button" id="zoom-reset" aria-label="Reset the view" data-i18n-label="zoomReset">⟲</button>
           </div>
+          <button type="button" class="tour" id="tour" aria-pressed="false">Tour the origins</button>
           <div class="map-hint" data-i18n="mapHint">drag to spin, scroll or pinch to zoom</div>
+          <div class="globe-card" id="globe-card" hidden>
+            <button type="button" class="card-close" id="card-close" data-i18n-label="cardClose" aria-label="Close">×</button>
+            <p class="card-name" id="card-name"></p>
+            <p class="card-sub" id="card-sub"></p>
+            <dl id="card-figures"></dl>
+            <p class="card-cities" id="card-cities"></p>
+          </div>
           <div class="tip" id="tip" hidden></div>
         </div>
         <div class="legend">
@@ -95,13 +103,20 @@
           <div class="ramp" id="ramp"></div>
           <span data-i18n="more">more</span>
         </div>
+        <p class="ticker" id="ticker" hidden>
+          <span class="ticker-label" data-i18n="tickerLabel">last recorded</span>
+          <span class="ticker-line" id="ticker-line"></span>
+        </p>
       </div>
     </div>
 
+    <noscript><p class="noscript">This page draws its figures with JavaScript. The same data is in
+      <a href="data/live.json">data/live.json</a>.</p></noscript>
     <div class="stats" id="stats"></div>
+    <ul class="facts" id="facts" hidden></ul>
     <p class="legend-note" id="samples-note" data-i18n-html="samplesNote" hidden>The samples themselves are never published. The <a href="https://raw.githubusercontent.com/CarlosZambonii/arapuca/main/iocs/latest-hashes.csv" target="_blank" rel="noopener">public hash feed</a> lists the SHA-256 of the samples captured in the last day; the daily snapshots in iocs/ hold the days before.</p>
 
-    <div class="invite">
+    <div class="invite" id="invite">
       <h2 data-i18n="inviteTitle">Try to get in</h2>
       <p data-i18n="inviteBody">
         SSH on 22, Telnet on 23 as a BusyBox device, HTTP on 80 and 8080. Guess a
@@ -113,6 +128,7 @@
       <div class="finder">
         <input type="text" id="finder-input" inputmode="numeric" autocomplete="off"
                spellcheck="false" data-i18n-ph="finderPlaceholder"
+               data-i18n-label="finderLabel" aria-label="Your IPv4 address"
                placeholder="your address, e.g. 203.0.113.x">
         <button type="button" id="finder-go" data-i18n="finderGo">find me</button>
         <p class="finder-note" id="finder-note" aria-live="polite"></p>
@@ -132,14 +148,36 @@
     </div>
   </header>
 
-  <section>
+  <nav class="toc" id="toc" aria-label="Sections of the page" data-i18n-label="navLabel">
+    <a href="#activity-section" data-i18n="activityTitle">When they attack</a>
+    <a href="#origin-section" data-i18n="originTitle">Where it comes from</a>
+    <a href="#replay-section" data-i18n="replayTitle">Watch an attacker</a>
+    <a href="#shell-section" data-i18n="shellTitle">Try it yourself</a>
+    <a href="#tries-section" data-i18n="triesTitle">What they try</a>
+    <a href="#tech-section" data-i18n="attackTitle">MITRE ATT&amp;CK</a>
+    <a href="#feed-section" data-i18n="recentTitle">Recent attempts</a>
+  </nav>
+
+  <main id="main" tabindex="-1">
+  <section id="activity-section" hidden>
+    <div class="section-head">
+      <h2 data-i18n="activityTitle">When they attack</h2>
+      <div class="range" id="timeline-range" role="group" aria-label="Chart period" data-i18n-label="rangeLabel">
+        <button type="button" data-range="days" data-i18n="rangeDays">30 days</button>
+        <button type="button" data-range="hours" data-i18n="rangeHours">48 hours</button>
+      </div>
+    </div>
+    <div class="timeline" id="timeline">
+      <svg id="timeline-svg" role="group" tabindex="0" data-i18n-label="timelineLabel"
+           aria-label="Events over time. Use the arrow keys to walk the columns."></svg>
+      <div class="timeline-caption" id="timeline-caption" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section id="origin-section">
     <div class="section-head">
       <h2 data-i18n="originTitle">Where it comes from</h2>
       <span class="note" id="window-note">last 30 days</span>
-    </div>
-    <div class="timeline" id="timeline" hidden>
-      <svg id="timeline-svg" role="img" aria-label="Attacks per day"></svg>
-      <div class="timeline-caption" id="timeline-caption"></div>
     </div>
     <p class="map-caveat" id="map-caveat" hidden></p>
     <div class="map-layout">
@@ -180,6 +218,10 @@
       Played back at the gaps the attacker left between commands. Nothing ran:
       every answer was fabricated.
     </p>
+    <p class="replay-caveat" data-i18n="redactNote">
+      The markers stand where an attacker typed something this page does not
+      publish: addresses, files, passwords.
+    </p>
   </section>
 
   <section id="shell-section" hidden>
@@ -208,7 +250,7 @@
     </p>
   </section>
 
-  <section>
+  <section id="tries-section">
     <div class="section-head">
       <h2 data-i18n="triesTitle">What they try</h2>
       <span class="note" data-i18n="triesNote">credentials and commands</span>
@@ -243,10 +285,11 @@
       </div>
       <div class="col">
         <h3 data-i18n="passwords">Passwords</h3>
-        <div class="treemap"><svg id="pwmap" role="img" aria-label="Passwords by how often they were tried"></svg></div>
+        <div class="treemap"><svg id="pwmap" role="group" data-i18n-label="treemapLabel" aria-label="Passwords by how often they were tried"></svg></div>
         <p class="legend-note" data-i18n="treemapNote">
           Area is how often each was tried. Click one to check it above.
         </p>
+        <p class="legend-note" id="pwmap-left" hidden></p>
       </div>
     </div>
 
@@ -280,6 +323,7 @@
     <div class="chips" id="service-chips" role="group" aria-label="Filter by service"></div>
     <div class="feed" id="feed"></div>
   </section>
+  </main>
 
   <footer>
     <div class="foot-rows">
@@ -310,8 +354,6 @@
      script-src 'self'. Provenance and refresh instructions: web/data/README.md
      and web/vendor/README.md. Only d3-geo is used, not the full d3 bundle,
      which keeps this at 60 KB rather than 280 KB. -->
-  <div class="crt" aria-hidden="true"></div>
-
   <!-- The daemon starting up, typed out. Hidden unless the script shows it,
        so a page whose JavaScript never runs is never covered by it. -->
   <div class="boot" id="boot" hidden>
