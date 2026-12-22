@@ -59,6 +59,9 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Changed
 
+- cpp-httplib moved from v0.70.0 to v0.72.0, with the admission patch
+  rebased. A `Range` on a decoy file is now answered with 206, as Apache
+  does, instead of the whole file.
 - The SSH wire looks like OpenSSH 8.9 on Ubuntu 22.04: its KEXINIT
   algorithm lists in its order, RSA and ECDSA host keys beside the
   ed25519 one, `publickey` and `keyboard-interactive` offered beside
