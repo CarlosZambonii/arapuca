@@ -364,6 +364,9 @@ gh secret set NEW_RELIC_API_KEY
 # The operator's own addresses, comma separated, kept out of the feed,
 # the page and the report. A secret: the list names the access path.
 gh secret set ARAPUCA_EXCLUDED_SOURCES
+# The write deploy key the scheduled jobs push to main with; creating it is in
+# docs/REPOSITORY-PROTECTION.md.
+gh secret set DATA_PUSH_KEY < data_push_key
 gh variable set NEW_RELIC_REGION --body US
 gh variable set ARAPUCA_SENSOR_NAME --body arapuca-sa-saopaulo-1
 # Older names the sensor reported under, comma separated, if it was renamed.

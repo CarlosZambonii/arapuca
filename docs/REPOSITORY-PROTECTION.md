@@ -1,19 +1,16 @@
 # Protecting main
 
-`main` has no branch protection and no ruleset (checked 18 December
-2026: the protection endpoint answers 404 and the ruleset list is
-empty). CI, CodeQL and the container publish are separate workflows
-with no `needs` between them, so a push to `main` builds, signs and
-publishes `:latest` even when the tests are red. That has already
-happened: one push had CI, Container and CodeQL red on `main` and
-the next merge went over the top. The cosign signature attests where
-the image came from, not that it passed anything.
+One ruleset, "main is protected", covers the default branch. CI, CodeQL
+and the container publish are separate workflows with no `needs` between
+them, so without it a push to `main` builds, signs and publishes `:latest`
+even when the tests are red. That happened once: one push had CI, Container
+and CodeQL red on `main` and the next merge went over the top. The cosign
+signature attests where the image came from, not that it passed anything.
 
-This is repository configuration, so only the repository owner can
-turn it on. Nothing in the tree can do it, which is why this file
-exists: the exact steps, ready to run once.
+This is repository configuration, not code, so this file records what it is
+and how to recreate it.
 
-## The rule to create
+## The rule
 
 One ruleset on the default branch:
 
@@ -21,14 +18,15 @@ One ruleset on the default branch:
 * changes land through a pull request (zero required approvals: this
   is a one person repository, the point is the checks, not review);
 * the required status checks below must be green before merging;
-* GitHub Actions bypasses the rule, because the IoC, live map and
-  report workflows commit data (`iocs/`, `reports/`, `web/data/`)
-  straight to `main` on a schedule. Without the bypass those jobs
-  start failing the day the rule is created. Know what that grants:
-  the bypass is for the Actions app, not for those three workflows,
-  so any workflow run in this repository can push past the rule.
-  That is the price of the scheduled data commits; the alternative
-  is a separate branch or a fine-grained token for them.
+* deploy keys bypass the rule, because the IoC, live map and report
+  workflows commit data (`iocs/`, `reports/`, `web/data/`) straight to
+  `main` on a schedule. A personal repository cannot name the GitHub
+  Actions app as a bypass actor (the API answers 422), so those three
+  jobs push with a deploy key instead. Know what that grants: the bypass
+  is for every deploy key with write access, so this repository must have
+  exactly one, and whoever holds it can push past the rule. Its private
+  half exists only as the `DATA_PUSH_KEY` secret, and only the push step
+  (`scripts/push_data.sh`) reads it.
 * Each required check names the GitHub Actions integration
   (`integration_id` 15368). Without it, any app that can report a
   status with the same context name satisfies the check.
@@ -57,17 +55,25 @@ Two deliberate exclusions:
   let a registry outage block every merge, and it checks the last
   deploy, not the change under review.
 
-One consequence to know before turning it on: CI and CodeQL ignore
+One consequence to know: CI and CodeQL ignore
 `iocs/**` and `reports/**`, so a human pull request that changes
 only data never reports the required checks and cannot merge
-without an admin bypass. The scheduled workflows are unaffected,
-they bypass as GitHub Actions and push directly.
+until the rule is relaxed. The scheduled workflows are unaffected: they
+push directly with the deploy key.
 
 ## Creating it
 
-Save this as `ruleset.json` (the bypass actor 15368 is the GitHub
-Actions app, verified against `gh api /apps/github-actions`) and
-create the ruleset:
+First the key. Rotating it is the same four commands, after deleting the
+old one under Settings, Deploy keys:
+
+```bash
+ssh-keygen -t ed25519 -N "" -C "arapuca data jobs" -f data_push_key
+gh repo deploy-key add data_push_key.pub --allow-write --title "data jobs"
+gh secret set DATA_PUSH_KEY < data_push_key
+shred -u data_push_key data_push_key.pub
+```
+
+Then save this as `ruleset.json` and create the ruleset:
 
 ```bash
 gh api --method POST repos/CarlosZambonii/arapuca/rulesets \
@@ -81,8 +87,8 @@ gh api --method POST repos/CarlosZambonii/arapuca/rulesets \
   "enforcement": "active",
   "bypass_actors": [
     {
-      "actor_id": 15368,
-      "actor_type": "Integration",
+      "actor_id": null,
+      "actor_type": "DeployKey",
       "bypass_mode": "always"
     }
   ],
@@ -184,8 +190,8 @@ The same thing by hand: Settings, Rules, Rulesets, New branch
 ruleset; target the default branch; tick restrict deletions, block
 force pushes and require a pull request before merging with zero
 required approvals; tick require status checks to pass and add the
-fourteen checks above; under bypass list add the GitHub Actions
-app, always allow.
+fourteen checks above; under bypass list add deploy keys, always
+allow.
 
 Afterwards, prove it rather than trust it: open a throwaway pull
 request with a deliberate test failure and confirm the merge button
