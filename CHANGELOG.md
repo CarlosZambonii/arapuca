@@ -12,6 +12,12 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Fixed
 
+- The public page: pressing a city on the globe did nothing, the
+  address search matched other networks (`1.2.3` also found
+  `1.2.30.x`), the password check answered "tried" for the
+  `(withheld)` label, and figures ignored the page language. Lists
+  and charts now work from the keyboard, small text meets contrast,
+  and the globe stops drawing when it is off screen.
 - An awk program with `break`, `continue` or `next` outside the
   place mawk allows them (for example `END {break}`) aborted the
   process instead of reporting an error. Found by the fuzz nightly
@@ -41,6 +47,10 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Added
 
+- The public page: a section bar, an activity chart by day or by
+  hour with its values on the axis, four readings of the totals, the
+  latest attempts under the globe, countries that turn the globe to
+  themselves, and links from each technique to MITRE ATT&CK.
 - The personas live in time. Each persona's boot epoch, the HTTP access
   counter, the last SSH logins and a curated handful of `/tmp` files
   (16 files, 4 KiB each, 32 KiB total across both personas) persist in

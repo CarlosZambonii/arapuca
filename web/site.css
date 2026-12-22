@@ -13,7 +13,7 @@
   --line: #243041;
   --ink: #e8edf5;
   --ink-dim: #93a1b8;
-  --ink-faint: #5e6e86;
+  --ink-faint: #7c8ca6;
   --amber: #f2a33c;
   --amber-deep: #b4651a;
   --cyan: #4fd2c2;
@@ -57,7 +57,7 @@
   --line: #12522c;
   --ink: #b9ffbe;
   --ink-dim: #5fd07e;
-  --ink-faint: #2e8f50;
+  --ink-faint: #46b06d;
   --amber: #5bff92;
   --amber-deep: #1f9a4d;
   --cyan: #8affd4;
@@ -212,7 +212,7 @@ body {
 .lang { display: flex; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 3px; }
 .lang-btn, .theme-btn {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   padding: 5px 10px;
   border: 0;
@@ -242,16 +242,9 @@ body {
 
 .pulse {
   width: 7px; height: 7px; border-radius: 50%;
-  background: var(--cyan);
-  box-shadow: 0 0 0 0 rgba(79, 210, 194, 0.6);
-  animation: pulse 2.4s ease-out infinite;
+  background: var(--ink-faint);
 }
-@keyframes pulse {
-  0%   { box-shadow: 0 0 0 0 rgba(79, 210, 194, 0.5); }
-  70%  { box-shadow: 0 0 0 9px rgba(79, 210, 194, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(79, 210, 194, 0); }
-}
-@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+/* Cyan and beating only while the data is recent; see .pulse.live below. */
 
 h1 {
   font-family: var(--font-display);
@@ -333,7 +326,7 @@ h1 .quiet {
 .copy {
   flex: none;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ink-dim);
@@ -390,7 +383,7 @@ h1 .quiet {
 .stat.cool .n { color: var(--cyan); }
 .stat .k {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--ink-faint);
@@ -553,7 +546,7 @@ section { margin-block: 84px; }
      chip keeps it legible wherever the map has been dragged to. */
   background: rgba(11, 15, 23, 0.72);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ink-faint);
   pointer-events: none;
 }
@@ -609,7 +602,7 @@ section { margin-block: 84px; }
   align-items: center;
   gap: 8px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ink-faint);
@@ -676,6 +669,14 @@ section { margin-block: 84px; }
   font-variant-numeric: tabular-nums;
   font-size: 0.8rem;
   color: var(--ink-dim);
+}
+
+.row .share {
+  display: inline-block;
+  min-width: 6ch;
+  margin-left: 10px;
+  text-align: right;
+  color: var(--ink-faint);
 }
 
 /* A dropper's command line is three hundred characters and the column is a
@@ -779,7 +780,8 @@ h3.sub {
 #pwmap rect { stroke: var(--ground); stroke-width: 1.5; }
 #pwmap text { font-family: var(--font-mono); pointer-events: none; }
 #pwmap .cell { cursor: pointer; }
-#pwmap .cell:hover rect { stroke: var(--ink); }
+#pwmap .cell:hover rect, #pwmap .cell:focus-visible rect { stroke: var(--ink); }
+#pwmap .cell:focus { outline: none; }
 
 /* Commands under the technique the sensor mapped them to. */
 .intent { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
@@ -821,7 +823,7 @@ h3.sub {
 .playbook .step {
   font-family: var(--font-mono);
   font-size: 1.1rem;
-  color: var(--amber-deep);
+  color: var(--amber);
   line-height: 1;
 }
 .playbook .what { font-size: 0.88rem; color: var(--ink); }
@@ -864,6 +866,8 @@ h3.sub {
   padding: 12px 14px;
   min-width: 0;
 }
+a.tech { text-decoration: none; transition: border-color 0.15s; }
+a.tech:hover, a.tech:focus-visible { border-color: var(--amber-deep); }
 .tech .id {
   font-family: var(--font-mono);
   font-size: 0.8rem;
@@ -1121,6 +1125,7 @@ h3.sub {
   padding: 0;
 }
 .term-input input:focus { outline: none; }
+.term-input:focus-within { box-shadow: inset 2px 0 0 var(--amber); }
 .term-input input::placeholder { color: var(--ink-faint); }
 #shell-screen .out { color: var(--ink-dim); }
 #shell-screen .err { color: var(--red); }
@@ -1164,28 +1169,133 @@ h3.sub {
 @media (prefers-reduced-motion: reduce) { .ev.is-new { animation: none; } }
 
 /* The live dot pulses while auto refresh is on. */
-.pulse.live { box-shadow: 0 0 0 0 rgba(79, 210, 194, 0.6); animation: live-pulse 2.4s ease-out infinite; }
+.pulse.live { background: var(--cyan); box-shadow: 0 0 0 0 rgba(79, 210, 194, 0.6); animation: live-pulse 2.4s ease-out infinite; }
 @keyframes live-pulse {
   70% { box-shadow: 0 0 0 7px rgba(79, 210, 194, 0); }
   100% { box-shadow: 0 0 0 0 rgba(79, 210, 194, 0); }
 }
 @media (prefers-reduced-motion: reduce) { .pulse.live { animation: none; } }
 
-/* Attacks per day, a small bar chart under the window note. */
-.timeline { margin: 2px 0 18px; }
-.timeline svg { display: block; width: 100%; height: 44px; overflow: visible; }
-.timeline .bar { fill: var(--amber-deep); transition: fill 0.1s; }
+/* Events over time. */
+.timeline { margin: 0; }
+.timeline svg { display: block; width: 100%; height: 220px; }
+.timeline .bar { fill: var(--amber-deep); }
 .timeline .bar.partial { opacity: 0.45; }
-.timeline .bar.on { fill: var(--amber); }
-.timeline .track { fill: var(--line); }
+.timeline .bar.none { fill: var(--ink-faint); opacity: 0.55; }
+.timeline .bar.on { fill: var(--amber); opacity: 1; }
+.timeline .track { stroke: var(--ink-faint); stroke-opacity: 0.6; }
+.timeline .grid { stroke: var(--line); stroke-dasharray: 2 4; }
+.timeline .axis { fill: var(--ink-faint); font-family: var(--font-mono); font-size: 11px; }
 .timeline .hit { fill: transparent; }
 .timeline-caption {
   font-family: var(--font-mono);
-  font-size: 0.68rem;
-  color: var(--ink-faint);
-  margin-top: 3px;
-  min-height: 1em;
+  font-size: 0.78rem;
+  color: var(--ink-dim);
+  margin-top: 8px;
+  min-height: 1.6em;
 }
+.range { display: flex; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 3px; }
+.range[hidden] { display: none; }
+.range button {
+  border: 0;
+  background: var(--surface);
+  color: var(--ink-dim);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 7px 13px;
+  cursor: pointer;
+}
+.range button:hover { color: var(--ink); }
+.range button[aria-pressed="true"] { background: var(--surface-high); color: var(--amber); }
+
+/* The section bar. It stays with the reader: the page is seven sections long
+   and had no way to reach one but scrolling past the others. */
+.toc {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-inline: calc(-1 * var(--gutter)) calc(-1 * var(--gutter-right));
+  padding: 0 var(--gutter-right) 0 var(--gutter);
+  background: var(--ground);
+  border-block: 1px solid var(--line);
+}
+.toc::-webkit-scrollbar { display: none; }
+.toc a {
+  flex: none;
+  padding: 12px 10px 10px;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-dim);
+  font-size: 0.86rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.toc a:first-child { margin-left: -10px; }
+.toc a[hidden] { display: none; }
+.toc a:hover { color: var(--ink); }
+.toc a[aria-current] { color: var(--amber); border-bottom-color: var(--amber); }
+.toc a:focus-visible { outline-offset: -3px; }
+section[id] { scroll-margin-top: 64px; }
+main:focus { outline: none; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+
+.skip {
+  position: absolute;
+  left: 12px;
+  top: -60px;
+  z-index: 80;
+  padding: 10px 14px;
+  background: var(--amber);
+  color: var(--ground);
+}
+.skip:focus { top: 12px; }
+.noscript { color: var(--ink-dim); }
+.noscript a, .legend-note a { color: var(--cyan); }
+
+/* The figures, read out: what the totals above them amount to. */
+.facts {
+  list-style: none;
+  margin: -14px 0 34px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px 28px;
+}
+.facts[hidden] { display: none; }
+.facts li { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.facts b {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.facts span { font-size: 0.84rem; line-height: 1.4; color: var(--ink-dim); }
+
+/* The latest attempts, one at a time, under the globe. */
+.ticker {
+  display: flex;
+  gap: 12px;
+  margin: 8px 4px 0;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  min-width: 0;
+}
+.ticker[hidden] { display: none; }
+.ticker-label { flex: none; color: var(--ink-faint); }
+.ticker-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-dim); }
+.ticker .who { color: var(--cyan); white-space: pre; }
+.ticker .what b { color: var(--ink); font-weight: 500; }
+.ticker .what .pw { color: var(--amber); }
+@media (max-width: 560px) { .ticker { flex-direction: column; gap: 2px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .tick { animation: tick-in 0.35s ease-out; }
+}
+@keyframes tick-in { from { opacity: 0; } to { opacity: 1; } }
 
 /* The find-yourself search in the invitation. */
 .finder { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
@@ -1200,7 +1310,7 @@ h3.sub {
   font-size: 0.82rem;
   padding: 9px 12px;
 }
-.finder input:focus { outline: none; border-color: var(--amber); }
+.finder input:focus-visible { outline: 1px solid var(--amber); }
 .finder button {
   flex: none;
   background: transparent;
@@ -1213,8 +1323,10 @@ h3.sub {
   cursor: pointer;
 }
 .finder button:hover { background: var(--amber); color: var(--ground); }
-.finder-note {
-  width: 100%;
+.finder .finder-note {
+  flex: 1 0 100%;
+  max-width: none;
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 0.74rem;
   color: var(--ink-faint);

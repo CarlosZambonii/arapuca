@@ -187,7 +187,7 @@
       finderGo: "me ache",
       finderHit: "achei voc\u00ea: ",
       finderHitMap: " tentativa(s) suas, destacadas abaixo e no mapa",
-      finderMiss: "nada desse endere\u00e7o por aqui ainda. ataque e tente de novo.",
+      finderMiss: "não está entre as últimas tentativas desta página. ataque e procure de novo depois da próxima atualização.",
       finderBad: "digite um endere\u00e7o IPv4, ex. 203.0.113.45",
       timelineCaption: "eventos por dia, \u00faltimos 30 dias",
       timelineCaptionHours: "eventos por hora, \u00faltimas 48 horas",
@@ -213,7 +213,26 @@
                   "inclusive. As bolinhas s\u00e3o as cidades de onde vieram as tentativas.",
       showMore: "ver mais {n}",
       showLess: "ver menos",
-      foldedTitle: "{n} linhas iguais seguidas"
+      foldedTitle: "{n} linhas iguais seguidas",
+      skipLink: "Pular para o conteúdo",
+      navLabel: "Seções da página",
+      mapLabel: "Globo com as origens dos ataques. Arraste para girar, role ou pince para aproximar.",
+      timelineLabel: "Eventos ao longo do tempo. Use as setas para percorrer as colunas.",
+      treemapLabel: "Senhas pelo número de vezes que foram tentadas",
+      finderLabel: "Seu endereço IPv4",
+      activityTitle: "Quando atacam",
+      rangeLabel: "Período do gráfico",
+      rangeDays: "30 dias",
+      rangeHours: "48 horas",
+      factRate: "eventos por minuto, nas últimas 24 horas",
+      factTop: "dos ataques vêm de um só país: {country}",
+      factTrend: "eventos nos últimos 7 dias, contra os 7 anteriores",
+      factPeak: "eventos no dia mais movimentado, {day}",
+      tickerLabel: "últimas registradas",
+      treemapLeft: "Fora do desenho: {parts}.",
+      treemapEmpty: "senha vazia ({n})",
+      treemapWithheld: "senhas ocultas ({n})",
+      techOpen: "abrir no site do MITRE ATT&CK"
     }
   };
 
@@ -275,8 +294,8 @@
     guessHit: "ALREADY TRIED",
     guessMiss: "NOT SEEN",
     guessTried: "This one was tried ",
-    guessTimes: " times in the last 30 days, the ",
-    guessRank: " most tried here.",
+    guessTimes: " times in the last 30 days, number ",
+    guessRank: " on the list here.",
     guessTimesPlain: " times in the last 30 days.",
     guessNotInList: "It is not among the most tried at this sensor. That does not make " +
                     "it a good password: it means these bots, in these 30 days, did not " +
@@ -342,7 +361,7 @@
     finderGo: "find me",
     finderHit: "found you: ",
     finderHitMap: " of your attempts, lit below and on the map",
-    finderMiss: "nothing from that address yet. attack it and try again.",
+    finderMiss: "not among the latest attempts on this page. attack it and look again after the next export.",
     finderBad: "type an IPv4 address, e.g. 203.0.113.45",
     timelineCaption: "events per day, last 30 days",
     timelineCaptionHours: "events per hour, last 48 hours",
@@ -363,7 +382,16 @@
     mapCaveatD: "). {unlocated} events have no country in the GeoIP " +
                 "database, so the country and city lists add up to less than " +
                 "the total.",
-    geoCredit: "IP geolocation data by "
+    geoCredit: "IP geolocation data by ",
+    factRate: "events a minute, over the last 24 hours",
+    factTop: "of the attacks come from one country: {country}",
+    factTrend: "events in the last 7 days, against the 7 before",
+    factPeak: "events on the busiest day, {day}",
+    tickerLabel: "last recorded",
+    treemapLeft: "Not drawn: {parts}.",
+    treemapEmpty: "the empty password ({n})",
+    treemapWithheld: "withheld passwords ({n})",
+    techOpen: "open on the MITRE ATT&CK site"
   };
 
   var lang = "en";
@@ -445,7 +473,25 @@
   }
 
   function el(id) { return document.getElementById(id); }
-  function num(value) { return (value || 0).toLocaleString("en-US"); }
+  function locale() { return lang === "pt" ? "pt-BR" : "en-US"; }
+  function num(value) { return (value || 0).toLocaleString(locale()); }
+  function percent(share, digits) {
+    return (share * 100).toLocaleString(locale(),
+      { minimumFractionDigits: digits, maximumFractionDigits: digits }) + "%";
+  }
+
+  /* A row that answers to a click answers to a keyboard too: focusable,
+     announced as a button, and pressed with Enter or Space. */
+  function pressable(node, action) {
+    node.setAttribute("role", "button");
+    node.setAttribute("tabindex", "0");
+    node.addEventListener("click", action);
+    node.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") { return; }
+      event.preventDefault();
+      action(event);
+    });
+  }
   // count(*) is events. Snapshots from before the rename called the
   // field attacks; read either, label it events.
   function eventsOf(row) { return (row && (row.events != null ? row.events : row.attacks)) || 0; }
@@ -648,8 +694,19 @@
   // How many rows a ranked list shows on a phone before "show more".
   var RANK_SHORT = 5;
 
-  function renderRank(id, rows, cool, onPick) {
+  // Past this many characters a label can be cut off by its column.
+  var LABEL_LONG = 24;
+
+  function renderRank(id, rows, cool, onPick, whole) {
     var holder = el(id);
+    // The live refresh rebuilds the list under the reader. Rows they opened
+    // stay open, and the keyboard focus stays on the row it was on.
+    var opened = {};
+    var focused = null;
+    holder.querySelectorAll(".row").forEach(function (row) {
+      if (row.classList.contains("open")) { opened[row.dataset.label] = true; }
+      if (row === document.activeElement) { focused = row.dataset.label; }
+    });
     holder.textContent = "";
 
     if (!rows || !rows.length) {
@@ -666,10 +723,11 @@
     rows.forEach(function (row, index) {
       var line = document.createElement("div");
       line.className = "row" + (cool ? " cool" : "");
+      line.dataset.label = row.label;
       if (row.key) { line.dataset.key = row.key; }
       if (onPick && row.key) {
         line.classList.add("clickable");
-        line.addEventListener("click", function () { onPick(row.key); });
+        pressable(line, function () { onPick(row.key); });
       }
 
       var bar = document.createElement("div");
@@ -686,20 +744,30 @@
       // A row that does not already mean something when clicked opens
       // instead, because the text that gets cut off here is the most
       // interesting on the page: a dropper's whole command line.
-      if (!onPick || !row.key) {
+      if ((!onPick || !row.key) && (row.label || "").length > LABEL_LONG) {
         line.classList.add("openable");
-        line.addEventListener("click", function () {
-          line.classList.toggle("open");
+        line.classList.toggle("open", !!opened[row.label]);
+        line.setAttribute("aria-expanded", opened[row.label] ? "true" : "false");
+        pressable(line, function () {
+          var open = line.classList.toggle("open");
+          line.setAttribute("aria-expanded", open ? "true" : "false");
         });
       }
 
       var value = document.createElement("span");
       value.className = "value";
       value.textContent = num(row.value);
+      if (whole > 0) {
+        var share = document.createElement("span");
+        share.className = "share";
+        share.textContent = percent(row.value / whole, 1);
+        value.appendChild(share);
+      }
       line.appendChild(value);
 
       if (index >= RANK_SHORT) { line.classList.add("extra"); }
       holder.appendChild(line);
+      if (focused !== null && focused === row.label) { line.focus({ preventScroll: true }); }
     });
 
     // On a phone the two place lists were 24 rows stacked; past the first
@@ -759,7 +827,7 @@
     var box = sizeMap(svg);
     var label = svgEl("text", {
       x: box.width / 2, y: box.height / 2, "text-anchor": "middle",
-      fill: "#5e6e86", "font-family": "IBM Plex Mono, monospace", "font-size": 12
+      fill: "#7c8ca6", "font-family": "IBM Plex Mono, monospace", "font-size": 12
     });
     label.textContent = t("mapUnavailable");
     svg.appendChild(label);
@@ -910,6 +978,7 @@
     view.x = 0;
     view.y = 0;
     globe.rotate = [26, -8];
+    globe.flight = null;
     globe.spin = true;
     if (globe.draw) { globe.draw(); }
     applyView();
@@ -952,6 +1021,21 @@
     var count = 0;
     var dragging = false;
     var pinch = null;
+    var pressedAt = null;
+
+    /* What a press landed on. The drag captures the pointer, and a captured
+       pointer sends its click to the svg instead of to the dot under it, so
+       the target is looked up by position. A press that moved was a drag. */
+    function pick(event) {
+      var from = pressedAt;
+      pressedAt = null;
+      if (!from || event.type !== "pointerup") { return; }
+      if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > 5) { return; }
+      var node = document.elementFromPoint(event.clientX, event.clientY);
+      if (!node || !svg.contains(node)) { return; }
+      if (node.dataset.pick) { focusOrigin(node.dataset.pick); }
+      else if (focusKey) { clearFocus(); }
+    }
 
     function ids() { return Object.keys(active); }
 
@@ -967,6 +1051,7 @@
 
     svg.addEventListener("pointerdown", function (event) {
       globeInteracted();
+      pressedAt = count === 0 ? { x: event.clientX, y: event.clientY } : null;
       // One finger belongs to the page until the visitor has zoomed in. Two
       // fingers are always ours, and a mouse is always ours.
       if (event.pointerType === "touch" && count === 0 && view.k <= 1) {
@@ -1030,6 +1115,7 @@
         svg.classList.remove("grabbing");
       }
       try { svg.releasePointerCapture(event.pointerId); } catch (error) { /* already gone */ }
+      pick(event);
     }
     svg.addEventListener("pointerup", release);
     svg.addEventListener("pointercancel", release);
@@ -1086,14 +1172,33 @@
     spin: true,
     lastInput: 0,
     draw: null,
-    frontOf: null
+    frontOf: null,
+    flight: null,
+    visible: true
   };
   var SPIN_PER_SECOND = 3.2;   // degrees
   var SPIN_RESUME_MS = 7000;
 
   function globeInteracted() {
+    globe.flight = null;
     globe.spin = false;
     globe.lastInput = Date.now();
+  }
+
+  /* Turn the globe until a place faces the reader, by the shorter way round.
+     The animation loop does the turning; without one (reduced motion) the
+     globe is simply put there. */
+  function flyTo(coords) {
+    if (!coords || !globe.draw) { return; }
+    globeInteracted();
+    var turn = ((-coords[0] - globe.rotate[0]) % 360 + 540) % 360 - 180;
+    var tilt = Math.max(-82, Math.min(82, -coords[1])) - globe.rotate[1];
+    if (reducedMotion) {
+      globe.rotate = [globe.rotate[0] + turn, globe.rotate[1] + tilt];
+      globe.draw();
+      return;
+    }
+    globe.flight = { from: globe.rotate.slice(), turn: turn, tilt: tilt, elapsed: 0, length: 900 };
   }
 
   function rotateBy(dLambda, dPhi) {
@@ -1189,6 +1294,7 @@
     // --- countries, as context under the lines ---------------------------
     var land = svgEl("g", {});
     var lands = [];
+    countryCentres = {};
     countries.features.forEach(function (feature) {
       var hit = byId[String(Number(feature.id))];
       var shape = svgEl("path", {
@@ -1196,6 +1302,10 @@
         fill: hit ? colour(eventsOf(hit)) : null
       });
       if (hit) {
+        if (hit.iso2) {
+          shape.dataset.pick = "country:" + hit.iso2;
+          countryCentres[hit.iso2] = feature;
+        }
         shape.addEventListener("mousemove", function (event) {
           showTip(box.frame, event, [
             countryName(hit),
@@ -1231,7 +1341,7 @@
         arcs.appendChild(arcPath);
         arcNodes.push({ node: arcPath, from: from });
         var key = originKey(origin);
-        mapIndex[key] = { arc: arcPath, dot: null, iso: (origin.iso2 || origin.country_iso || "") };
+        mapIndex[key] = { arc: arcPath, dot: null, coords: from, iso: (origin.iso2 || origin.country_iso || "") };
         drawn.push({
           origin: origin,
           along: d3.geoInterpolate(from, home),
@@ -1257,7 +1367,6 @@
         dotNodes.push({ node: dot, coords: [origin.lon, origin.lat] });
         var key = originKey(origin);
         if (mapIndex[key]) { mapIndex[key].dot = dot; }
-        else { mapIndex[key] = { arc: null, dot: dot, iso: (origin.iso2 || origin.country_iso || "") }; }
         var lines = [
           origin.city + ", " + countryName(origin),
           num(eventsOf(origin)) + (origin.attackers != null
@@ -1267,7 +1376,7 @@
         dot.addEventListener("mouseleave", hideTip);
         // A click drills into this origin: its line and dot light, the rest
         // recede, and the cities list marks the same row.
-        dot.addEventListener("click", function (event) { event.stopPropagation(); focusOrigin(key); });
+        dot.dataset.pick = key;
         dot.style.cursor = "pointer";
         dots.appendChild(dot);
       });
@@ -1362,10 +1471,25 @@
         var dt = Math.min(100, now - previous);
         previous = now;
 
+        // Scrolled away, the globe costs nothing. It is most of what this
+        // page asks of a processor, and nobody is looking at it.
+        if (!globe.visible) { animation = requestAnimationFrame(tick); return; }
+
+        if (globe.flight) {
+          var flight = globe.flight;
+          flight.elapsed += dt;
+          var f = Math.min(1, flight.elapsed / flight.length);
+          var ease = f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2;
+          globe.rotate = [flight.from[0] + flight.turn * ease, flight.from[1] + flight.tilt * ease];
+          if (f >= 1) { globe.flight = null; }
+          draw();
+        }
+
         // The spin stops the moment anyone touches the globe, and comes back
         // a few seconds after they stop, so a page left open keeps moving
         // without fighting the hand that is holding it.
-        if (!globe.spin && Date.now() - globe.lastInput > SPIN_RESUME_MS) { globe.spin = true; }
+        // A chosen place stays in view until it is let go.
+        if (!globe.spin && !focusKey && Date.now() - globe.lastInput > SPIN_RESUME_MS) { globe.spin = true; }
         if (globe.spin) {
           globe.rotate[0] = (globe.rotate[0] + SPIN_PER_SECOND * dt / 1000) % 360;
           sinceDraw += dt;
@@ -1400,6 +1524,7 @@
     // A redraw must not throw the visitor back out to the whole world: the
     // data reloads on a schedule and the window resizes while they read.
     applyView();
+    paintFocus();
   }
 
   /* The ocean lit from the top left and a thin halo outside the limb. Without
@@ -1449,8 +1574,15 @@
     var span = Math.log1p(top) || 1;
 
     rows.forEach(function (row) {
-      var card = document.createElement("div");
+      var known = /^T(\d{4})(?:\.(\d{3}))?$/.exec(row.id || "");
+      var card = document.createElement(known ? "a" : "div");
       card.className = "tech";
+      if (known) {
+        card.href = "https://attack.mitre.org/techniques/T" + known[1] + "/" + (known[2] ? known[2] + "/" : "");
+        card.target = "_blank";
+        card.rel = "noopener";
+        card.title = t("techOpen");
+      }
       var id = document.createElement("div");
       id.className = "id";
       id.textContent = row.id;
@@ -2087,8 +2219,9 @@
     renderTreemap([]);
     renderPlaybook([]);
     renderReplay([]);
-    var timeline = el("timeline");
-    if (timeline) { timeline.hidden = true; }
+    el("activity-section").hidden = true;
+    el("facts").hidden = true;
+    el("ticker").hidden = true;
     el("tech-section").hidden = true;
     el("feed-section").hidden = true;
   }
@@ -2122,12 +2255,15 @@
      edge, which reads as a chart that failed rather than a sensor that is
      young. While there are too few days to be worth a column each, the hours
      are drawn instead, and the chart grows into the daily one by itself. */
+  // What the visitor asked for: "days", "hours", or nothing yet.
+  var timelineRange = "";
+
   function timelineSeries(data) {
     var daily = (data && data.daily) || [];
     var hourly = (data && data.hourly) || [];
     var busyDays = daily.filter(function (day) { return (day.count || 0) > 0; }).length;
 
-    if (busyDays < 5 && hourly.length >= 6) {
+    if (hourly.length >= 6 && (timelineRange === "hours" || (!timelineRange && busyDays < 5))) {
       return { rows: hourly, hours: true };
     }
     // Nothing before the first day that saw anything: those days are not
@@ -2137,142 +2273,132 @@
     return { rows: daily.slice(first), hours: false };
   }
 
+  // The columns on screen, for the keyboard: what each says and its bar.
+  var timelineColumns = [];
+  var timelineAtColumn = -1;
+
+  /* A round number at or above the peak, and the step its gridlines sit on. */
+  function timelineScale(top) {
+    var rough = top / 4;
+    var power = Math.pow(10, Math.floor(Math.log10(Math.max(1, rough))));
+    var step = [1, 2, 2.5, 5, 10].map(function (m) { return m * power; })
+      .filter(function (s) { return s >= rough; })[0] || 10 * power;
+    step = Math.max(1, Math.ceil(step));
+    return { step: step, top: Math.max(step, Math.ceil(top / step) * step) };
+  }
+
+  function timelineSelect(index) {
+    timelineColumns.forEach(function (column, at) {
+      column.bar.classList.toggle("on", at === index);
+    });
+    timelineAtColumn = index;
+    var column = timelineColumns[index];
+    el("timeline-caption").textContent = column
+      ? column.says : timelineLabel(timelineSeries(state.data));
+  }
+
+  function bindTimelineKeys() {
+    var svg = el("timeline-svg");
+    svg.addEventListener("keydown", function (event) {
+      var last = timelineColumns.length - 1;
+      var at = timelineAtColumn;
+      if (event.key === "ArrowLeft") { at = at < 0 ? last : Math.max(0, at - 1); }
+      else if (event.key === "ArrowRight") { at = at < 0 ? 0 : Math.min(last, at + 1); }
+      else if (event.key === "Home") { at = 0; }
+      else if (event.key === "End") { at = last; }
+      else { return; }
+      event.preventDefault();
+      timelineSelect(at);
+    });
+    svg.addEventListener("blur", function () { timelineSelect(-1); });
+    svg.addEventListener("mouseleave", function () { timelineSelect(-1); });
+  }
+
   function renderTimeline(data) {
+    var section = el("activity-section");
     var holder = el("timeline");
     var svg = el("timeline-svg");
     var chosen = timelineSeries(data);
-    var daily = chosen.rows;
-    if (!daily || daily.length < 2) { holder.hidden = true; return; }
-    holder.hidden = false;
+    var rows = chosen.rows;
+    timelineColumns = [];
+    timelineAtColumn = -1;
+    if (!rows || rows.length < 2) { section.hidden = true; return; }
+    section.hidden = false;
     svg.textContent = "";
 
+    var hasHours = ((data && data.hourly) || []).length >= 6;
+    el("timeline-range").hidden = !hasHours;
+    document.querySelectorAll("#timeline-range button").forEach(function (button) {
+      button.setAttribute("aria-pressed",
+        (button.dataset.range === "hours") === chosen.hours ? "true" : "false");
+    });
+
     var width = Math.max(280, holder.clientWidth || 600);
-    // Room above the bars for the peak value, and below the baseline for the
-    // dates: bars alone, with no axis and no numbers, do not say when the
-    // spike was or how big it is. The stylesheet fixes the svg height, so
-    // the taller box is set here, where the drawing lives.
-    var height = 68;
+    var height = 220;
+    var left = 62;
     var topPad = 12;
-    var baseline = 50;
+    var baseline = height - 24;
     svg.setAttribute("viewBox", "0 0 " + width + " " + height);
     svg.style.height = height + "px";
-    var top = daily.reduce(function (max, day) { return Math.max(max, day.count || 0); }, 0) || 1;
-    var slot = width / daily.length;
+    var top = rows.reduce(function (max, row) { return Math.max(max, row.count || 0); }, 0);
+    var scale = timelineScale(top);
+    var slot = (width - left) / rows.length;
     var barWidth = Math.max(1, slot - 2);
 
-    // The peak value, so the tallest bar has a number on it.
-    var peak = svgEl("text", {
-      x: "0", y: (topPad - 3).toFixed(1),
-      fill: token("--ink-faint", "#5e6e86"), "font-size": "9",
-      "font-family": "inherit"
-    });
-    peak.textContent = num(top);
-    svg.appendChild(peak);
-
-    // A baseline across the whole window. A sensor that has been public for
-    // two days inside a thirty day chart is mostly empty, and twenty eight
-    // one pixel stubs read as a broken chart; a track with bars standing on
-    // it reads as a day that has not happened yet, which is the truth.
-    svg.appendChild(svgEl("rect", {
-      class: "track",
-      x: "0",
-      y: (baseline - 1).toFixed(1),
-      width: width.toFixed(1),
-      height: "1"
-    }));
-
-    // Dates under the axis: first, middle and last, plus every day that saw
-    // nothing, so a hole in the data is labelled rather than blank.
-    var labelled = {};
-    function axisLabel(index, anchor) {
-      var day = daily[index];
-      if (!day || labelled[index]) { return; }
-      labelled[index] = true;
-      var at = new Date(day.at || "");
-      var label = svgEl("text", {
-        x: (index * slot + (anchor === "middle" ? slot / 2 : anchor === "end" ? slot - 1 : 1)).toFixed(1),
-        y: (height - 4).toFixed(1),
-        fill: token("--ink-faint", "#5e6e86"), "font-size": "9",
-        "text-anchor": anchor, "font-family": "inherit"
-      });
-      label.textContent = isNaN(at.getTime())
-        ? (day.at || "").slice(0, 10)
-        : pad2(at.getUTCDate()) + " " + monthShort(at);
-      svg.appendChild(label);
+    function label(x, y, anchor, words) {
+      var node = svgEl("text", { class: "axis", x: x.toFixed(1), y: y.toFixed(1), "text-anchor": anchor });
+      node.textContent = words;
+      svg.appendChild(node);
     }
-    axisLabel(0, "start");
-    axisLabel(Math.floor((daily.length - 1) / 2), "middle");
-    axisLabel(daily.length - 1, "end");
-    daily.forEach(function (day, index) {
-      if ((day.count || 0) === 0) { axisLabel(index, "middle"); }
-    });
 
-    daily.forEach(function (day, index) {
-      var count = day.count || 0;
-      var date = (day.at || "").slice(0, 10);
+    // Linear, with its values on the axis. The bars used to follow a square
+    // root with one number beside them, so a day twice as busy looked less
+    // than half again as tall and nothing on the chart said why.
+    for (var value = 0; value <= scale.top; value += scale.step) {
+      var y = baseline - (value / scale.top) * (baseline - topPad);
+      svg.appendChild(svgEl("line", {
+        class: value ? "grid" : "track", x1: left, x2: width, y1: y.toFixed(1), y2: y.toFixed(1)
+      }));
+      label(left - 8, y + 4, "end", num(value));
+    }
 
-      // Square root, so a quiet day is still a visible sliver next to the one
-      // persistent brute forcer's spike rather than a flat line.
-      var rect = null;
-      if (count > 0) {
-        var h = Math.max(2, Math.sqrt(count / top) * (baseline - topPad - 2));
-        rect = svgEl("rect", {
-          // The still-filling bucket is drawn fainter: it is a partial
-          // count, and a solid bar read as a quiet day.
-          class: day.partial ? "bar partial" : "bar",
-          x: (index * slot).toFixed(1),
-          y: (baseline - h).toFixed(1),
-          width: barWidth.toFixed(1),
-          height: h.toFixed(1)
-        });
-        svg.appendChild(rect);
-      } else {
-        // A day with no events still happened: a two pixel stub on the
-        // baseline, in the faint colour, with its date labelled below and
-        // its zero in the tooltip, instead of a gap that reads as missing
-        // data. Days before the sensor existed are cut by timelineSeries,
-        // so a zero here really means a quiet day. No "bar" class: the
-        // stylesheet paints bars amber, and this stub is deliberately faint.
-        rect = svgEl("rect", {
-          x: (index * slot).toFixed(1),
-          y: (baseline - 2).toFixed(1),
-          width: barWidth.toFixed(1),
-          height: "2",
-          fill: token("--ink-faint", "#5e6e86"),
-          opacity: "0.55"
-        });
-        svg.appendChild(rect);
+    // As many dates as fit without touching, always starting with the first.
+    var every = Math.max(1, Math.ceil(64 / slot));
+    rows.forEach(function (row, index) {
+      var count = row.count || 0;
+      var at = new Date(row.at || "");
+      var valid = !isNaN(at.getTime());
+      var day = valid ? pad2(at.getUTCDate()) + " " + monthShort(at) : (row.at || "").slice(0, 10);
+      var hour = valid ? pad2(at.getUTCHours()) + ":" + pad2(at.getUTCMinutes()) : "";
+      var x = left + index * slot;
+
+      // A bucket with nothing in it still happened: a faint stub, so it does
+      // not read as missing data. One still filling is drawn fainter.
+      var h = count > 0 ? Math.max(2, (count / scale.top) * (baseline - topPad)) : 2;
+      var bar = svgEl("rect", {
+        class: "bar" + (count > 0 ? "" : " none") + (row.partial ? " partial" : ""),
+        x: x.toFixed(1), y: (baseline - h).toFixed(1),
+        width: barWidth.toFixed(1), height: h.toFixed(1)
+      });
+      svg.appendChild(bar);
+      if (index % every === 0 && x + 44 <= width) {
+        label(x, height - 6, "start", chosen.hours ? hour : day);
       }
 
-      // A transparent column over every day, so the pointer finds the quiet
-      // ones too and the caption can say a day had nothing.
+      timelineColumns.push({
+        bar: bar,
+        says: num(count) + (chosen.hours ? t("timelineAt") + hour + " UTC, " + day : t("timelineDay") + day) +
+          (row.partial ? t("timelinePartial") : "")
+      });
+      // A transparent column over every bucket, so the pointer finds the
+      // quiet ones too.
       var hit = svgEl("rect", {
-        class: "hit",
-        x: (index * slot).toFixed(1),
-        y: "0",
-        width: slot.toFixed(1),
-        height: String(baseline)
+        class: "hit", x: x.toFixed(1), y: "0", width: slot.toFixed(1), height: String(baseline)
       });
-      // The value as a tooltip, for a reader who cannot hover the caption
-      // into place, and for touch, where there is no hover at all.
-      var tip = svgEl("title", {});
-      tip.textContent = (chosen.hours
-        ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
-        : num(count) + t("timelineDay") + date) + (day.partial ? t("timelinePartial") : "");
-      hit.appendChild(tip);
-      hit.addEventListener("mouseenter", function () {
-        el("timeline-caption").textContent = (chosen.hours
-          ? num(count) + t("timelineAt") + (day.at || "").slice(11, 16) + ", " + date
-          : num(count) + t("timelineDay") + date) + (day.partial ? t("timelinePartial") : "");
-        if (rect) { rect.classList.add("on"); }
-      });
-      hit.addEventListener("mouseleave", function () {
-        if (rect) { rect.classList.remove("on"); }
-        el("timeline-caption").textContent = timelineLabel(chosen);
-      });
+      hit.addEventListener("pointerenter", function () { timelineSelect(index); });
       svg.appendChild(hit);
     });
-    el("timeline-caption").textContent = timelineLabel(chosen);
+    timelineSelect(-1);
   }
 
   function timelineLabel(chosen) {
@@ -2291,32 +2417,55 @@
     return (origin.city || "") + "|" + (origin.iso2 || origin.country_iso || "");
   }
 
+  // Country outlines by ISO code, filled by renderMap, so a country chosen in
+  // the list has somewhere for the globe to turn to.
+  var countryCentres = {};
+
   function clearFocus() {
     focusKey = null;
+    globe.lastInput = Date.now();
+    paintFocus();
+  }
+
+  /* The country a focus belongs to, when it has no point of its own: a row of
+     the country list, or a city the export withheld the coordinates of. */
+  function focusCountry(key) {
+    if (!key || mapIndex[key]) { return ""; }
+    return key.indexOf("country:") === 0 ? key.slice(8) : key.split("|")[1] || "";
+  }
+
+  /* Draw the current focus. Separate from choosing it, because the live
+     refresh, a resize and a theme change all rebuild the globe, and a focus
+     kept only in the old nodes left every line dimmed and none lit. */
+  function paintFocus() {
     var svg = el("map");
-    if (svg) { svg.classList.remove("focused"); }
+    var iso = focusCountry(focusKey);
+    var lit = 0;
     Object.keys(mapIndex).forEach(function (key) {
       var entry = mapIndex[key];
-      if (entry.arc) { entry.arc.classList.remove("lit"); }
-      if (entry.dot) { entry.dot.classList.remove("lit"); }
+      var on = !!focusKey && (key === focusKey || (!!iso && entry.iso === iso));
+      if (on) { lit += 1; }
+      if (entry.arc) { entry.arc.classList.toggle("lit", on); }
+      if (entry.dot) { entry.dot.classList.toggle("lit", on); }
     });
-    el("cities").querySelectorAll(".row").forEach(function (row) { row.classList.remove("lit"); });
+    if (svg) { svg.classList.toggle("focused", lit > 0); }
+    ["countries", "cities"].forEach(function (id) {
+      el(id).querySelectorAll(".row[data-key]").forEach(function (row) {
+        var on = !!focusKey && row.dataset.key === focusKey;
+        row.classList.toggle("lit", on);
+        row.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    });
   }
 
   function focusOrigin(key) {
     if (focusKey === key) { clearFocus(); return; }
-    clearFocus();
     focusKey = key;
-    var svg = el("map");
-    if (svg) { svg.classList.add("focused"); }
+    paintFocus();
     var entry = mapIndex[key];
-    if (entry) {
-      if (entry.arc) { entry.arc.classList.add("lit"); }
-      if (entry.dot) { entry.dot.classList.add("lit"); }
-    }
-    el("cities").querySelectorAll(".row").forEach(function (row) {
-      row.classList.toggle("lit", row.dataset.key === key);
-    });
+    var shape = countryCentres[focusCountry(key)];
+    if (entry) { flyTo(entry.coords); }
+    else if (shape) { flyTo(d3.geoCentroid(shape)); }
   }
 
   /* ---------- find yourself ---------- */
@@ -2342,7 +2491,7 @@
     var hits = 0;
     var countries = {};
     el("feed").querySelectorAll(".ev").forEach(function (row) {
-      var match = (row.dataset.ip || "").indexOf(prefix) === 0;
+      var match = (row.dataset.ip || "").indexOf(prefix + ".") === 0;
       row.classList.toggle("is-match", match);
       if (match) { hits += 1; countries[row.dataset.country] = true; }
     });
@@ -2356,6 +2505,12 @@
     });
 
     if (hits > 0) {
+      // A match under a service filter would be announced and not shown.
+      if (feedState.filter !== "all") {
+        feedState.filter = "all";
+        applyFeedFilter();
+        renderChips((state.data || {}).recent || []);
+      }
       note.classList.add("hit");
       note.textContent = t("finderHit") + hits + t("finderHitMap");
       el("feed-section").scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
@@ -2363,6 +2518,159 @@
       note.classList.add("miss");
       note.textContent = t("finderMiss");
     }
+  }
+
+  /* ---------- the figures in words ---------- */
+
+  function attackEvents(data) {
+    var totals = (data && data.totals) || {};
+    return totals.attack_events != null ? totals.attack_events : (totals.events || 0);
+  }
+
+  /* Four readings of the same export. Each is worked out from complete
+     buckets only, and one without enough data behind it is left out. */
+  function factsOf(data) {
+    var facts = [];
+    var sum = function (rows) {
+      return rows.reduce(function (total, row) { return total + (row.count || 0); }, 0);
+    };
+    var whole = function (row) { return !row.partial; };
+    var hours = (data.hourly || []).filter(whole).slice(-24);
+    var days = (data.daily || []).filter(whole);
+
+    if (hours.length === 24) {
+      facts.push({ n: num(Math.round(sum(hours) / 1440 * 10) / 10), k: t("factRate") });
+    }
+    var first = (data.countries || [])[0];
+    var attacks = attackEvents(data);
+    if (first && attacks > 0) {
+      facts.push({
+        n: percent(eventsOf(first) / attacks, 0),
+        k: t("factTop").replace("{country}", countryName(first))
+      });
+    }
+    if (days.length >= 14) {
+      var before = sum(days.slice(-14, -7));
+      if (before > 0) {
+        var change = sum(days.slice(-7)) / before - 1;
+        facts.push({ n: (change > 0 ? "+" : "") + percent(change, 0), k: t("factTrend") });
+      }
+    }
+    if (days.length >= 7) {
+      var peak = days.reduce(function (best, row) { return (row.count || 0) > (best.count || 0) ? row : best; });
+      var at = new Date(peak.at || "");
+      if (peak.count > 0 && !isNaN(at.getTime())) {
+        facts.push({
+          n: num(peak.count),
+          k: t("factPeak").replace("{day}", pad2(at.getUTCDate()) + " " + monthShort(at))
+        });
+      }
+    }
+    return facts;
+  }
+
+  function renderFacts(data) {
+    var holder = el("facts");
+    var facts = factsOf(data);
+    holder.textContent = "";
+    holder.hidden = !facts.length;
+    facts.forEach(function (fact) {
+      var item = document.createElement("li");
+      item.appendChild(text(document.createElement("b"), fact.n));
+      item.appendChild(text(document.createElement("span"), fact.k));
+      holder.appendChild(item);
+    });
+  }
+
+  /* One line under the globe walking through the latest attempts. They are
+     history by the time they are here, and the label says so. */
+  var ticker = { rows: [], at: 0, timer: null };
+
+  function renderTicker(rows) {
+    // One line per distinct attempt: the feed is full of repeats.
+    var seen = {};
+    ticker.rows = (rows || []).filter(function (row) {
+      var key = [row.ip, row.kind, row.username, row.password, row.command].join("|");
+      if (seen[key]) { return false; }
+      seen[key] = true;
+      return true;
+    }).slice(0, 12);
+    ticker.at = 0;
+    el("ticker").hidden = !ticker.rows.length;
+    paintTicker();
+    if (!ticker.timer && !reducedMotion) {
+      ticker.timer = setInterval(function () {
+        if (document.hidden || !globe.visible || ticker.rows.length < 2) { return; }
+        ticker.at = (ticker.at + 1) % ticker.rows.length;
+        paintTicker();
+      }, 3600);
+    }
+  }
+
+  // The feed carries only the country's code; its name is in the export's
+  // own country list, in English, which is what countryName translates from.
+  function countryByCode(iso) {
+    if (!iso) { return ""; }
+    var known = ((state.data || {}).countries || []).filter(function (row) { return row.iso2 === iso; })[0];
+    return countryName(known || { name: iso, iso2: iso });
+  }
+
+  function paintTicker() {
+    var row = ticker.rows[ticker.at];
+    var line = el("ticker-line");
+    if (!row) { line.textContent = ""; return; }
+    var next = document.createElement("span");
+    next.className = "tick";
+    var where = document.createElement("span");
+    where.className = "who";
+    where.textContent = formatShortDayTime(row.at) + "  " +
+      (countryByCode(row.country) || row.ip || "") + "  ";
+    next.appendChild(where);
+    next.appendChild(describe(row));
+    line.textContent = "";
+    line.appendChild(next);
+  }
+
+  /* ---------- the section bar ---------- */
+
+  // A link to a section with nothing to show goes with it.
+  function syncNav() {
+    document.querySelectorAll("#toc a").forEach(function (link) {
+      var section = document.querySelector(link.getAttribute("href"));
+      link.hidden = !section || section.hidden;
+    });
+  }
+
+  function watchScroll() {
+    if (!window.IntersectionObserver) { return; }
+    var seen = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) { globe.visible = entry.isIntersecting; });
+    });
+    seen.observe(document.querySelector(".hero"));
+
+    var links = {};
+    document.querySelectorAll("#toc a").forEach(function (link) {
+      links[link.getAttribute("href").slice(1)] = link;
+    });
+    // The section crossing a line a third of the way down is the one being
+    // read.
+    var reading = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        var link = links[entry.target.id];
+        if (entry.isIntersecting) {
+          link.setAttribute("aria-current", "true");
+          // Sideways only: on a phone the bar scrolls, the page must not.
+          var bar = el("toc");
+          bar.scrollLeft = link.offsetLeft - (bar.clientWidth - link.offsetWidth) / 2;
+        } else {
+          link.removeAttribute("aria-current");
+        }
+      });
+    }, { rootMargin: "-33% 0px -66% 0px" });
+    Object.keys(links).forEach(function (id) {
+      var section = el(id);
+      if (section) { reading.observe(section); }
+    });
   }
 
   /* ---------- live refresh ---------- */
@@ -2457,6 +2765,9 @@
     renderMap();
     renderReplay(replaySessionsOf(fresh));
     renderCaveat();
+    renderFacts(fresh);
+    renderTicker(recent);
+    syncNav();
   }
 
   function renderFreshness(data) {
@@ -2490,6 +2801,7 @@
       renderEmpty();
       renderMap();
       renderCaveat();
+      syncNav();
       return;
     }
 
@@ -2500,21 +2812,28 @@
     renderReplay(replaySessionsOf(data));
     renderMap();
     renderCaveat();
+    renderFacts(data);
+    renderTicker(data.recent);
+    syncNav();
   }
 
   // Shared by the first render and the live refresh. The cities carry a key
   // so a click drills into that origin on the map.
   function renderRankPair(data) {
+    var whole = attackEvents(data);
     renderRank("countries", (data.countries || []).slice(0, 12).map(function (country) {
-      return { label: countryName(country), value: eventsOf(country) };
-    }));
+      return {
+        label: countryName(country), value: eventsOf(country),
+        key: country.iso2 ? "country:" + country.iso2 : ""
+      };
+    }), false, focusOrigin, whole);
     renderRank("cities", (data.origins || []).slice(0, 12).map(function (origin) {
       return {
         label: origin.city ? origin.city + ", " + countryName(origin) : countryName(origin),
         value: eventsOf(origin),
         key: originKey(origin)
       };
-    }), false, focusOrigin);
+    }), false, focusOrigin, whole);
     renderRank("usernames", data.usernames);
     renderPairs(data.pairs, data.passwords);
     renderTreemap(data.passwords);
@@ -2544,6 +2863,13 @@
     renderRank("pairs", rows);
   }
 
+  // The export's list without its two lines that are not a password.
+  function realPasswords(rows) {
+    return mergeRows(rows || []).filter(function (row) {
+      return row.value > 0 && row.label !== "(empty)" && row.label !== "(withheld)";
+    });
+  }
+
   /* A treemap, because the shape of this data is the point: one brute forcer
      repeating a dozen words looks nothing like a dozen words shared out, and
      a list of twelve rows draws both the same way. Split the rectangle along
@@ -2554,12 +2880,18 @@
     var svg = el("pwmap");
     if (!svg) { return; }
     svg.textContent = "";
-    // The blank one is not a password, and at four times the next entry it
-    // left every other cell too small to label. It is in the pairs list
-    // beside it, where it reads as what it is.
-    var items = mergeRows(rows || []).filter(function (row) {
-      return row.value > 0 && row.label !== "(empty)" && row.label !== t("empty");
-    }).slice(0, 12);
+    // The blank one is not a password, and the withheld line is many of them
+    // added together: either left the real words too small to label. They are
+    // counted in the note under the drawing instead.
+    var items = realPasswords(rows).slice(0, 12);
+    var left = [];
+    mergeRows(rows || []).forEach(function (row) {
+      var key = row.label === "(empty)" ? "treemapEmpty" : row.label === "(withheld)" ? "treemapWithheld" : "";
+      if (key && row.value > 0) { left.push(t(key).replace("{n}", num(row.value))); }
+    });
+    var note = el("pwmap-left");
+    note.hidden = !left.length;
+    note.textContent = left.length ? t("treemapLeft").replace("{parts}", left.join(", ")) : "";
     clearEmptyBoxes(svg.parentNode);
     svg.hidden = !items.length;
     if (!items.length) {
@@ -2624,7 +2956,7 @@
         if (h > 34) {
           var count = svgEl("text", {
             x: (x + 6).toFixed(1), y: (y + 30).toFixed(1),
-            fill: token("--ink-faint", "#5e6e86"), "font-size": "10"
+            fill: token("--ink", "#e8edf5"), "fill-opacity": "0.8", "font-size": "11"
           });
           count.textContent = num(row.value);
           group.appendChild(count);
@@ -2635,10 +2967,11 @@
       caption.textContent = row.label + " \u00b7 " + num(row.value) + t("triesSuffix");
       group.appendChild(caption);
 
-      group.addEventListener("click", function () {
+      group.setAttribute("aria-label", caption.textContent);
+      pressable(group, function () {
         el("guess-input").value = row.label;
         checkGuess();
-        el("guess-out").scrollIntoView({ block: "center", behavior: "smooth" });
+        el("guess-out").scrollIntoView({ block: "center", behavior: reducedMotion ? "auto" : "smooth" });
       });
       svg.appendChild(group);
     }
@@ -2747,7 +3080,7 @@
       return;
     }
     holder.hidden = false;
-    if (section) { section.hidden = false; }
+    if (section) { section.hidden = false; section.textContent = t("playbookPlay"); }
     playbook.steps = steps;
 
     steps.forEach(function (step, index) {
@@ -2863,7 +3196,7 @@
     if (!value) { return; }
 
     var data = state.data || {};
-    var passwords = data.passwords || [];
+    var passwords = realPasswords(data.passwords);
     var pairs = (data.pairs || []).filter(function (pair) { return pair.password === value; });
     var rank = -1;
     var tries = 0;
@@ -2952,9 +3285,9 @@
     }
     // Two decimals, and never rounded up to 100: 619,134 of 619,392 is
     // 99.96%, and writing 100% would claim the globe covers everything.
-    var share = ((located / total) * 100).toFixed(2);
+    var share = Math.min(0.9999, located / total);
     note.textContent = t("mapCaveatA") + num(located) + t("mapCaveatB") + num(total) +
-                       t("mapCaveatC") + share + "%" +
+                       t("mapCaveatC") + percent(share, 2) +
                        t("mapCaveatD").replace("{unlocated}", num(unlocated));
     note.hidden = false;
   }
@@ -2970,16 +3303,18 @@
     }
     if (go) { go.addEventListener("click", findMe); }
 
-    // A click on the map background, or Escape, clears a drill-down focus.
-    var svg = el("map");
-    if (svg) {
-      svg.addEventListener("click", function (event) {
-        if (event.target === svg || event.target.classList.contains("sphere")) { clearFocus(); }
-      });
-    }
+    // Escape clears a drill-down focus, as a press on the empty map does.
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape") { clearFocus(); }
+      if (event.key === "Escape" && focusKey) { clearFocus(); }
     });
+
+    document.querySelectorAll("#timeline-range button").forEach(function (button) {
+      button.addEventListener("click", function () {
+        timelineRange = button.dataset.range;
+        renderTimeline(state.data);
+      });
+    });
+    bindTimelineKeys();
   }
 
   /* ---------- the terminal a visitor can type in ---------- */
@@ -3681,6 +4016,7 @@
       term.host = payload.hostname || term.host;
       term.target = state.host || "";
       section.hidden = false;
+      syncNav();
       termReset();
     }).catch(function () {
       // Without the filesystem there is nothing honest to answer with.
@@ -3723,8 +4059,7 @@
   /* The daemon coming up, typed out before the page appears. It is theatre,
      but the lines are the real surfaces and the real enrichment, and it buys
      the thing underneath the time it needs to fetch its data. Skipped whole
-     under reduced motion, and skipped for the rest of the session once
-     somebody has dismissed it, because the second viewing is an obstacle.
+     under reduced motion, and shown once a session, because the second viewing is an obstacle.
      The lines live in the language dictionaries, not here: a log fixed in
      one language stays in that language whatever the visitor chose. */
   function bootLines() {
@@ -3802,7 +4137,7 @@
       if (finished) { return; }
       if (started === null) { started = now; }
       var elapsed = now - started;
-      if (elapsed >= total) { return done(false); }
+      if (elapsed >= total) { return done(); }
 
       for (var i = 0; i < plan.length; i += 1) {
         var typing = plan[i].start + plan[i].chars * CHAR_MS;
@@ -3817,22 +4152,21 @@
       frame = requestAnimationFrame(tick);
     }
 
-    function done(skipped) {
+    function done() {
       if (finished) { return; }
       finished = true;
       if (frame) { cancelAnimationFrame(frame); }
       line = lines.length;
       paint();
-      if (skipped) {
-        try { sessionStorage.setItem(BOOT_SKIPPED, "1"); } catch (error) { /* private window */ }
-      }
+      // Seen to the end or skipped, once is enough for a session.
+      try { sessionStorage.setItem(BOOT_SKIPPED, "1"); } catch (error) { /* private window */ }
       overlay.classList.add("done");
       setTimeout(function () { overlay.hidden = true; }, 480);
       document.removeEventListener("keydown", onSkip, true);
       document.removeEventListener("pointerdown", onSkip, true);
     }
 
-    function onSkip() { done(true); }
+    function onSkip() { done(); }
     document.addEventListener("keydown", onSkip, true);
     document.addEventListener("pointerdown", onSkip, true);
     // A visible button, not just a keypress: the overlay covers the page,
@@ -3872,13 +4206,14 @@
 
     var words = [];
     (((data || {}).passwords) || []).forEach(function (row) {
-      if (row.label && row.label !== "(empty)") { words.push(row.label); }
+      if (row.label && !/withheld|^\(empty\)$/.test(row.label)) { words.push(row.label); }
     });
     (((data || {}).usernames) || []).forEach(function (row) {
-      if (row.label) { words.push(row.label); }
+      if (row.label && !/withheld|^\(empty\)$/.test(row.label)) { words.push(row.label); }
     });
     rain.words = words.length ? words : RAIN_FALLBACK;
 
+    rainColours();
     sizeRain();
     if (!rain.bound) {
       rain.bound = true;
@@ -3887,6 +4222,14 @@
     if (rain.timer) { cancelAnimationFrame(rain.timer); }
     rain.last = 0;
     rain.timer = requestAnimationFrame(rainFrame);
+  }
+
+  // Read when the theme changes, not on every frame: asking for a computed
+  // style is work, and the answer only moves with the theme.
+  function rainColours() {
+    rain.font = "11px " + token("--font-mono", "monospace");
+    rain.head = token("--cyan", "#4fd2c2");
+    rain.body = token("--ink-faint", "#7c8ca6");
   }
 
   function sizeRain() {
@@ -3932,17 +4275,17 @@
 
   function rainFrame(now) {
     rain.timer = requestAnimationFrame(rainFrame);
-    if (document.hidden || !rain.ctx) { rain.last = now; return; }
+    if (document.hidden || !globe.visible || !rain.ctx) { rain.last = now; return; }
     if (rain.last && now - rain.last < 50) { return; }
     var dt = rain.last ? Math.min(200, now - rain.last) : 50;
     rain.last = now;
 
     var ctx = rain.ctx;
     ctx.clearRect(0, 0, rain.width, rain.height);
-    ctx.font = "11px " + token("--font-mono", "monospace");
+    ctx.font = rain.font;
     ctx.textBaseline = "top";
-    var head = token("--cyan", "#4fd2c2");
-    var body = token("--ink-faint", "#5e6e86");
+    var head = rain.head;
+    var body = rain.body;
     var count = rain.columns.length;
 
     rain.columns.forEach(function (column, index) {
@@ -3977,7 +4320,9 @@
     var button = el("theme-btn");
     if (button) { button.setAttribute("aria-pressed", phosphor ? "true" : "false"); }
     try { localStorage.setItem(THEME_KEY, phosphor ? "phosphor" : "slate"); } catch (error) { /* private window */ }
+    rainColours();
     if (state.data && state.world) { renderMap(); }
+    if (state.data) { renderTreemap(state.data.passwords); }
   }
 
   function initialTheme() {
@@ -4003,6 +4348,7 @@
     });
     bindMapGestures();
     bindInteractions();
+    watchScroll();
 
     // Both fetches are awaited together and the page is drawn once. An
     // earlier version rendered from whichever arrived first and let the other
@@ -4047,10 +4393,18 @@
       startLive();
     });
 
+    // Width only. A phone fires resize every time its address bar slides
+    // away, and rebuilding the globe for that made scrolling stutter.
     var timer;
+    var drawnAt = window.innerWidth;
     window.addEventListener("resize", function () {
       clearTimeout(timer);
-      timer = setTimeout(renderMap, 180);
+      timer = setTimeout(function () {
+        if (window.innerWidth === drawnAt || !state.data) { return; }
+        drawnAt = window.innerWidth;
+        renderMap();
+        if (state.data.totals.events) { renderTimeline(state.data); }
+      }, 180);
     });
   }
 
