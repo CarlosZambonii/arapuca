@@ -434,10 +434,9 @@ jobs:
   clang-tidy:
     name: clang-tidy
     runs-on: ubuntu-24.04
-    # A full run takes about 20 minutes and has reached 30 on a slow runner,
-    # so the limit leaves room without letting a hung build run for hours.
-    # 37 minutes on a normal day. 45 cancelled a run on main on
-    # 22 December 2026.
+    # A full run took 37 minutes on 22 December 2026, and another that day was
+    # cancelled at 45, so the limit leaves room without letting a hung build
+    # run for hours.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
