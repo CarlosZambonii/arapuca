@@ -375,7 +375,9 @@ jobs:
   fuzz:
     name: Fuzz smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # About 22 minutes on a normal day. 30 left no room for a slow package
+    # mirror, which took ten minutes on 22 December 2026.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
