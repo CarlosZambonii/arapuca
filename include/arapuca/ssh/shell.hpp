@@ -602,6 +602,9 @@ struct CommandOutcome {
     /// What it writes to standard error. Kept apart so that 2>/dev/null and
     /// 2>&1 do what they do on a real system.
     std::string error;
+    /// The error is written before the output, as a tool that warns and then
+    /// prints its table does. It shows once both reach one terminal or file.
+    bool error_first = false;
     int status = 0;
     /// False when no handler claimed the command, which is itself a high
     /// signal event: a command nobody has seen before is worth an alert.

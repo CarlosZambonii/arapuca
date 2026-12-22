@@ -1215,7 +1215,7 @@ int uid_of_name(const std::string& user) {
                                                                   {"messagebus", 103},
                                                                   {"systemd-resolve", 101},
                                                                   {"systemd-journal", 102},
-                                                                  {"postgres", 111},
+                                                                  {"postgres", 106},
                                                                   {"deploy", 1000},
                                                                   {"mdias", 1001},
                                                                   {"ubuntu", 1002}};
@@ -2476,6 +2476,22 @@ std::string wget_stamp() {
     return "2026-11-02 06:31:04";
 }
 
+/// How long a transfer took, as wget rounds it: 0s, 0.003s, 0.02s, 1.4s.
+std::string wget_seconds(double seconds) {
+    if (seconds < 0.001) {
+        return "0s";
+    }
+    int digits = 1;
+    if (seconds < 0.01) {
+        digits = 3;
+    } else if (seconds < 0.1) {
+        digits = 2;
+    } else if (seconds >= 10.0) {
+        digits = 0;
+    }
+    return std::format("{:.{}f}s", seconds, digits);
+}
+
 /// The Date header as an HTTP server writes it, live.
 std::string http_date() {
     const std::time_t now = std::time(nullptr);
@@ -2781,6 +2797,9 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
         const std::string stamp = wget_stamp();
         std::string err;
         if (!quiet && !no_verbose) {
+            if (spider) {
+                err += "Spider mode enabled. Check if remote file exists.\n";
+            }
             err += "--";
             err += stamp;
             err += "--  ";
@@ -2925,24 +2944,25 @@ CommandOutcome cmd_wget(ShellContext& context, const std::vector<std::string>& a
                            wget_human(length),
                            content_type_of(basename_of(url)));
         if (spider) {
-            err +=
-                "Remote file exists and could contain further links,\n"
-                "but recursion is disabled -- not retrieving.\n\n";
+            err += content_type_of(basename_of(url)).starts_with("text/html")
+                       ? "Remote file exists and could contain further links,\n"
+                         "but recursion is disabled -- not retrieving.\n\n"
+                       : "Remote file exists.\n\n";
             outcome.error += err;
             continue;
         }
-        err += "Saving to: '" + (to_stdout ? std::string("STDOUT") : name) + "'\n\n";
+        err += "Saving to: \u2018" + (to_stdout ? std::string("STDOUT") : name) + "\u2019\n\n";
         if (!spider) {
             std::string shown = to_stdout ? "-" : basename_of(name);
             shown.resize(std::max<std::size_t>(shown.size(), 20), ' ');
-            err += std::format("{} 100%[===================>] {:>7}  --.-KB/s    in {:.3f}s\n\n",
+            err += std::format("{} 100%[===================>] {:>7}  --.-KB/s    in {}\n\n",
                                shown,
                                wget_human(length),
-                               seconds);
-            err += std::format("{} ({:.1f} MB/s) - '{}' saved [{}/{}]\n\n",
+                               wget_seconds(seconds));
+            err += std::format("{} ({:.1f} MB/s) - {} [{}/{}]\n\n",
                                stamp,
                                rate_mib,
-                               to_stdout ? "-" : name,
+                               to_stdout ? "written to stdout" : "\u2018" + name + "\u2019 saved",
                                length,
                                length);
         }
@@ -4244,9 +4264,10 @@ bool socket_wanted(const StagedSocket& socket, const SocketQuery& query, bool an
         return socket.state == "LISTEN" || socket.proto == "udp";
     }
     // Without -a or -l both tools show the connected side: established
-    // TCP, connected unix stream, and bound datagram sockets.
+    // TCP, connected unix streams and unix datagram sockets. A udp socket
+    // that is only bound needs -l or -a.
     return socket.state == "ESTABLISHED" || socket.state == "CONNECTED" ||
-           (socket.proto == "unix" && !socket.stream) || (socket.proto == "udp" && any_protocol);
+           (socket.proto == "unix" && !socket.stream);
 }
 
 /// An endpoint as netstat prints it without -n: the service name for a
@@ -4286,6 +4307,53 @@ std::string named_endpoint(const ShellContext& context,
 /// kernel hides the rest behind '-'.
 bool pid_visible(const ShellContext& context, const StagedSocket& socket) {
     return context.username == "root" || socket.user == context.username;
+}
+
+/// Netstat's address columns are this wide unless -W is given.
+constexpr std::size_t kNetstatAddressWidth = 23;
+
+/// An endpoint as net-tools prints it. An IPv6 address carries no
+/// brackets, except the wildcard when names are resolved: :::22 under -n,
+/// [::]:ssh without. A long address is cut so that the port still shows.
+std::string netstat_endpoint(const ShellContext& context,
+                             const std::string& endpoint,
+                             const SocketQuery& query) {
+    std::string shown = named_endpoint(context, endpoint, query.numeric, query.numeric_ports);
+    if (shown.starts_with('[') && (query.numeric || !shown.starts_with("[::]"))) {
+        const auto [host, port] = endpoint_parts(shown);
+        shown = host + ":" + port;
+    }
+    if (query.wide || shown.size() <= kNetstatAddressWidth) {
+        return shown;
+    }
+    const std::string port = shown.substr(shown.rfind(':'));
+    return shown.substr(0, kNetstatAddressWidth - std::min(port.size(), kNetstatAddressWidth)) +
+           port;
+}
+
+/// The PID/Program name column: the name comes from the process's command
+/// line, so sshd and nginx show the title they set, and net-tools cuts the
+/// whole at 19 characters.
+std::string netstat_program(const ShellContext& context, const StagedSocket& socket) {
+    if (!pid_visible(context, socket)) {
+        return "-";
+    }
+    std::string name = socket.program;
+    if (socket.pid == context.parent_pid) {
+        name = "sshd: " + context.username + " [priv]";
+    } else {
+        for (const SystemProcess& process : host_system_processes()) {
+            if (process.pid != socket.pid) {
+                continue;
+            }
+            const std::string command = process.command;
+            const std::string first = command.substr(0, command.find(' '));
+            // A title a daemon wrote over its arguments is one string.
+            name = first.ends_with(':') ? command : basename_of(first);
+            break;
+        }
+    }
+    return (std::to_string(socket.pid) + "/" + name).substr(0, 19);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
@@ -4361,50 +4429,42 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
             scope = "only servers";
         }
         out += std::string("Active Internet connections (") + scope + ")\n";
-        out += "Proto Recv-Q Send-Q Local Address           Foreign Address         State";
+        out += "Proto Recv-Q Send-Q Local Address           Foreign Address         State      ";
         if (query.extended) {
-            out += "       User       Inode";
+            out += " User       Inode     ";
         }
-        if (query.timers) {
-            out += "       Timer";
+        if (query.programs) {
+            out += " PID/Program name    ";
         }
-        out += query.programs ? "       PID/Program name\n" : "\n";
+        out += query.timers ? " Timer\n" : "\n";
         for (const StagedSocket& socket : sockets) {
             if (socket.proto == "unix" || !socket_wanted(socket, query, any_protocol)) {
                 continue;
             }
-            out += std::format(
-                "{:<5}{:>7}{:>7} {:<23} {:<23} {}",
-                socket.proto,
-                0,
-                socket.send_queue,
-                named_endpoint(context, socket.local, query.numeric, query.numeric_ports),
-                socket.proto == "tcp6" && socket.state == "ESTABLISHED"
-                    ? socket.remote.substr(1, socket.remote.find(']') - 1) +
-                          socket.remote.substr(socket.remote.find(']') + 1)
-                    : named_endpoint(context, socket.remote, query.numeric, query.numeric_ports),
-                socket.state);
+            out += std::format("{:<5}{:>7}{:>7} {:<23} {:<23} {:<11}",
+                               socket.proto,
+                               0,
+                               socket.send_queue,
+                               netstat_endpoint(context, socket.local, query),
+                               netstat_endpoint(context, socket.remote, query),
+                               socket.state);
             if (query.extended) {
-                out += std::format(" {:<10} {:<7}", socket.user, socket.inode);
+                out += std::format(
+                    " {:<10} {:<10}",
+                    query.numeric ? std::to_string(uid_of_name(socket.user)) : socket.user,
+                    socket.inode);
+            }
+            if (query.programs) {
+                out += std::format(" {:<20}", netstat_program(context, socket));
             }
             if (query.timers) {
                 out +=
                     socket.state == "ESTABLISHED" ? " keepalive (3599.92/0/0)" : " off (0.00/0/0)";
             }
-            if (query.programs) {
-                if (pid_visible(context, socket)) {
-                    out += std::format("{}{}/{}",
-                                       socket.state.empty() ? "       " : " ",
-                                       socket.pid,
-                                       socket.program);
-                } else {
-                    out += socket.state.empty() ? "       -" : " -";
-                }
-            }
             out += "\n";
         }
     }
-    if (!any_protocol || query.unix_sockets || query.all) {
+    if (!any_protocol || query.unix_sockets) {
         const char* scope = "w/o servers";
         if (query.all) {
             scope = "servers and established";
@@ -4412,7 +4472,8 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
             scope = "only servers";
         }
         out += std::string("Active UNIX domain sockets (") + scope + ")\n";
-        out += "Proto RefCnt Flags       Type       State         I-Node   Path\n";
+        out += "Proto RefCnt Flags       Type       State         I-Node   ";
+        out += query.programs ? "PID/Program name     Path\n" : "Path\n";
         for (const StagedSocket& socket : sockets) {
             if (socket.proto != "unix" || !socket_wanted(socket, query, any_protocol)) {
                 continue;
@@ -4424,20 +4485,26 @@ CommandOutcome cmd_netstat(ShellContext& context, const std::vector<std::string>
             } else if (socket.state.empty()) {
                 state = "";
             }
-            out += std::format("unix  2      {:<12}{:<11}{:<14}{:<9}{}\n",
+            out += std::format("unix  {:<7}{:<12}{:<11}{:<14}{:<9}",
+                               socket.state == "CONNECTED" ? 3 : 2,
                                accepting ? "[ ACC ]" : "[ ]",
                                socket.stream ? "STREAM" : "DGRAM",
                                state,
-                               socket.inode,
-                               socket.local);
+                               socket.inode);
+            if (query.programs) {
+                out += std::format("{:<21}", netstat_program(context, socket));
+            }
+            out += socket.local + "\n";
         }
     }
+    CommandOutcome outcome = ok(out);
     if (query.programs && context.username != "root") {
-        out +=
+        outcome.error =
             "(Not all processes could be identified, non-owned process info\n"
             " will not be shown, you would have to be root to see it all.)\n";
+        outcome.error_first = true;
     }
-    return ok(out);
+    return outcome;
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
