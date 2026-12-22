@@ -1418,8 +1418,8 @@ void HttpService::handle_catch_all(const httplib::Request& request,
             return;
         }
         (void)record_request(request, response, decoy->label, 200, server_header);
-        response.status = 200;
         if (decoy->dynamic_status) {
+            response.status = 200;
             // The persisted counter only grows: a restart never
             // reports fewer accesses than the last visitor saw, and
             // the persona clock keeps the uptime monotonic too.
@@ -1445,6 +1445,9 @@ void HttpService::handle_catch_all(const httplib::Request& request,
                                    accesses_floor),
                 automatic ? "text/plain; charset=iso-8859-1" : "text/html; charset=iso-8859-1");
         } else {
+            // The status is left to the library, which answers a Range on
+            // a static file with 206 or 416 as Apache does. Under a status
+            // set here it ignores the header.
             response.set_content(decoy->body, decoy->content_type);
         }
         return;
