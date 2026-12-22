@@ -14,7 +14,9 @@ aggregated and filtered:
   * A common password is shown only once MIN_SOURCES_FOR_PASSWORD distinct
     addresses have sent it. A password one visitor tried is that visitor's guess, and it
     is not published as the sensor's finding until it is part of a spray.
-  * Command arguments and uncommon usernames are withheld.
+  * A command is rebuilt from fixed lists of names, flags and system paths.
+    Anything else an attacker typed becomes a placeholder such as <url>.
+  * Uncommon usernames are withheld.
   * Nothing identifies the operator's own access path.
 """
 
@@ -81,13 +83,12 @@ PUBLIC_PASSWORDS = frozenset(
     }
 )
 
-# The names the honeypot's own fake shells answer. A command is only ever
-# shown by name, with its arguments withheld, so the list is the vocabulary
+# The names the honeypot's own fake shells answer: the vocabulary
 # of src/ssh/command_registry.cpp, src/telnet/busybox_applets.cpp and
 # src/telnet/device_applets.cpp, plus the bare words a Telnet bot types
-# while finding a shell (enable, system, shell). Anything outside it is
-# still "[command withheld]": a name the shells do not know is either an
-# attacker's own binary or a typo, and neither belongs on a public page.
+# while finding a shell (enable, system, shell). A name outside it is shown
+# as <program>: it is either an attacker's own binary or a typo, and neither
+# belongs on a public page.
 PUBLIC_COMMANDS = frozenset(
     {
         "apt",
@@ -181,26 +182,253 @@ PUBLIC_COMMANDS = frozenset(
 PUBLIC_USERNAMES = frozenset({"admin", "guest", "root", "support", "user"})
 
 
-def _command_name(value: str) -> str:
-    # "/bin/busybox", "//bin/busybox" and "./busybox" are the same applet
-    # reached by a path; the name is what the replay shows, the path is not
-    # part of it.
-    first = value.split(maxsplit=1)[0]
-    return first.rsplit("/", 1)[-1] or first
+# What may follow a command, word for word. Everything here is generic: a flag,
+# a mode or a path every Linux system has. A word that is not on one of these
+# lists never reaches the page, whatever it looks like.
+PUBLIC_FLAGS = frozenset(
+    [
+        "-a",
+        "-al",
+        "-aux",
+        "-c",
+        "-d",
+        "-e",
+        "-ef",
+        "-en",
+        "-f",
+        "-fr",
+        "-g",
+        "-h",
+        "-i",
+        "-k",
+        "-l",
+        "-la",
+        "-lh",
+        "-L",
+        "-m",
+        "-maxdepth",
+        "-n",
+        "-name",
+        "-ne",
+        "-o",
+        "-O",
+        "-O-",
+        "-p",
+        "-perm",
+        "-q",
+        "-qO-",
+        "-r",
+        "-R",
+        "-rf",
+        "-s",
+        "-sS",
+        "-t",
+        "-T",
+        "-type",
+        "-u",
+        "-v",
+        "-x",
+        "-xzf",
+        "--help",
+        "--version",
+    ]
+)
+PUBLIC_WORDS = frozenset(
+    [
+        "+x",
+        "f",
+        "d",
+        "644",
+        "700",
+        "755",
+        "777",
+        "0755",
+        "0777",
+        "a+x",
+        "u+x",
+        "aux",
+        "start",
+        "stop",
+        "restart",
+        "status",
+        "enable",
+        "disable",
+    ]
+)
+PUBLIC_PATHS = frozenset(
+    [
+        "/",
+        ".",
+        "..",
+        "~",
+        "~/.ssh",
+        "/bin",
+        "/bin/bash",
+        "/bin/busybox",
+        "/bin/sh",
+        "/boot",
+        "/data",
+        "/data/local/tmp",
+        "/dev",
+        "/dev/null",
+        "/dev/shm",
+        "/etc",
+        "/etc/crontab",
+        "/etc/hosts",
+        "/etc/init.d",
+        "/etc/issue",
+        "/etc/os-release",
+        "/etc/passwd",
+        "/etc/resolv.conf",
+        "/etc/shadow",
+        "/home",
+        "/lib",
+        "/media",
+        "/mnt",
+        "/opt",
+        "/proc",
+        "/proc/cpuinfo",
+        "/proc/meminfo",
+        "/proc/mounts",
+        "/proc/net/tcp",
+        "/proc/self/exe",
+        "/proc/self/maps",
+        "/proc/version",
+        "/root",
+        "/root/.ssh",
+        "/run",
+        "/sbin",
+        "/sys",
+        "/tmp",
+        "/usr",
+        "/usr/bin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/var",
+        "/var/log",
+        "/var/run",
+        "/var/spool/cron",
+        "/var/tmp",
+    ]
+)
+# After one of these the next word is a command again.
+SHELL_BREAKS = frozenset(
+    [
+        ";",
+        "&&",
+        "||",
+        "|",
+        "&",
+        "(",
+        ")",
+        "{",
+        "}",
+        "!",
+        "if",
+        "then",
+        "else",
+        "elif",
+        "do",
+        "while",
+        "until",
+    ]
+)
+SHELL_WORDS = SHELL_BREAKS | frozenset([">", ">>", "<", "<<", "fi", "done", "for", "in"])
+COMMAND_PREFIXES = frozenset({"busybox", "sudo"})
+# A bare word after one of these is the name of a file.
+FILE_COMMANDS = frozenset(
+    [
+        "cat",
+        "cd",
+        "chattr",
+        "chmod",
+        "chown",
+        "cp",
+        "head",
+        "ln",
+        "ls",
+        "md5sum",
+        "mkdir",
+        "mv",
+        "rm",
+        "rmdir",
+        "sh",
+        "tail",
+        "tar",
+        "touch",
+    ]
+)
+
+# Bounds on one line: what is read of it, and how many words are shown.
+MAX_COMMAND_READ = 4096
+MAX_COMMAND_WORDS = 24
+
+_PLACEHOLDER = re.compile(r"<(?:program|url|ip|number|variable|path|file|text)>")
+_WORD = re.compile(
+    r"""&&|\|\||>>|<<|[;|&<>()\n]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;|&<>()"'\\]|["'\\])+""",
+    re.DOTALL,
+)
+
+
+def _public_argument(word: str, names_a_file: bool) -> str:
+    """One word after a command: itself if it is on a list, or what it was."""
+    if word in PUBLIC_FLAGS or word in PUBLIC_WORDS or word in PUBLIC_PATHS:
+        return word
+    if len(word) > 1 and word.rstrip("/") in PUBLIC_PATHS:
+        return word.rstrip("/")
+    if re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", word):
+        return "<url>"
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?", word):
+        return "<ip>"
+    if re.fullmatch(r"\d+", word):
+        return "<number>"
+    if re.fullmatch(r"/proc/(?:\d+|\$\w+|\$\{\w+\})/exe", word):
+        return "/proc/<number>/exe"
+    if re.fullmatch(r"\$\{?\w+\}?", word):
+        return "<variable>"
+    if word[0] in "\"'" or "=" in word:
+        return "<text>"
+    if "/" in word:
+        return "<path>"
+    return "<file>" if names_a_file or "." in word else "<text>"
 
 
 def public_command(value: str) -> str:
-    if not value:
-        return ""
-    if value == "(empty)" or value in PUBLIC_COMMANDS:
+    """The command as the page may show it.
+
+    Built up from the lists above rather than cut down from what was typed:
+    a word is published only when it equals one of ours, so a password, an
+    address or a file name an attacker sent has no way through.
+    """
+    if not value or value == "(empty)":
         return value
-    name = _command_name(value)
-    if name in PUBLIC_COMMANDS:
-        parts = value.split(maxsplit=1)
-        if len(parts) == 1 and parts[0] == name:
-            return name
-        return f"{name} [arguments withheld]"
-    return "[command withheld]"
+    shown: list[str] = []
+    expects_command = True
+    command = ""
+    for word in _WORD.findall(value[:MAX_COMMAND_READ]):
+        if word == "\n":
+            word = ";"
+        if word in SHELL_WORDS:
+            item = word
+            expects_command = word in SHELL_BREAKS
+        elif expects_command:
+            name = word.rsplit("/", 1)[-1]
+            known = name in PUBLIC_COMMANDS
+            item = name if known else "<program>"
+            expects_command = known and name in COMMAND_PREFIXES
+            command = item
+        else:
+            after = shown[-1]
+            names_a_file = after in ("-O", ">", ">>") or command in FILE_COMMANDS
+            item = _public_argument(word, names_a_file)
+        # A run of the same placeholder says it once.
+        if shown and shown[-1] == item and _PLACEHOLDER.fullmatch(item):
+            continue
+        if len(shown) == MAX_COMMAND_WORDS:
+            shown.append("...")
+            break
+        shown.append(item)
+    return " ".join(shown).replace(" ;", ";") or "[command withheld]"
 
 
 def public_username(value: str) -> str:
@@ -360,13 +588,12 @@ REPLAY_SESSIONS = 5
 MIN_READABLE_LINES = 3
 
 
-# The number of different lines in a session that say something: a fully
-# withheld command says nothing, and the same line repeated says it once.
+# The number of different lines in a session that say something: a line of
+# nothing but placeholders says nothing, and a repeated line says it once.
 def readable_lines(session: dict[str, Any]) -> int:
     lines = {item.get("command", "") for item in session.get("commands", [])}
     lines.discard("[command withheld]")
-    lines.discard("")
-    return len(lines)
+    return sum(1 for line in lines if re.search(r"\w", _PLACEHOLDER.sub("", line)))
 
 
 # The sessions worth replaying, busiest first, then reordered by start time.
@@ -791,7 +1018,7 @@ def build(
             entry["technique"] = names[2] if names[2] != "None" else names[1]
         commands.append(entry)
     # A command no rule matched comes back once per hidden technique slot,
-    # so the same "[command withheld]" line repeated with nothing to tell
+    # so the same "<program>" line repeated with nothing to tell
     # the copies apart. Rows with no technique merge; rows with one stay
     # split by it, because the technique is shown.
     commands = _aggregate(commands, lambda row: (row["label"], row.get("technique_id")), "value")

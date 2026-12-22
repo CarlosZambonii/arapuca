@@ -20,7 +20,7 @@
      link rel=icon is present. -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0f17'/%3E%3Cpath d='M7 10l6 6-6 6' fill='none' stroke='%23f2a33c' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='17' y='20' width='9' height='3' rx='1.5' fill='%23f2a33c'/%3E%3C/svg%3E">
 
-<meta name="theme-color" content="#0b0f17">
+<meta name="theme-color" content="#080c18">
 <link rel="canonical" href="https://carloszambonii.github.io/arapuca/">
 
 <!-- The link preview. og:image has to be an absolute URL and a file that
@@ -59,8 +59,6 @@
     <div class="topline">
       <p class="eyebrow"><span class="pulse" aria-hidden="true"></span><span id="status">live sensor</span><span id="uptime" class="uptime"></span></p>
       <div class="topline-right">
-      <button type="button" class="theme-btn" id="theme-btn" aria-pressed="false"
-              data-i18n-label="themeLabel" aria-label="Phosphor mode">CRT</button>
       <div class="lang" role="group" aria-label="Language">
         <button type="button" class="lang-btn" data-lang="en">EN</button>
         <button type="button" class="lang-btn" data-lang="pt">PT</button>
@@ -89,7 +87,15 @@
             <button type="button" id="zoom-out" aria-label="Zoom out" data-i18n-label="zoomOut">−</button>
             <button type="button" id="zoom-reset" aria-label="Reset the view" data-i18n-label="zoomReset">⟲</button>
           </div>
+          <button type="button" class="tour" id="tour" aria-pressed="false">Tour the origins</button>
           <div class="map-hint" data-i18n="mapHint">drag to spin, scroll or pinch to zoom</div>
+          <div class="globe-card" id="globe-card" hidden>
+            <button type="button" class="card-close" id="card-close" data-i18n-label="cardClose" aria-label="Close">×</button>
+            <p class="card-name" id="card-name"></p>
+            <p class="card-sub" id="card-sub"></p>
+            <dl id="card-figures"></dl>
+            <p class="card-cities" id="card-cities"></p>
+          </div>
           <div class="tip" id="tip" hidden></div>
         </div>
         <div class="legend">
@@ -211,6 +217,10 @@
     <p class="replay-caveat" data-i18n="replayCaveat">
       Played back at the gaps the attacker left between commands. Nothing ran:
       every answer was fabricated.
+    </p>
+    <p class="replay-caveat" data-i18n="redactNote">
+      The markers stand where an attacker typed something this page does not
+      publish: addresses, files, passwords.
     </p>
   </section>
 
@@ -344,8 +354,6 @@
      script-src 'self'. Provenance and refresh instructions: web/data/README.md
      and web/vendor/README.md. Only d3-geo is used, not the full d3 bundle,
      which keeps this at 60 KB rather than 280 KB. -->
-  <div class="crt" aria-hidden="true"></div>
-
   <!-- The daemon starting up, typed out. Hidden unless the script shows it,
        so a page whose JavaScript never runs is never covered by it. -->
   <div class="boot" id="boot" hidden>

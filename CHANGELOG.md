@@ -10,6 +10,10 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ## [Unreleased]
 
+### Removed
+
+- The page's green CRT mode.
+
 ### Fixed
 
 - The public page: pressing a city on the globe did nothing, the
@@ -51,6 +55,11 @@ is bumped only on a breaking change to the envelope and is documented in
   hour with its values on the axis, four readings of the totals, the
   latest attempts under the globe, countries that turn the globe to
   themselves, and links from each technique to MITRE ATT&CK.
+  The globe has a tour of the busiest origins, a card for the place
+  in focus and momentum, and volume is drawn on one heat scale.
+- The public export shows the shape of a command: known names, flags
+  and system paths as typed, and a marker such as `<url>` or `<file>`
+  for everything else, instead of `[arguments withheld]`.
 - The personas live in time. Each persona's boot epoch, the HTTP access
   counter, the last SSH logins and a curated handful of `/tmp` files
   (16 files, 4 KiB each, 32 KiB total across both personas) persist in

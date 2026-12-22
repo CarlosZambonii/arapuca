@@ -7,28 +7,29 @@
   /* Deep blue-black ground, sodium amber for attack volume, a cold cyan for
      the honeypot's own defensive numbers. Neutrals carry a blue bias so they
      sit with the ground rather than on top of it. */
-  --ground: #0b0f17;
-  --surface: #121823;
-  --surface-high: #1a2230;
-  --line: #243041;
-  --ink: #e8edf5;
-  --ink-dim: #93a1b8;
-  --ink-faint: #7c8ca6;
-  --amber: #f2a33c;
-  --amber-deep: #b4651a;
-  --cyan: #4fd2c2;
-  --red: #e5634d;
+  --ground: #080c18;
+  --surface: #111a30;
+  --surface-high: #1c2947;
+  --line: #2b3c63;
+  --ink: #f4f7ff;
+  --ink-dim: #b3c0dc;
+  --ink-faint: #8a9ac0;
+  --amber: #ffb52e;
+  --amber-deep: #d6482f;
+  --cyan: #2ff0d0;
+  --red: #ff6a52;
 
   /* The globe is drawn, not styled, so the colours it mixes have to be
-     readable from the stylesheet or a theme could never reach them. */
-  --map-low: #1b2433;
-  --map-high: #7a5a2c;
-  --ocean-lit: #18283f;
-  --ocean-mid: #0d1420;
-  --ocean-deep: #060a11;
-  --ocean-air: #4fd2c2;
-  --graticule: #1b2a3f;
-  --origin-dot: #ffd591;
+     readable from the stylesheet. */
+  --heat-low: #2b3a5e;
+  --heat-mid: #d6482f;
+  --heat-high: #ffb52e;
+  --ocean-lit: #1c4a86;
+  --ocean-mid: #0e2247;
+  --ocean-deep: #060d20;
+  --ocean-air: #3aa8ff;
+  --graticule: #2f5590;
+  --origin-dot: #fff0c2;
 
   /* The terminal, in the colours Kali paints a prompt with: the frame and
      user@host in blue, the path bright, and root's sigil in red. */
@@ -44,64 +45,6 @@
 
   --gutter: max(18px, env(safe-area-inset-left, 0px));
   --gutter-right: max(18px, env(safe-area-inset-right, 0px));
-}
-
-/* Phosphor mode: the whole page as one green tube. Only the tokens change,
-   so every component follows without being told, including the globe, which
-   reads these same values out of the stylesheet when it redraws. A monochrome
-   display had no second colour, so amber and cyan become two greens. */
-:root[data-theme="phosphor"] {
-  --ground: #03120a;
-  --surface: #071d10;
-  --surface-high: #0c2b18;
-  --line: #12522c;
-  --ink: #b9ffbe;
-  --ink-dim: #5fd07e;
-  --ink-faint: #46b06d;
-  --amber: #5bff92;
-  --amber-deep: #1f9a4d;
-  --cyan: #8affd4;
-  --red: #ff8a74;
-
-  --map-low: #0a2a17;
-  --map-high: #37a85c;
-  --ocean-lit: #0a2718;
-  --ocean-mid: #05160d;
-  --ocean-deep: #020a06;
-  --ocean-air: #5bff92;
-  --graticule: #14432a;
-  --origin-dot: #c9ffd6;
-
-  --term-bg: #03120a;
-  --term-frame: #1f9a4d;
-  --term-user: #5bff92;
-  --term-path: #b9ffbe;
-  --term-sigil: #8affd4;
-}
-:root[data-theme="phosphor"] body {
-  text-shadow: 0 0 6px rgba(91, 255, 146, 0.2);
-}
-
-/* The tube itself: scan lines and a corner vignette, over everything and in
-   the way of nothing. */
-.crt { display: none; }
-:root[data-theme="phosphor"] .crt {
-  display: block;
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  pointer-events: none;
-}
-.crt::before, .crt::after { content: ""; position: absolute; inset: 0; }
-.crt::before {
-  background: repeating-linear-gradient(to bottom,
-    rgba(0, 0, 0, 0.26) 0 1px, rgba(0, 0, 0, 0) 1px 3px);
-}
-.crt::after {
-  background: radial-gradient(118% 88% at 50% 50%, rgba(0, 0, 0, 0) 56%, rgba(1, 22, 9, 0.6) 100%);
-}
-@media (prefers-reduced-motion: reduce) {
-  :root[data-theme="phosphor"] body { text-shadow: none; }
 }
 
 .topline-right { display: flex; align-items: center; gap: 8px; }
@@ -177,8 +120,8 @@ body {
   /* A faint scanline wash. Enough to read as an instrument, not enough to
      interfere with the text. */
   background-image:
-    radial-gradient(900px 500px at 15% -10%, rgba(242, 163, 60, 0.07), transparent 70%),
-    radial-gradient(700px 400px at 95% 0%, rgba(79, 210, 194, 0.05), transparent 70%);
+    radial-gradient(900px 500px at 15% -10%, rgba(255, 110, 50, 0.16), transparent 70%),
+    radial-gradient(700px 400px at 95% 0%, rgba(58, 130, 255, 0.18), transparent 70%);
   background-attachment: fixed;
 }
 
@@ -210,7 +153,7 @@ body {
 .uptime:empty { display: none; }
 
 .lang { display: flex; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 3px; }
-.lang-btn, .theme-btn {
+.lang-btn {
   font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0.1em;
@@ -221,12 +164,11 @@ body {
   cursor: pointer;
   transition: color .15s, background .15s;
 }
-.lang-btn:hover, .theme-btn:hover { color: var(--ink-dim); }
-.lang-btn[aria-pressed="true"], .theme-btn[aria-pressed="true"] {
+.lang-btn:hover { color: var(--ink-dim); }
+.lang-btn[aria-pressed="true"] {
   background: var(--surface-high);
   color: var(--amber);
 }
-.theme-btn { border: 1px solid var(--line); border-radius: 3px; }
 
 .eyebrow {
   font-family: var(--font-mono);
@@ -249,7 +191,7 @@ body {
 h1 {
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: clamp(2.4rem, 7vw, 4.1rem);
+  font-size: clamp(3rem, 8vw, 5.4rem);
   line-height: 1.02;
   letter-spacing: -0.015em;
   margin: 0 0 14px;
@@ -261,7 +203,7 @@ h1 .quiet {
   display: block;
   color: var(--ink-dim);
   font-weight: 500;
-  font-size: 0.42em;
+  font-size: 0.36em;
   line-height: 1.25;
   letter-spacing: 0;
   margin-top: 0.4em;
@@ -374,7 +316,7 @@ h1 .quiet {
 .stat .n {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: clamp(1.6rem, 4vw, 2.5rem);
+  font-size: clamp(1.6rem, 3.6vw, 2.6rem);
   font-weight: 600;
   line-height: 1.1;
   color: var(--amber);
@@ -420,7 +362,7 @@ section { margin-block: 84px; }
 }
 .section-head h2 {
   font-family: var(--font-display);
-  font-size: 1.65rem;
+  font-size: 2.1rem;
   margin: 0;
   letter-spacing: 0.005em;
 }
@@ -446,7 +388,7 @@ section { margin-block: 84px; }
    thing that explains the project at a glance. */
 .hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
   gap: 32px;
   align-items: center;
   margin: 0 0 22px;
@@ -476,9 +418,6 @@ section { margin-block: 84px; }
 }
 
 .map-frame {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 3px;
   padding: 8px;
   min-width: 0;
   position: relative;
@@ -563,17 +502,17 @@ section { margin-block: 84px; }
 
 /* Attack lines. Drawn under the markers, so a dot is never hidden by a line
    arriving at it. */
-#map .arc { fill: none; stroke: var(--amber); stroke-linecap: round; pointer-events: none; }
-#map .pulse-dot { fill: var(--amber); pointer-events: none; }
+#map .arc { fill: none; stroke-linecap: round; pointer-events: none; transition: stroke-opacity 0.4s; }
+#map .arc.hot, #map .arc.shot { stroke-opacity: 1; stroke: #fff0c2; stroke-width: 2.6; }
+#map .pulse-dot { fill: #fff0c2; pointer-events: none; }
 
-/* A token, not a literal: in phosphor mode a warm dot is the one thing on
-   the globe that gives the tube away. */
 #map .origin { fill: var(--origin-dot); stroke: var(--ground); stroke-width: 0.9; cursor: pointer; }
 #map .origin:hover { stroke: var(--ink); stroke-width: 1.4; }
 
 /* The sensor itself. Cyan, because everything attacking is amber and the
    thing being attacked should not read as one more attacker. */
-#map .home-glow { fill: var(--cyan); opacity: 0.16; pointer-events: none; }
+#map .home-impact { fill: none; stroke: var(--cyan); stroke-width: 2; pointer-events: none; }
+#map .home-glow { fill: var(--cyan); opacity: 0.3; pointer-events: none; }
 #map .home-ring { fill: none; stroke: var(--cyan); stroke-width: 1.2; pointer-events: none; }
 #map .home-icon { fill: var(--cyan); stroke: none; cursor: pointer; }
 
@@ -652,7 +591,8 @@ section { margin-block: 84px; }
 .row .bar {
   position: absolute;
   inset: 0 auto 0 0;
-  background: rgba(242, 163, 60, 0.13);
+  background: linear-gradient(to right, transparent, var(--heat, var(--amber-deep)));
+  opacity: 0.5;
   z-index: 0;
 }
 .row.cool .bar { background: rgba(79, 210, 194, 0.11); }
@@ -668,7 +608,7 @@ section { margin-block: 84px; }
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 0.8rem;
-  color: var(--ink-dim);
+  color: var(--ink);
 }
 
 .row .share {
@@ -676,7 +616,8 @@ section { margin-block: 84px; }
   min-width: 6ch;
   margin-left: 10px;
   text-align: right;
-  color: var(--ink-faint);
+  color: var(--ink);
+  opacity: 0.85;
 }
 
 /* A dropper's command line is three hundred characters and the column is a
@@ -892,13 +833,13 @@ a.tech:hover, a.tech:focus-visible { border-color: var(--amber-deep); }
 .tech .weight {
   margin-top: auto;
   padding-top: 10px;
-  height: 2px;
+  height: 5px;
   box-sizing: content-box;
 }
 .tech .weight i {
   display: block;
-  height: 2px;
-  background: var(--amber-deep);
+  height: 5px;
+  background: linear-gradient(to right, var(--heat-mid), var(--heat-high));
   border-radius: 1px;
 }
 
@@ -959,7 +900,7 @@ a.tech:hover, a.tech:focus-visible { border-color: var(--amber-deep); }
 .replay-tab[aria-pressed="true"] .svc { color: var(--amber); }
 
 .replay {
-  border: 1px solid #1b2433;
+  border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
   background: #05080e;
@@ -1029,7 +970,7 @@ a.tech:hover, a.tech:focus-visible { border-color: var(--amber-deep); }
   color: var(--ink);
   scrollbar-width: thin;
   scrollbar-color: #243044 transparent;
-  /* A faint glow from the top of the screen. A phosphor tube is not flat, and
+  /* A faint glow from the top of the screen. A screen is not flat, and
      a flat rectangle is what made the panel read as a text box before. */
   background: radial-gradient(130% 80% at 50% 0%, rgba(120, 170, 255, 0.05), transparent 72%),
               var(--term-bg);
@@ -1047,6 +988,15 @@ a.tech:hover, a.tech:focus-visible { border-color: var(--amber-deep); }
 .replay-line .rps .rpath { color: var(--cyan); }
 .replay-line .rps .rsig { color: var(--ink-dim); }
 .replay-line .rcmd { color: #e9eff8; text-shadow: 0 0 9px rgba(190, 220, 255, 0.16); }
+.replay-line .rwhy { margin-left: 1.6em; color: var(--ink-faint); }
+/* What stands where a word is not published. */
+.mark {
+  padding: 0 0.4em;
+  border-radius: 3px;
+  background: rgba(47, 240, 208, 0.12);
+  color: var(--cyan);
+  font-size: 0.92em;
+}
 .replay-line .rtimes { color: var(--amber); font-variant-numeric: tabular-nums; }
 .replay-cursor {
   display: inline-block;
@@ -1179,10 +1129,9 @@ a.tech:hover, a.tech:focus-visible { border-color: var(--amber-deep); }
 /* Events over time. */
 .timeline { margin: 0; }
 .timeline svg { display: block; width: 100%; height: 220px; }
-.timeline .bar { fill: var(--amber-deep); }
 .timeline .bar.partial { opacity: 0.45; }
 .timeline .bar.none { fill: var(--ink-faint); opacity: 0.55; }
-.timeline .bar.on { fill: var(--amber); opacity: 1; }
+.timeline .bar.on { fill: var(--ink); opacity: 1; }
 .timeline .track { stroke: var(--ink-faint); stroke-opacity: 0.6; }
 .timeline .grid { stroke: var(--line); stroke-dasharray: 2 4; }
 .timeline .axis { fill: var(--ink-faint); font-family: var(--font-mono); font-size: 11px; }
@@ -1276,6 +1225,63 @@ main:focus { outline: none; }
 }
 .facts span { font-size: 0.84rem; line-height: 1.4; color: var(--ink-dim); }
 
+/* The place in focus, on the globe. */
+.tour {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 2;
+  padding: 8px 13px;
+  background: var(--amber);
+  color: var(--ground);
+  border: 0;
+  border-radius: 3px;
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tour:hover { background: var(--ink); }
+.tour[aria-pressed="true"] { background: var(--surface-high); color: var(--amber); }
+.globe-card {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 3;
+  width: min(270px, calc(100% - 28px));
+  padding: 14px 16px;
+  background: rgba(8, 12, 24, 0.92);
+  border: 1px solid var(--amber);
+  border-radius: 4px;
+}
+.globe-card[hidden] { display: none; }
+.globe-card p { margin: 0; }
+.card-name { font-family: var(--font-display); font-size: 1.4rem; font-weight: 700; line-height: 1.2; padding-right: 26px; }
+.card-sub, .card-cities { font-size: 0.8rem; color: var(--ink-dim); }
+.globe-card dl { display: flex; gap: 18px; margin: 10px 0 6px; }
+.globe-card dl div { display: flex; flex-direction: column-reverse; }
+.globe-card dt { font-size: 0.74rem; color: var(--ink-faint); }
+.globe-card dd { margin: 0; font-family: var(--font-mono); font-size: 1rem; font-weight: 600; color: var(--amber); }
+.card-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 30px;
+  height: 30px;
+  background: transparent;
+  border: 0;
+  color: var(--ink-dim);
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+.card-close:hover { color: var(--ink); }
+/* On a phone the card would cover half the globe it talks about. */
+@media (max-width: 560px) {
+  .globe-card { position: relative; left: 0; bottom: 0; width: auto; margin-top: 8px; }
+}
+.ev[role="button"] { cursor: pointer; }
+.ev[role="button"]:hover { background: var(--surface-high); }
+
 /* The latest attempts, one at a time, under the globe. */
 .ticker {
   display: flex;
@@ -1339,7 +1345,7 @@ main:focus { outline: none; }
 /* Map focus mode: when an origin is selected, the rest recede. */
 #map.focused .arc { stroke-opacity: 0.08; }
 #map.focused .origin { fill-opacity: 0.25; }
-#map .arc.lit { stroke-opacity: 0.95 !important; stroke: var(--amber); }
+#map .arc.lit { stroke-opacity: 1 !important; stroke: var(--amber); stroke-width: 2.4; }
 #map .origin.lit { fill-opacity: 1 !important; fill: var(--amber); stroke: var(--ink); }
 #map .origin.found { fill: var(--cyan); fill-opacity: 1 !important; }
 

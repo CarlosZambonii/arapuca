@@ -164,7 +164,6 @@
       shellClosed: "sess\u00e3o encerrada. use reiniciar para abrir outra.",
       shellCaveat: "Nada aqui alcan\u00e7a uma m\u00e1quina. O sistema de arquivos " +
                    "\u00e9 o do pr\u00f3prio honeypot, e toda credencial nele \u00e9 fabricada.",
-      themeLabel: "modo f\u00f3sforo verde",
       zoomIn: "Aproximar",
       zoomOut: "Afastar",
       zoomReset: "Voltar \u00e0 vis\u00e3o inicial",
@@ -232,7 +231,15 @@
       treemapLeft: "Fora do desenho: {parts}.",
       treemapEmpty: "senha vazia ({n})",
       treemapWithheld: "senhas ocultas ({n})",
-      techOpen: "abrir no site do MITRE ATT&CK"
+      techOpen: "abrir no site do MITRE ATT&CK",
+      ph_program: "programa", ph_url: "url", ph_ip: "ip", ph_number: "número",
+      ph_variable: "variável", ph_path: "caminho", ph_file: "arquivo", ph_text: "texto",
+      ph_hidden: "comando oculto", ph_user: "(usuário oculto)",
+      redactNote: "Os marcadores estão no lugar do que o atacante digitou e não é publicado: endereços, arquivos, senhas.",
+      tourStart: "Tour pelas origens", tourStop: "Parar o tour",
+      cardClose: "Fechar", cardRank: "{n}º de {total} países",
+      cardEvents: "ataques", cardShare: "do total", cardAddresses: "endereços", cardCities: "cidades",
+      feedOpen: "ver {country} no globo"
     }
   };
 
@@ -338,7 +345,6 @@
     shellClosed: "session closed. use reset to open another.",
     shellCaveat: "Nothing here reaches a machine. The filesystem is the honeypot's own, " +
                  "and every credential in it is fabricated.",
-    themeLabel: "phosphor mode",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",
     zoomReset: "Reset the view",
@@ -391,7 +397,15 @@
     treemapLeft: "Not drawn: {parts}.",
     treemapEmpty: "the empty password ({n})",
     treemapWithheld: "withheld passwords ({n})",
-    techOpen: "open on the MITRE ATT&CK site"
+    techOpen: "open on the MITRE ATT&CK site",
+    ph_program: "program", ph_url: "url", ph_ip: "ip", ph_number: "number",
+    ph_variable: "variable", ph_path: "path", ph_file: "file", ph_text: "text",
+    ph_hidden: "hidden command", ph_user: "(hidden username)",
+    redactNote: "The markers stand where an attacker typed something this page does not publish: addresses, files, passwords.",
+    tourStart: "Tour the origins", tourStop: "Stop the tour",
+    cardClose: "Close", cardRank: "number {n} of {total} countries",
+    cardEvents: "attacks", cardShare: "of the total", cardAddresses: "addresses", cardCities: "cities",
+    feedOpen: "see {country} on the globe"
   };
 
   var lang = "en";
@@ -733,6 +747,7 @@
       var bar = document.createElement("div");
       bar.className = "bar";
       bar.style.width = Math.max(2, (row.value / top) * 100) + "%";
+      bar.style.setProperty("--heat", heat()(0.3 + 0.7 * Math.log1p(row.value) / Math.log1p(top)));
       line.appendChild(bar);
 
       var label = document.createElement("span");
@@ -812,7 +827,7 @@
     var width = Math.max(280, frame.clientWidth - 16);
     // A globe wants a square, within reason: capped so it cannot push the
     // headline beside it off a laptop screen.
-    var height = Math.round(Math.max(260, Math.min(width * 0.98, 520)));
+    var height = Math.round(Math.max(280, Math.min(width * 0.98, 640)));
     svg.setAttribute("viewBox", "0 0 " + width + " " + height);
     svg.setAttribute("width", width);
     svg.setAttribute("height", height);
@@ -827,7 +842,7 @@
     var box = sizeMap(svg);
     var label = svgEl("text", {
       x: box.width / 2, y: box.height / 2, "text-anchor": "middle",
-      fill: "#7c8ca6", "font-family": "IBM Plex Mono, monospace", "font-size": 12
+      fill: "#8a9ac0", "font-family": "IBM Plex Mono, monospace", "font-size": 12
     });
     label.textContent = t("mapUnavailable");
     svg.appendChild(label);
@@ -853,9 +868,16 @@
     };
   }
 
-  /* One custom property, as a string. The themes move colours that are not
-     only applied by the stylesheet: the globe mixes its own shades and has to
-     be able to ask what the current palette says. */
+  /* Quiet to loud in three stops, for everything that shows volume: the
+     globe, the chart, the lists and the password map all read the same. */
+  function heat() {
+    var cool = mixer(token("--heat-low", "#2b3a5e"), token("--heat-mid", "#d6482f"));
+    var hot = mixer(token("--heat-mid", "#d6482f"), token("--heat-high", "#ffb52e"));
+    return function (k) { return k < 0.6 ? cool(k / 0.6) : hot((k - 0.6) / 0.4); };
+  }
+
+  /* One custom property, as a string. The globe mixes its own shades and has
+     to be able to ask what the palette says. */
   function token(name, fallback) {
     var value = getComputedStyle(document.documentElement).getPropertyValue(name);
     return (value || "").trim() || fallback;
@@ -979,6 +1001,7 @@
     view.y = 0;
     globe.rotate = [26, -8];
     globe.flight = null;
+    globe.glide = null;
     globe.spin = true;
     if (globe.draw) { globe.draw(); }
     applyView();
@@ -1022,6 +1045,7 @@
     var dragging = false;
     var pinch = null;
     var pressedAt = null;
+    var speed = null;
 
     /* What a press landed on. The drag captures the pointer, and a captured
        pointer sends its click to the svg instead of to the dot under it, so
@@ -1033,6 +1057,7 @@
       if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > 5) { return; }
       var node = document.elementFromPoint(event.clientX, event.clientY);
       if (!node || !svg.contains(node)) { return; }
+      stopTour();
       if (node.dataset.pick) { focusOrigin(node.dataset.pick); }
       else if (focusKey) { clearFocus(); }
     }
@@ -1051,6 +1076,8 @@
 
     svg.addEventListener("pointerdown", function (event) {
       globeInteracted();
+      stopTour();
+      speed = null;
       pressedAt = count === 0 ? { x: event.clientX, y: event.clientY } : null;
       // One finger belongs to the page until the visitor has zoomed in. Two
       // fingers are always ours, and a mouse is always ours.
@@ -1098,7 +1125,16 @@
         // Dragging spins the sphere rather than sliding a picture: across
         // the full width of the frame is a bit over half a turn, which is
         // the rate that feels like a hand on a physical globe.
-        rotateBy(dragDegrees(at.x - tracked.x), -dragDegrees(at.y - tracked.y));
+        var turn = dragDegrees(at.x - tracked.x);
+        var tilt = -dragDegrees(at.y - tracked.y);
+        rotateBy(turn, tilt);
+        var since = Math.max(1, event.timeStamp - (speed ? speed.at : event.timeStamp - 16));
+        // Smoothed, or the last twitch of the hand decides where it goes.
+        speed = {
+          at: event.timeStamp,
+          x: 0.6 * (speed ? speed.x : 0) + 0.4 * turn / since,
+          y: 0.6 * (speed ? speed.y : 0) + 0.4 * tilt / since
+        };
         active[event.pointerId] = at;
       } else {
         active[event.pointerId] = at;
@@ -1111,6 +1147,10 @@
       count = Math.max(0, count - 1);
       if (count < 2) { pinch = null; }
       if (count === 0) {
+        // Let go while moving and it carries on, slowing down.
+        if (dragging && speed && !reducedMotion && event.timeStamp - speed.at < 120) {
+          globe.glide = { x: speed.x, y: speed.y };
+        }
         dragging = false;
         svg.classList.remove("grabbing");
       }
@@ -1126,7 +1166,9 @@
     svg.addEventListener("keydown", function (event) {
       var step = 8;
       var handled = true;
+      if (event.key === "Tab") { return; }
       globeInteracted();
+      stopTour();
       switch (event.key) {
         case "ArrowLeft": rotateBy(-step, 0); break;
         case "ArrowRight": rotateBy(step, 0); break;
@@ -1174,6 +1216,8 @@
     draw: null,
     frontOf: null,
     flight: null,
+    glide: null,
+    impact: 0,
     visible: true
   };
   var SPIN_PER_SECOND = 3.2;   // degrees
@@ -1181,6 +1225,7 @@
 
   function globeInteracted() {
     globe.flight = null;
+    globe.glide = null;
     globe.spin = false;
     globe.lastInput = Date.now();
   }
@@ -1267,7 +1312,7 @@
             return Math.min(1, Math.log1p(Math.max(0, value)) / span);
         };
     }
-    var shade = mixer(token("--map-low", "#1b2433"), token("--map-high", "#7a5a2c"));
+    var shade = heat();
     var countryWeight = ramp(topCountry);
     var originWeight = ramp(topOrigin);
     function colour(events) { return shade(countryWeight(events)); }
@@ -1324,6 +1369,7 @@
     var arcNodes = [];
     var dotNodes = [];
     var homeNode = null;
+    var impactNode = null;
     var home = sensor ? [sensor.lon, sensor.lat] : null;
     mapIndex = {};
 
@@ -1335,6 +1381,7 @@
         var weight = originWeight(eventsOf(origin));
         var arcPath = svgEl("path", {
           class: "arc",
+          stroke: shade(0.55 + weight * 0.45),
           "stroke-width": (0.55 + weight * 1.5).toFixed(2),
           "stroke-opacity": (0.3 + weight * 0.45).toFixed(2)
         });
@@ -1372,8 +1419,14 @@
           num(eventsOf(origin)) + (origin.attackers != null
             ? t("eventsAddresses") + num(origin.attackers) + t("addresses") : "")
         ];
-        dot.addEventListener("mousemove", function (event) { showTip(box.frame, event, lines); });
-        dot.addEventListener("mouseleave", hideTip);
+        dot.addEventListener("mousemove", function (event) {
+          showTip(box.frame, event, lines);
+          mapIndex[key].arc.classList.add("hot");
+        });
+        dot.addEventListener("mouseleave", function () {
+          hideTip();
+          mapIndex[key].arc.classList.remove("hot");
+        });
         // A click drills into this origin: its line and dot light, the rest
         // recede, and the cities list marks the same row.
         dot.dataset.pick = key;
@@ -1390,6 +1443,8 @@
       var marker = svgEl("g", {});
       marker.appendChild(svgEl("circle", { class: "home-glow", cx: 0, cy: 0, r: 13 }));
       marker.appendChild(svgEl("circle", { class: "home-ring", cx: 0, cy: 0, r: 8 }));
+      impactNode = svgEl("circle", { class: "home-impact", cx: 0, cy: 0, r: 8, opacity: 0 });
+      marker.appendChild(impactNode);
 
       // A house, drawn rather than an emoji: an emoji renders as a different
       // picture on every platform and some of them have no colour at all.
@@ -1485,6 +1540,16 @@
           draw();
         }
 
+        if (globe.glide) {
+          var glide = globe.glide;
+          var keep = Math.exp(-dt / 420);
+          rotateBy(glide.x * dt, glide.y * dt);
+          glide.x *= keep;
+          glide.y *= keep;
+          globe.lastInput = Date.now();
+          if (Math.hypot(glide.x, glide.y) < 0.003) { globe.glide = null; }
+        }
+
         // The spin stops the moment anyone touches the globe, and comes back
         // a few seconds after they stop, so a page left open keeps moving
         // without fighting the hand that is holding it.
@@ -1503,6 +1568,9 @@
           var base = elapsed / travel;
           drawn.forEach(function (arc, index) {
             var k = (base + arc.phase) % 1;
+            // A heavy origin's pulse landing is felt at the sensor.
+            if (k < (arc.last || 0) && arc.weight > 0.6) { globe.impact = 1; }
+            arc.last = k;
             var at = arc.along(k);
             var node = pulseNodes[index];
             var xy = front(at) ? projection(at) : null;
@@ -1512,6 +1580,11 @@
             // Fade in on departure and out on arrival, so a dot never pops.
             node.setAttribute("opacity", (Math.sin(k * Math.PI) * 0.9).toFixed(2));
           });
+        }
+        if (impactNode && globe.impact > 0) {
+          globe.impact = Math.max(0, globe.impact - dt / 700);
+          impactNode.setAttribute("r", (8 + (1 - globe.impact) * 20).toFixed(1));
+          impactNode.setAttribute("opacity", (globe.impact * 0.9).toFixed(2));
         }
         animation = requestAnimationFrame(tick);
       }
@@ -1553,6 +1626,49 @@
       ["100%", air, "0"]
     ], { cx: "50%", cy: "50%", r: "50%" });
     return defs;
+  }
+
+  /* ---------- commands, as text a reader can follow ---------- */
+
+  /* The export replaces whatever an attacker typed that is not a well known
+     word with a marker: "wget <url>". A marker is drawn as a chip in the
+     page's language. Snapshots from before the markers said "[command
+     withheld]" and "cat [arguments withheld]"; both still read here. */
+  function commandParts(command) {
+    var value = command || "";
+    if (value === "[command withheld]") { return [{ mark: "hidden" }]; }
+    var parts = [];
+    value.replace(" [arguments withheld]", " \u2026")
+      .split(/(<(?:program|url|ip|number|variable|path|file|text)>)/)
+      .forEach(function (piece) {
+        if (!piece) { return; }
+        var mark = /^<(\w+)>$/.exec(piece);
+        parts.push(mark ? { mark: mark[1] } : { words: piece });
+      });
+    return parts;
+  }
+
+  function commandNode(part) {
+    if (!part.mark) { return document.createTextNode(part.words); }
+    var chip = document.createElement("span");
+    chip.className = "mark";
+    chip.textContent = t("ph_" + part.mark);
+    return chip;
+  }
+
+  function writeCommand(node, command) {
+    commandParts(command).forEach(function (part) { node.appendChild(commandNode(part)); });
+    return node;
+  }
+
+  function commandText(command) {
+    return commandParts(command).map(function (part) {
+      return part.mark ? "<" + t("ph_" + part.mark) + ">" : part.words;
+    }).join("");
+  }
+
+  function userText(name) {
+    return name === "[username withheld]" ? t("ph_user") : name || t("empty");
   }
 
   /* ---------- techniques and feed ---------- */
@@ -1632,10 +1748,10 @@
     // Only the login attempts read as "tried <user> / <pass>".
     if (event.kind === "ssh.command" || event.kind === "telnet.command") {
       what.appendChild(text(document.createElement("b"), t("ran")));
-      what.appendChild(document.createTextNode(event.command || ""));
+      writeCommand(what, event.command);
     } else {
       what.appendChild(text(document.createElement("b"), t("tried")));
-      what.appendChild(document.createTextNode((event.username || t("empty")) + " / "));
+      what.appendChild(document.createTextNode(userText(event.username) + " / "));
       var password = document.createElement("span");
       password.className = "pw";
       password.textContent = event.password || t("empty");
@@ -1714,6 +1830,10 @@
     var times = document.createElement("span");
     times.className = "times";
     line.appendChild(times);
+    if (event.country) {
+      line.title = t("feedOpen").replace("{country}", countryByCode(event.country));
+      pressable(line, function () { focusOrigin("country:" + event.country); });
+    }
     return line;
   }
 
@@ -1866,6 +1986,17 @@
     return true;
   }
 
+  /* What the sensor read the command as, in the margin, the first time it
+     changes: the line says what was typed, this says what it was for. */
+  function replayPurpose(line, entry) {
+    if (!entry.technique || entry.technique === replay.purpose) { return; }
+    replay.purpose = entry.technique;
+    var note = document.createElement("span");
+    note.className = "rwhy";
+    note.textContent = "# " + entry.technique;
+    line.appendChild(note);
+  }
+
   function replayRemember(line, command) {
     replay.lastLine = line;
     replay.lastCommand = command;
@@ -1874,6 +2005,7 @@
 
   function replayForget() {
     replay.lastLine = null;
+    replay.purpose = "";
     replay.lastCommand = "";
     replay.lastCount = 0;
   }
@@ -2081,8 +2213,9 @@
       line.appendChild(replayPrompt(replay.session));
       var cmd = document.createElement("span");
       cmd.className = "rcmd";
-      cmd.textContent = entry.command;
+      writeCommand(cmd, entry.command);
       line.appendChild(cmd);
+      replayPurpose(line, entry);
       screen.appendChild(line);
       replayRemember(line, entry.command);
     });
@@ -2157,22 +2290,26 @@
     screen.appendChild(line);
     screen.scrollTop = screen.scrollHeight;
 
-    var text = entry.command;
-    // Typed a token at a time, never a character at a time: a line caught
-    // mid-word ("echo [arguments withhel") reads as a broken command, while
-    // a line that grows word by word always reads as a command in progress.
-    var tokens = text.split(/(\s+)/).filter(function (part) { return part !== ""; });
+    // Typed a word at a time, never a character at a time: a marker caught
+    // half drawn reads as a broken command, while a line that grows word by
+    // word always reads as a command in progress.
+    var tokens = [];
+    commandParts(entry.command).forEach(function (part) {
+      if (part.mark) { tokens.push(part); return; }
+      part.words.split(/(\s+)/).forEach(function (word) { if (word) { tokens.push({ words: word }); } });
+    });
     var i = 0;
     function tick() {
       if (!replay.playing) { return; }
       if (i < tokens.length) {
-        cmd.textContent += tokens[i];
+        cmd.appendChild(commandNode(tokens[i]));
         i += 1;
         screen.scrollTop = screen.scrollHeight;
         // A little jitter around 90ms reads as hands, not a ticker.
         replay.timer = setTimeout(tick, 55 + Math.random() * 70);
       } else {
         line.removeChild(cursor);
+        replayPurpose(line, entry);
         replayRemember(line, entry.command);
         replay.step += 1;
         renderReplayLabels();
@@ -2344,6 +2481,7 @@
     var scale = timelineScale(top);
     var slot = (width - left) / rows.length;
     var barWidth = Math.max(1, slot - 2);
+    var shade = heat();
 
     function label(x, y, anchor, words) {
       var node = svgEl("text", { class: "axis", x: x.toFixed(1), y: y.toFixed(1), "text-anchor": anchor });
@@ -2378,7 +2516,8 @@
       var bar = svgEl("rect", {
         class: "bar" + (count > 0 ? "" : " none") + (row.partial ? " partial" : ""),
         x: x.toFixed(1), y: (baseline - h).toFixed(1),
-        width: barWidth.toFixed(1), height: h.toFixed(1)
+        width: barWidth.toFixed(1), height: h.toFixed(1),
+        fill: count > 0 ? shade(0.3 + 0.7 * count / Math.max(1, top)) : null
       });
       svg.appendChild(bar);
       if (index % every === 0 && x + 44 <= width) {
@@ -2435,7 +2574,7 @@
   }
 
   /* Draw the current focus. Separate from choosing it, because the live
-     refresh, a resize and a theme change all rebuild the globe, and a focus
+     refresh, a resize and a language switch all rebuild the globe, and a focus
      kept only in the old nodes left every line dimmed and none lit. */
   function paintFocus() {
     var svg = el("map");
@@ -2449,6 +2588,7 @@
       if (entry.dot) { entry.dot.classList.toggle("lit", on); }
     });
     if (svg) { svg.classList.toggle("focused", lit > 0); }
+    renderCard();
     ["countries", "cities"].forEach(function (id) {
       el(id).querySelectorAll(".row[data-key]").forEach(function (row) {
         var on = !!focusKey && row.dataset.key === focusKey;
@@ -2459,13 +2599,96 @@
   }
 
   function focusOrigin(key) {
+    stopTour();
     if (focusKey === key) { clearFocus(); return; }
+    setFocus(key);
+    // Chosen from a list far down the page: the answer is on the globe.
+    if (!globe.visible) {
+      document.querySelector(".hero-globe").scrollIntoView({
+        block: "center", behavior: reducedMotion ? "auto" : "smooth"
+      });
+    }
+  }
+
+  function setFocus(key) {
     focusKey = key;
     paintFocus();
     var entry = mapIndex[key];
     var shape = countryCentres[focusCountry(key)];
     if (entry) { flyTo(entry.coords); }
     else if (shape) { flyTo(d3.geoCentroid(shape)); }
+  }
+
+  /* What is known about the place in focus, on the globe itself. */
+  function renderCard() {
+    var card = el("globe-card");
+    var data = state.data || {};
+    var countries = data.countries || [];
+    var origins = data.origins || [];
+    var entry = mapIndex[focusKey];
+    var iso = entry ? entry.iso : focusCountry(focusKey);
+    var at = -1;
+    countries.forEach(function (row, index) { if (row.iso2 === iso) { at = index; } });
+    var city = entry && origins.filter(function (row) { return originKey(row) === focusKey; })[0];
+    var row = city || countries[at];
+    card.hidden = !row;
+    if (!row) { return; }
+
+    text(el("card-name"), city ? city.city : countryName(row));
+    var total = (data.totals && data.totals.countries) || countries.length;
+    var rank = at < 0 ? "" : t("cardRank").replace("{n}", num(at + 1)).replace("{total}", num(total));
+    text(el("card-sub"), city ? countryName(city) + (rank ? ", " + rank : "") : rank);
+
+    var figures = el("card-figures");
+    figures.textContent = "";
+    var figure = function (value, words) {
+      var item = document.createElement("div");
+      item.appendChild(text(document.createElement("dt"), words));
+      item.appendChild(text(document.createElement("dd"), value));
+      figures.appendChild(item);
+    };
+    var whole = attackEvents(data);
+    figure(num(eventsOf(row)), t("cardEvents"));
+    if (whole > 0) { figure(percent(eventsOf(row) / whole, 1), t("cardShare")); }
+    if (row.attackers != null) { figure(num(row.attackers), t("cardAddresses")); }
+
+    var places = city ? [] : origins.filter(function (origin) {
+      return origin.city && (origin.iso2 || origin.country_iso) === iso;
+    }).slice(0, 3).map(function (origin) { return origin.city; });
+    text(el("card-cities"), places.length ? places.join(", ") : "");
+  }
+
+  /* The tour: the busiest countries one after another, for a page left open
+     on a screen. Any touch of the globe takes over from it. */
+  var tour = { timer: null, stops: [], at: 0 };
+
+  function paintTour() {
+    var button = el("tour");
+    var on = !!tour.timer;
+    button.setAttribute("aria-pressed", on ? "true" : "false");
+    button.textContent = t(on ? "tourStop" : "tourStart");
+  }
+
+  function stopTour() {
+    if (!tour.timer) { return; }
+    clearInterval(tour.timer);
+    tour.timer = null;
+    paintTour();
+  }
+
+  function startTour() {
+    tour.stops = ((state.data || {}).countries || []).filter(function (row) {
+      return row.iso2 && countryCentres[row.iso2];
+    }).slice(0, 10).map(function (row) { return "country:" + row.iso2; });
+    if (!tour.stops.length) { return; }
+    tour.at = 0;
+    setFocus(tour.stops[0]);
+    tour.timer = setInterval(function () {
+      if (document.hidden || !globe.visible) { return; }
+      tour.at = (tour.at + 1) % tour.stops.length;
+      setFocus(tour.stops[tour.at]);
+    }, 4200);
+    paintTour();
   }
 
   /* ---------- find yourself ---------- */
@@ -2629,6 +2852,18 @@
     next.appendChild(describe(row));
     line.textContent = "";
     line.appendChild(next);
+    shoot(row.country);
+  }
+
+  /* The attempt being read out lights the lines from its country, briefly. */
+  function shoot(iso) {
+    if (!iso || focusKey || reducedMotion) { return; }
+    Object.keys(mapIndex).forEach(function (key) {
+      var entry = mapIndex[key];
+      if (!entry.arc || entry.iso !== iso) { return; }
+      entry.arc.classList.add("shot");
+      setTimeout(function () { entry.arc.classList.remove("shot"); }, 1500);
+    });
   }
 
   /* ---------- the section bar ---------- */
@@ -2814,6 +3049,7 @@
     renderCaveat();
     renderFacts(data);
     renderTicker(data.recent);
+    paintTour();
     syncNav();
   }
 
@@ -2834,7 +3070,9 @@
         key: originKey(origin)
       };
     }), false, focusOrigin, whole);
-    renderRank("usernames", data.usernames);
+    renderRank("usernames", (data.usernames || []).map(function (row) {
+      return { label: row.label === "(empty)" ? t("empty") : userText(row.label), value: row.value };
+    }));
     renderPairs(data.pairs, data.passwords);
     renderTreemap(data.passwords);
     renderIntent(data.commands);
@@ -2849,7 +3087,7 @@
   function renderPairs(pairs, passwords) {
     var rows = (pairs || []).map(function (pair) {
       return {
-        label: (pair.username || t("empty")) + "  /  " +
+        label: userText(pair.username) + "  /  " +
                (pair.password || (pair.password_withheld ? t("withheld") : t("empty"))),
         value: pair.tries
       };
@@ -2910,7 +3148,7 @@
     var low = items[items.length - 1].value || 0;
     var floor = Math.log1p(low);
     var span = Math.max(0.0001, Math.log1p(top) - floor);
-    var shade = mixer(token("--surface-high", "#1a2230"), token("--amber-deep", "#b4651a"));
+    var shade = heat();
 
     function place(list, x, y, w, h) {
       if (!list.length || w <= 0 || h <= 0) { return; }
@@ -2940,7 +3178,7 @@
       group.appendChild(svgEl("rect", {
         x: x.toFixed(1), y: y.toFixed(1),
         width: Math.max(0, w).toFixed(1), height: Math.max(0, h).toFixed(1),
-        fill: shade(0.16 + 0.84 * ((Math.log1p(row.value) - floor) / span))
+        fill: shade(0.25 + 0.45 * ((Math.log1p(row.value) - floor) / span))
       }));
 
       // A label only where it fits. A clipped word is worse than none.
@@ -3024,11 +3262,11 @@
       card.appendChild(name);
       group.rows.slice(0, 6).forEach(function (row) {
         var line = document.createElement("code");
-        line.title = row.label;
+        line.title = commandText(row.label);
         var count = document.createElement("b");
         count.textContent = num(row.value);
         line.appendChild(count);
-        line.appendChild(document.createTextNode(row.label));
+        writeCommand(line, row.label);
         card.appendChild(line);
       });
       holder.appendChild(card);
@@ -3101,7 +3339,8 @@
       body.appendChild(tech);
       step.commands.forEach(function (command) {
         var code = document.createElement("code");
-        code.textContent = "$ " + command;
+        code.textContent = "$ ";
+        writeCommand(code, command);
         body.appendChild(code);
       });
       item.appendChild(body);
@@ -3250,7 +3489,7 @@
       pairs.slice(0, 4).forEach(function (pair, index) {
         if (index > 0) { line.appendChild(document.createTextNode(", ")); }
         var who = document.createElement("b");
-        who.textContent = (pair.username || t("empty")) + " (" + num(pair.tries) + ")";
+        who.textContent = userText(pair.username) + " (" + num(pair.tries) + ")";
         line.appendChild(who);
       });
       holder.appendChild(line);
@@ -3305,7 +3544,11 @@
 
     // Escape clears a drill-down focus, as a press on the empty map does.
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape" && focusKey) { clearFocus(); }
+      if (event.key === "Escape" && focusKey) { stopTour(); clearFocus(); }
+    });
+    el("card-close").addEventListener("click", function () { stopTour(); clearFocus(); el("map").focus(); });
+    el("tour").addEventListener("click", function () {
+      if (tour.timer) { stopTour(); clearFocus(); } else { startTour(); }
     });
 
     document.querySelectorAll("#timeline-range button").forEach(function (button) {
@@ -4224,12 +4467,11 @@
     rain.timer = requestAnimationFrame(rainFrame);
   }
 
-  // Read when the theme changes, not on every frame: asking for a computed
-  // style is work, and the answer only moves with the theme.
+  // Read once, not on every frame: asking for a computed style is work.
   function rainColours() {
     rain.font = "11px " + token("--font-mono", "monospace");
     rain.head = token("--cyan", "#4fd2c2");
-    rain.body = token("--ink-faint", "#7c8ca6");
+    rain.body = token("--ink-faint", "#8a9ac0");
   }
 
   function sizeRain() {
@@ -4306,42 +4548,13 @@
     ctx.globalAlpha = 1;
   }
 
-  /* ---------- phosphor mode ---------- */
-
-  /* A monochrome green tube, for a page that gets shown to a room. It is a
-     palette swap and nothing more: every component reads tokens, so none of
-     them needs to know a second theme exists. The globe is the exception,
-     because it mixes its own shades, so it is redrawn. */
-  var THEME_KEY = "arapuca-theme";
-
-  function applyTheme(name) {
-    var phosphor = name === "phosphor";
-    document.documentElement.setAttribute("data-theme", phosphor ? "phosphor" : "slate");
-    var button = el("theme-btn");
-    if (button) { button.setAttribute("aria-pressed", phosphor ? "true" : "false"); }
-    try { localStorage.setItem(THEME_KEY, phosphor ? "phosphor" : "slate"); } catch (error) { /* private window */ }
-    rainColours();
-    if (state.data && state.world) { renderMap(); }
-    if (state.data) { renderTreemap(state.data.passwords); }
-  }
-
-  function initialTheme() {
-    try { return localStorage.getItem(THEME_KEY) === "phosphor" ? "phosphor" : "slate"; }
-    catch (error) { return "slate"; }
-  }
-
   function boot() {
     // Language first: the boot log reads it, so choosing it after the boot
     // starts would leave the log in the default language.
     applyLanguage(initialLanguage());
     runBoot();
-    applyTheme(initialTheme());
-    var themeButton = el("theme-btn");
-    if (themeButton) {
-      themeButton.addEventListener("click", function () {
-        applyTheme(themeButton.getAttribute("aria-pressed") === "true" ? "slate" : "phosphor");
-      });
-    }
+    // The green CRT mode is gone; so is what it remembered.
+    try { localStorage.removeItem("arapuca-theme"); } catch (error) { /* private window */ }
 
     document.querySelectorAll(".lang-btn").forEach(function (button) {
       button.addEventListener("click", function () { applyLanguage(button.dataset.lang); });
