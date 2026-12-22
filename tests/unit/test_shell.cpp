@@ -807,12 +807,20 @@ TEST(Shell, HeldSudoReplayThatMissesItsOrdinalShowsOutput) {
 // wait and fg on a running job park like sleep: sessions waiting on their
 // background jobs hold no interpreter slot, so another session still runs.
 TEST(Shell, WaitingOnAJobDoesNotHoldAShellSlot) {
+    // Built here, not in the threads: loading the tree parses YAML, and
+    // yaml-cpp is not safe to parse from several threads at once. The
+    // daemon loads it once at startup, before any session.
+    std::vector<Shell> shells;
+    shells.reserve(arapuca::limits::kMaxConcurrentShells);
+    for (std::ptrdiff_t i = 0; i < arapuca::limits::kMaxConcurrentShells; ++i) {
+        shells.push_back(shell());
+    }
     std::atomic<int> started{0};
     std::vector<std::thread> waiters;
     waiters.reserve(arapuca::limits::kMaxConcurrentShells);
     for (std::ptrdiff_t i = 0; i < arapuca::limits::kMaxConcurrentShells; ++i) {
-        waiters.emplace_back([&started, i] {
-            auto sh = shell();
+        auto& sh = shells[static_cast<std::size_t>(i)];
+        waiters.emplace_back([&started, &sh, i] {
             started.fetch_add(1);
             (void)sh.execute(i % 2 == 0 ? "sleep 6 & wait; echo waited"
                                         : "sleep 6 & fg; echo waited");
@@ -856,12 +864,17 @@ TEST(Shell, SleepingSessionsDoNotStarveSudoOrOtherLines) {
     auto wrapped = shell("deploy");
     EXPECT_EQ("[sudo] password for deploy: ", run(wrapped, "sudo whoami; echo wrapped-after"));
 
+    // Built here, not in the threads: see WaitingOnAJobDoesNotHoldAShellSlot.
+    std::vector<Shell> shells;
+    shells.reserve(arapuca::limits::kMaxConcurrentShells);
+    for (std::ptrdiff_t i = 0; i < arapuca::limits::kMaxConcurrentShells; ++i) {
+        shells.push_back(shell());
+    }
     std::atomic<int> started{0};
     std::vector<std::thread> sleepers;
     sleepers.reserve(arapuca::limits::kMaxConcurrentShells);
-    for (std::ptrdiff_t i = 0; i < arapuca::limits::kMaxConcurrentShells; ++i) {
-        sleepers.emplace_back([&started] {
-            auto sh = shell();
+    for (auto& sh : shells) {
+        sleepers.emplace_back([&started, &sh] {
             started.fetch_add(1);
             (void)sh.execute("sleep 6; echo slept");
         });

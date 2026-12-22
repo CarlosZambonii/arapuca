@@ -1,0 +1,45 @@
+{
+  "count": 3,
+  "generated_at": "2026-12-22T12:51:49Z",
+  "hashes": [
+    {
+      "captures": 1,
+      "first_seen": "2026-12-22T10:22:05Z",
+      "md5": "9b6c3518a91d23ed77504b5416bfb5b3",
+      "sha256": "a04ac6d98ad989312783d4fe3456c53730b212c79a426fb215708b6c6daa3de3",
+      "size_bytes": 80280,
+      "vt_checked_at": "2026-12-18T06:31:38Z",
+      "vt_detections": 47,
+      "vt_label": "trojan.mirai/hajime",
+      "vt_status": "ok",
+      "vt_total_engines": 73
+    },
+    {
+      "captures": 115,
+      "first_seen": "2026-12-21T12:55:54Z",
+      "md5": "0ee1ec11ce3f68a46907a973e9866cef",
+      "sha256": "f533f666179c215da97d8154ecb73df394eccc2a8edbb21b6f14d31b4fc75d77",
+      "size_bytes": 432,
+      "vt_checked_at": "2026-12-10T16:14:06Z",
+      "vt_detections": 20,
+      "vt_label": "trojan.gen2/mirai",
+      "vt_status": "ok",
+      "vt_total_engines": 73
+    },
+    {
+      "captures": 115,
+      "first_seen": "2026-12-21T12:55:53Z",
+      "md5": "f0ee1906a6117fbc68fc3d1603d6827d",
+      "sha256": "5719bf7113fb6d32a1d54a8b2acb325775e1b775acd7d122a4022bd71ce61394",
+      "size_bytes": 521,
+      "vt_checked_at": "2026-12-10T16:14:05Z",
+      "vt_detections": 31,
+      "vt_label": "trojan.medusa/shell",
+      "vt_status": "ok",
+      "vt_total_engines": 73
+    }
+  ],
+  "sensor": "arapuca-sa-saopaulo-1",
+  "source": "arapuca honeypot, self observed",
+  "window": "1 day ago"
+}

@@ -801,6 +801,23 @@ TEST(HttpWire, DecoyEnvHasApacheHeaderShape) {
     EXPECT_NE(std::string::npos, response.body.find("DB_PASSWORD"));
 }
 
+// A decoy is a static file, so a Range is honoured as Apache honours it.
+TEST(HttpWire, DecoyAnswersARangeLikeAStaticFile) {
+    const Honeypot honeypot;
+    const std::string whole = RawClient(honeypot.port()).request(raw_get("/.env")).body;
+    ASSERT_GT(whole.size(), 4U);
+
+    const RawResponse part =
+        RawClient(honeypot.port()).request(raw_get("/.env", "Range: bytes=0-3\r\n"));
+    EXPECT_EQ("HTTP/1.1 206 Partial Content", part.status_line);
+    EXPECT_EQ("bytes 0-3/" + std::to_string(whole.size()), part.header("Content-Range"));
+    EXPECT_EQ(whole.substr(0, 4), part.body);
+
+    const RawResponse past =
+        RawClient(honeypot.port()).request(raw_get("/.env", "Range: bytes=999999-\r\n"));
+    EXPECT_EQ("HTTP/1.1 416 Range Not Satisfiable", past.status_line);
+}
+
 TEST(HttpWire, HeadAnswersWithTheGetHeaders) {
     const Honeypot honeypot;
     RawClient client(honeypot.port());

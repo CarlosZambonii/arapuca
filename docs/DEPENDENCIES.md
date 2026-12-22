@@ -51,7 +51,7 @@ archives stored before the AES switch still read.
 |---------|-----|--------|
 | nlohmann/json | v3.12.0 | `65ee68451d8eb2b5f3a30b410476ab83deb3289b` |
 | spdlog | v1.17.0 | `79524ddd08a4ec981b7fea76afd08ee05f83755d` |
-| cpp-httplib | v0.70.0 | `1f59c57662156cc07bd7638b68534d90b430dff1` |
+| cpp-httplib | v0.72.0 | `573302761d94ac186b892938e112fec4e337f6da` |
 | GoogleTest | v1.18.0 | `063de7e9578f82b369302001269680b4b1553359` |
 | minizip-ng | 4.2.2 | `7b2387161c542fa9f427352dcdef76097d0d692b` |
 

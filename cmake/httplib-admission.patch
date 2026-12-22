@@ -1,6 +1,6 @@
 --- a/httplib.h
 +++ b/httplib.h
-@@ -2447,6 +2447,9 @@
+@@ -2467,6 +2467,9 @@ public:
  
    std::function<TaskQueue *(void)> new_task_queue;
  
@@ -10,7 +10,7 @@
  protected:
    bool process_request(Stream &strm, const std::string &remote_addr,
                         int remote_port, const std::string &local_addr,
-@@ -15184,12 +15187,19 @@
+@@ -15503,12 +15506,19 @@ inline bool Server::parse_request_line(const char *s, Request &req) const {
      req.version.assign(sp2 + 1, end);
    }
  
@@ -33,7 +33,7 @@
      output_error_log(Error::InvalidHTTPMethod, &req);
      return false;
    }
-@@ -15844,8 +15854,21 @@
+@@ -16174,8 +16184,21 @@ inline bool Server::accept_loop(TaskQueue &task_queue) {
  
      if (!admit_accepted_socket(sock)) { continue; }
  
