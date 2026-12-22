@@ -1994,13 +1994,18 @@ int Interpreter::run_handler(const CommandHandler& handler,
     ctx_->input.clear();
     charge(1 + outcome.output.size() / 16 + outcome.error.size() / 16);
 
-    out(io, outcome.output);
+    if (!outcome.error_first) {
+        out(io, outcome.output);
+    }
     std::string error = std::move(outcome.error);
     if (!ctx_->interactive && ctx_->persona == Persona::Bash && error.starts_with("bash: ")) {
         // A script's errors carry the line number.
         error.replace(0, 6, prefix(line));
     }
     err(io, error);
+    if (outcome.error_first) {
+        out(io, outcome.output);
+    }
     for (auto& url : outcome.urls) {
         if (streams_->urls.size() < limits::kMaxUrlsPerLine) {
             streams_->urls.push_back(std::move(url));

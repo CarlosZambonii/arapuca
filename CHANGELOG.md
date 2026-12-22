@@ -16,6 +16,11 @@ is bumped only on a breaking change to the envelope and is documented in
 
 ### Fixed
 
+- The SSH shell's `netstat` lines up like net-tools: padded State and
+  PID/Program name columns, `:::22` under `-n`, numeric owners, no UNIX
+  table under `-ant`, and the "Not all processes" notice on standard
+  error. `wget` quotes names as its UTF-8 locale does, says "written to
+  stdout" for `-O -`, and answers `--spider` like the real one.
 - The public page: pressing a city on the globe did nothing, the
   address search matched other networks (`1.2.3` also found
   `1.2.30.x`), the password check answered "tried" for the

@@ -272,9 +272,10 @@ TEST(PersonaRound1, NetstatAndSsHideOtherUsersPids) {
     EXPECT_TRUE(contains(netstat.output, "-"));
     EXPECT_FALSE(contains(netstat.output, "655/sshd"));
     EXPECT_FALSE(contains(netstat.output, "735/nginx"));
-    EXPECT_TRUE(contains(netstat.output, "Not all processes could be identified"));
-    EXPECT_TRUE(contains(netstat.output, "[::]:22"));
-    EXPECT_FALSE(contains(netstat.output, ":::22"));
+    EXPECT_TRUE(contains(netstat.error, "Not all processes could be identified"));
+    // net-tools drops the brackets under -n; ss keeps them.
+    EXPECT_TRUE(contains(netstat.output, ":::22"));
+    EXPECT_FALSE(contains(netstat.output, "[::]:22"));
     const auto ss = run("ss -tulpn");
     EXPECT_FALSE(contains(ss.output, "pid=655"));
     EXPECT_FALSE(contains(ss.output, "pid=735"));
@@ -323,6 +324,86 @@ TEST(PersonaRound1, SocketToolsFormatsAndFlags) {
     EXPECT_TRUE(contains(run("netstat -i").output, "Iface"));
     EXPECT_TRUE(contains(run("netstat -s").output, "Ip:"));
     EXPECT_TRUE(contains(run("netstat -rn").output, "Kernel IP routing table"));
+}
+
+// The columns below were taken from net-tools itself, trailing spaces
+// included: a row that does not line up with its header is a tell.
+TEST(PersonaRound1, NetstatLinesUpLikeNetTools) {
+    auto root = make();
+    const std::string programs = root.execute("netstat -tlnp").output;
+    EXPECT_TRUE(programs.starts_with(
+        "Active Internet connections (only servers)\n"
+        "Proto Recv-Q Send-Q Local Address           Foreign Address         State       "
+        "PID/Program name    \n"
+        "tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN      "
+        "655/sshd: /usr/sbin \n"))
+        << programs;
+    EXPECT_TRUE(contains(programs, " LISTEN      735/nginx: master p \n")) << programs;
+    EXPECT_TRUE(contains(programs, " LISTEN      748/postgres        \n")) << programs;
+    EXPECT_TRUE(contains(programs,
+                         "tcp6       0      0 :::22                   :::*                    "
+                         "LISTEN      655/sshd: /usr/sbin \n"))
+        << programs;
+
+    const std::string every = root.execute("netstat -tlnpeo").output;
+    EXPECT_TRUE(contains(every, " State       User       Inode      PID/Program name     Timer\n"))
+        << every;
+    EXPECT_TRUE(contains(every,
+                         " LISTEN      0          18342      655/sshd: /usr/sbin  "
+                         "off (0.00/0/0)\n"))
+        << every;
+    // -n makes the owner a number, the one /etc/passwd gives it.
+    EXPECT_TRUE(contains(every, " LISTEN      106        21877 ")) << every;
+    EXPECT_TRUE(contains(root.execute("netstat -tle").output, " LISTEN      postgres   21877 "));
+}
+
+TEST(PersonaRound1, NetstatPrintsOnlyTheTablesAsked) {
+    auto deploy = make("deploy");
+    // A protocol option leaves the UNIX table out, -a or not.
+    const std::string all_tcp = deploy.execute("netstat -ant").output;
+    EXPECT_FALSE(contains(all_tcp, "UNIX")) << all_tcp;
+    EXPECT_TRUE(contains(all_tcp, " LISTEN     \n")) << all_tcp;
+    EXPECT_TRUE(contains(all_tcp, " ESTABLISHED\n")) << all_tcp;
+    EXPECT_TRUE(contains(deploy.execute("netstat -an").output, "Active UNIX domain sockets"));
+    // The resolver's socket is bound, not connected: only -l or -a show it.
+    EXPECT_FALSE(contains(deploy.execute("netstat -un").output, "127.0.0.53"));
+    EXPECT_TRUE(contains(deploy.execute("netstat -uln").output, "127.0.0.53:53"));
+    // Without -n the wildcard keeps its brackets and the port its name.
+    EXPECT_TRUE(contains(deploy.execute("netstat -tl").output, "[::]:ssh"));
+
+    // The notice is an error message, printed before the table.
+    const std::string notice = "(Not all processes could be identified";
+    EXPECT_FALSE(contains(deploy.execute("netstat -tlnp 2>/dev/null").output, notice));
+    EXPECT_TRUE(deploy.execute("netstat -tlnp 2>&1").output.starts_with(notice));
+
+    const std::string sockets = make().execute("netstat -xlnp").output;
+    EXPECT_TRUE(contains(sockets, " I-Node   PID/Program name     Path\n")) << sockets;
+    EXPECT_TRUE(contains(sockets,
+                         " LISTENING     21880    748/postgres         "
+                         "/var/run/postgresql/.s.PGSQL.5432\n"))
+        << sockets;
+}
+
+// The persona's locale is en_US.UTF-8, so wget quotes names with curly
+// quotes in every message, and names standard output its own way.
+TEST(PersonaRound1, WgetSpeaksOneLocale) {
+    auto sh = make();
+    const std::string saved = sh.execute("cd /tmp && wget http://example.com/q.sh").error;
+    EXPECT_TRUE(contains(saved, "Saving to: \u2018q.sh\u2019\n")) << saved;
+    EXPECT_TRUE(contains(saved, " - \u2018q.sh\u2019 saved [")) << saved;
+    EXPECT_FALSE(contains(saved, "'q.sh'")) << saved;
+    EXPECT_FALSE(contains(saved, "in 0.000s")) << saved;
+
+    const std::string out = sh.execute("wget -O - http://example.com/q.sh").error;
+    EXPECT_TRUE(contains(out, "Saving to: \u2018STDOUT\u2019\n")) << out;
+    EXPECT_TRUE(contains(out, " - written to stdout [")) << out;
+
+    const std::string script = sh.execute("wget --spider http://example.com/q.sh").error;
+    EXPECT_TRUE(script.starts_with("Spider mode enabled. Check if remote file exists.\n--"))
+        << script;
+    EXPECT_TRUE(script.ends_with("\nRemote file exists.\n\n")) << script;
+    const std::string page = sh.execute("wget --spider http://example.com/i.html").error;
+    EXPECT_TRUE(contains(page, "could contain further links")) << page;
 }
 
 TEST(PersonaRound1, ProcNetTcp6HeaderIsWide) {
