@@ -15,6 +15,9 @@ on:
     paths-ignore:
       - "iocs/**"
       - "reports/**"
+      # The live map's hourly commit, pushed with a deploy key, which
+      # triggers workflows where the default token did not.
+      - "web/data/live.json"
   pull_request:
     branches: [main]
     paths-ignore:

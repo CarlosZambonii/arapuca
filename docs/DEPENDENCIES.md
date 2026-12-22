@@ -64,8 +64,7 @@ archives stored before the AES switch still read.
 * The fetched C++ libraries are checked by a scheduled workflow that opens an issue when a
   pinned tag falls behind upstream, since Dependabot cannot read `FetchContent` declarations.
 * A bump should not merge without a green CI run on both architectures.
-  Nothing enforces that today: `main` has no branch protection or
-  ruleset yet, so a red run does not block a merge (see
+  The ruleset on `main` enforces it (see
   [`REPOSITORY-PROTECTION.md`](REPOSITORY-PROTECTION.md)).
 * cosign is one version, v3.1.4, in three places: the workflow that
   signs the image, the workflow that verifies the pinned digest, and

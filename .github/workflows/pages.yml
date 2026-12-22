@@ -14,12 +14,12 @@ on:
     # before the job starts.
     paths:
       - "web/**"
+      # The hourly snapshot deploys through workflow_run below, once.
+      - "!web/data/live.json"
       - ".github/workflows/pages.yml"
-  # The live-map workflow commits web/data/live.json every hour using the
-  # default GITHUB_TOKEN, and GitHub does not let a push authored by that
-  # token trigger another workflow (the anti-loop rule), so the push trigger
-  # above never saw those commits. workflow_run does, because it reacts to
-  # the other workflow finishing rather than to the push itself.
+  # The live-map workflow commits web/data/live.json every hour. The push
+  # trigger leaves that file out and this one reacts to the workflow
+  # finishing instead, so an hour is one deploy whichever credential pushed.
   workflow_run:
     workflows: ["Live map data"]
     types: [completed]
